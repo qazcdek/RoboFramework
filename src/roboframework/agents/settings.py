@@ -42,8 +42,10 @@ class AgentSettings:
     weekly_runs: int = 35
     weekly_allocations: int = 15
     weekly_per_source: int = 10
-    # 한 주 `run` 가운데 모델 에이전트의 몫(17.3). weekly_runs와 함께 지킨다(둘 가운데 먼저 닿는 것).
+    # 한 주 `run` 가운데 모델 에이전트와 무작위 제안기를 합친 몫(17.3). weekly_runs와 함께 지킨다(둘 가운데 먼저 닿는 것).
     weekly_model_runs: int = 25
+    # 그 가운데 무작위 제안기의 것(S74). 모델 에이전트는 나머지(model_share)다.
+    weekly_random_runs: int = 12
     # [backlog]: 밀림 막기.
     tools_stop: int = 60
     tools_resume: int = 30
@@ -74,13 +76,15 @@ class AgentSettings:
 
     def __post_init__(self) -> None:
         for name in ("weekly_new_candidates", "weekly_runs", "weekly_allocations", "weekly_per_source",
-                     "weekly_model_runs", "model_expire_days", "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
+                     "weekly_model_runs", "weekly_random_runs", "model_expire_days", "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
                      "card_expire_days", "wall_seconds", "calls_per_item", "human_approval_weeks"):
             _count(getattr(self, name), name)
         if not isinstance(self.model_agent, bool):
             raise TypeError("model_agent must be true or false")
         if not isinstance(self.trade_agent, bool):
             raise TypeError("trade_agent must be true or false")
+        if self.model_agent and self.weekly_random_runs > self.weekly_model_runs:
+            raise ValueError("weekly random_runs must not be above model_runs, which holds both")
         if self.tools_resume > self.tools_stop or self.cards_resume > self.cards_stop:
             raise ValueError("a resume level must not be above its stop level")
         if set(self.items_per_run) != set(AGENT_NAMES):
@@ -103,6 +107,14 @@ class AgentSettings:
                     or not 0 < hours <= 24:
                 raise ValueError(f"{name} must be above 0 and at most 24")
 
+    @property
+    def model_share(self) -> int:
+        """한 주에 모델 에이전트가 쓸 수 있는 `run`: 합친 몫에서 무작위 제안기의 것을 뺀 것.
+
+        @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
+        """
+        return max(0, self.weekly_model_runs - self.weekly_random_runs)
+
     def approval_needed(self, started_at: dt.datetime, now: dt.datetime) -> bool:
         """변환이 카드를 집기 전에 사람의 approve가 필요한가(결정 5): never면 아니고(처음 값, S69), always면 늘,
         first_weeks면 에이전트를 처음 돌린 때(started_at)부터 human_approval_weeks주 동안. 사람의 거절과 보류는
@@ -121,7 +133,7 @@ class AgentSettings:
 _SECTIONS: Mapping[str, Mapping[str, str]] = {
     "weekly": {"new_candidates": "weekly_new_candidates", "runs": "weekly_runs",
                "allocations": "weekly_allocations", "per_source": "weekly_per_source",
-               "model_runs": "weekly_model_runs"},
+               "model_runs": "weekly_model_runs", "random_runs": "weekly_random_runs"},
     "backlog": {name: name for name in ("tools_stop", "tools_resume", "cards_stop", "cards_resume",
                                         "tool_expire_days", "card_expire_days", "model_expire_days")},
     "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item"},

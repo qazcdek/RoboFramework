@@ -17,7 +17,7 @@ from typing import Any
 from roboframework.agents.cards import CardStore, Choice
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import create_json, read_json, write_json
-from roboframework.agents.paths import AgentPaths, check_folders
+from roboframework.agents.paths import RANDOM_PROPOSER, AgentPaths, check_folders
 from roboframework.agents.settings import AgentSettings
 
 # @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
@@ -29,7 +29,7 @@ MARK_FORMAT = "roboframework.agent-proposal-mark"
 PROPOSAL_MAX_BYTES = 1024 * 1024
 # 제안을 쓰는 에이전트.
 # @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
-PROPOSING_AGENTS = ("convert", "model", "trade")
+PROPOSING_AGENTS = ("convert", "model", RANDOM_PROPOSER, "trade")
 # executor가 같은 제안에서 이만큼 실패하면 failed로 닫는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
 EXECUTE_ATTEMPTS = 3
@@ -102,6 +102,7 @@ class MarkState(enum.StrEnum):
 class Proposal:
     """제안 하나(3.4). file은 지금의 파일 모양 그대로이고 실제 검사는 지금의 읽기 함수가 한다(단계 9).
 
+    @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
 
@@ -113,6 +114,9 @@ class Proposal:
     parent: str | None = None
     card_ids: tuple[str, ...] = ()
     tool_ids: tuple[str, ...] = ()
+    # 낸 때의 판과 지문(모델 에이전트, 무작위 제안기). 성적표의 팔이 여기서 나온다.
+    version: int | None = None
+    prompt_sha256: str | None = None
 
     def __post_init__(self) -> None:
         ProposalKind(self.kind)
@@ -123,7 +127,7 @@ class Proposal:
         if not isinstance(self.reason, str) or not self.reason.strip() or len(self.reason) > _TEXT_LIMIT:
             raise ValueError(f"reason must be text of 1 to {_TEXT_LIMIT} characters")
         if self.proposed_by not in {f"agent.{name}" for name in PROPOSING_AGENTS}:
-            raise ValueError("proposed_by must be agent.convert, agent.model or agent.trade")
+            raise ValueError("proposed_by must be agent.convert, agent.model, agent.random or agent.trade")
         if not isinstance(self.submitted_at, dt.datetime) or self.submitted_at.utcoffset() is None:
             raise ValueError("submitted_at must be an aware datetime")
         if self.parent is not None and (not isinstance(self.parent, str) or not _PARENT.fullmatch(self.parent)
@@ -133,6 +137,11 @@ class Proposal:
             raise ValueError("card_ids must be c- and 16 hex digits")
         if any(not isinstance(value, str) or not _TOOL_ID.fullmatch(value) for value in self.tool_ids):
             raise ValueError("tool_ids must be SHA-256 hex digests")
+        if self.version is not None and (type(self.version) is not int or not 1 <= self.version <= 999_999):
+            raise ValueError("version must be a whole number from 1 to 999999")
+        if self.prompt_sha256 is not None and (not isinstance(self.prompt_sha256, str)
+                                               or not _TOOL_ID.fullmatch(self.prompt_sha256)):
+            raise ValueError("prompt_sha256 must be a SHA-256 hex digest")
 
     def to_record(self) -> dict[str, Any]:
         """파일에 쓸 내용.
@@ -144,6 +153,8 @@ class Proposal:
             "reason": self.reason, "parent": self.parent, "card_ids": list(self.card_ids),
             "tool_ids": list(self.tool_ids), "proposed_by": self.proposed_by,
             "submitted_at": self.submitted_at.isoformat(),
+            # 없으면 칸도 없다. 앞에 쓴 제안의 지문(proposal_tag)이 바뀌지 않는다.
+            **{name: value for name in ("version", "prompt_sha256") if (value := getattr(self, name)) is not None},
         }
 
 
@@ -153,7 +164,7 @@ def proposal_from_record(record: Any) -> Proposal:
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
     keys = {"format", "format_version", "kind", "file", "reason", "parent", "card_ids", "tool_ids",
-            "proposed_by", "submitted_at"}
+            "proposed_by", "submitted_at", "version", "prompt_sha256"}
     if not isinstance(record, dict) or record.get("format") != PROPOSAL_FORMAT or record.get("format_version") != 1:
         raise ValueError("not an agent proposal of version 1")
     if set(record) - keys:
@@ -164,6 +175,7 @@ def proposal_from_record(record: Any) -> Proposal:
             proposed_by=record["proposed_by"], submitted_at=dt.datetime.fromisoformat(record["submitted_at"]),
             parent=record.get("parent"), card_ids=tuple(_list(record.get("card_ids", []))),
             tool_ids=tuple(_list(record.get("tool_ids", []))),
+            version=record.get("version"), prompt_sha256=record.get("prompt_sha256"),
         )
     except (KeyError, TypeError) as error:
         raise ValueError(f"a proposal is missing or has a wrong field: {type(error).__name__}") from None
@@ -242,7 +254,7 @@ def _has_forbidden_key(value: object, depth: int = 0) -> bool:
 @dataclass(frozen=True)
 class WeekUsage:
     """이번 주(KST 월~일)에 에이전트 제안이 쓴 것: 새 후보 수, `run` 수, `allocate` 수, 출처마다 새 후보 수,
-    `run` 가운데 모델 에이전트의 것(`model_runs`).
+    `run` 가운데 모델 에이전트의 것(`model_runs`)과 무작위 제안기의 것(`random_runs`).
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -252,6 +264,7 @@ class WeekUsage:
     allocations: int = 0
     per_source: Mapping[str, int] = field(default_factory=dict)
     model_runs: int = 0
+    random_runs: int = 0
 
 
 def week_of(moment: dt.datetime) -> str:
@@ -267,7 +280,8 @@ def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, setting
                     sources: Mapping[str, int] | None = None) -> str | None:
     """이 제안을 돌리면 넘는 이번 주 상한의 이름. 넘지 않으면 None. 새 후보 30(`weekly_cap`), 출처마다 새 후보
     10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 35, `allocate` 15(`weekly_cap`, 값은 설정의 것),
-    `run` 가운데 모델 에이전트의 것 25(`model_weekly_cap`, `weekly_model_runs`).
+    `run` 가운데 모델 에이전트의 것 13(`model_weekly_cap`, `model_share`)과 무작위 제안기의 것 12(`random_weekly_cap`,
+    `weekly_random_runs`). 한쪽이 덜 써도 다른 쪽이 가져가지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -283,8 +297,10 @@ def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, setting
     if proposal.kind is ProposalKind.EXPERIMENT:
         if usage.runs + 1 > settings.weekly_runs:
             return "weekly_cap"
-        if proposal.proposed_by == "agent.model" and usage.model_runs + 1 > settings.weekly_model_runs:
+        if proposal.proposed_by == "agent.model" and usage.model_runs + 1 > settings.model_share:
             return "model_weekly_cap"
+        if proposal.proposed_by == "agent.random" and usage.random_runs + 1 > settings.weekly_random_runs:
+            return "random_weekly_cap"
         return None
     return "weekly_cap" if usage.allocations + 1 > settings.weekly_allocations else None
 
@@ -458,7 +474,7 @@ class ProposalQueue:
         """
         week = week_of(now)
         broken = set(self.broken_marks(now))
-        new = runs = allocations = model_runs = 0
+        new = runs = allocations = model_runs = random_runs = 0
         per_source: dict[str, int] = {}
         for agent in PROPOSING_AGENTS:
             for number in self._numbers(agent):
@@ -470,6 +486,7 @@ class ProposalQueue:
                         new += new_keys if kind_name == ProposalKind.SCREENING else 0
                         runs += kind_name == ProposalKind.EXPERIMENT
                         model_runs += kind_name == ProposalKind.EXPERIMENT and agent == "model"
+                        random_runs += kind_name == ProposalKind.EXPERIMENT and agent == RANDOM_PROPOSER
                         allocations += kind_name == ProposalKind.ALLOCATION
                         for source, count in counts.items():
                             per_source[source] = per_source.get(source, 0) + count
@@ -480,6 +497,7 @@ class ProposalQueue:
                         new += keys if kind is ProposalKind.SCREENING else 0
                         runs += kind is ProposalKind.EXPERIMENT
                         model_runs += kind is ProposalKind.EXPERIMENT and agent == "model"
+                        random_runs += kind is ProposalKind.EXPERIMENT and agent == RANDOM_PROPOSER
                         allocations += kind is ProposalKind.ALLOCATION
                     continue
                 mark = self.mark(agent, number)
@@ -495,9 +513,26 @@ class ProposalQueue:
                 elif kind == ProposalKind.EXPERIMENT:
                     runs += 1
                     model_runs += agent == "model"
+                    random_runs += agent == RANDOM_PROPOSER
                 elif kind == ProposalKind.ALLOCATION:
                     allocations += 1
-        return WeekUsage(new, runs, allocations, per_source, model_runs)
+        return WeekUsage(new, runs, allocations, per_source, model_runs, random_runs)
+
+    def experiments_since(self, agent: str, moment: dt.datetime) -> int:
+        """그 에이전트의 실험 제안 가운데 표시의 시각이 moment 뒤이고 돌기 시작한 것의 수. 깨진 표시는 세지 않는다.
+
+        @doc: knowledge/semantic/design/EngineEvolution.md#43-두-팔의-차례
+        """
+        found = 0
+        for number in self._numbers(agent):
+            try:
+                mark = self.mark(agent, number)
+                found += mark is not None and mark.get("kind") == ProposalKind.EXPERIMENT and \
+                    mark["state"] in (MarkState.STARTED, MarkState.DONE, MarkState.FAILED) and \
+                    dt.datetime.fromisoformat(mark["at"]) >= moment
+            except (AgentFileError, KeyError, TypeError, ValueError):
+                continue
+        return found
 
     def _future_mark(self, agent: str, number: int) -> tuple[int, str, dict[str, int]] | None:
         try:
@@ -765,6 +800,10 @@ class ProposalRunner:
             result = executor(item.proposal)
         except ProposalLeftForPerson as error:
             reason = str(error)[:200] or "unrecorded"
+            if str(mark.get("reason")).startswith("left_for_person") and \
+                    item.proposal.kind is not ProposalKind.ALLOCATION:
+                # 앞에서 이미 남긴 것이다. 표시를 새 시각으로 고치면 이 창에서 돈 것으로 세어져 두 팔의 차례가 기운다.
+                return ExecuteOutcome(item.agent, item.number, "left_for_person", reason)
             # started로 두되 까닭을 표시에 적어 일지(제안의 보기)에 보이게 한다. 다음 바퀴에 다시 부르지만 같은 시도를
             # 다시 돌리지는 않는다(executor가 기록에서 지문을 먼저 찾음).
             self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment,
@@ -807,7 +846,7 @@ class ProposalRunner:
 
     def expire(self, *, now: dt.datetime, days: int | None = None) -> tuple[ExecuteOutcome, ...]:
         """표시가 없는 검사 제안 가운데 낸 지 days(처음 값 tool_expire_days, 8주)가 지난 것을 expired로 닫는다(3.4.2).
-        모델 에이전트의 실험 제안은 model_expire_days(7일)가 지나면 같이 닫는다(17.6).
+        모델 에이전트와 무작위 제안기의 실험 제안은 model_expire_days(7일)가 지나면 같이 닫는다(17.6).
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
@@ -820,7 +859,7 @@ class ProposalRunner:
             if item.proposal.kind is ProposalKind.SCREENING:
                 expired = now - item.proposal.submitted_at > limit
             else:
-                expired = item.agent == "model" and item.proposal.kind is ProposalKind.EXPERIMENT and \
+                expired = item.agent in ("model", RANDOM_PROPOSER) and item.proposal.kind is ProposalKind.EXPERIMENT and \
                     now - item.proposal.submitted_at > model_limit
             if expired:
                 self._queue.write_mark(item.agent, item.number, MarkState.EXPIRED, at=now, reason="backlog",

@@ -29,7 +29,7 @@ from roboframework.agents.model_view import (
     read_attempts,
     write_model_view,
 )
-from roboframework.agents.paths import AgentPaths
+from roboframework.agents.paths import RANDOM_PROPOSER, AgentPaths
 from roboframework.agents.settings import AgentSettings
 
 # 건너뛴 회차의 기록(`runs/model/skipped.jsonl`).
@@ -47,13 +47,27 @@ def _spawn(argv: Sequence[str], env: Mapping[str, str]) -> int:
     return subprocess.run(list(argv), env=dict(env), check=False).returncode
 
 
+class _JournalMissing(Exception):
+    pass
+
+
+def _list_journal(journal_dir: Path) -> None:
+    # `exists()`는 위 폴더에 권한이 없을 때 파이썬의 판에 따라 예외이거나 거짓이다. 거짓을 "없음"으로 보지 않게 직접 읽는다.
+    try:
+        os.listdir(journal_dir)
+    except FileNotFoundError:
+        raise _JournalMissing from None
+
+
 def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path, confirmation_dir: Path | None,
                 now: dt.datetime, child_env: Mapping[str, str], spawn: Spawn | None = None,
                 allowed: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """한 회차. 꺼져 있으면(`model_agent`) `off`, 주말(KST 토·일)이면 `weekend`로 건너뛴다(17.6: 주말에는 새 실험을
     내지 않음), 시도 기록 폴더가 없으면 `journal_missing`으로 건너뛴다. 확인 장부의 이름을 읽을 수 없으면(자리가 없음, 폴더가 없음, 읽지 못함) 숨길 실험을 모르므로 까닭
-    `confirmation_names_<not_given·missing·unreadable>`로 쉰다. 빈 폴더면 확인한 것이 없는 것으로 보고 돈다. 옛 보기를 먼저 지우고 새로 쓴다(write_model_view). 쓰지 못하면 `view_failed`로 건너뛰고 모델
-    에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 건너뛴 회차는
+    `confirmation_names_<not_given·missing·unreadable>`로 쉰다. 빈 폴더면 확인한 것이 없는 것으로 보고 돈다. 옛 보기를 먼저 지우고 새로 쓴다(write_model_view). 쓰지 못하면(시도 기록이나 그 위
+    폴더의 권한이 없는 것도) `view_failed`로 건너뛰고 모델
+    에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 그 바로 앞에 같은
+    보기로 무작위 제안기를 부른다(propose_random). 건너뛴 회차는
     SKIPPED_FILE에 시각과 까닭을 적는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
@@ -63,19 +77,20 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         reason = "off"
     elif now.astimezone(_KST).weekday() >= 5:
         reason = "weekend"
-    elif not journal_dir.exists():
-        reason = "journal_missing"
     view_path = paths.views_dir / f"{MODEL_VIEW_NAME}.json"
     if reason is None:
         try:
             view_path.unlink(missing_ok=True)
+            _list_journal(journal_dir)
             if allowed is None:
                 from roboframework.agents.model import allowed_choices
 
                 allowed = allowed_choices()
-            write_model_view(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, allowed=allowed,
-                             weekly_model_runs=settings.weekly_model_runs)
+            view = write_model_view(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, allowed=allowed,
+                             weekly_model_runs=settings.model_share)
             digest = hashlib.sha256(view_path.read_bytes()).hexdigest()
+        except _JournalMissing:
+            reason = "journal_missing"
         except ConfirmationNamesError as error:
             reason = f"confirmation_names_{error.code}"
         except (AgentFileError, OSError, ValueError, TypeError, KeyError) as error:
@@ -84,21 +99,35 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         append_line(paths.runs_dir("model") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
         return {"skipped": reason}
     argv = [sys.executable, "-m", "roboframework.agents.model", "--view-sha256", digest]
+    # 모델 에이전트가 돈의 한도로 쉬거나 실패해도 무작위 제안기는 돌고, 거꾸로도 그렇다.
+    try:
+        from roboframework.agents.random_model import propose_random
+
+        proposed: Any = propose_random(paths, settings, view, journal_dir=journal_dir,
+                                       confirmation_dir=confirmation_dir, now=now)
+    except Exception as error:  # 무엇이 틀려도 모델 에이전트의 회차는 돈다.
+        proposed = f"failed: {type(error).__name__}"
+        append_line(paths.runs_dir(RANDOM_PROPOSER) / SKIPPED_FILE, {"at": now.isoformat(), "reason": proposed})
     code = (spawn or _spawn)(argv, child_env)
-    return {"view_sha256": digest, "exit_code": code}
+    return {"view_sha256": digest, "random": proposed, "exit_code": code}
 
 
 def check_round(*, enabled: bool, journal_dir: Path, confirmation_dir: Path | None) -> dict[str, Any]:
-    """사람이 켜기 앞에 보는 점검. 시도 기록 폴더가 없으면 `journal`이 `missing`이고 준비되지 않은 것이다. 아무것도 쓰지 않고 모델 에이전트를 부르지 않는다. `confirmation_names`(`ok`, 비었으면
+    """사람이 켜기 앞에 보는 점검. 시도 기록 폴더가 없으면 `journal`이 `missing`, 읽을 수
+    없으면(위 폴더의 권한 따위) `unreadable`과 예외의 이름이고 준비되지 않은 것이다. 아무것도 쓰지 않고 모델 에이전트를 부르지 않는다. `confirmation_names`(`ok`, 비었으면
     `empty`, 읽을 수 없으면 ConfirmationNamesError의 code), 장부의 기록 수(`confirmed`), 그 가운데 시도 기록에 있는
     실험의 수(`confirmed_in_journal`), 시도 수와 보이는 시도 수. 이미 확인한 것이 있는데 `empty`이거나
     `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
-    if not journal_dir.is_dir():
+    try:
+        _list_journal(journal_dir)
+        attempts = read_attempts(journal_dir)
+    except _JournalMissing:
         return {"model_agent": enabled, "ready": False, "journal": "missing"}
-    attempts = read_attempts(journal_dir)
+    except OSError as error:
+        return {"model_agent": enabled, "ready": False, "journal": "unreadable", "reason": type(error).__name__}
     found: dict[str, Any] = {"model_agent": enabled, "journal": "ok", "attempts": len(attempts)}
     try:
         names = confirmed_candidates(confirmation_dir)
@@ -114,7 +143,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     """명령줄 `python -m roboframework.agents.model_round`. 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`과 (있으면) 확인 장부의
     이름 폴더 CONFIRMATION_NAMES_ENV를 읽는다. 모델 에이전트에게는 `child_environment("model")`만 넘긴다. 결과를
     JSON으로 찍고 0(건너뜀 포함), 거절이면 2, 자식이 실패하면 그 종료 코드. `--check`면 check_round만 찍고, 돌 수
-    있으면 0, 시도 기록 폴더가 없거나 확인 장부의 이름을 읽을 수 없으면 1이다.
+    있으면 0, 시도 기록 폴더가 없거나 읽을 수 없거나 확인 장부의 이름을 읽을 수 없으면 1이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """

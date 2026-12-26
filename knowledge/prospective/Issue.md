@@ -166,3 +166,5 @@
   - 등록일: 2026-12-26
 - [~] I85 Mac에서 떨어지는 엔진 시험 6개를 고치거나, Linux에서만 도는 시험은 까닭을 적고 건너뛰게 하기. 앱 담당이 PR #4에서 재현과 함께 알렸다: `/proc`에 기대는 소유 표시와 자식의 메모리 한도(`test_owners`, `test_run_once`, `test_session`, `test_convert`), 임시 경로의 `private`와 겹치는 검사(`test_collection_settings`), 빠진 사용자 칸(`test_setup_script`)
   - 등록일: 2026-12-26
+- [ ] I86 강화학습의 한 에피소드가 날수의 제곱으로 느려지는 곳 고치기: `backtest/allocation_run.py`의 `_inputs`가 결정할 때마다 첫날부터의 줄과 지표를 다시 셈해 시간의 절반쯤을 쓴다. 앞의 셈을 이어 쓰되 결과가 바이트까지 같아야 한다. 강화학습을 다시 배우기(S64) 앞에 한다
+  - 등록일: 2026-12-26

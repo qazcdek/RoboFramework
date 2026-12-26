@@ -19,7 +19,7 @@ from typing import Any
 from roboframework.agents.actions import decide, resume, stop
 from roboframework.agents.cards import CardStatus, CardStore, Choice
 from roboframework.agents.errors import AgentFileError
-from roboframework.agents.files import append_line, read_lines
+from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths
 from roboframework.agents.proposals import ProposalQueue, week_of
 from roboframework.agents.runner import (
@@ -28,6 +28,7 @@ from roboframework.agents.runner import (
     _run_dirs,
     given_up_items,
 )
+from roboframework.agents.scores import summarize
 
 # 보낸 기록(에이전트 폴더 맨 위). 줄마다 주, 단계(`handing`, `handed`), 시각, 글의 SHA-256만.
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
@@ -46,7 +47,7 @@ BUTTON_RESUME = "ag:resume"
 BUTTON_REJECT_PREFIX = "ag:reject:"
 # 건너뛴 회차를 적는 실행기(`runs/<이름>/skipped.jsonl`).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
-SKIPPED_AGENTS = ("model", "trade")
+SKIPPED_AGENTS = ("model", "random", "trade")
 # 한 일로도, 건너뛴 회차로도 세지 않는 까닭(꺼 두었거나 주말이라 돌지 않음).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 IDLE_SKIPS = ("off", "weekend")
@@ -75,6 +76,9 @@ _STATUS_WORDS = {"ready": "기다림", "taken": "변환 중", "converted": "검�
                  "rejected_by_human": "사람이 거절", "held": "보류", "approved": "승인"}
 _CLOSED_WORDS = {"homework_lock_missing": "숙제 잠금 파일 없음", "homework_lock_unusable": "숙제 잠금 파일을 열 수 없음",
                  "homework_wanted": "사람이 건 숙제에 비켜 줌"}
+_DECISION_WORDS = {"passed": "무작위보다 나음", "not_passed": "지나지 못함", "worse": "무작위보다 못함(사람이 볼 것)",
+                   "undecided": "판정 없이 닫음"}
+_REASON_WORDS = {"few": "모자람", "failures_differ": "실패가 다름"}
 _SKIP_WORDS = {"off": "꺼짐", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
                "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "not_due": "부를 때가 아님"}
 
@@ -225,7 +229,7 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
     """지난주의 숫자: 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지난 카드와 실험에 든 카드, 지난주에 돈 검사·
     실험·운용 시도(제안 표시의 셈), 쓴 원화(spent는 `agent_spent`의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
     `STOP`, 실행기마다 지난주에 새로 생긴 `given_up`의 수(new_given_up), 건너뛴 회차의 까닭마다 수(IDLE_SKIPS 빼고),
-    거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개). 읽기만 한다.
+    성적표(`scoreboard`, summarize의 값. 없으면 None), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개). 읽기만 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
@@ -257,6 +261,7 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
                      if (count := new_given_up(paths, agent, start, end))},
         "skipped": _skipped(paths, start, end),
         "closed": closed_days(paths, start, end),
+        "scoreboard": summarize(paths),
         "reject": [{"card_id": card_id, "title": title} for _, card_id, title in rejectable[:REJECT_BUTTONS]],
     }
 
@@ -270,7 +275,13 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     head = f"에이전트 주간 요약 {summary['start']}~{summary['end']}"
     stopped = " 지금 멈춰 있습니다." if summary["stopped"] else ""
     busy = cards["new"] or cards["screened"] or cards["in_experiment"] or any(runs.values())
-    if not busy and not summary["given_up"] and not summary["skipped"] and not summary.get("closed"):
+    board = summary.get("scoreboard")
+    try:
+        board_news, board_lines = _board_news(board, summary), _board_lines(board)
+    except Exception:  # 굳힌 기록의 칸이 모자라거나 틀려도 멈춤 버튼이 든 글은 간다.
+        board_news, board_lines = True, [_BROKEN_BOARD]
+    if not busy and not summary["given_up"] and not summary["skipped"] and not summary.get("closed") \
+            and not board_news:
         return f"{head}: 지난주에 한 일이 없습니다.{stopped}"
     lines = [head]
     lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
@@ -296,11 +307,70 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     if summary.get("closed"):
         lines.append("제안 실행기가 창을 열지 못한 날: " + ", ".join(
             f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))
+    lines.extend(board_lines)
     if summary["stopped"]:
         lines.append("지금 멈춰 있습니다. 다시 돌리려면 '다시 돎'을 누릅니다.")
     for index, card in enumerate(summary["reject"], start=1):
         lines.append(f"카드 {index}: 「{card['title']}」")
     return "\n".join(lines)
+
+
+_BROKEN_BOARD = "성적표의 기록을 읽지 못했습니다. 견줌을 멈췄습니다(제안과 실험은 계속 돕니다)"
+
+
+def _board_news(board: Mapping[str, Any] | None, summary: Mapping[str, Any]) -> bool:
+    # 한 일이 없는 주에도 알릴 것: 성적표를 읽지 못함, 지난주에 끝난 겨룸.
+    if not board or board.get("broken"):
+        return bool(board)
+    ended = (board.get("last") or {}).get("ended_at")
+    if ended is None:
+        return False
+    return summary["start"] <= dt.datetime.fromisoformat(ended).astimezone(_KST).date().isoformat() <= summary["end"]
+
+
+def _board_lines(board: Mapping[str, Any] | None) -> list[str]:
+    # 성적표의 줄: 팔마다 하나, 겨룸의 수, 마지막 겨룸. 숫자와 정해 둔 말뿐이다.
+    if not board:
+        return []
+    if board.get("broken"):
+        return [_BROKEN_BOARD]
+    lines = []
+    for arm, item in board["arms"].items():
+        text = f"성적표 {arm}: 돈 것 {item['n']}개"
+        if item["n"]:
+            text += (f", 바탕 {item['bases']}개(가장 많은 것 {item['top_base_share']:.0%}), "
+                     f"관문 1 통과 {item['passed']}개({item['pass_rate']:.0%}, "
+                     f"{item['pass_low']:.0%}-{item['pass_high']:.0%}), 새것 {item['new']}개, "
+                     f"값이 없는 것 {item['n'] - item['measured']}개")
+        if item["mean_m"] is not None:
+            text += f", 평균 m {item['mean_m']:.2f}" + (
+                "" if item["error_m"] is None else f"(오차 {item['error_m']:.2f})")
+        lines.append(text + (f", 줄이 없는 것 {item['unscored']}개" if item["unscored"] else ""))
+    last = board["last"]
+    if last is None:
+        return lines
+    counts = board["contests"]
+    lines.append(f"겨룸: 마감 앞에 판정 {counts['judged_early']}번, 마감에 판정 {counts['judged_at_end']}번, 판정 없이 닫음 {counts['closed']}번, 진행 중 {counts['open']}번"
+                 f"(하나라도 우연히 지날 확률은 많아야 {counts['chance_at_most']:.0%})")
+    checks = last["checks"]
+    head = f"겨룸 {last['number']}({last['start_week']}부터): "
+    if last["state"] == "judged":
+        found, reasons = checks[-1]["arms"], checks[-1]["reasons"]
+        lines.append(head + ", ".join(
+            f"{arm} {_DECISION_WORDS[answer]}(" + (
+                _REASON_WORDS[reasons[arm]] if answer == "undecided" else
+                f"값이 없는 비율 {found[arm]['missing']:.0%}, 무작위 {found[arm]['missing_control']:.0%}") + ")"
+            for arm, answer in checks[-1]["answers"].items()))
+    elif last["state"] == "closed":
+        why = "사람이 닫음" if last["closed_by"] == "person" else "마감까지 " + ", ".join(
+            f"{arm} {_REASON_WORDS[reason]}" for arm, reason in checks[-1]["reasons"].items())
+        lines.append(head + f"판정 없이 닫음({why}. 지금 판을 둠)")
+    elif checks:
+        lines.append(head + f"{len(checks)}번째 분기 끝까지 " + ", ".join(
+            f"{arm} {_REASON_WORDS.get(reason, '판정할 수 있음')}" for arm, reason in checks[-1]["reasons"].items()))
+    else:
+        lines.append(head + "아직 첫 분기 끝 앞")
+    return lines
 
 
 def summary_message(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -346,24 +416,6 @@ def weekly_round(paths: AgentPaths, *, now: dt.datetime, deliver: Callable[[Mapp
     deliver(message)
     append_line(record, {"week": week, "step": "handed", "at": now.isoformat(), "text_sha256": digest})
     return {"week": week, "id": message["id"], "text_sha256": digest}
-
-
-def trim_unfinished_line(path: Path) -> bool:
-    """줄바꿈 없이 끝난 마지막 줄(쓰다가 죽음)을 잘라 낸다. 그대로 덧붙이면 끊긴 줄과 새 줄이 한 줄로 붙어 기록이
-    깨지기 때문이다. 잘랐으면 참. 파일이 없거나 링크면 아무것도 하지 않는다.
-
-    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
-    """
-    if path.is_symlink() or not path.is_file():
-        return False
-    raw = path.read_bytes()
-    if not raw or raw.endswith(b"\n"):
-        return False
-    with path.open("r+b") as handle:
-        handle.truncate(raw.rfind(b"\n") + 1)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return True
 
 
 def latest_week(paths: AgentPaths) -> str | None:

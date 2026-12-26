@@ -568,7 +568,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 - [read_json](../../../src/roboframework/agents/files.py#read_json)`(path, max_bytes)`: 없으면 `None`. 심볼릭 링크, 보통 파일이 아님, 한도 초과, UTF-8이 아님, JSON이 아님(같은 키가 겹침, `NaN`)이면 [AgentFileError](../../../src/roboframework/agents/errors.py#AgentFileError).
 - [write_json](../../../src/roboframework/agents/files.py#write_json): 임시 파일(600)에 쓰고 fsync, 이름 바꾸기, 폴더 fsync. [create_json](../../../src/roboframework/agents/files.py#create_json): 다 쓴 임시 파일을 `link`로 붙여 **없을 때만** 만든다(두 프로세스가 같은 이름을 만들어도 하나만 이기고, 반쯤 쓴 파일이 보이지 않는다). [remove_temporaries](../../../src/roboframework/agents/files.py#remove_temporaries)는 죽으며 남은 임시 파일을 지운다.
-- [append_line](../../../src/roboframework/agents/files.py#append_line)과 [read_lines](../../../src/roboframework/agents/files.py#read_lines): 실행 기록의 JSON 한 줄씩(한 줄 64 KiB까지, 줄마다 fsync). 줄바꿈 없이 끝난 마지막 줄은 쓰다가 죽은 것이라 버리고, 그 밖의 깨진 줄은 오류다.
+- [append_line](../../../src/roboframework/agents/files.py#append_line)과 [read_lines](../../../src/roboframework/agents/files.py#read_lines): 실행 기록의 JSON 한 줄씩(한 줄 64 KiB까지, 줄마다 fsync). 줄바꿈 없이 끝난 마지막 줄은 쓰다가 죽은 것이라 버리고, 그 밖의 깨진 줄은 오류다. 다시 덧붙이기 앞에는 [trim_unfinished_line](../../../src/roboframework/agents/files.py#trim_unfinished_line)이 그 줄을 잘라 낸다.
 - [file_lock](../../../src/roboframework/agents/files.py#file_lock): `flock`. 프로세스가 죽으면 운영체제가 푼다.
 
 ### 13.2 폴더와 환경
@@ -585,7 +585,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 | 절 | 칸(처음 값) |
 | --- | --- |
-| `[weekly]` | `new_candidates`(30), `runs`(35), `allocations`(15), `per_source`(10), `model_runs`(25, `runs` 가운데 모델 에이전트의 몫, 17.3. `runs`와 함께 지키므로 먼저 닿는 쪽이 막음). `runs`와 `allocations`는 3.4.1의 제안을 리드가 받아들인 값이다 |
+| `[weekly]` | `new_candidates`(30), `runs`(35), `allocations`(15), `per_source`(10), `model_runs`(25, `runs` 가운데 모델 에이전트와 무작위 제안기를 합친 몫, 17.3), `random_runs`(12, 그 가운데 무작위 제안기의 것. 모델 에이전트는 나머지 13, S74, [EngineEvolution.md 2.2](EngineEvolution.md#22-무작위-제안기). `runs`와 함께 지키므로 먼저 닿는 쪽이 막음). `runs`와 `allocations`는 3.4.1의 제안을 리드가 받아들인 값이다 |
 | `[backlog]` | `tools_stop`(60), `tools_resume`(30), `cards_stop`(40), `cards_resume`(20), `tool_expire_days`(56), `card_expire_days`(28), `model_expire_days`(7, 모델 에이전트의 실험 제안, 17.6) |
 | `[run]` | `items`(실행기마다 할 일 수: `collect` 75(처음 40에서 올림, 7절), `convert` 20, `model` 4, `trade` 2, `execute` 40), `wall_seconds`(1800), `calls_per_item`(2) |
 | `[choices]`(11절, 처음 값은 사용자의 답 S69) | `reading_tier`(결정 1: `free`·`paid`·`paid_first_month`, 처음 `free`), `sources`(결정 2: `alpha_list`·`arxiv`·`openalex`·`pdf`, 처음 앞의 둘), `raw_keep_days`(결정 3: 일 수, `0`은 남기지 않음, `"forever"`는 계속, 처음 `"forever"`), `human_approval`·`human_approval_weeks`(결정 5: `first_weeks`·`always`·`never`, 처음 `never`와 4), `notify`(결정 6: `weekly`·`none`·`each`, 처음 `weekly`), `compute_hours_trading_night`·`compute_hours_holiday`(결정 7: 개장일 밤 4, 휴장일 12) |
@@ -610,6 +610,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 - [Proposal](../../../src/roboframework/agents/proposals.py#Proposal)은 3.4의 제안이다(`tool_ids`와 `submitted_at`을 더함). [proposal_from_record](../../../src/roboframework/agents/proposals.py#proposal_from_record)가 검사하고 [to_record](../../../src/roboframework/agents/proposals.py#Proposal.to_record)가 쓴다. 종류는 [ProposalKind](../../../src/roboframework/agents/proposals.py#ProposalKind)의 셋뿐이고 [COMMANDS](../../../src/roboframework/agents/proposals.py#COMMANDS)는 각각 `screen`, `run`, `allocate`다. 쓰는 에이전트는 [PROPOSING_AGENTS](../../../src/roboframework/agents/proposals.py#PROPOSING_AGENTS)이고 `proposed_by`가 그 에이전트여야 한다. 판은 [PROPOSAL_FORMAT](../../../src/roboframework/agents/proposals.py#PROPOSAL_FORMAT) 1, 크기 한도는 [PROPOSAL_MAX_BYTES](../../../src/roboframework/agents/proposals.py#PROPOSAL_MAX_BYTES).
 - [ProposalQueue](../../../src/roboframework/agents/proposals.py#ProposalQueue): [submit](../../../src/roboframework/agents/proposals.py#ProposalQueue.submit)은 다음 번호로 없을 때만 쓴다. [pending](../../../src/roboframework/agents/proposals.py#ProposalQueue.pending)은 표시가 없거나 `started`인 제안([PendingProposal](../../../src/roboframework/agents/proposals.py#PendingProposal))이다. 처리 표시([MARK_FORMAT](../../../src/roboframework/agents/proposals.py#MARK_FORMAT), [mark](../../../src/roboframework/agents/proposals.py#ProposalQueue.mark), [write_mark](../../../src/roboframework/agents/proposals.py#ProposalQueue.write_mark))의 상태는 [MarkState](../../../src/roboframework/agents/proposals.py#MarkState)(`started`, `done`, `refused`, `failed`, `expired`)이고, 종류·새 후보 수·출처마다의 수·주·시도 수를 담는다. [week_usage](../../../src/roboframework/agents/proposals.py#ProposalQueue.week_usage)가 이번 주([week_of](../../../src/roboframework/agents/proposals.py#week_of), KST의 ISO 주)의 `started`·`done`과 started 뒤에 닫은 것(표시의 `was_started`, 늦은 거절)을 더해 [WeekUsage](../../../src/roboframework/agents/proposals.py#WeekUsage)를 낸다. 깨진 표시([broken_marks](../../../src/roboframework/agents/proposals.py#ProposalQueue.broken_marks))는 돌았을 수 있으므로 그 제안의 종류로 넉넉히 센다: 검사는 알파의 수(모르면 상한 전부), 실험과 운용 시도는 하나, 주는 표시 파일을 고친 때의 주다. 깨진 표시의 제안은 닫힌 것으로 보고 돌리지 않으며 사람이 본다(그 하나가 실행기 전체를 멈추지 않는다).
 - **앞날로 튄 표시.** 표시의 시각이 지금보다 [FUTURE_TOLERANCE](../../../src/roboframework/agents/proposals.py#FUTURE_TOLERANCE)(하루)를 넘게 앞서면(시계가 잠깐 앞으로 튀었을 때 쓴 것) 그 시각을 본 가장 늦은 시각에 넣지 않고, 깨진 표시처럼 `broken_marks(now)`에 들어 돌리지 않고 사람에게 남긴다. 그러지 않으면 시계가 한 달 앞으로 튀었다 돌아온 뒤 한 달 동안(시계가 영영 그 시각에 닿지 않으면 영영) 모든 제안이 그 시각의 주로 세어져 돌지 않는다. 그 표시는 돌았을 수 있으므로 표시의 셈(종류, 새 후보 수, 출처)대로 **지금의 주에** 센다. 그래서 시계가 하루 넘게 뒤로 가도 이번 주 상한을 다시 쓰지 못한다. 하루 안의 앞섬은 믿어, 시각을 그보다 앞으로 세지 않는다.
+- 모델 에이전트와 무작위 제안기의 제안에는 낸 때의 판 `version`(1 이상의 정수)과 `prompt_sha256`을 더 적는다([EngineEvolution.md 2.1](EngineEvolution.md#21-성적표)). 없는 제안에는 칸 자체가 없어, 앞에 쓴 제안의 지문은 그대로다.
 - 제안의 ID 칸: `card_ids`는 `c-`와 16진수 16자, `tool_ids`는 SHA-256(16진수 64자), `parent`는 글자나 숫자로 시작하는 80자 이하이고 `..`를 담을 수 없다.
 - [refusal](../../../src/roboframework/agents/proposals.py#refusal): 검사 제안의 `make_pairs`가 거짓이 아니면 `make_pairs`로 돌리지 않는다. 아래 하나라도 맞으면 `forbidden_field`로 돌리지 않는다. 앞 구간, 홀드아웃, 확인, 폴더와 기록의 자리는 제안 실행기가 정한다.
   - 검사 제안의 맨 위 칸이 지금의 검사 파일의 다섯 칸(`format`, `format_version`, `alphas`, `target`, `make_pairs`) 밖이다(허락한 칸의 목록). 실험과 운용 시도의 칸은 9단계에서 지금의 읽기 함수가 본다.
@@ -808,8 +809,9 @@ python -m roboframework.agents stop|resume
 
 - [weekly_summary](../../../src/roboframework/agents/weekly.py#weekly_summary)`(paths, *, now, spent=None, month_limit_krw=None)`: 지난주(KST 월~일, [last_week](../../../src/roboframework/agents/weekly.py#last_week))의 숫자를 읽기만 한다. 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지나고 실험에 든 카드, 돈 검사·실험·운용 시도(제안 표시의 셈), 쓴 원화와 한 달 몫(보내는 때의 달, `spent_month`), `STOP`, 실행기마다 **지난주에 새로 생긴** `given_up` 수([new_given_up](../../../src/roboframework/agents/weekly.py#new_given_up): 사람이 살린 뒤의 실패가 세 번째가 된 줄의 시각), 숙제 때문에 창을 열지 못한 날([closed_days](../../../src/roboframework/agents/weekly.py#closed_days): `runs/execute/closed.jsonl`의 까닭마다 KST 날 수, [CLOSED_DAYS_TO_SHOW](../../../src/roboframework/agents/weekly.py#CLOSED_DAYS_TO_SHOW)(2)일 이상만. 한 줄 "제안 실행기가 창을 열지 못한 날: …"), 건너뛴 회차([SKIPPED_AGENTS](../../../src/roboframework/agents/weekly.py#SKIPPED_AGENTS)의 `skipped.jsonl`. [IDLE_SKIPS](../../../src/roboframework/agents/weekly.py#IDLE_SKIPS)의 `off`·`weekend`는 한 일로도 건너뛴 회차로도 세지 않음), 거절 버튼을 붙일 카드([REJECTABLE](../../../src/roboframework/agents/weekly.py#REJECTABLE), 최근 것부터 [REJECT_BUTTONS](../../../src/roboframework/agents/weekly.py#REJECT_BUTTONS)장)를 낸다. 확인과 홀드아웃의 결과는 읽지 않는다.
 - [summary_text](../../../src/roboframework/agents/weekly.py#summary_text): 꾸밈 없는 글 한 통이다. 숫자와 정해 둔 말뿐이고, 카드 제목은 [clean_title](../../../src/roboframework/agents/weekly.py#clean_title)로 다듬어 「」로 묶는다. 다듬기는 이 차례다. (1) 전각을 반각으로 맞추고(NFKC) 제어 글자를 빈칸으로 바꾼다. (2) 전화번호꼴(숫자와 빈칸·`.`·`-`·`,`·`:`·`/`·`·`·괄호·`~`·`+`·`&`·`%`·`'`·`;`·`!`·`?`·긴 줄표가 이어진 곳에 숫자 9개 이상)을 지운다. 1~3자리 숫자만 한 글자로 이어진 기간(`5/10/20/60/120일`)은 남긴다(한국 전화번호에는 4자리 묶음이 있음). (3) 숫자 사이의 `~`, `·`, `/`, `–`, `—`, `∼`는 `-` 하나로 바꾼다(`5~10일` → `5-10일`, 붙어 다른 수가 되지 않음). (4) `@`, `://`, 앞의 `/`, 주소꼴(점 바로 뒤의 영문 둘 이상 `evil-.com`, `글자.글자`, 점이 둘 이상인 숫자 주소)이 든 낱말을 지운다. 허락하지 않은 글자를 뺀 꼴(`evil[.]com`)도 본다. `숫자.숫자` 하나뿐인 소수(`0.5배`, `0.3%`)는 남는다. (5) 허락한 글자(한글, 영문, 숫자, 빈칸, [TITLE_PUNCTUATION](../../../src/roboframework/agents/weekly.py#TITLE_PUNCTUATION)) 밖은 지우지 않고 빈칸으로 바꾼다. (6) 바뀐 마지막 글에서 (2)와 (4)를 한 번 더 본다(사이 글자로 숨긴 전화번호가 되살아나지 않게). 그다음 [TITLE_LIMIT](../../../src/roboframework/agents/weekly.py#TITLE_LIMIT) 80자로 자른다. 「」와 꾸밈 글자는 남지 않아 제목이 코드의 줄을 흉내 내도 「」 밖으로 나오지 못한다. 쓴 돈은 "이번 달(<보내는 때의 달>, 보내는 때의 달)"로 적는다. 한 일이 없는 주는 한 줄이다.
+- **성적표의 줄**([scores.summarize](../../../src/roboframework/agents/scores.py#summarize)의 `scoreboard`). 팔마다 돈 수, 바탕의 수와 가장 많이 쓴 바탕의 몫, 관문 1 통과율과 구간, 새것, 값이 없는 것, 평균 `m`을 한 줄로, 겨룸의 수(마감 앞에 판정, 마감에 판정, 판정 없이 닫음, 진행 중)와 마지막 겨룸의 상태나 답을 한 줄씩 적는다. 판정 곁에는 두 팔의 값이 없는 비율을 적는다. 성적표도 겨룸도 없으면(에이전트가 꺼져 있던 동안) 글이 앞과 같다. 한 일이 없는 주에도 지난주에 끝난 겨룸과 깨진 성적표는 알린다. 규칙은 [EngineEvolution.md 2.1](EngineEvolution.md#21-성적표)이다.
 - [summary_message](../../../src/roboframework/agents/weekly.py#summary_message): 봇에 넘길 `{"id": "agents-weekly-<주>", "text", "buttons"}`. 버튼은 모두 멈춤([BUTTON_STOP](../../../src/roboframework/agents/weekly.py#BUTTON_STOP) `ag:stop:<주>`, 멈춰 있으면 다시 돎 [BUTTON_RESUME](../../../src/roboframework/agents/weekly.py#BUTTON_RESUME) `ag:resume:<주>`)과 카드마다 거절([BUTTON_REJECT_PREFIX](../../../src/roboframework/agents/weekly.py#BUTTON_REJECT_PREFIX) `ag:reject:<주>:<카드 ID>`, 64바이트 안)이다.
-- [weekly_round](../../../src/roboframework/agents/weekly.py#weekly_round)`(paths, *, now, deliver, …)`: 한 주에 한 번. [WEEKLY_SENT_FILE](../../../src/roboframework/agents/weekly.py#WEEKLY_SENT_FILE)(`weekly_sent.jsonl`, 주·단계·시각·글의 SHA-256만)에 넘기기 전 `handing`, 넘긴 뒤 `handed`를 적는다. `handed`인 주는 다시 넘기지 않는다. `handing`만 있으면 같은 id로 다시 넘긴다. 보낸 기록이 깨졌으면 요약 대신 경고 한 줄(id `agents-weekly-<주>-record-broken`, 버튼 없음)을 넘기고 기록에는 쓰지 않는다. 덧붙이기 전에 끊긴 마지막 줄(쓰다가 죽음)을 잘라 낸다([trim_unfinished_line](../../../src/roboframework/agents/weekly.py#trim_unfinished_line)). 그대로 덧붙이면 끊긴 줄과 새 줄이 한 줄로 붙어 기록이 깨지기 때문이다.
+- [weekly_round](../../../src/roboframework/agents/weekly.py#weekly_round)`(paths, *, now, deliver, …)`: 한 주에 한 번. [WEEKLY_SENT_FILE](../../../src/roboframework/agents/weekly.py#WEEKLY_SENT_FILE)(`weekly_sent.jsonl`, 주·단계·시각·글의 SHA-256만)에 넘기기 전 `handing`, 넘긴 뒤 `handed`를 적는다. `handed`인 주는 다시 넘기지 않는다. `handing`만 있으면 같은 id로 다시 넘긴다. 보낸 기록이 깨졌으면 요약 대신 경고 한 줄(id `agents-weekly-<주>-record-broken`, 버튼 없음)을 넘기고 기록에는 쓰지 않는다. 덧붙이기 전에 끊긴 마지막 줄(쓰다가 죽음)을 잘라 낸다([trim_unfinished_line](../../../src/roboframework/agents/files.py#trim_unfinished_line)). 그대로 덧붙이면 끊긴 줄과 새 줄이 한 줄로 붙어 기록이 깨지기 때문이다.
 - **봇에 바라는 것(infra):** 같은 `id`의 글은 한 번만 보낸다(보낼 글 상자의 파일 이름을 id로, 없을 때만 만들기). 글은 꾸밈 없이(`send_text`) 보낸다. 버튼의 `data`를 받으면 [answer_button](../../../src/roboframework/agents/weekly.py#answer_button), `/agents stop|resume`과 `/card reject <카드 ID>`는 [answer_command](../../../src/roboframework/agents/weekly.py#answer_command)를 부르고 그 답을 보낸다. 주간 회차는 월요일 아침에 [weekly_round](../../../src/roboframework/agents/weekly.py#weekly_round)를 부른다.
 - **버튼과 명령의 뜻.** 멈춤은 `STOP`을 만들고, 다시 돎은 지운다. 거절은 [reject_card](../../../src/roboframework/agents/weekly.py#reject_card)가 `decide(..., by="telegram")`로 쓴다. 이미 멈췄거나, 이미 돌고 있거나, 이미 거절한 카드면 아무것도 쓰지 않고 그렇다고 답한다. 그래서 같은 버튼을 두 번 눌러도 한 번의 뜻이다. 이미 닫힌 카드(실패, 포기, 기한 지남)는 거절로 바꾸지 않는다. 버튼의 주가 마지막으로 넘긴 주([latest_week](../../../src/roboframework/agents/weekly.py#latest_week))가 아니면(옛 글, 주가 없는 옛 모양) 아무것도 하지 않고 지난 버튼이라고 답한다. 보낸 기록이 깨졌으면 버튼은 아무것도 하지 않고 "기록을 읽을 수 없으니 명령을 쓰라"고 답한다. 명령은 주를 보지 않는다.
 - 시험은 [agents/test_weekly](../../../tests/unit/roboframework/agents/test_weekly.py)다. 제목 다듬기(평가자가 든 열 가지 `evil.xyz/login`, `evil.shop`, `evil.dev/path`, `a@evil.zone`, `1.2.3.4:8080/x`, `tg://resolve?domain=phish`, `ftp://evil.example/x`, `+82-10-1234-5678`, `@phish_bot`, `/card reject c-…`와 더한 꼴: `https` 링크, 짧은 주소, 빈칸으로 띄운 전화번호, 꾸밈, 전각 링크, 「」와 보이지 않는 글자와 괄호로 숨긴 주소), 한 줄의 주(`off`·`weekend`만 있는 주 포함), 숫자와 버튼, 지난주에 새로 생긴 `given_up`만, 다시 시작해도 한 번, 버튼과 명령의 한 번의 뜻, 옛 글의 버튼, 닫힌 카드, 깨진 보낸 기록의 경고, 끊긴 마지막 줄 잘라 내기와 깨진 기록에서의 버튼의 답, 두 쪽의 예(사이 글자로 숨긴 전화번호 다섯 꼴·`evil-.com`·`evil[.]com`·숫자 주소는 남지 않음, `5~10일`·`3·6·12개월`·`1/2`·`5/10/20/60/120일`·긴 줄표의 기간·`0.5배`·`0.3%`·`3.1인`은 읽히게 남음)를 본다.
@@ -880,7 +882,7 @@ python -m roboframework.agents stop|resume
 - **사람에게 남긴 제안**은 표시를 `started`로 둔 채 그 까닭(`left_for_person: …`)을 표시의 `reason`에 적는다. 그래서 카드의 일지(제안 목록)에 남긴 까닭이 보인다.
 - **검사의 판정이 없으면** 사람에게 남긴다. 검사가 성공했는데 `explorations.json`이 없거나 비었으면 '쓸 만하지 않음'으로 닫지 않는다. 판정을 쓰기 전에 죽었을 수 있기 때문이다.
 
-**메모리와 우선순위**([run_child](../../../src/roboframework/agents/execute.py#run_child), [ChildResult](../../../src/roboframework/agents/execute.py#ChildResult)). 자식은 새 세션으로 띄우고 바로 `nice` [NICE](../../../src/roboframework/agents/execute.py#NICE)(10)로 낮춘다(그 아래 일꾼이 물려받음). 2초마다 그 세션의 모든 프로세스의 RSS 합([session_memory](../../../src/roboframework/agents/execute.py#session_memory))을 보아 [MEMORY_LIMIT_BYTES](../../../src/roboframework/agents/execute.py#MEMORY_LIMIT_BYTES)(20 GiB)를 넘으면 세션 전체를 끝낸다. 31GB 기계에서 하루 매매·수집 컨테이너와 데스크톱의 몫(약 6GB)과 여유(약 5GB)를 뺀 값이다. 창의 끝에서 [OVERRUN_SECONDS](../../../src/roboframework/agents/execute.py#OVERRUN_SECONDS)(30분)를 넘겨도 돌면 끝낸다(끝날 어림이 빗나감). 실행 잠금과 (주말이면) 숙제의 계산 잠금을 자식에 물려주므로 실행기가 죽어도 자식이 끝날 때까지 다음 실행이 시작하지 않는다.
+**메모리와 우선순위**([run_child](../../../src/roboframework/agents/execute.py#run_child), [ChildResult](../../../src/roboframework/agents/execute.py#ChildResult)). 자식은 새 세션으로 띄우고 바로 `nice` [NICE](../../../src/roboframework/agents/execute.py#NICE)(10)로 낮춘다(그 아래 일꾼이 물려받음). `/proc`가 없으면(Mac 따위) 메모리를 지킬 수 없으므로 자식을 띄우기 앞에 오류로 멈춘다([require_proc](../../../src/roboframework/agents/execute.py#require_proc)). 명령줄은 제안을 집기 앞에 먼저 보아, 제안이 실패로 닫히지 않게 한다. 2초마다 그 세션의 모든 프로세스의 RSS 합([session_memory](../../../src/roboframework/agents/execute.py#session_memory))을 보아 [MEMORY_LIMIT_BYTES](../../../src/roboframework/agents/execute.py#MEMORY_LIMIT_BYTES)(20 GiB)를 넘으면 세션 전체를 끝낸다. 31GB 기계에서 하루 매매·수집 컨테이너와 데스크톱의 몫(약 6GB)과 여유(약 5GB)를 뺀 값이다. 창의 끝에서 [OVERRUN_SECONDS](../../../src/roboframework/agents/execute.py#OVERRUN_SECONDS)(30분)를 넘겨도 돌면 끝낸다(끝날 어림이 빗나감). 실행 잠금과 (주말이면) 숙제의 계산 잠금을 자식에 물려주므로 실행기가 죽어도 자식이 끝날 때까지 다음 실행이 시작하지 않는다.
 
 - **표준 출력.** 앞 4 MiB까지 받는다. 같은 성공을 찾는 데만 쓴다. 결과는 기록에서 읽는다.
 - **세션을 늘 정리한다**([end_session](../../../src/roboframework/agents/execute.py#end_session)). 자식이 끝났든, 끊었든, 신호를 받았든 그 세션 전체를 `SIGKILL`로 끝내고 거둔다. 자식만 끝나고 그 일꾼이 잠금 없이 남는 일을 막는다.
@@ -1033,12 +1035,12 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 ### 17.3 여러 번 시험해 우연히 좋은 것을 고르지 않게
 
 - **모두 센다.** 모델 에이전트의 실험은 같은 시도 기록에 들어 N과 우연의 기준에 든다(3.4.3). 넣는 알파는 이미 M에 든 것뿐이다.
-- **한 주의 상한.** `run` 35개 가운데 모델 에이전트는 **25개까지**다(`agents.toml`의 `weekly_model_runs`). 나머지는 변환의 실험과 다시 하기에 남긴다.
+- **한 주의 상한.** `run` 35개 가운데 모델 에이전트와 무작위 제안기가 **합쳐 25개까지**다(`agents.toml`의 `model_runs`). S74로 에이전트 13, 무작위 12로 나눈다([EngineEvolution.md 2.2](EngineEvolution.md#22-무작위-제안기)). 나머지는 변환의 실험과 다시 하기에 남긴다.
 - **고르기 구간만 본다.** 확인과 잠근 시험은 사람과 그 명령만 돌린다.
 
 ### 17.4 탐색(S72): 가까이와 멀리
 
-**몫.** 한 주의 실험 가운데 **멀리는 0.3으로 고정**한다(25개면 멀리 7~8개). 무작위가 아니라 정해진 수로 나눈다. 우연히 탐색이 0인 주가 없게 하기 위해서다.
+**몫.** 한 주의 실험 가운데 **멀리는 0.3으로 고정**한다(두 팔에 따로 건다. 13개와 12개면 저마다 4개). 무작위가 아니라 정해진 수로 나눈다. 우연히 탐색이 0인 주가 없게 하기 위해서다.
 
 **구조 거리**(돌리기 전에 셈).
 
@@ -1167,9 +1169,9 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 - `history`: 지난 제안 [HISTORY_COUNT](../../../src/roboframework/agents/model_view.py#HISTORY_COUNT)(20)개. `model_history`가 채운다(17.10).
 - 시도 번호, 누가 낸 것, 시도 수는 보기 파일에만 있고 LLM에게 보내지 않는다(17.10의 보내는 글).
-- `state`: 이번 주에 남은 몫(`remaining`의 `near`, `far`, `near_low`, `far_tool`. 멀리 = `weekly_model_runs` × [FAR_SHARE](../../../src/roboframework/agents/model_view.py#FAR_SHARE)(0.3)를 반올림한 것(25면 8)에 `far_refill`을 더함), `far_refill`, 시도 수.
+- `state`: 이번 주에 남은 몫(`remaining`의 `near`, `far`, `near_low`, `far_tool`. 멀리 = `weekly_model_runs` × [FAR_SHARE](../../../src/roboframework/agents/model_view.py#FAR_SHARE)(0.3)를 반올림한 것(회차가 넘기는 모델의 몫 13이면 4)에 `far_refill`을 더함), `far_refill`, 시도 수.
 - `allowed`: 부르는 쪽(회차, 17.10)이 준다.
-- `checks`: LLM에게 보내지 않고 코드의 검사에만 쓴다. 보기에 드는 시도의 실험 ID(`open_ids`), 열린 날 수의 하한(`open_days`), 통계량 상관(`feature_correlations`). `bases`의 칸마다 바탕의 실험 파일(`experiment`)도 같은 뜻으로 둔다.
+- `checks`: LLM에게 보내지 않고 코드의 검사에만 쓴다. 보기에 드는 시도와 에이전트·무작위 제안기의 끝까지 돈 제안의 실험 ID(`open_ids`), 열린 날 수의 하한(`open_days`), 통계량 상관(`feature_correlations`). `bases`의 칸마다 바탕의 실험 파일(`experiment`)도 같은 뜻으로 둔다.
 - 모양은 `{"format": "roboframework.agent-model-view", "format_version": 1, "created_at", "bases", "tools", "history", "state", "allowed", "missing", "checks"}`([MODEL_VIEW_FORMAT](../../../src/roboframework/agents/model_view.py#MODEL_VIEW_FORMAT), [MODEL_VIEW_NAME](../../../src/roboframework/agents/model_view.py#MODEL_VIEW_NAME))이다.
 
 **변환의 바탕**([rotate_convert_base](../../../src/roboframework/agents/model_view.py#rotate_convert_base), [quarter_of](../../../src/roboframework/agents/model_view.py#quarter_of)).
@@ -1189,12 +1191,13 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 1. `[enable] model_agent`가 꺼져 있으면 `off`, 서울 시각으로 토·일이면 `weekend`로 건너뛴다(17.6).
 2. 옛 `views/model.json`을 지우고 [write_model_view](../../../src/roboframework/agents/model_view.py#write_model_view)로 새로 쓴다. `allowed`는 [allowed_choices](../../../src/roboframework/agents/model.py#allowed_choices)다. 통계량은 등록된 1층 예측 모델의 부품뿐이다(2층 전략용 `return_path`는 넣지 않음). 목록에 없는 이름이 있으면 보기를 쓰지 못해 회차가 `view_failed`로 건너뛰므로, 시험이 실제 부품 목록으로 `allowed_choices()`를 부른다.
-3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9). 시도 기록 폴더가 없으면 `journal_missing`이다.
+3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9). 시도 기록 폴더가 없으면 `journal_missing`이다. 폴더나 그 위 폴더에 권한이 없으면 `view_failed: PermissionError`다.
 4. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 `python -m roboframework.agents.model`을 새 프로세스로 부른다. 환경은 2.2의 허락 목록 `child_environment("model")`뿐이라 시도 기록과 확인 장부의 자리가 없다.
 5. 건너뛴 회차는 `runs/model/`의 [SKIPPED_FILE](../../../src/roboframework/agents/model_round.py#SKIPPED_FILE)(`skipped.jsonl`)에 시각과 까닭을 적는다.
 
 - 시도 기록은 `ROBOFRAMEWORK_JOURNAL_DIR`, 확인 장부는 [CONFIRMATION_NAMES_ENV](../../../src/roboframework/agents/model_round.py#CONFIRMATION_NAMES_ENV)(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)로 받는다. **이 폴더는 파일 이름(`<후보 ID>.json`)만 읽고 어떤 파일도 열지 않는다**([confirmed_candidates](../../../src/roboframework/agents/model_view.py#confirmed_candidates)는 `os.listdir`만 부름). 내용(결과, 통과 여부)을 읽는 코드를 이 변수의 자리에 더하지 않으며, 이 변수는 모델 에이전트의 프로세스에 넘기지 않는다. `ROBOFRAMEWORK_CONFIRMATION_DIR`은 2.2의 금지 변수라 쓰지 않는다. 회차의 명령도 에이전트 쪽 프로세스이므로, 받은 환경에 금지 변수가 있으면 시작하지 않는다.
-- **점검**([check_round](../../../src/roboframework/agents/model_round.py#check_round), `python -m roboframework.agents.model_round --check`). 켜기 앞에 사람이 본다. 아무것도 쓰지 않고, 꺼져 있어도 된다. JSON 칸: `ready`, `journal`(시도 기록 폴더가 없으면 `missing`이고 여기서 끝남), `confirmation_names`(`ok`, `empty`, 읽을 수 없으면 `not_given`·`missing`·`unreadable`), 장부의 기록 수 `confirmed`, 그 가운데 시도 기록에 있는 실험의 수 `confirmed_in_journal`, `attempts`, `visible_attempts`, `model_agent`. 둘 가운데 하나라도 쓸 수 없으면 1로 끝난다. 이미 확인한 것이 있는데 `empty`이거나 `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
+- **점검**([check_round](../../../src/roboframework/agents/model_round.py#check_round), `python -m roboframework.agents.model_round --check`). 켜기 앞에 사람이 본다. 아무것도 쓰지 않고, 꺼져 있어도 된다. JSON 칸: `ready`, `journal`(시도 기록 폴더가 없으면 `missing`, 권한 따위로 읽을 수 없으면 `unreadable`과 `reason`의 예외 이름이고 여기서 끝남), `confirmation_names`(`ok`, `empty`, 읽을 수 없으면 `not_given`·`missing`·`unreadable`), 장부의 기록 수 `confirmed`, 그 가운데 시도 기록에 있는 실험의 수 `confirmed_in_journal`, `attempts`, `visible_attempts`, `model_agent`. 둘 가운데 하나라도 쓸 수 없으면 1로 끝난다. 이미 확인한 것이 있는데 `empty`이거나 `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
+- 보기를 쓴 뒤 모델 에이전트를 부르기 앞에 무작위 제안기([propose_random](../../../src/roboframework/agents/random_model.py#propose_random))를 같은 프로세스에서 부른다. 결과는 회차의 JSON의 `random`에 있고, 실패해도 모델 에이전트를 부른다. 보기의 몫은 `weekly_model_runs`가 아니라 모델의 몫 13이다.
 - 회차는 실행 예약(7단계, infra)이 계산 창 앞(개장일 20:30, 휴장일 09:30)에 부른다. 아직 켜지 않았다.
 
 **모델 에이전트**([model_once](../../../src/roboframework/agents/model.py#model_once), [ModelTask](../../../src/roboframework/agents/model.py#ModelTask), [model.main](../../../src/roboframework/agents/model.py#main)).
@@ -1202,7 +1205,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - 보기는 [read_model_view](../../../src/roboframework/agents/model.py#read_model_view)가 읽는다. 파일의 SHA-256이 넘겨받은 지문과 다르면(옛 보기) 시작하지 않는다. 시도 기록 폴더는 읽지 않는다.
 - LLM은 [PROPOSE_CALLER](../../../src/roboframework/agents/model.py#PROPOSE_CALLER)(`agent.model.propose`)이고 **유료만** 받는다(무료 클라이언트면 시작하지 않음, 17.6). `model_agent`가 꺼져 있으면 시작하지 않는다.
 - 할 일은 그 회차의 보기 하나(`round:<지문 앞 16자>`)다.
-- **밀림.** 돌지 않은 자기 제안(표시 없음이나 `started`)이 하루 몫([daily_share](../../../src/roboframework/agents/model.py#daily_share): `ceil(weekly_model_runs ÷` [RUN_DAYS](../../../src/roboframework/agents/model.py#RUN_DAYS)`)`, 25면 5) 이상이면 새로 내지 않는다(`backlog`). 한 회차에 내는 수는 하루 몫에서 그 수를 뺀 것과 남은 몫 가운데 작은 쪽이다.
+- **밀림.** 돌지 않은 자기 제안(표시 없음이나 `started`)이 하루 몫([daily_share](../../../src/roboframework/agents/model.py#daily_share): `ceil(모델의 몫 ÷` [RUN_DAYS](../../../src/roboframework/agents/model.py#RUN_DAYS)`)`, 13이면 3) 이상이면 새로 내지 않는다(`backlog`). 한 회차에 내는 수는 하루 몫에서 그 수를 뺀 것과 남은 몫 가운데 작은 쪽이다.
 
 **보내는 글**([build_messages](../../../src/roboframework/agents/model.py#build_messages), [view_text](../../../src/roboframework/agents/model.py#view_text), [SYSTEM_TEXT](../../../src/roboframework/agents/model.py#SYSTEM_TEXT)).
 
@@ -1240,7 +1243,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 **쓰는 것.**
 
-- 받은 제안마다 3.4의 실험 제안을 낸다(`proposed_by` `agent.model`, `parent`는 바탕 ID, `tool_ids`). 이유 글은 `<몫> <무리> [model-view <지문 앞 16자>]`다.
+- 받은 제안마다 3.4의 실험 제안을 낸다(`proposed_by` `agent.model`, `parent`는 바탕 ID, `tool_ids`). 이유 글은 `<몫> <무리>[ low] [model-view <지문 앞 16자>]`이고 [reason_parts](../../../src/roboframework/agents/model_view.py#reason_parts)가 읽는다.
 - 계획 [PLAN_FILE](../../../src/roboframework/agents/model.py#PLAN_FILE)(`runs/model/<번호>/plan.jsonl`)의 줄: `type` `proposal`(번호, 실험 ID, 몫·무리·LLM이 적은 종류, 두 거리, 바탕과 그 시도 번호, 바꾼 것, 가설, 툴, 상관이 낮은 바탕인지, 툴을 썼는지)과 회차 끝의 `notes`(메모, 버린 까닭). LLM의 글인 칸은 `llm_text`에 이름을 적어 자료로 표시한다.
 - **죽은 뒤.** 같은 보기의 지문이 든 자기 제안이 있으면(제안을 쓰고 끝을 적기 전에 죽음) LLM을 다시 부르지 않고 끝낸다. 같은 실험은 `same_experiment`로 다시 내지 않는다. 제안의 표시와 셈은 실행기가 한 번만 한다(13.5).
 - 받은 것이 하나도 없으면 그 할 일은 `check` 실패(`no_usable_proposal`)다.
@@ -1251,7 +1254,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - 처음 잰 결과는 `model/`의 [RESULTS_NAME](../../../src/roboframework/agents/model_view.py#RESULTS_NAME)(`results.json`)에 굳힌다. 자기 제안의 결과와 바탕의 값은 확인 장부에 있든 없든 같게 재므로, 굳히기 앞에 확인에 올랐든 숨긴 실험과 같은 것을 다시 냈든 결과가 비지 않는다. 1위만 보이는 시도에서 고른다. 뒤에 확인 장부에 적혀도 바뀌거나 사라지지 않아, 결과의 변화로 확인이 새지 않는다. 아직 잴 수 없으면 `null`이다. `failed`·`refused`·`expired`는 상태만 적는다.
 - 이번 주(표시의 주)에 돈 제안과, 이번 주에 내고 아직 돌지 않은(표시 없음) 자기 제안을 몫마다(가까이·멀리와 그 안의 `near_low`·`far_tool`) 세어 `state.remaining`을 줄인다. 기다리는 제안을 빼지 않으면 돈 것과 합쳐 몫을 넘게 낸다(4개 돎, 1개 대기에서 멀리 몫이 다시 찬 것처럼 보임). 지난주의 멀리 가운데 멀리 몫에서 뺀 것의 수만큼 이번 주의 멀리를 늘리고(`far_refill`) 가까이를 줄인다. 한 주의 합은 `weekly_model_runs` 그대로다.
 - **셈의 바탕은 제안 파일이다.** 에이전트는 제안을 쓴 뒤 계획의 줄을 적는다. 그 사이에 죽으면 줄이 없으므로, 줄이 없는 자기 제안은 제안 파일의 까닭(첫 낱말 `near`·`far`, 상관이 낮은 바탕이면 `low` 낱말. 에이전트가 까닭에 적음)과 툴(`tool_ids`), 낸 때로 줄을 채워 센다. 같은 번호는 한 번만 센다. 줄이 없는 제안의 파일이 나중에 깨지면(읽지 못하거나 모양이 틀림) 그 제안은 세지 않는다. 실행기도 표시가 없는 깨진 제안은 돌리지 않고 `refused`로 닫으므로 시도가 늘지 않는다(13.5).
-- 열린 날 수의 하한은 [open_days_lower](../../../src/roboframework/agents/model_view.py#open_days_lower)다: 보기에 드는 시도마다 학습 + 예측 기간 + 구간 수 × 검증의 가장 큰 값.
+- 열린 날 수의 하한은 [open_days_lower](../../../src/roboframework/agents/model_view.py#open_days_lower)다: `bases`에 든 시도마다 학습 + 예측 기간 + 구간 수 × 검증의 가장 큰 값.
 
 ### 17.11 실행기의 몫과 휴장일의 일(코드)
 
@@ -1263,6 +1266,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   - 학습 일 수와 예측 기간의 합이 [DAYS_BEFORE_OPEN](../../../src/roboframework/agents/proposals.py#DAYS_BEFORE_OPEN)(248, 2020년의 거래일 수) 이상이면 첫 검증일이 늘 2021-01-04 뒤다. 아래면 그 앞일 수 있어 돌리지 않는다.
   - 두 값을 읽을 수 없어도 닫는다. 돌고 난 뒤에도 보기는 첫 검증일을 다시 보고 거른다(17.9).
 - **7일 만료.** [expire](../../../src/roboframework/agents/proposals.py#ProposalRunner.expire)는 표시 없는 모델의 실험 제안을 `model_expire_days`(7일) 뒤에 `expired`로 닫는다(까닭 `backlog`).
+- **무작위 제안기**(규칙은 [EngineEvolution.md 2.2](EngineEvolution.md#22-무작위-제안기)와 [4.3](EngineEvolution.md#43-두-팔의-차례)). 변환 다음에 모델과 무작위의 실험을 하나씩 번갈아 돌린다([next_arm](../../../src/roboframework/agents/execute.py#next_arm)). 주말, 7일 만료, 이미 성공한 실험과 같은 제안의 다룸은 모델의 것과 같다. 한 주에 `random_runs`까지다(`random_weekly_cap`).
 - **한 주의 몫.** [WeekUsage](../../../src/roboframework/agents/proposals.py#WeekUsage)에 `model_runs`(모델 에이전트의 `run`)를 더했다. [over_weekly_cap](../../../src/roboframework/agents/proposals.py#over_weekly_cap)은 `run` 35를 먼저 보고(`weekly_cap`), 모델의 제안이면 `weekly_model_runs` 25도 본다(`model_weekly_cap`). 넘는 것은 표시 없이 다음 주로 미룬다.
 - **주말.** 주말 창에서는 모델의 실험을 돌리지 않는다(표시 없음, 17.6). 모델 회차도 주말에는 건너뛴다(17.10).
 - **통계량 상관의 사본**([refresh_correlations](../../../src/roboframework/agents/execute.py#refresh_correlations)). 모델 에이전트를 켰을 때만, 주말이 아닌 창마다 처음 한 번 한다.
@@ -1273,6 +1277,10 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **이미 성공한 실험과 같은 제안.** `run`이 새 기록 없이 앞의 성공을 찍으면 그 시도로 닫는다(16.5). 숨긴 실험과 같았다는 것이 빈 결과로 드러나지 않게 둘을 한다.
   - [find_same_success](../../../src/roboframework/agents/execute.py#find_same_success)는 2020년 앞의 날을 쓴 시도(`early_data`)를 고르지 않는다.
   - 모델 에이전트의 제안이고 그 시도에 `gate1_common.json`이 없으면(1단계의 값이 생기기 앞의 시도) [gate1_command](../../../src/roboframework/agents/execute.py#gate1_command)로 채운 뒤 닫는다. 채우다 실패하면 다시 할 수 있는 실패로 둔다.
+- **성적표**([keep_scores](../../../src/roboframework/agents/scores.py#keep_scores), 규칙은 [EngineEvolution.md 2.1](EngineEvolution.md#21-성적표)). 모델 에이전트를 켰을 때만, 창의 처음과 제안을 하나 마칠 때마다 한다.
+  - 끝난 모델 실험의 고르기 값을 `runs/execute/scores.jsonl`에 한 줄로 굳히고, 열린 겨룸의 분기 끝이 지났으면 보아 답을 굳힌다. 확인 장부의 자리는 받지 않는다.
+  - 자식의 CPU 시간(`ChildResult`의 `cpu_seconds`. 자식과 그 아래에서 거둔 프로세스의 것)은 자식이 끝난 때 [note_cpu](../../../src/roboframework/agents/scores.py#note_cpu)가 적는다.
+  - 문제가 있어도 제안과 실험은 계속 돈다. 상태는 실행 기록 `result.json`의 `scores`(`ok`나 `failed: <예외 이름>`)에 남고, 꺼져 있으면 그 칸이 없다. 깨진 기록은 주간 요약이 알린다(15.7).
 - **휴장일의 일**([run_holiday_jobs](../../../src/roboframework/agents/execute.py#run_holiday_jobs), [holiday_jobs](../../../src/roboframework/agents/execute.py#holiday_jobs), [HOLIDAY_JOBS](../../../src/roboframework/agents/execute.py#HOLIDAY_JOBS), [HOLIDAY_DONE_FILE](../../../src/roboframework/agents/execute.py#HOLIDAY_DONE_FILE)). 휴장일·주말 창에서 돌릴 제안이 없으면(`idle`) 한다.
   - 일은 모델 보기의 `bases` 앞 다섯 시도마다 셋이다: 체결 씨앗을 늘려 다시 재기(`fill_seeds`), 해마다의 `m`(`yearly_m`), CSCV(`cscv`).
   - 일마다 그 앞에서 창과 끝날 어림(실험의 25분), `STOP`을 본다. 서울 날짜로 이미 한 일은 다시 하지 않는다(`runs/execute/holiday_done.jsonl`).
@@ -1300,8 +1308,11 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 - 두 세계: 숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안, 자기 제안과 같은 숨긴 실험(2020년 앞의 날로 다시 돌린 것, 1단계의 값이 없는 옛것)만 다른 두 벌에서 회차 → 계산 창 → 다음 회차를 돌린다. 보내는 글(다시 묻는 글도), 검사의 결과, 남은 몫, 계획이 같음.
 - 안쪽 칸까지의 목록: 모르는 새 칸, 시도 번호, 시도 수, 낸 사람, 닫힌 까닭이 나가지 않음.
-- 확인 장부의 자리가 없거나 폴더가 없거나 읽을 수 없으면 쉬고, 빈 폴더면 돎. 시도 기록 폴더가 없어도 쉼. 점검 명령은 아무것도 쓰지 않음.
+- 확인 장부의 자리가 없거나 폴더가 없거나 읽을 수 없으면 쉬고, 빈 폴더면 돎. 시도 기록 폴더가 없거나 그 위 폴더에 권한이 없어도 까닭을 남기고 쉼. 점검 명령은 아무것도 쓰지 않음.
+- 성적표: 성적표와 겨룸의 기록이 있으나 없으나 보내는 글이 같음. 두 세계에서 자기 제안의 줄이 시도 번호와 새로움 말고는 같음.
 - 상관의 사본: 창마다 한 번, 시도의 값만 재지 못한 것(1)이면 바꿈, 표를 채우지 못하면 앞의 것을 둠, 꺼져 있으면 하지 않음, 시도로 세지 않음.
+
+[agents/test_random_model](../../../tests/unit/roboframework/agents/test_random_model.py)은 무작위 제안기와 두 팔의 차례를, [agents/test_scoreboard](../../../tests/unit/roboframework/agents/test_scoreboard.py)는 성적표의 셈과 기록, 겨룸을 본다([EngineEvolution.md 6절](EngineEvolution.md#6-만드는-단계)의 목록).
 
 ## 18. 강화학습 트레이딩 에이전트의 설계(M5-T6)
 

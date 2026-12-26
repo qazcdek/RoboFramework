@@ -82,9 +82,12 @@ PARAM_DISTANCE_CAP = 2
 ARCHITECTURE_DISTANCE = 3
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 HORIZON_DISTANCE = 3
-# 한 주의 몫을 나누는 개장일 수. 돌지 않은 자기 제안이 하루 몫(ceil(weekly_model_runs ÷ 5)) 이상이면 새로 내지 않는다.
+# 한 주의 몫을 나누는 개장일 수. 돌지 않은 자기 제안이 하루 몫(ceil(모델의 몫 ÷ 5)) 이상이면 새로 내지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 RUN_DAYS = 5
+# 제안 하나의 바꿈은 많아야 몇 개.
+# @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
+MAX_CHANGES = 8
 # 받는 구조와 통계량의 이름. 범위는 부품 목록의 설정값 범위다(allowed_choices).
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 ARCHITECTURE_NAMES = ("boosted_trees", "rank_linear", "rank_linear_with_average", "small_cnn")
@@ -164,7 +167,7 @@ ANSWER_SCHEMA: Mapping[str, Any] = {
             "properties": {
                 "kind": {"type": "string", "enum": list(_KINDS)},
                 "base": {"type": "string"},
-                "changes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+                "changes": {"type": "array", "minItems": 1, "maxItems": MAX_CHANGES, "items": {
                     "type": "object",
                     "properties": {
                         "op": {"type": "string", "enum": list(_OPS)},
@@ -184,6 +187,9 @@ ANSWER_SCHEMA: Mapping[str, Any] = {
     },
     "required": ["proposals", "notes"],
 }
+# 프롬프트의 판. 글이나 답의 꼴을 바꾸면 올린다(성적표의 팔 `model:<판>`이 갈린다). 시험이 지문과 함께 지킨다.
+# @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
+PROMPT_VERSION = 1
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 PROMPT_SHA256 = hashlib.sha256("\n".join([SYSTEM_TEXT, _REPAIR_HEAD, *PROBLEM_TEXTS.values()])
                                .encode("utf-8")).hexdigest()
@@ -523,6 +529,7 @@ class RoundState:
 def check_proposal(item: Mapping[str, Any], view: Mapping[str, Any], state: RoundState) -> dict[str, Any]:
     """제안 하나를 검사하고 종류를 정해 계획의 한 줄을 만든다. 틀리면 ProposalProblem. 받으면 state의 몫을 줄인다.
 
+    @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     bases = {str(base.get("experiment_id")): base for base in view.get("bases") or [] if isinstance(base, Mapping)}
@@ -567,13 +574,13 @@ def check_proposal(item: Mapping[str, Any], view: Mapping[str, Any], state: Roun
             "uses_tool": bool(tool_ids)}
 
 
-def own_proposals(paths: AgentPaths) -> list[tuple[int, Proposal, Mapping[str, Any] | None]]:
-    """모델 에이전트가 낸 제안(번호, 제안, 처리 표시). 깨진 것은 건너뛴다.
+def own_proposals(paths: AgentPaths, agent: str = "model") -> list[tuple[int, Proposal, Mapping[str, Any] | None]]:
+    """모델 에이전트(나 agent로 준 무작위 제안기)가 낸 제안(번호, 제안, 처리 표시). 깨진 것은 건너뛴다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     queue = ProposalQueue(paths)
-    folder = paths.proposals_dir("model")
+    folder = paths.proposals_dir(agent)
     try:
         names = sorted(os.listdir(folder))
     except FileNotFoundError:
@@ -584,7 +591,7 @@ def own_proposals(paths: AgentPaths) -> list[tuple[int, Proposal, Mapping[str, A
             continue
         try:
             proposal = proposal_from_record(read_json(folder / name, PROPOSAL_MAX_BYTES))
-            mark = queue.mark("model", int(name[:6]))
+            mark = queue.mark(agent, int(name[:6]))
         except (AgentFileError, ValueError):
             continue
         found.append((int(name[:6]), proposal, mark))
@@ -596,11 +603,11 @@ def _tag(view_sha256: str) -> str:
 
 
 def daily_share(settings: AgentSettings) -> int:
-    """하루 몫: ceil(weekly_model_runs ÷ RUN_DAYS).
+    """하루 몫: ceil(모델 에이전트의 한 주 몫(model_share) ÷ RUN_DAYS).
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
-    return max(1, math.ceil(settings.weekly_model_runs / RUN_DAYS))
+    return max(1, math.ceil(settings.model_share / RUN_DAYS))
 
 
 class ModelTask:
@@ -673,7 +680,8 @@ class ModelTask:
             reason = f"{line['kind']} {line['group']}{' low' if line['low_base'] else ''} {tag}"
             number = queue.submit("model", Proposal(
                 kind=ProposalKind.EXPERIMENT, file=line["experiment"], reason=reason, proposed_by="agent.model",
-                submitted_at=now, parent=line["base"], tool_ids=tuple(line["tool_ids"])))
+                submitted_at=now, parent=line["base"], tool_ids=tuple(line["tool_ids"]),
+                version=PROMPT_VERSION, prompt_sha256=PROMPT_SHA256))
             append_line(plan, {"type": "proposal", "number": number, "view_sha256": self._sha, "at": now.isoformat(),
                                "llm_text": ["hypothesis"],
                                **{key: value for key, value in line.items() if key != "experiment"}})

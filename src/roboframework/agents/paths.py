@@ -17,16 +17,20 @@ AGENTS_DIR_ENV = "ROBOFRAMEWORK_AGENTS_DIR"
 # 실행기 이름: 네 에이전트와 제안 실행기.
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 AGENT_NAMES = ("collect", "convert", "model", "trade", "execute")
+# 실행기(AgentRunner)가 아니라 믿는 코드가 제안만 쓰는 이름. `proposals/`와 `runs/`에 자기 폴더를 갖는다.
+# @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
+RANDOM_PROPOSER = "random"
+_FOLDER_NAMES = (*AGENT_NAMES, RANDOM_PROPOSER)
 _FOLDERS = ("locks", "cards", "decisions", "tools", "proposals", "views", "collect", "runs")
 
 
 def require_agent(name: str) -> str:
-    """실행기 이름을 검사한다. AGENT_NAMES 밖이면 ValueError.
+    """실행기 이름을 검사한다. AGENT_NAMES와 RANDOM_PROPOSER 밖이면 ValueError.
 
     @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
     """
-    if name not in AGENT_NAMES:
-        raise ValueError(f"agent must be one of {AGENT_NAMES}")
+    if name not in _FOLDER_NAMES:
+        raise ValueError(f"agent must be one of {_FOLDER_NAMES}")
     return name
 
 
@@ -130,7 +134,7 @@ def check_folders(paths: AgentPaths) -> None:
     """
     folders = [paths.root, *(paths.root / name for name in _FOLDERS)]
     for parent in ("proposals", "runs"):
-        folders.extend(paths.root / parent / agent for agent in AGENT_NAMES)
+        folders.extend(paths.root / parent / agent for agent in _FOLDER_NAMES)
     for folder in folders:
         if folder.is_symlink():
             raise AgentRefused(f"{folder.relative_to(paths.root.parent)} must not be a symbolic link")

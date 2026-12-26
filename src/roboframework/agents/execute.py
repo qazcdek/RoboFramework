@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -72,6 +73,7 @@ from roboframework.agents.schedule import (
     fits,
     homework_wanted,
 )
+from roboframework.agents.scores import keep_scores, note_cpu
 from roboframework.agents.settings import AgentSettings
 from roboframework.agents.view import clean_value
 
@@ -106,7 +108,11 @@ _OUTPUT_MAX_BYTES = 4 * 1024 * 1024
 _SCRATCH = "scratch"
 # 실험 제안을 돌리는 에이전트의 차례(17.6: 변환의 실험이 먼저).
 # @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
-EXPERIMENT_AGENT_ORDER = ("convert", "model", "trade")
+EXPERIMENT_AGENT_ORDER = ("convert", "model", "random", "trade")
+# 하나씩 번갈아 도는 두 팔(next_arm).
+# @doc: knowledge/semantic/design/EngineEvolution.md#43-두-팔의-차례
+ARMS = ("model", "random")
+_SCORED_PROPOSERS = tuple(f"agent.{arm}" for arm in ARMS)
 # 휴장일의 남는 시간에 `bases` 상위 다섯에 하는 일(17.6). 시도로 세지 않고 순위와 `bases`를 바꾸지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
 HOLIDAY_JOBS = ("fill_seeds", "yearly_m", "cscv")
@@ -177,7 +183,8 @@ class ExecutePlaces:
 @dataclass(frozen=True)
 class ChildResult:
     """자식 하나의 끝: 종료 코드, 끊었으면 그 까닭(`memory`, `overrun`), 가장 컸던 메모리 합, 표준 출력(앞
-    `_OUTPUT_MAX_BYTES`까지. 이미 성공한 같은 시도를 찾는 데만 씀).
+    `_OUTPUT_MAX_BYTES`까지. 이미 성공한 같은 시도를 찾는 데만 씀), 자식과 그 아래에서 거둔 프로세스가 쓴 CPU 시간(모르면
+    None. 끊겨 거두지 못한 일꾼의 것은 들지 않음).
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -186,6 +193,7 @@ class ChildResult:
     killed: str | None = None
     peak_bytes: int = 0
     output: str = ""
+    cpu_seconds: float | None = None
 
 
 ChildRunner = Callable[[Sequence[str], Mapping[str, str], Sequence[int], dt.datetime], ChildResult]
@@ -366,11 +374,13 @@ def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[in
               memory_limit: int = MEMORY_LIMIT_BYTES, now: Callable[[], dt.datetime] | None = None) -> ChildResult:
     """자식을 새 세션으로, `nice` NICE로, 넘긴 환경만으로 띄운다. keep_fds(실행 잠금 등)는 물려줘 자식이 살아 있는
     동안 잠금이 풀리지 않게 한다. 세션의 프로세스들의 메모리(RSS) 합이 memory_limit를 넘거나 deadline을 넘으면 세션
-    전체를 끝낸다. 출력은 버린다(결과는 기록에서 읽는다).
+    전체를 끝낸다. 출력은 버린다(결과는 기록에서 읽는다). 메모리를 셀 `/proc`가 없으면 자식을 띄우지 않고 RuntimeError다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
+    require_proc()
     clock = now or (lambda: dt.datetime.now(dt.UTC))
+    before = _children_cpu()
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
             list(argv), env=dict(env), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
@@ -399,7 +409,12 @@ def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[in
             end_session(process)
         output.seek(0)
         text = output.read(_OUTPUT_MAX_BYTES).decode("utf-8", errors="replace")
-    return ChildResult(process.returncode, killed, peak, text)
+    return ChildResult(process.returncode, killed, peak, text, _children_cpu() - before)
+
+
+def _children_cpu() -> float:
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_utime + used.ru_stime
 
 
 def end_session(process: subprocess.Popen[bytes]) -> None:
@@ -430,6 +445,20 @@ def clean_scratch(paths: AgentPaths) -> int:
             shutil.rmtree(scratch, ignore_errors=True)
             removed += 1
     return removed
+
+
+def require_proc() -> None:
+    """메모리를 셀 `/proc`가 있는지 본다. 없으면(Mac 따위) RuntimeError. 자식을 띄우거나 제안을 집기 앞에 부른다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    try:
+        os.listdir("/proc")
+        found = Path("/proc/self/stat").is_file()
+    except OSError:
+        found = False
+    if not found:
+        raise RuntimeError("/proc is missing: the memory limit of the experiments cannot be kept on this system")
 
 
 def session_memory(session: int) -> int:
@@ -464,9 +493,11 @@ class SubprocessExecutor:
 
     def __init__(self, places: ExecutePlaces, env: Mapping[str, str], *, keep_fds: Sequence[int] = (),
                  deadline: Callable[[], dt.datetime], runner: ChildRunner | None = None,
-                 scratch: Path | None = None, guard: AllocationGuard | None = None) -> None:
+                 scratch: Path | None = None, guard: AllocationGuard | None = None,
+                 on_cpu: Callable[[str, float | None], None] | None = None) -> None:
         self._places = places
         self._guard = guard
+        self._on_cpu = on_cpu
         self._paused: set[str] = set()
         self._scratch = scratch
         self._env = {**dict(env), **CHILD_FIXED_ENV}
@@ -490,13 +521,14 @@ class SubprocessExecutor:
                 self.children += 1
                 child = self._runner(command_for(proposal, file, self._places), self._env, self._keep,
                                      self._deadline())
+            self._note_cpu(proposal, child)
             found = find_attempt(folder, tag)
             if found is None and child.killed is None and child.returncode == 0 \
                     and proposal.kind is ProposalKind.EXPERIMENT:
                 same = find_same_success(folder, child.output)
                 if same is not None:  # 같은 실험이 이미 성공해 새 기록이 없다. 그 결과로 끝낸다.
-                    if proposal.proposed_by == "agent.model":
-                        self._fill_gate1(same)
+                    if proposal.proposed_by in _SCORED_PROPOSERS:
+                        self._fill_gate1(proposal, same)
                     return experiment_result(folder, same)
             if found is None:
                 if child.killed is not None:
@@ -513,7 +545,7 @@ class SubprocessExecutor:
             return screening_result(folder, number, proposal)
         return experiment_result(folder, number)
 
-    def _fill_gate1(self, number: int) -> None:
+    def _fill_gate1(self, proposal: Proposal, number: int) -> None:
         # 1단계의 값이 생기기 앞의 시도와 같은 것을 냈으면 그 값을 채운다. 비워 두면 결과가 늘 null이라 숨긴 옛 실험이
         # 있었음이 드러난다. 잴 수 없는 시도(0으로 끝나고 파일이 없음)는 새로 돌려도 값이 없으므로 그대로 둔다.
         file = self._places.journal_dir / f"{number:06d}" / GATE1_FILE
@@ -521,8 +553,17 @@ class SubprocessExecutor:
             return
         self.children += 1
         child = self._runner(gate1_command(number, self._places), self._env, self._keep, self._deadline())
+        self._note_cpu(proposal, child)
         if (child.killed is not None or child.returncode != 0) and not file.exists():
             raise RuntimeError(f"gate1:{child.killed or child.returncode}")  # 다시 할 수 있다.
+
+    def _note_cpu(self, proposal: Proposal, child: ChildResult) -> None:
+        # 성적표의 CPU 시간. 적지 못해도 제안의 결과는 그대로다(줄에 null로 남음).
+        if self._on_cpu is not None and proposal.proposed_by in _SCORED_PROPOSERS:
+            try:
+                self._on_cpu(proposal_tag(proposal), child.cpu_seconds)
+            except (OSError, AgentFileError, ValueError):
+                pass
 
     def _allocate(self, proposal: Proposal) -> dict[str, Any]:
         # 운용 시도(18.11). 설정을 끈 동안에는 실행기가 운용 시도를 보지 않으므로 여기 오는 것은 켜 두었을 때
@@ -607,7 +648,8 @@ class SubprocessExecutor:
 
 @dataclass
 class ExecuteReport:
-    """제안 실행기 한 번의 결과: 실행 번호, 끝난 까닭, 제안마다 다룬 것, 카드에 이은 것.
+    """제안 실행기 한 번의 결과: 실행 번호, 끝난 까닭, 제안마다 다룬 것, 카드에 이은 것, 성적표의 상태(keep_scores. 모델
+    에이전트가 꺼져 있으면 None).
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -617,6 +659,7 @@ class ExecuteReport:
     outcomes: list[ExecuteOutcome] = field(default_factory=list)
     synced: list[tuple[str, str]] = field(default_factory=list)
     holiday: list[dict[str, Any]] = field(default_factory=list)
+    scores: str | None = None
 
 
 def new_keys_counter(screening_dir: Path) -> Callable[[Proposal], int]:
@@ -665,11 +708,11 @@ def screened_symbols(keys: Iterable[str]) -> list[frozenset[str]]:
 
 def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettings, usage_per_source: Mapping[str, int],
                    *, window: Window | None, moment: dt.datetime,
-                   allocations: Callable[[Proposal], bool] | None = None) -> Callable[[Sequence[PendingProposal]],
-                                                                                    Sequence[PendingProposal]]:
+                   allocations: Callable[[Proposal], bool] | None = None, first_arm: str = "model"
+                   ) -> Callable[[Sequence[PendingProposal]], Sequence[PendingProposal]]:
     """돌릴 차례: 검사 제안은 3.4.2의 차례(screening_order), 그다음 실험 제안은 변환·모델·트레이딩의 차례
-    (EXPERIMENT_AGENT_ORDER)로 에이전트마다 번호 차례, 마지막에 운용 시도 제안을 번호 차례로(allocations가 참인
-    것만, 18.11. 없으면 운용 시도는 빼둠). 끝날 어림이 창 안에 들지 않는 종류, 주말 창의 모델 에이전트 실험(17.6:
+    (EXPERIMENT_AGENT_ORDER)로 에이전트마다 번호 차례이되 모델과 무작위 제안기는 first_arm부터 하나씩 번갈아, 마지막에 운용 시도 제안을 번호 차례로(allocations가 참인
+    것만, 18.11. 없으면 운용 시도는 빼둠). 끝날 어림이 창 안에 들지 않는 종류, 주말 창의 두 팔의 실험(17.6:
     주말에는 새 실험을 내지 않음)은 이번에 빼둔다(표시 없음).
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
@@ -681,9 +724,10 @@ def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettin
         weekend = window is not None and window.kind == "weekend"
         experiments = sorted(
             (item for item in items if item.proposal is not None and item.proposal.kind is ProposalKind.EXPERIMENT
-             and fits(window, moment, "experiment") and not (weekend and item.agent == "model")),
+             and fits(window, moment, "experiment") and not (weekend and item.agent in ARMS)),
             key=lambda item: (EXPERIMENT_AGENT_ORDER.index(item.agent)
                               if item.agent in EXPERIMENT_AGENT_ORDER else len(EXPERIMENT_AGENT_ORDER), item.number))
+        experiments = _in_turns(experiments, first_arm)
         by_place = {(item.agent, item.number): item for item in screenings}
         candidates = []
         for item in screenings:
@@ -704,6 +748,25 @@ def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettin
     return order
 
 
+def _in_turns(items: Sequence[PendingProposal], first_arm: str) -> list[PendingProposal]:
+    # 두 팔의 실험이 놓인 자리는 그대로 두고, 그 안에서 first_arm부터 하나씩 번갈아 놓는다. 한쪽이 떨어지면 나머지만 잇는다.
+    sides = [[item for item in items if item.agent == arm] for arm in (first_arm, *(a for a in ARMS if a != first_arm))]
+    turns = iter([side[place] for place in range(max(map(len, sides))) for side in sides if place < len(side)])
+    return [next(turns) if item.agent in ARMS else item for item in items]
+
+
+def next_arm(queue: ProposalQueue, start: dt.datetime) -> str:
+    """이번에 먼저 돌 팔: start에 연 창에서 덜 돈 쪽. 같으면 start의 서울 날짜(이어지는 날의 번호)의 홀짝으로 정한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    @doc: knowledge/semantic/design/EngineEvolution.md#43-두-팔의-차례
+    """
+    ran = [queue.experiments_since(arm, start) for arm in ARMS]
+    if ran[0] != ran[1]:
+        return ARMS[0] if ran[0] < ran[1] else ARMS[1]
+    return ARMS[start.astimezone(_KST).date().toordinal() % 2]
+
+
 def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlaces, *,
                  executor_env: Mapping[str, str], now: Callable[[], dt.datetime],
                  holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None,
@@ -715,7 +778,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
     하나씩(ProposalRunner의 limit 1) 끝날 어림이 창 안에 드는 동안 돌리며, 바퀴마다 결과를 카드에 잇는다
     (sync_cards). 일 하나를 시작하기 앞마다(곧 마칠 때마다) 사람이 건 숙제가 기다리는지 보아, 기다리면
     `homework_wanted`로 닫는다. 모델 에이전트를 켰으면 주말이 아닌 창의 처음에 통계량 상관의 사본을 새로 한다
-    (refresh_correlations). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 한다.
+    (refresh_correlations). 창의 처음과 제안을 하나 마칠 때마다 성적표의 줄을 굳히고 겨룸을 본다(keep_scores). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -762,7 +825,14 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                                     others=places.child_dirs)
         executor = SubprocessExecutor(places, executor_env, keep_fds=keep, runner=runner, scratch=run_dir / _SCRATCH,
                                       deadline=lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS),
-                                      guard=guard)
+                                      guard=guard, on_cpu=(lambda tag, used: note_cpu(paths, tag, used))
+                                      if settings.model_agent else None)
+
+        def score() -> None:
+            # 끝난 실험의 고르기 값을 굳히고 겨룸을 본다. 꺼져 있으면 아무것도 하지 않는다.
+            if settings.model_agent:
+                report.scores = keep_scores(paths, places.journal_dir, now=now())
+
         closed = [False]
         wanted = [False]
 
@@ -783,6 +853,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         if guard is not None:
             report.outcomes.extend(close_refused(queue, guard, now()))
         report.synced.extend(sync_cards(paths, now()))
+        score()
         if settings.model_agent and window.kind != "weekend":
             refresh_correlations(paths, places, window, env=executor_env, keep_fds=keep, runner=runner or run_child,
                                  moment=now())
@@ -805,11 +876,13 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 sources=sources_counter(paths, places.screening_dir),
                 order=proposal_order(
                     paths, places.screening_dir, settings, usage.per_source, window=current, moment=moment,
+                    first_arm=next_arm(queue, window.start),
                     allocations=None if guard is None else (
                         lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
                         and guard.can_pick(proposal))),
                 limit=1, can_start=can_start)
             report.outcomes.extend(outcomes)
+            score()
             if wanted[0]:
                 report.reason = "homework_wanted"
                 break
@@ -833,7 +906,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                                                   "state": str(outcome.state), "reason": outcome.reason})
         write_json(run_dir / "result.json", {"reason": report.reason, "finished_at": now().isoformat(),
                                              "children": executor.children, "synced": report.synced,
-                                             "holiday": report.holiday})
+                                             "holiday": report.holiday,
+                                             **({} if report.scores is None else {"scores": report.scores})})
         shutil.rmtree(run_dir / _SCRATCH, ignore_errors=True)
         return report
     finally:
@@ -948,6 +1022,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     from roboframework.agents.settings import load_settings
 
     try:
+        require_proc()
         child = child_environment("execute", env)
         paths = AgentPaths(agents_root(env))
         settings = load_settings(paths.settings_file)
@@ -961,7 +1036,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     except Terminated:
         print("terminated", file=sys.stderr)
         return 143
-    except (AgentRefused, AgentFileError, OSError, ValueError) as error:
+    except (AgentRefused, AgentFileError, OSError, ValueError, RuntimeError) as error:
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     print(json.dumps({"run": report.run, "reason": report.reason, "synced": report.synced,

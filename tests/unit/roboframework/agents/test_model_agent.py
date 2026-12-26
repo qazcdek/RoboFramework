@@ -161,7 +161,8 @@ def _ledger(paths: AgentPaths) -> Path:
 
 
 def _settings(**values) -> AgentSettings:
-    return AgentSettings(model_agent=True, **values)
+    # 모델 에이전트만 본다. 무작위 제안기는 test_random_model에서 켠다.
+    return AgentSettings(model_agent=True, weekly_random_runs=0, **values)
 
 
 def _tool(paths: AgentPaths) -> None:
@@ -308,7 +309,7 @@ def test_far_share_quota_and_refill_after_high_correlation(paths: AgentPaths, tm
 
 
 def test_confirmed_settings_leave_without_a_reason_and_results_stay(paths: AgentPaths, tmp_path: Path) -> None:
-    """확인 장부에 적힌 설정은 결과와 관계없이 `bases`와 이미 돈 ID의 목록에서 빠지고 까닭이 어디에도 없다. 지난
+    """확인 장부에 적힌 설정은 결과와 관계없이 `bases`에서 빠지고 까닭이 어디에도 없다. 지난
     제안의 결과는 처음 잰 값으로 굳어, 뒤에 확인 장부에 적혀도 바뀌거나 사라지지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
@@ -334,7 +335,7 @@ def test_confirmed_settings_leave_without_a_reason_and_results_stay(paths: Agent
     _round(paths, journal, confirmation=ledger)
     after = json.loads((paths.views_dir / f"{MODEL_VIEW_NAME}.json").read_text())
     assert [item["experiment_id"] for item in after["bases"]] == [base]
-    assert chosen not in after["checks"]["open_ids"]
+    assert chosen in after["checks"]["open_ids"]  # 자기가 돌린 실험이라 숨겨져도 검사의 답은 그대로다
     assert after["history"] == before["history"] and after["history"][0]["result"]["m"] == 2.5
     text = json.dumps(after)
     for word in ("confirm", "ledger", "holdout", "deploy"):

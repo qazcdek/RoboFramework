@@ -7,6 +7,7 @@
 import datetime as dt
 import itertools
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -122,7 +123,7 @@ class World:
         queue = ProposalQueue(self.paths)
         number = queue.submit("model", Proposal(
             kind=ProposalKind.EXPERIMENT, file=document, reason="far far [model-view 0123456789abcdef]",
-            proposed_by="agent.model", submitted_at=LAST_WEEK, parent=self.tops[0]))
+            proposed_by="agent.model", submitted_at=LAST_WEEK, parent=self.tops[0], version=1))
         queue.write_mark("model", number, state, at=LAST_WEEK, kind="experiment", week=week_of(LAST_WEEK),
                          result={"attempt": attempt} if state is MarkState.DONE else None, reason="rejected_by_human")
 
@@ -167,8 +168,8 @@ class World:
         """회차 → 계산 창 → 다음 날 회차를 돌고, 그때 보내는 글과 고정한 답을 검사한 결과를 모은다."""
         ProposalQueue(self.paths).submit("model", Proposal(
             kind=ProposalKind.EXPERIMENT, file=REPEATED, reason="near near [model-view 0123456789abcdef]",
-            proposed_by="agent.model", submitted_at=NIGHT, parent=self.tops[0]))
-        self.round(NIGHT)
+            proposed_by="agent.model", submitted_at=NIGHT, parent=self.tops[0], version=1))
+        first = self.round(NIGHT)
         moment = NIGHT + dt.timedelta(hours=1)
         execute_once(self.paths, self.settings, self.places, executor_env={}, now=lambda: moment, holidays={},
                      runner=self.child)
@@ -178,10 +179,24 @@ class World:
                    now=lambda: NIGHT + dt.timedelta(days=1))
         plans = [json.loads(line) for file in sorted(self.paths.runs_dir("model").glob("*/plan.jsonl"))
                  for line in file.read_text().splitlines()]
-        return {"first": view_text(view), "sent": client.sent, "checks": _checks(view, self.tops),
+        # 무작위 제안기가 그날 밤 식을 쓰면 다음 날 `tools`에서 빠지므로, 식이 있는 첫 회차의 보기로도 검사한다.
+        return {"world": self, "before": view_text(first), "checks_before": _checks(first, self.tops),
+                "first": view_text(view), "sent": client.sent, "checks": _checks(view, self.tops),
+                "random": self.random_proposals(),
                 "remaining": view["state"]["remaining"],
                 "plan": [{key: value for key, value in line.items() if key not in ("view_sha256", "base_attempt")}
                          for line in plans]}
+
+
+    def random_proposals(self) -> list[dict]:
+        """무작위 제안기의 제안 파일."""
+        return [json.loads(file.read_text()) for file in sorted(self.paths.proposals_dir("random").glob("??????.json"))]
+
+    def scores(self) -> list[dict]:
+        """성적표의 줄에서 시도 번호와 새로움을 뺀 것."""
+        text = (self.paths.runs_dir("execute") / "scores.jsonl").read_text()
+        return [{key: value for key, value in json.loads(line).items()
+                 if key not in ("attempt", "nearest", "nearest_passed")} for line in text.splitlines()]
 
 
 class _NoSpend:
@@ -311,12 +326,86 @@ def test_hidden_attempts_change_neither_the_sent_text_nor_the_checks(tmp_path: P
         build(world)
         worlds.append(world.seen())
     one, other = worlds
+    assert len(one["random"]) == 6  # 두 회차에 셋씩
     ran = json.loads(one["first"])["history"][-1]
     assert ran["number"] == 3 and ran["result"]["m"] == 0.1  # 이번 밤에 돈 자기 제안의 결과가 보인다
-    assert "rank(volume)" in one["first"] and one["remaining"]["far"] == 10  # 멀리 8에 채워 준 둘
-    assert len(one["sent"]) == 2 and "quota" not in one["checks"][:10] and "quota" in one["checks"]
+    assert "rank(volume)" in one["before"] and one["remaining"]["far"] == 6  # 모델의 멀리 4에 채워 준 둘
+    assert len(one["sent"]) == 2
+    assert "quota" not in one["checks_before"][:10] and "quota" in one["checks_before"]
+    scores = [world.scores() for world in (one.pop("world"), other.pop("world"))]
     assert [key for key in one if json.dumps(one[key]) != json.dumps(other[key])] == []
+    # 성적표의 줄은 시도 번호와, 숨긴 실험까지 세는 새로움 말고는 같다(확인에 올랐는지는 어느 칸에도 닿지 않는다).
+    assert [(line["arm"], line["status"]) for line in scores[0]] == [("model:1", "measured")] * 2 + [
+        ("random:1", "measured"), ("model:1", "measured")] + [("random:1", "measured")] * 2
+    assert scores[0] == scores[1]
     assert str(SENTINEL) not in json.dumps(other)
+
+
+def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_path: Path) -> None:
+    """무작위 제안기의 실험이 쓴 식은 `tools`에서 빠지고, 그 실험이 확인에 올라 숨겨져도 되돌아오지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    world.visible()
+    assert "rank(volume)" in view_text(world.round(NIGHT))
+    document = _doc(features=(MOMENTUM, FORMULA))
+    number, experiment_id = world.attempt(document, m=0.1, by="agent.random")
+    queue = ProposalQueue(world.paths)
+    mine = queue.submit("random", Proposal(
+        kind=ProposalKind.EXPERIMENT, file=document, reason="near near [random-1 0123456789abcdef]",
+        proposed_by="agent.random", submitted_at=NIGHT, parent=world.tops[0]))
+    queue.write_mark("random", mine, MarkState.DONE, at=NIGHT, kind="experiment", result={"attempt": number})
+    for hidden in (False, True):
+        if hidden:
+            (world.ledger / f"{experiment_id}.json").write_text("{}")
+        assert experiment_id in world.round(NIGHT)["checks"]["open_ids"]  # 같은 실험을 다시 낼 수 없는 것도 그대로다
+        assert json.loads(view_text(world.round(NIGHT)))["tools"] == []
+
+
+def test_the_scoreboard_never_reaches_the_agent(tmp_path: Path) -> None:
+    """성적표와 겨룸의 기록이 있으나 없으나, 무엇이 적혀 있으나 모델 보기의 보내는 글은 바이트까지 같다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    _plain(world)
+    before = view_text(world.round(NIGHT))
+    runs = world.paths.runs_dir("execute")
+    (runs / "contests").mkdir(parents=True)
+    (runs / "scores.jsonl").write_text(json.dumps({"agent": "model", "number": 1, "m": SENTINEL}) + "\n")
+    (runs / "cpu.jsonl").write_text(json.dumps({"tag": "x", "cpu_seconds": SENTINEL}) + "\n")
+    (runs / "contests" / "000001-check-1.json").write_text(json.dumps({"decision": "judged", "m": SENTINEL}))
+    assert view_text(world.round(NIGHT)) == before
+
+
+def test_a_round_rests_when_the_folder_above_the_journal_is_closed(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """시도 기록의 위 폴더에 권한이 없으면 옛 보기를 지우고 `view_failed`로 적으며 쉰다. 점검은 까닭을 JSON으로 낸다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    world.visible()
+    world.round(NIGHT)
+    above = world.journal.parent
+    above.chmod(0)
+    try:
+        if os.access(above, os.X_OK):
+            pytest.skip("root ignores folder permissions")
+        calls: list = []
+        result = model_round(world.paths, world.settings, journal_dir=world.journal, confirmation_dir=world.ledger,
+                             now=NIGHT, child_env={}, spawn=lambda argv, env: calls.append(argv) or 0, allowed=ALLOWED)
+        assert result == {"skipped": "view_failed: PermissionError"} and calls == []
+        assert not (world.paths.views_dir / f"{MODEL_VIEW_NAME}.json").exists()
+        assert "PermissionError" in (world.paths.runs_dir("model") / SKIPPED_FILE).read_text()
+        env = {"ROBOFRAMEWORK_AGENTS_DIR": str(world.paths.root), "ROBOFRAMEWORK_JOURNAL_DIR": str(world.journal),
+               "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR": str(world.ledger)}
+        assert main(["--check"], environ=env) == 1
+        assert json.loads(capsys.readouterr().out) == {"model_agent": False, "ready": False, "journal": "unreadable",
+                                                       "reason": "PermissionError"}
+    finally:
+        above.chmod(0o700)
 
 
 def test_only_listed_fields_are_sent_and_closed_states_have_no_reason(tmp_path: Path) -> None:
@@ -396,6 +485,7 @@ def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tm
     @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
     """
     world = World(tmp_path)
+    world.settings = AgentSettings(model_agent=True, weekly_random_runs=0)  # 실험을 돌리지 않는다
     world.visible()
     world.attempt(_doc(features=(MOMENTUM, LONGER)), m=1.0)
     world.attempt(_doc(features=(MOMENTUM, FORMULA)), m=1.0, confirmed=True)

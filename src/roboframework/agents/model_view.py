@@ -214,10 +214,12 @@ class ModelViewInputs:
     used_far_tool: int = 0
     far_refill: int = 0
     feature_correlations: Sequence[Mapping[str, Any]] = ()
+    # 에이전트와 무작위 제안기의 끝까지 돈 제안의 실험 ID. 그 실험이 확인에 올라 숨겨져도 `open_ids`에서 빠지지 않는다.
+    run_ids: frozenset[str] = frozenset()
 
 
 def open_days_lower(attempts: Sequence[ModelAttempt]) -> int | None:
-    """열린 구간의 거래일 수의 하한: 보기에 드는 시도마다 학습 + 예측 기간 + 구간 수 × 검증(워크포워드가 맨 앞의 남는
+    """열린 구간의 거래일 수의 하한: 준 시도(`bases`에 든 것)마다 학습 + 예측 기간 + 구간 수 × 검증(워크포워드가 맨 앞의 남는
     날을 버리므로 실제는 이 이상)의 가장 큰 값. 잴 시도가 없으면 None.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
@@ -249,9 +251,9 @@ def build_model_view(inputs: ModelViewInputs, *, created_at: dt.datetime) -> dic
         missing.append("gate1_common")
         bases = [_base(item, None) for item in sorted(open_attempts, key=lambda item: -item.number)
                  [:TOP_BASES + LOW_CORRELATION_BASES]]
-    far = min(inputs.weekly_model_runs, math.floor(inputs.weekly_model_runs * FAR_SHARE + 0.5) + inputs.far_refill)
-    near = inputs.weekly_model_runs - far
-    open_days = open_days_lower(open_attempts)
+    # 보내는 `bases`에서만 잰다. 보이는 시도 전체에서 재면, 거기 없던 실험이 확인에 오른 것이 검사의 답에 드러난다.
+    base_attempts = {base["attempt"] for base in bases}
+    open_days = open_days_lower([item for item in open_attempts if item.number in base_attempts])
     if open_days is None:
         missing.append("open_days")
     if not inputs.feature_correlations:
@@ -260,15 +262,42 @@ def build_model_view(inputs: ModelViewInputs, *, created_at: dt.datetime) -> dic
         "format": MODEL_VIEW_FORMAT, "format_version": 1, "created_at": created_at.isoformat(),
         "bases": bases, "tools": [dict(item) for item in inputs.tools],
         "history": [dict(item) for item in inputs.history][-HISTORY_COUNT:],
-        "state": {"remaining": {"near": max(0, near - inputs.used_near), "far": max(0, far - inputs.used_far),
-                                "near_low": max(0, math.ceil(near / 3) - inputs.used_near_low),
-                                "far_tool": max(0, math.ceil(far / 2) - inputs.used_far_tool)},
+        "state": {"remaining": remaining_shares(
+            inputs.weekly_model_runs, used_near=inputs.used_near, used_far=inputs.used_far,
+            used_near_low=inputs.used_near_low, used_far_tool=inputs.used_far_tool, far_refill=inputs.far_refill),
                   "far_refill": inputs.far_refill, "trial_count": len(inputs.attempts)},
         "allowed": dict(inputs.allowed), "missing": missing,
-        "checks": {"open_ids": sorted({item.experiment_id for item in open_attempts}), "open_days": open_days,
+        "checks": {"open_ids": sorted({item.experiment_id for item in open_attempts} | inputs.run_ids),
+                   "open_days": open_days,
                    "feature_correlations": [dict(item) for item in inputs.feature_correlations]},
     }
     return clean_value(view)
+
+
+def remaining_shares(weekly: int, *, used_near: int, used_far: int, used_near_low: int, used_far_tool: int,
+                     far_refill: int) -> dict[str, int]:
+    """한 주 weekly개에서 남은 몫: 멀리는 FAR_SHARE를 반올림한 것에 far_refill을 더한 것, 나머지는 가까이. 가까이의 셋에
+    하나는 상관이 낮은 바탕, 멀리의 절반은 새 툴이다. 모델 에이전트와 무작위 제안기에 같게 쓴다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
+    """
+    far = min(weekly, math.floor(weekly * FAR_SHARE + 0.5) + far_refill)
+    near = weekly - far
+    return {"near": max(0, near - used_near), "far": max(0, far - used_far),
+            "near_low": max(0, math.ceil(near / 3) - used_near_low),
+            "far_tool": max(0, math.ceil(far / 2) - used_far_tool)}
+
+
+def random_state(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: Path | None, now: dt.datetime,
+                 weekly_runs: int) -> dict[str, int]:
+    """무작위 제안기의 남은 몫. 모델 에이전트의 것과 같은 셈(model_history)을 무작위 제안기의 제안으로 한다. 결과는
+    `random/`의 RESULTS_NAME에 따로 굳힌다. 모델 에이전트의 `history`와 몫은 읽지도 바꾸지도 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
+    """
+    confirmed = confirmed_candidates(confirmation_dir)
+    _, used = model_history(paths, read_attempts(journal_dir), confirmed, now, agent="random")
+    return remaining_shares(weekly_runs, **used)
 
 
 def choose_bases(measured: Sequence[ModelAttempt]) -> list[dict[str, Any]]:
@@ -336,13 +365,14 @@ def visible_pairs(pairs: Iterable[Mapping[str, Any]], features: Collection[str])
             and feature_key(pair["first"]) in features and feature_key(pair["second"]) in features]
 
 
-def _run_formulas(paths: AgentPaths) -> set[str]:
-    # 에이전트(모델, 변환)가 낸 실험 제안 가운데 돌기 시작한 것의 식. 시도 기록이 아니라 제안과 표시로 본다.
+def _run_files(paths: AgentPaths) -> list[tuple[str, Mapping[str, Any]]]:
+    # 에이전트(모델, 변환)와 무작위 제안기가 낸 실험 제안 가운데 돌기 시작한 것의 상태와 실험 파일. 시도 기록이 아니라
+    # 제안과 표시로 본다. 그래야 그 실험이 확인에 올라 숨겨져도 식이 `tools`에 되돌아오지 않고 ID도 남는다.
     from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, ProposalQueue, proposal_from_record
 
     queue = ProposalQueue(paths)
-    found: set[str] = set()
-    for agent in ("model", "convert"):
+    found: list[tuple[str, Mapping[str, Any]]] = []
+    for agent in ("model", "convert", "random"):
         folder = paths.proposals_dir(agent)
         try:
             names = sorted(os.listdir(folder))
@@ -358,9 +388,27 @@ def _run_formulas(paths: AgentPaths) -> set[str]:
                 continue
             if mark is None or (mark.get("state") not in ("started", "done", "failed") and not mark.get("was_started")):
                 continue
-            found.update(str((part.get("params") or {}).get("text")) for part in proposal.file.get("features") or []
-                         if isinstance(part, Mapping) and part.get("name") == "formula")
+            found.append((str(mark.get("state")), proposal.file))
     return found
+
+
+def _run_formulas(paths: AgentPaths) -> set[str]:
+    return {str((part.get("params") or {}).get("text")) for _, file in _run_files(paths)
+            for part in file.get("features") or [] if isinstance(part, Mapping) and part.get("name") == "formula"}
+
+
+def _run_ids(paths: AgentPaths) -> frozenset[str]:
+    # 끝까지 돈(done) 제안의 실험 ID. 실패한 것은 다시 낼 수 있게 넣지 않는다.
+    from roboframework.models.experiment import experiment_from_json
+
+    found = set()
+    for state, file in _run_files(paths):
+        if state == "done" and file.get("format") == "roboframework.experiment":
+            try:
+                found.add(experiment_from_json(json.dumps(dict(file))).id)
+            except (ValueError, TypeError, KeyError):
+                continue
+    return frozenset(found)
 
 
 def read_tools(paths: AgentPaths, attempts: Sequence[ModelAttempt]) -> list[dict[str, Any]]:
@@ -424,6 +472,7 @@ def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: 
         attempts=attempts, confirmed=confirmed, tools=read_tools(paths, shown), history=history,
         allowed=allowed or {}, weekly_model_runs=weekly_model_runs,
         feature_correlations=visible_pairs(read_feature_correlations(paths.root / "model"), features),
+        run_ids=_run_ids(paths),
         **used), created_at=now)
     write_view(paths, MODEL_VIEW_NAME, view)
     write_json(paths.root / "model" / VISIBLE_FEATURES_NAME, {"features": sorted(features)})
@@ -472,10 +521,10 @@ def read_feature_correlations(folder: Path) -> list[dict[str, Any]]:
             and not isinstance(pair["rank_correlation"], bool)]
 
 
-def _plan_lines(paths: AgentPaths) -> list[dict[str, Any]]:
+def _plan_lines(paths: AgentPaths, agent: str) -> list[dict[str, Any]]:
     from roboframework.agents.files import read_lines
 
-    runs = paths.runs_dir("model")
+    runs = paths.runs_dir(agent)
     try:
         names = sorted(os.listdir(runs))
     except FileNotFoundError:
@@ -492,19 +541,19 @@ def _plan_lines(paths: AgentPaths) -> list[dict[str, Any]]:
 
 
 def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed: frozenset[str],
-                  now: dt.datetime) -> tuple[list[dict[str, Any]], dict[str, int]]:
+                  now: dt.datetime, *, agent: str = "model") -> tuple[list[dict[str, Any]], dict[str, int]]:
     """`history`(지난 제안: 번호, 가까이·멀리, 바탕, 바꾼 것, 결과, 그 실행의 notes)와 이번 주에 쓴 몫. 결과는 처리
     표시의 시도 번호로 찾되 열린 구간만 쓴 성공이고 1단계의 값이 있을 때만 재며, 처음 잰 값을 RESULTS_NAME에
     굳힌다. 자기 제안의 결과와 바탕의 값은 확인 장부에 있든 없든 같다(1위만 보이는 시도에서 고름). 닫힌 표시(`failed`·`refused`·`expired`)는 상태만 적는다.
     몫은 이번 주(표시의 주)에 돈 제안과 이번 주에 내고 아직 돌지 않은(표시 없음) 제안을 종류마다 세고, 지난 주의 멀리 가운데 돌린 뒤 바탕이나 1위와 상관이
-    SAME_AFTER_RUN 이상인 것의 수만큼 이번 주의 멀리를 채운다(`far_refill`).
+    SAME_AFTER_RUN 이상인 것의 수만큼 이번 주의 멀리를 채운다(`far_refill`). agent는 제안을 낸 쪽이고, 다른 쪽의 제안은 세지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     from roboframework.agents.proposals import ProposalQueue, week_of
 
     queue = ProposalQueue(paths)
-    cache_path = paths.root / "model" / RESULTS_NAME
+    cache_path = paths.root / agent / RESULTS_NAME
     try:
         cache = read_json(cache_path, _MAX_BYTES)
     except AgentFileError:
@@ -515,13 +564,13 @@ def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed
     top = max(visible, key=lambda item: (float(item.gate1["m"]), -item.number), default=None)  # type: ignore[index]
     by_id = {item.experiment_id: item for item in attempts
              if is_open_attempt(item, frozenset()) and item.gate1 is not None}
-    lines = _plan_lines(paths)
+    lines = _plan_lines(paths, agent)
     notes = {line.get("view_sha256"): line.get("notes") for line in lines if line.get("type") == "notes"}
     # 제안 파일이 셈의 바탕이다. 계획의 줄이 없는 제안(제안을 쓰고 줄을 적기 전에 죽음)은 제안 파일의 까닭과
     # 툴로 줄을 채운다. 같은 번호는 한 번만 센다.
     planned = {line["number"] for line in lines if line.get("type") == "proposal" and isinstance(line.get("number"),
                                                                                                     int)}
-    lines = [*lines, *(line for line in _unplanned_lines(paths) if line["number"] not in planned)]
+    lines = [*lines, *(line for line in _unplanned_lines(paths, agent) if line["number"] not in planned)]
     lines.sort(key=lambda line: (line.get("type") != "proposal", line.get("number") or 0))
     seen: set[int] = set()
     this_week, last_week = week_of(now), week_of(now - dt.timedelta(days=7))
@@ -536,7 +585,7 @@ def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed
             continue
         seen.add(number)
         try:
-            mark = queue.mark("model", number)
+            mark = queue.mark(agent, number)
         except AgentFileError:
             mark = None
         result = cache.get(str(number))
@@ -562,12 +611,12 @@ def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed
     return history[-HISTORY_COUNT:], used
 
 
-def _unplanned_lines(paths: AgentPaths) -> list[dict[str, Any]]:
-    """모델 에이전트의 제안 파일마다 계획의 줄을 대신할 것: 까닭의 첫 낱말(near·far), `low` 낱말(상관이 낮은 바탕),
+def _unplanned_lines(paths: AgentPaths, agent: str) -> list[dict[str, Any]]:
+    """그 에이전트의 제안 파일마다 계획의 줄을 대신할 것: 까닭의 첫 낱말(near·far), `low` 낱말(상관이 낮은 바탕),
     툴, 낸 때, 바탕. 깨진 파일은 건너뛴다."""
     from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, proposal_from_record
 
-    folder = paths.proposals_dir("model")
+    folder = paths.proposals_dir(agent)
     try:
         names = sorted(os.listdir(folder))
     except FileNotFoundError:
@@ -580,12 +629,21 @@ def _unplanned_lines(paths: AgentPaths) -> list[dict[str, Any]]:
             proposal = proposal_from_record(read_json(folder / name, PROPOSAL_MAX_BYTES))
         except (AgentFileError, ValueError):
             continue
-        words = proposal.reason.split()
-        found.append({"type": "proposal", "number": int(name[:6]), "kind": "far" if words[:1] == ["far"] else "near",
-                      "group": words[1] if len(words) > 1 else None, "low_base": "low" in words[2:-2],
+        kind, group, low_base = reason_parts(proposal.reason)
+        found.append({"type": "proposal", "number": int(name[:6]), "kind": kind, "group": group, "low_base": low_base,
                       "uses_tool": bool(proposal.tool_ids), "at": proposal.submitted_at.isoformat(),
                       "base": proposal.parent, "changes": None, "unplanned": True})
     return found
+
+
+def reason_parts(reason: str) -> tuple[str, str | None, bool]:
+    """모델 제안의 이유 글(`<몫> <무리>[ low] [model-view <지문>]`, 무작위 제안기는
+    `[random-<판> <씨앗>]`)에서 가까이·멀리, 바꾼 묶음, 상관이 낮은 바탕인지.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    words = reason.split()
+    return "far" if words[:1] == ["far"] else "near", words[1] if len(words) > 1 else None, "low" in words[2:-2]
 
 
 def _week_of_text(text: Any, week_of: Any) -> str | None:

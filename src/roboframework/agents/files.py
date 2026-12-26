@@ -109,6 +109,24 @@ def read_lines(path: Path, max_bytes: int) -> tuple[dict[str, Any], ...]:
     return tuple(rows)
 
 
+def trim_unfinished_line(path: Path) -> bool:
+    """줄바꿈 없이 끝난 마지막 줄(쓰다가 죽음)을 잘라 낸다. 그대로 덧붙이면 끊긴 줄과 새 줄이 한 줄로 붙어 기록이
+    깨지기 때문이다. 잘랐으면 참. 파일이 없거나 링크면 아무것도 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
+    """
+    if path.is_symlink() or not path.is_file():
+        return False
+    raw = path.read_bytes()
+    if not raw or raw.endswith(b"\n"):
+        return False
+    with path.open("r+b") as handle:
+        handle.truncate(raw.rfind(b"\n") + 1)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
 @contextmanager
 def file_lock(path: Path, *, wait: bool = True) -> Iterator[bool]:
     """잠금 파일에 `flock`을 건다. wait가 거짓이면 기다리지 않고, 얻지 못하면 False를 내준다(본문은 그래도 돈다).

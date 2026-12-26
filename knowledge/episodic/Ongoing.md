@@ -26,7 +26,6 @@
   - `test_collection_settings`: 키 값에 대한 검사가 가짜 키의 일부인 `private`를 전체 오류에서 찾는다. Mac의 임시 경로 `/private/…`에도 같은 문자열이 있어 검사가 실패한다.
   - `test_setup_script`: 가짜 Ubuntu 설정에서 저널 경로와 `ROBOFRAMEWORK_COLLECTION_USER`를 기대하지만 Mac에서 후자가 빠진다.
 - Mac에서 재현하는 명령(Python 3.12.15, 위 SDK로 개발 의존성을 설치한 상태):
-
   ```sh
   uv run pytest -q \
     tests/unit/roboframework/isolation/test_owners.py::test_owner_mark_of_this_process_is_alive \
@@ -37,6 +36,7 @@
     tests/unit/roboframework/services/test_setup_script.py::test_other_folders_and_user_are_filled
   ```
 - 2026-12-26: 첫 전체 병렬 시험에서는 `test_live_allocation.py::TestChoosePolicy::test_the_last_fold_and_its_fingerprint`를 실행하던 워커의 스택도 나왔다. 이 시험은 단독 실행과 위 여섯 시험에 붙인 직렬 재실행에서 모두 통과했다. 워커 종료는 따로 재현되지 않았다.
+- 2026-12-26: PR #4가 합쳐졌다. Mac에서 떨어지던 엔진 시험 6개는 I85로 고쳤다(bbd15ab). 앱 담당이 Mac에서 다시 돌려 확인하면 I83과 I85를 닫는다.
 
 ### 결정 사항
 - 없음
@@ -45,6 +45,7 @@
 - `knowledge/semantic/design/Desktop.md`
 - `src/desktop/renderer/App.vue`, `src/desktop/main/app.ts`, `src/desktop/main/pending.ts`
 - `tests/unit/desktop/renderer/App.test.ts`, `tests/unit/desktop/e2e/app.e2e.ts`
+
 
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매
 
