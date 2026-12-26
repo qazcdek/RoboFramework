@@ -25,6 +25,7 @@ from typing import Any
 from roboframework.agents.collect import _strict_json
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json
+from roboframework.agents.model_view import shares_left
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.proposals import (
     PROPOSAL_MAX_BYTES,
@@ -43,6 +44,7 @@ from roboframework.agents.runner import (
     WorkItem,
 )
 from roboframework.agents.settings import AgentSettings
+from roboframework.agents.trade_round import WEEKLY_CALLS, calls_this_week
 from roboframework.llm.client import LLMClient, Message, Role
 
 # LLM을 부르는 이름. 유료만 쓴다(우리 운용 시도의 결과를 보냄, 17.6).
@@ -594,7 +596,8 @@ def check_proposal(item: Mapping[str, Any], view: Mapping[str, Any], state: Roun
         raise ProposalProblem("no_change")
     seen = {(str(pair[0]), str(pair[1])) for pair in (view.get("checks") or {}).get("open_trials") or []
             if isinstance(pair, list | tuple) and len(pair) == 2}
-    if (prediction, setting_id) in seen or (prediction, setting_id) in state.taken:
+    # 빈 이름은 빌린 예측을 모르는 자기 제안이다. 설정이 같으면 같은 시도로 본다.
+    if seen & {(prediction, setting_id), ("", setting_id)} or (prediction, setting_id) in state.taken:
         raise ProposalProblem("same_trial")
     tops = [(trial["setting"], trial.get("prediction")) for trial in trials
             if isinstance(trial.get("rank"), int) and trial["rank"] <= TOP_TRIALS]
@@ -699,14 +702,17 @@ class TradeTask:
         return [WorkItem(f"round:{self._sha[:16]}", self._sha, "trade_view")]
 
     def handle(self, work: WorkItem, context: RunContext) -> ItemResult:
-        """보기로 묻고 검사해 운용 시도 제안을 쓰고 계획에 적는다. 이 보기로 이미 낸 제안이 있으면 LLM을 부르지 않는다."""
+        """보기로 묻고 검사해 운용 시도 제안을 쓰고 계획에 적는다. 이 보기로 이미 낸 제안이 있거나 이번 주에 답을 받은
+        실행이 있으면 LLM을 부르지 않는다."""
         tag = _tag(self._sha)
         queue = ProposalQueue(context.paths)
         mine = own_proposals(context.paths)
         if any(tag in proposal.reason for _, proposal, _ in mine):
             return ItemResult("done")
-        remaining = {key: int(value) for key, value in ((self._view.get("state") or {}).get("remaining") or {}).items()
-                     if key in _KINDS}
+        # 회차가 죽고 남은 앞 자식이 이 보기 뒤에 답을 받았을 수 있다. 실행기의 잠금 안이라 여기서 보면 겹치지 않는다.
+        if calls_this_week(context.paths, context.clock()) >= WEEKLY_CALLS["rules_only"]:
+            return ItemResult("skipped")
+        remaining = {key: value for key, value in shares_left(self._view, mine).items() if key in _KINDS}
         room = remaining.get("near", 0) + remaining.get("far", 0)
         if room <= 0:
             return ItemResult("skipped")
@@ -723,7 +729,7 @@ class TradeTask:
         for line in accepted:
             number = queue.submit("trade", Proposal(
                 kind=ProposalKind.ALLOCATION, file={"prediction": line["prediction"], "setting": line["setting"]},
-                reason=f"{line['kind']} {line['group']} {tag}", proposed_by="agent.trade", submitted_at=now))
+                reason=f"{line['kind']} {line['group']} {line['prediction_name']} {tag}", proposed_by="agent.trade", submitted_at=now))
             append_line(plan, {"type": "proposal", "number": number, "view_sha256": self._sha, "at": now.isoformat(),
                                "llm_text": ["hypothesis"],
                                **{key: value for key, value in line.items() if key != "setting"}})

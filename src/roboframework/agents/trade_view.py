@@ -53,6 +53,7 @@ TRADE_LISTS_FORMAT = "roboframework.trade-lists"
 # 보기의 `trials`의 수(18.2).
 # @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
 MAX_TRIALS = 10
+_PREDICTION = re.compile(r"p-[0-9a-f]{12}")
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _LIST_LIMIT = 40
 _LISTS_MAX_BYTES = 256 * 1024
@@ -198,7 +199,7 @@ def _portfolio_values(journal_dir: Path, item: Mapping[str, Any]) -> dict[str, A
 
 @dataclass(frozen=True)
 class _OwnTrial:
-    """자기 제안 하나와 지금까지의 결과."""
+    """자기 제안 하나와 지금까지의 결과. 빌린 예측을 모르면 prediction이, 설정을 읽지 못하면 setting_id가 빈 글이다."""
 
     number: int
     proposal: Proposal
@@ -225,16 +226,23 @@ class _OwnTrial:
         return -math.inf if None in found else min(float(value) for value in found)  # type: ignore[arg-type]
 
 
+def _prediction_of(proposal: Proposal, journal_dir: Path) -> str:
+    # 제안 파일의 까닭 글에 적힌 이름이 먼저다. 시도 기록을 읽을 수 있는지가 보기를 바꾸지 않는다.
+    for word in proposal.reason.split()[2:-2]:
+        if _PREDICTION.fullmatch(word):
+            return word
+    number = proposal.file.get("prediction")
+    source = read_attempt(journal_dir, number) if _is_number(number) else None  # type: ignore[arg-type]
+    return "" if source is None else prediction_name(source.experiment_id)
+
+
 def _own_trials(paths: AgentPaths, journal_dir: Path, allocation_dir: Path) -> list[_OwnTrial]:
     found = []
     for number, proposal, mark in own_proposals(paths):
         try:
-            source = read_attempt(journal_dir, int(proposal.file["prediction"]))
             setting, setting_id = normal_setting(proposal.file["setting"])
-        except (KeyError, TypeError, ValueError):  # ProposalProblem 포함
-            continue
-        if source is None:
-            continue
+        except (KeyError, TypeError, ValueError):  # ProposalProblem 포함. 몫에는 센다.
+            setting, setting_id = {}, ""
         mark = mark or {}
         state = mark.get("state")
         folder = values = None
@@ -253,7 +261,7 @@ def _own_trials(paths: AgentPaths, journal_dir: Path, allocation_dir: Path) -> l
             at = None
         found.append(_OwnTrial(
             number=number, proposal=proposal, state=state, week=mark.get("week"), at=at, kind=kind, group=group,
-            prediction=prediction_name(source.experiment_id), setting=setting, setting_id=setting_id,
+            prediction=_prediction_of(proposal, journal_dir), setting=setting, setting_id=setting_id,
             ran=state in (MarkState.STARTED, MarkState.DONE) or bool(mark.get("was_started")), values=values,
             folder=folder))
     return found
@@ -262,7 +270,7 @@ def _own_trials(paths: AgentPaths, journal_dir: Path, allocation_dir: Path) -> l
 def _ranked(trials: Sequence[_OwnTrial], now: dt.datetime) -> list[_OwnTrial]:
     """잰 자기 시도를 score가 큰 차례로. 같은 시도는 한 번만. 지난 분기의 끝마다 그때까지 끝난 것의 맨 위 하나를 뺀다."""
     measured = {trial.name: trial for trial in trials if trial.values is not None and trial.at is not None
-                and trial.setting.get("rule") in SIMPLE_RULES}
+                and trial.prediction and trial.setting.get("rule") in SIMPLE_RULES}
     left = sorted(((trial, quarter_of(trial.at)) for trial in measured.values() if trial.at is not None),
                   key=lambda pair: (-pair[0].score, pair[0].name))
     for quarter in sorted({ended for _, ended in left if ended < quarter_of(now)}):
@@ -352,7 +360,7 @@ def build_trade_view(paths: AgentPaths, journal_dir: Path, *, now: dt.datetime, 
     for trial in own[-HISTORY_COUNT:]:
         line = plan.get(trial.number, {})
         history.append({
-            "kind": trial.kind, "group": trial.group, "prediction": trial.prediction, "base": line.get("base"),
+            "kind": trial.kind, "group": trial.group, "prediction": trial.prediction or None, "base": line.get("base"),
             "changes": line.get("changes"), "notes": notes.get(line.get("view_sha256")),
             "result": None if trial.state in (None, MarkState.STARTED) else {"status": str(trial.state),
                                                                             "values": trial.values}})

@@ -48,7 +48,7 @@ MORNING_BLOCK = (dt.time(7, 0), dt.time(9, 10))
 # 개장일에 시작하지 않는 때(장중).
 # @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
 MARKET_BLOCK = (dt.time(9, 10), dt.time(15, 30))
-# 네 서비스를 멈추는 시각.
+# 서비스들을 멈추는 시각.
 # @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
 QUIET_AT = dt.time(7, 0)
 QUIET_NAME = "quiet"
@@ -74,6 +74,8 @@ _REQUIRED = (
     "ROBOFRAMEWORK_SCREENING_DIR",
     "ROBOFRAMEWORK_RESEARCH_SETTINGS",
 )
+# 요일의 systemd 이름과 한국어(월요일부터).
+_WEEKDAYS = (("Mon", "월"), ("Tue", "화"), ("Wed", "수"), ("Thu", "목"), ("Fri", "금"), ("Sat", "토"), ("Sun", "일"))
 # 경로가 아닌 기본 변수(절대 경로 검사를 하지 않음).
 _NOT_PATHS = frozenset({"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"})
 
@@ -92,6 +94,8 @@ class AgentJob:
     agent: str
     # 때마다 그날의 종류로 거르기: (시각, "market"|"holiday"). 적지 않은 때는 날을 가리지 않는다.
     days: tuple[tuple[dt.time, str], ...] = ()
+    # 한 주에 한 번만 도는 예약의 요일(월요일 0). 없으면 날마다다.
+    weekday: int | None = None
 
     def runs_on(self, slot: dt.datetime, holidays: Mapping[int, frozenset[dt.date]]) -> bool:
         """그 때(slot, 한국 시각)에 그날 돌아야 하는가. 휴장일을 모르는 평일은 개장일이다.
@@ -120,7 +124,8 @@ class AgentJob:
 
         @doc: knowledge/semantic/design/Deploy.md#181-예약표
         """
-        return tuple(f"*-*-* {moment:%H:%M}:00 Asia/Seoul" for moment in self.times)
+        day = "" if self.weekday is None else f"{_WEEKDAYS[self.weekday][0]} "
+        return tuple(f"{day}*-*-* {moment:%H:%M}:00 Asia/Seoul" for moment in self.times)
 
 
 def _hours(*hours: int, minute: int) -> tuple[dt.time, ...]:
@@ -147,7 +152,12 @@ JOBS: tuple[AgentJob, ...] = (
         12 * 3600 + 1800,
         "execute",
     ),
+    # 두 수집(17:10, 19:10) 사이. 한도 40분이면 늦어도 19:02에 끝난다.
+    AgentJob("trade", "roboframework.agents.trade_round", (dt.time(18, 20),), 2400, "trade", weekday=0),
 )
+# 뒤에 더한 예약. 단위 파일이 없으면(더하기 앞에 설치했거나 설치하지 않은 컴퓨터) systemctl에 그 이름을 주지 않는다.
+# 없는 단위의 이름이 하나라도 있으면 systemctl이 실패로 끝난다.
+_ADDED_LATER = frozenset({"trade"})
 
 
 def job_named(name: str) -> AgentJob:
@@ -166,6 +176,8 @@ def fire_times(job: AgentJob, day: dt.date) -> list[dt.datetime]:
 
     @doc: knowledge/semantic/design/Deploy.md#181-예약표
     """
+    if job.weekday is not None and day.weekday() != job.weekday:
+        return []
     return sorted(dt.datetime.combine(day, moment, _KST) for moment in job.times)
 
 
@@ -220,10 +232,13 @@ def allowed_names(job: AgentJob) -> tuple[str, ...]:
     from roboframework.agents.env import AGENT_ENV, BASE_ENV
 
     names = [*BASE_ENV, *AGENT_ENV[job.agent]]
-    if job.agent in ("collect", "convert", "model"):
+    if job.agent in ("collect", "convert", "model", "trade"):
         names += [_AGENTS_KEY, _AGENTS_STORE]
     if job.agent == "model":
         names += [_JOURNAL, _CONFIRMATION_NAMES]
+    if job.agent == "trade":
+        # 매매 관문과 확인 장부의 폴더는 주지 않는다. 휴장일 파일도 필요 없다(18:20은 어느 날에도 막는 때가 아니다).
+        names.append(_JOURNAL)
     if job.agent in ("execute", "model"):
         names.append(_HOLIDAYS)
     return tuple(dict.fromkeys(names))
@@ -381,7 +396,7 @@ def _escape(text: str) -> str:
 
 
 def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -> dict[str, str]:
-    """단위 파일 열 개(네 예약과 quiet의 서비스와 타이머)의 이름 → 내용. 환경이 틀리면 ValueError.
+    """단위 파일 열두 개(다섯 예약과 quiet의 서비스와 타이머)의 이름 → 내용. 환경이 틀리면 ValueError.
 
     @doc: knowledge/semantic/design/Deploy.md#186-단위-파일
     """
@@ -435,7 +450,7 @@ def _timer_text(name: str, calendars: Sequence[str], service: str) -> str:
 
 
 def unit_names() -> tuple[str, ...]:
-    """이 도구의 단위 파일 이름 열 개.
+    """이 도구의 단위 파일 이름 열두 개.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -444,7 +459,7 @@ def unit_names() -> tuple[str, ...]:
 
 
 def timer_names() -> tuple[str, ...]:
-    """이 도구의 타이머 다섯.
+    """이 도구의 타이머 여섯.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -483,7 +498,15 @@ class AgentScheduler:
         return [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", *timer_names()]]
 
     def installed(self) -> bool:
-        return all((self.directory / name).exists() for name in unit_names())
+        return all((self.directory / name).exists() for name in self.known(unit_names()))
+
+    def known(self, names: Sequence[str]) -> list[str]:
+        """names에서, 뒤에 더한 예약의 것인데 단위 파일이 없는 이름을 뺀 것.
+
+        @doc: knowledge/semantic/design/Deploy.md#185-명령
+        """
+        later = {name for job in JOBS if job.name in _ADDED_LATER for name in (job.service, job.timer)}
+        return [name for name in names if name not in later or (self.directory / name).exists()]
 
     def install(self, files: Mapping[str, str]) -> None:
         """파일을 쓰고 타이머를 켠다. 실패하면 쓰기 전으로 되돌리고 ScheduleError나 OSError."""
@@ -501,9 +524,10 @@ class AgentScheduler:
             raise
 
     def _restore(self, before: Mapping[str, bytes | None]) -> None:
-        if all(content is None for content in before.values()):
+        fresh = [name for name in timer_names() if name in before and before[name] is None]
+        if fresh:  # 없던 타이머만 끈다. 있던 것은 앞의 내용으로 돌아간다.
             try:
-                self._call(["systemctl", "--user", "disable", "--now", *timer_names()])
+                self._call(["systemctl", "--user", "disable", "--now", *fresh])
             except ScheduleError:
                 pass
         for name, content in before.items():
@@ -522,21 +546,21 @@ class AgentScheduler:
 
     def stop(self) -> None:
         """타이머와 서비스를 모두 멈춘다(켜짐은 그대로)."""
-        self._call(["systemctl", "--user", "stop", *timer_names(), *(job.service for job in JOBS)])
+        self._call(["systemctl", "--user", "stop", *self.known([*timer_names(), *(job.service for job in JOBS)])])
 
     def stop_services(self) -> None:
-        """네 서비스만 멈춘다(타이머는 그대로). 07:00의 quiet가 부른다.
+        """서비스만 멈춘다(타이머는 그대로). 07:00의 quiet가 부른다.
 
         @doc: knowledge/semantic/design/Deploy.md#185-명령
         """
-        self._call(["systemctl", "--user", "stop", *(job.service for job in JOBS)])
+        self._call(["systemctl", "--user", "stop", *self.known([job.service for job in JOBS])])
 
     def uninstall(self) -> None:
         """끄고 멈추고 이 도구의 파일을 지운다. systemctl이 실패해도 파일은 지우고 그 뒤 ScheduleError."""
         problems: list[str] = []
         for command in (
-            ["systemctl", "--user", "disable", "--now", *timer_names()],
-            ["systemctl", "--user", "stop", *(job.service for job in JOBS)],
+            ["systemctl", "--user", "disable", "--now", *self.known(timer_names())],
+            ["systemctl", "--user", "stop", *self.known([job.service for job in JOBS])],
         ):
             try:
                 self._call(command)
@@ -667,8 +691,9 @@ def run_job(
 _QUIET_JOB = AgentJob(QUIET_NAME, "", (QUIET_AT,), 0, "execute")
 
 
-def run_quiet(*, now: dt.datetime, runner: Runner = run_command, say: Callable[[str], None] = print) -> int:
-    """07:00의 멈춤: 정한 때에서 GRACE 안이면 네 서비스를 `systemctl --user stop`으로 멈추고, 늦었으면(잠자기에서
+def run_quiet(*, now: dt.datetime, directory: Path, runner: Runner = run_command,
+              say: Callable[[str], None] = print) -> int:
+    """07:00의 멈춤: 정한 때에서 GRACE 안이면 서비스들을(directory는 단위 폴더) `systemctl --user stop`으로 멈추고, 늦었으면(잠자기에서
     깬 뒤 등) 아무것도 멈추지 않는다. 됨·건너뜀 0, systemctl이 없거나 실패 1.
 
     @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
@@ -677,7 +702,7 @@ def run_quiet(*, now: dt.datetime, runner: Runner = run_command, say: Callable[[
         say("skipped: late (the 07:00 stop is not run late)")
         return EXIT_OK
     try:
-        AgentScheduler(Path("."), runner).stop_services()
+        AgentScheduler(directory, runner).stop_services()
     except ScheduleError as error:
         say(f"error: {error}")
         return EXIT_FAILED
@@ -738,6 +763,9 @@ def _status(environ: Mapping[str, str], scheduler: AgentScheduler, now: dt.datet
                 "service": service,
             }
         )
+        if job.weekday is not None:
+            jobs[-1]["weekday"] = _WEEKDAYS[job.weekday][1]
+        jobs[-1]["installed"] = all((scheduler.directory / name).exists() for name in (job.service, job.timer))
     homework = _homework_dir(environ)
     return {
         "installed": scheduler.installed(),
@@ -776,7 +804,7 @@ def run_cli(
             return EXIT_BAD_ENV
         return run_job(job, env, now=moment, spawn=spawn, python=python, say=say)
     if action == "quiet":
-        return run_quiet(now=moment, runner=runner, say=say)
+        return run_quiet(now=moment, directory=scheduler.directory, runner=runner, say=say)
     if action == "status":
         report = _status(env, scheduler, moment)
         say(json.dumps(report, ensure_ascii=False) if as_json else _status_text(report))
@@ -831,9 +859,10 @@ def _status_text(report: Mapping[str, Any]) -> str:
         timer = job["timer"] or {}
         service = job["service"] or {}
         lines.append(
-            f"  {job['name']}: {', '.join(job['times'])} / 다음 {job['next'][0]}"
+            f"  {job['name']}: {'매주 ' + job['weekday'] + ' ' if 'weekday' in job else ''}{', '.join(job['times'])} / 다음 {job['next'][0]}"
             f" / 타이머 {timer.get('ActiveState', '?')} / 서비스 {service.get('ActiveState', '?')}"
             f" {service.get('Result', '')}".rstrip()
+            + (" / 단위 파일이 없음(agents install을 다시 부른다)" if report["installed"] and not job["installed"] else "")
         )
     lines.append(f"  계산 잠금: {report['compute_lock'] or '시도 기록 폴더를 몰라 보지 않음'}")
     closed = report.get("executor_closed")

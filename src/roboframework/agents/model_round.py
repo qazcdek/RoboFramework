@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import append_line, trim_unfinished_line
+from roboframework.agents.files import append_line, file_lock, trim_unfinished_line
 from roboframework.agents.model_view import (
     MODEL_VIEW_NAME,
     ConfirmationNamesError,
@@ -45,6 +45,9 @@ VERSION_BROKEN = "version_broken"
 # 확인 장부 폴더의 자리(실험 실행기 설계 9.4). 이 프로세스만 받고 파일 이름만 본다.
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 CONFIRMATION_NAMES_ENV = "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"
+# 한 회차가 자식이 끝날 때까지 쥐는 잠금의 이름. 자식의 실행기가 쥐는 `model`과 다르다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+MODEL_ROUND_LOCK = "model-round"
 _KST = dt.timezone(dt.timedelta(hours=9))
 
 Spawn = Callable[[Sequence[str], Mapping[str, str]], int]
@@ -70,7 +73,7 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
                 now: dt.datetime, child_env: Mapping[str, str], spawn: Spawn | None = None,
                 allowed: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """한 회차. 꺼져 있으면(`model_agent`) `off`, 주말(KST 토·일)이면 `weekend`로 건너뛴다(17.6: 주말에는 새 실험을
-    내지 않음), 시도 기록 폴더가 없으면 `journal_missing`으로 건너뛴다. 확인 장부의 이름을 읽을 수 없으면(자리가 없음, 폴더가 없음, 읽지 못함) 숨길 실험을 모르므로 까닭
+    내지 않음), 앞 회차가 아직 돌면(MODEL_ROUND_LOCK) `busy`, 시도 기록 폴더가 없으면 `journal_missing`으로 건너뛴다. 확인 장부의 이름을 읽을 수 없으면(자리가 없음, 폴더가 없음, 읽지 못함) 숨길 실험을 모르므로 까닭
     `confirmation_names_<not_given·missing·unreadable>`로 쉰다. 빈 폴더면 확인한 것이 없는 것으로 보고 돈다. 옛 보기를 먼저 지우고 새로 쓴다(write_model_view). 쓰지 못하면(시도 기록이나 그 위
     폴더의 권한이 없는 것도) `view_failed`로 건너뛰고 모델
     에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 그 바로 앞에 같은
@@ -85,27 +88,42 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         reason = "off"
     elif now.astimezone(_KST).weekday() >= 5:
         reason = "weekend"
-    view_path = paths.views_dir / f"{MODEL_VIEW_NAME}.json"
-    if reason is None:
-        try:
-            view_path.unlink(missing_ok=True)
-            _list_journal(journal_dir)
-            if allowed is None:
-                from roboframework.agents.model import allowed_choices
-
-                allowed = allowed_choices()
-            view = write_model_view(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, allowed=allowed,
-                             weekly_model_runs=settings.model_share)
-            digest = hashlib.sha256(view_path.read_bytes()).hexdigest()
-        except _JournalMissing:
-            reason = "journal_missing"
-        except ConfirmationNamesError as error:
-            reason = f"confirmation_names_{error.code}"
-        except (AgentFileError, OSError, ValueError, TypeError, KeyError) as error:
-            reason = f"view_failed: {type(error).__name__}"
     if reason is not None:
-        append_line(paths.runs_dir("model") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
-        return {"skipped": reason}
+        return _skip(paths, now, reason)
+    with file_lock(paths.lock_file(MODEL_ROUND_LOCK), wait=False) as held:
+        if not held:
+            return _skip(paths, now, "busy")
+        return _locked_round(paths, settings, journal_dir, confirmation_dir, now, child_env, spawn or _spawn, allowed)
+
+
+def _skip(paths: AgentPaths, now: dt.datetime, reason: str) -> dict[str, Any]:
+    append_line(paths.runs_dir("model") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
+    return {"skipped": reason}
+
+
+def _locked_round(paths: AgentPaths, settings: AgentSettings, journal_dir: Path, confirmation_dir: Path | None,
+                  now: dt.datetime, child_env: Mapping[str, str], spawn: Spawn,
+                  allowed: Mapping[str, Any] | None) -> dict[str, Any]:
+    reason = None
+    view_path = paths.views_dir / f"{MODEL_VIEW_NAME}.json"
+    try:
+        view_path.unlink(missing_ok=True)
+        _list_journal(journal_dir)
+        if allowed is None:
+            from roboframework.agents.model import allowed_choices
+
+            allowed = allowed_choices()
+        view = write_model_view(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, allowed=allowed,
+                                weekly_model_runs=settings.model_share)
+        digest = hashlib.sha256(view_path.read_bytes()).hexdigest()
+    except _JournalMissing:
+        reason = "journal_missing"
+    except ConfirmationNamesError as error:
+        reason = f"confirmation_names_{error.code}"
+    except (AgentFileError, OSError, ValueError, TypeError, KeyError) as error:
+        reason = f"view_failed: {type(error).__name__}"
+    if reason is not None:
+        return _skip(paths, now, reason)
     # 모델 에이전트가 돈의 한도로 쉬거나 실패해도 무작위 제안기는 돌고, 거꾸로도 그렇다.
     try:
         from roboframework.agents.random_model import propose_random
@@ -130,7 +148,7 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
                         "prompt": {"version": version, "written_at": prompt.written_at.isoformat()}})
     argv = [sys.executable, "-m", "roboframework.agents.model", "--prompt-version", str(version),
             "--view-sha256", digest]
-    code = (spawn or _spawn)(argv, child_env)
+    code = spawn(argv, child_env)
     return {"view_sha256": digest, "prompt_version": version, "random": proposed, "exit_code": code}
 
 

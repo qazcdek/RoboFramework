@@ -124,7 +124,7 @@ def test_unit_files_have_the_expected_sections_and_keys(env: dict[str, str]) -> 
     """
     files = units(env)
     assert sorted(files) == sorted(schedule.unit_names())
-    assert len(files) == 10
+    assert len(files) == 12
     for job in schedule.JOBS:
         service = dict(sections(files[job.service])["Service"])
         assert service["KillMode"] == "control-group"
@@ -183,6 +183,7 @@ def test_fire_times_follow_the_table() -> None:
     assert clock["collect"] == ["17:10", "19:10"]
     assert clock["convert"] == ["19:40"]
     assert clock["model"] == ["09:30", "20:30"]
+    assert clock["trade"] == ["18:20"]  # 월요일
     assert clock["execute"] == ["00:05"] + [f"{hour}:05" for hour in range(10, 24)]
 
 
@@ -231,7 +232,7 @@ def test_due_slot_skips_late_calls() -> None:
     assert schedule.next_fires(collect, kst("2027-01-04 19:10")) == [
         kst("2027-01-05 17:10"), kst("2027-01-05 19:10"), kst("2027-01-06 17:10")]
     with pytest.raises(ValueError):
-        schedule.job_named("trade")
+        schedule.job_named("nobody")
 
 
 # ── 환경 ─────────────────────────────────────────────────────────────────
@@ -399,6 +400,131 @@ def test_cli_parses_the_agents_command(env: dict[str, str], capsys: pytest.Captu
     assert schedule.UNIT_PREFIX in capsys.readouterr().out
 
 
+# ── 운용 제안 회차 ───────────────────────────────────────────────────────
+
+
+def test_trade_round_runs_once_a_week_away_from_the_others(env: dict[str, str]) -> None:
+    """월요일 18:20에 한 번이고, 한도까지 돌아도 수집, 모델 회차, 저녁 일봉, 07:00~09:10, 장중에 걸리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#181-예약표
+    """
+    trade = schedule.job_named("trade")
+    assert trade.on_calendar() == ("Mon *-*-* 18:20:00 Asia/Seoul",)
+    week = [dt.date(2027, 1, 4) + dt.timedelta(days=number) for number in range(7)]
+    (start,) = [moment for day in week for moment in schedule.fire_times(trade, day)]
+    assert start == kst("2027-01-04 18:20")
+    assert schedule.next_fires(trade, start, 2) == [kst("2027-01-11 18:20"), kst("2027-01-18 18:20")]
+    assert schedule.due_slot(trade, kst("2027-01-05 18:20")) is None
+    slack = dt.timedelta(minutes=2)  # AccuracySec 1분과 TimeoutStopSec 60초
+    end = start + dt.timedelta(seconds=trade.max_seconds) + slack
+    for name in ("collect", "convert", "model"):
+        job = schedule.job_named(name)
+        for moment in schedule.fire_times(job, week[0]):
+            assert end <= moment or moment + dt.timedelta(seconds=job.max_seconds) + slack <= start, (name, moment)
+    assert end <= kst("2027-01-04 20:30")  # 저녁 일봉
+    for holidays in ({}, {2027: frozenset({week[0]})}):
+        assert schedule.blocked_reason(start, holidays) is None
+
+
+def test_trade_round_gets_only_its_folders(env: dict[str, str]) -> None:
+    """설치와 부르기 모두 에이전트, 시도 기록, LLM 폴더와 에이전트 키 보관소만 준다. 매매 관문, 확인 장부, 자료, 운용
+    시도, 휴장일, 원래 키 저장소, 금지한 변수는 설치하는 셸과 서비스의 환경에 있어도 주지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.env import BASE_ENV, TRUSTED_ONLY_ENV
+
+    given = {"ROBOFRAMEWORK_AGENTS_DIR", "ROBOFRAMEWORK_JOURNAL_DIR", "ROBOFRAMEWORK_LLM_DIR",
+             "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE", "ROBOFRAMEWORK_AGENTS_SECRETS_FILE"}
+    trade = schedule.job_named("trade")
+    env |= {name: f"/kept/{name.lower()}" for name in (
+        *TRUSTED_ONLY_ENV, *FORBIDDEN_ENV, "ROBOFRAMEWORK_ALLOCATION_DIR", "ROBOFRAMEWORK_MARKET_HOLIDAYS",
+        "ROBOFRAMEWORK_SECRETS_KEY_FILE", "ROBOFRAMEWORK_SECRETS_FILE", "KIS_APP_KEY", "GEMINI_API_KEY")}
+    assert set(schedule.allowed_names(trade)) == {*BASE_ENV, *given}
+    text = units(env)[trade.service]
+    assert "/kept/" not in text and all(f'"{name}=' in text for name in given)
+    child = schedule.job_environment(trade, env)
+    assert set(child) - set(BASE_ENV) == given and "/kept/" not in " ".join(child.values())
+
+
+def test_real_trade_round_rests_without_failing(env: dict[str, str]) -> None:
+    """진짜 회차를 자식으로 부른다. 꺼져 있거나 고정한 목록이 없으면(`lists_missing`) 종료 코드 0이라 단위가 실패로 남지
+    않고, 까닭은 건너뛴 회차의 기록에만 적힌다. LLM은 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#181-예약표
+    """
+    if "PYTHONPATH" in os.environ:
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    agents = Path(env["ROBOFRAMEWORK_AGENTS_DIR"])
+    for settings, reason in (("false", "off"), ("true", "lists_missing")):
+        (agents / "agents.toml").write_text(f"[enable]\ntrade_agent = {settings}\n", encoding="utf-8")
+        code = schedule.run_cli("run", job="trade", environ=env, now=kst("2027-01-04 18:21"), say=lambda _: None)
+        lines = (agents / "runs" / "trade" / "skipped.jsonl").read_text(encoding="utf-8").splitlines()
+        assert code == 0 and json.loads(lines[-1])["reason"] == reason
+    spent = [path for path in Path(env["ROBOFRAMEWORK_LLM_DIR"]).rglob("*") if path.is_file()]
+    assert spent == []
+
+
+def _install_before_trade(env: dict[str, str]) -> Path:
+    # 이 예약을 더하기 앞의 판으로 설치한 컴퓨터.
+    assert cli("install", env, FakeSystemctl())[0] == 0
+    folder = schedule.unit_dir(env)
+    for name in ("service", "timer"):
+        (folder / f"{schedule.UNIT_PREFIX}trade.{name}").unlink()
+    return folder
+
+
+def test_a_computer_without_the_trade_timer_works_as_before(env: dict[str, str]) -> None:
+    """더하기 앞에 설치했거나 설치하지 않은 컴퓨터에서는 멈춤, quiet, 지우기가 그 이름을 systemctl에 주지 않는다. 없는
+    단위의 이름이 있으면 systemctl이 실패하기 때문이다. 상태는 설치됨으로 두고 빠진 것을 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#185-명령
+    """
+    for installed in (False, True):
+        if installed:
+            _install_before_trade(env)
+        runner = FakeSystemctl()
+        assert cli("stop", env, runner)[0] == 0
+        assert cli("quiet", env, runner, now=kst("2027-01-04 07:01"))[0] == 0
+        assert cli("uninstall", env, runner)[0] == 0
+        assert len(runner.calls) == 5 and not any("trade" in word for call in runner.calls for word in call)
+    _install_before_trade(env)
+    _, (text,) = cli("status", env, FakeSystemctl())
+    assert "에이전트 예약: 설치됨" in text
+    (line,) = [line for line in text.splitlines() if "단위 파일이 없음" in line]
+    assert line.startswith("  trade: 매주 월 18:20")
+
+
+def test_installed_trade_timer_is_stopped_and_removed(env: dict[str, str]) -> None:
+    """설치했으면 켜기, 멈춤, quiet, 지우기가 운용 회차도 다루고 파일이 남지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#185-명령
+    """
+    timer, service = "roboframework-agent-trade.timer", "roboframework-agent-trade.service"
+    runner = FakeSystemctl()
+    assert cli("install", env, runner)[0] == 0 and timer in runner.calls[-1]
+    assert "단위 파일이 없음" not in cli("status", env, FakeSystemctl())[1][0]
+    assert cli("stop", env, runner)[0] == 0 and {timer, service} <= set(runner.calls[-1])
+    assert cli("quiet", env, runner, now=kst("2027-01-04 07:01"))[0] == 0 and service in runner.calls[-1]
+    assert cli("uninstall", env, runner)[0] == 0
+    assert timer in runner.calls[-3] and service in runner.calls[-2]
+    assert list(schedule.unit_dir(env).iterdir()) == []
+
+
+def test_failed_upgrade_turns_off_only_the_new_timer(env: dict[str, str]) -> None:
+    """이미 설치한 컴퓨터에서 다시 설치하다 실패하면 새로 생긴 타이머만 끄고 지우며, 있던 단위는 앞의 내용 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#185-명령
+    """
+    folder = _install_before_trade(env)
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    env["LANG"] = "ko_KR.UTF-8"
+    runner = FakeSystemctl(fail="enable")
+    assert cli("install", env, runner)[0] == 1
+    assert ["systemctl", "--user", "disable", "--now", "roboframework-agent-trade.timer"] in runner.calls
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+
+
 # ── 1층 확인 장부의 폴더 ─────────────────────────────────────────────────
 
 NAMES = "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"
@@ -450,7 +576,7 @@ def test_existing_ledger_is_not_changed_and_a_wide_mode_is_told(env: dict[str, s
     record.write_text("{}", encoding="utf-8")
     env[NAMES] = str(ledger)
     code, lines = cli("install", env, FakeSystemctl())
-    assert code == 0 and lines[-1].startswith("installed 10 units")
+    assert code == 0 and lines[-1].startswith("installed 12 units")
     (warning,) = [line for line in lines if line.startswith("warning:")]
     assert "mode 755" in warning and f"chmod 700 {ledger}" in warning
     assert ledger.stat().st_mode & 0o777 == 0o755
@@ -475,7 +601,7 @@ def test_unreadable_ledger_is_told(env: dict[str, str], tmp_path: Path, closed: 
         assert shut.stat().st_mode & 0o777 == 0
     finally:
         shut.chmod(0o700)
-    assert dry == code == 0 and lines[-1].startswith("installed 10 units")
+    assert dry == code == 0 and lines[-1].startswith("installed 12 units")
     for told in (json.loads(shown[0])["confirmation_ledger"], lines):
         (warning,) = [line for line in told if line.startswith("warning:")]
         assert "PermissionError" in warning and "confirmation_names_unreadable" in warning
@@ -530,7 +656,7 @@ def test_dry_run_only_tells_about_the_ledger(env: dict[str, str], tmp_path: Path
     _, lines = cli("install", env, FakeSystemctl(), dry_run=True, as_json=True)
     assert list(json.loads(lines[0])) == ["unit_dir", "files", "commands"]
     _, lines = cli("install", env, FakeSystemctl(), dry_run=True)
-    assert len(lines) == 11 and not any("ledger" in line for line in lines)
+    assert len(lines) == 13 and not any("ledger" in line for line in lines)
     _, lines = cli("install", env, FakeSystemctl())
     assert len(lines) == 1
 
@@ -564,9 +690,14 @@ def test_documented_check_command_drops_every_forbidden_name() -> None:
     @doc: knowledge/semantic/design/Deploy.md#187-켜는-차례
     """
     text = (Path(__file__).parents[4] / "knowledge/semantic/design/Deploy.md").read_text(encoding="utf-8")
-    command = text.split("uv run --env-file .env env -u", 1)[1].split("model_round --check", 1)[0]
-    words = ("-u " + command).replace("\\", " ").split()
-    assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == set(FORBIDDEN_ENV)
+    from roboframework.agents.env import TRUSTED_ONLY_ENV
+
+    blocks = text.split("uv run --env-file .env env -u")[1:]
+    # 모델 회차는 확인 장부의 이름을 읽고, 운용 회차는 확인 장부도 매매 관문도 받지 않는다.
+    for module, names in (("model_round", set(FORBIDDEN_ENV)), ("trade_round", {*FORBIDDEN_ENV, *TRUSTED_ONLY_ENV})):
+        (command,) = [block.split("python -m", 1)[0] for block in blocks if f"{module} --check" in block.split("```", 1)[0]]
+        words = ("-u " + command).replace("\\", " ").split()
+        assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == names
 
 
 # ── 부르기(잠금은 실행기 혼자 쥔다) ───────────────────────────────────────────────────
@@ -668,14 +799,14 @@ def test_model_runs_at_20_30_on_market_days_and_09_30_on_holidays(env: dict[str,
 
 
 def test_late_quiet_stops_nothing(env: dict[str, str]) -> None:
-    """07:00의 quiet는 제때면 네 서비스만 멈추고, 20분 넘게 늦으면 아무것도 멈추지 않는다.
+    """07:00의 quiet는 제때면 서비스들만 멈추고, 20분 넘게 늦으면 아무것도 멈추지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
     """
     runner = FakeSystemctl()
     code, lines = cli("quiet", env, runner, now=kst("2027-01-04 07:01"))
     assert code == 0 and lines == [schedule.QUIET_LINE]
-    assert runner.calls == [["systemctl", "--user", "stop", *(job.service for job in schedule.JOBS)]]
+    assert runner.calls == [["systemctl", "--user", "stop", *(job.service for job in schedule.JOBS if job.name != "trade")]]
     late = FakeSystemctl()
     code, lines = cli("quiet", env, late, now=kst("2027-01-04 07:21"))
     assert code == 0 and lines[0].startswith("skipped: late")

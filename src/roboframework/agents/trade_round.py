@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import append_line, read_lines
+from roboframework.agents.files import append_line, file_lock, read_lines
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.settings import AgentSettings
 
@@ -46,6 +46,9 @@ TRADE_GATE_FORMAT = "roboframework.trade-gate"
 # 건너뛴 회차의 기록(`runs/trade/skipped.jsonl`).
 # @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
 SKIPPED_FILE = "skipped.jsonl"
+# 한 회차가 자식이 끝날 때까지 쥐는 잠금의 이름. 자식의 실행기가 쥐는 `trade`와 다르다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+TRADE_ROUND_LOCK = "trade-round"
 # 때마다 한 주에 LLM을 부르는 수(켜지기 전 1, 열린 뒤 2, 표와 쉼 0).
 # @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
 WEEKLY_CALLS: Mapping[str, int] = {"rules_only": 1, "table": 0, "rest": 0, "open": 2}
@@ -245,20 +248,34 @@ def calls_this_week(paths: AgentPaths, now: dt.datetime) -> int:
 def rules_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path, now: dt.datetime,
                 child_env: Mapping[str, str],
                 spawn: Callable[[Sequence[str], Mapping[str, str]], int] | None = None) -> dict[str, Any]:
-    """학습이 없는 운용 설정의 한 회차. 꺼져 있으면 `off`, 이번 주에 이미 불렀으면 `weekly_calls`, 고정한 목록을 쓸 수
+    """학습이 없는 운용 설정의 한 회차. 꺼져 있으면 `off`, 앞 회차가 아직 돌면(TRADE_ROUND_LOCK) `busy`, 이번 주에 이미 불렀으면 `weekly_calls`, 고정한 목록을 쓸 수
     없으면 TradeListsError의 code, 남은 몫이 없으면 `no_share`, 보기를 쓰지 못하면 `view_failed: <예외>`로 쉬고 까닭을
     SKIPPED_FILE에 적는다. 아니면 새로 쓴 보기의 지문을 넘겨 운용 에이전트를 새 프로세스로 부른다. S64의 표시는 보지
     않는다: 통과했든 아니든 같은 때에 같은 보기로 부른다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
     """
+    if not settings.trade_agent:  # 잠금 파일도 만들지 않는다.
+        return _skip_rules(paths, now, "off")
+    with file_lock(paths.lock_file(TRADE_ROUND_LOCK), wait=False) as held:
+        if not held:
+            return _skip_rules(paths, now, "busy")
+        return _locked_rules_round(paths, settings, journal_dir, now, child_env, spawn or _spawn)
+
+
+def _skip_rules(paths: AgentPaths, now: dt.datetime, reason: str) -> dict[str, Any]:
+    append_line(paths.runs_dir("trade") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
+    return {"skipped": reason}
+
+
+def _locked_rules_round(paths: AgentPaths, settings: AgentSettings, journal_dir: Path, now: dt.datetime,
+                        child_env: Mapping[str, str],
+                        spawn: Callable[[Sequence[str], Mapping[str, str]], int]) -> dict[str, Any]:
     from roboframework.agents.trade import TRADE_VIEW_NAME, WEEKLY_TRADE_TRIALS
     from roboframework.agents.trade_view import TradeListsError, write_trade_view
 
     reason, digest = None, ""
-    if not settings.trade_agent:
-        reason = "off"
-    elif calls_this_week(paths, now) >= WEEKLY_CALLS["rules_only"]:
+    if calls_this_week(paths, now) >= WEEKLY_CALLS["rules_only"]:
         reason = "weekly_calls"
     else:
         try:
@@ -272,10 +289,9 @@ def rules_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         except (AgentFileError, OSError, ValueError, TypeError, KeyError) as error:
             reason = f"view_failed: {type(error).__name__}"
     if reason is not None:
-        append_line(paths.runs_dir("trade") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
-        return {"skipped": reason}
+        return _skip_rules(paths, now, reason)
     argv = [sys.executable, "-m", "roboframework.agents.trade", "--view-sha256", digest]
-    return {"view_sha256": digest, "exit_code": (spawn or _spawn)(argv, child_env)}
+    return {"view_sha256": digest, "exit_code": spawn(argv, child_env)}
 
 
 def _spawn(argv: Sequence[str], env: Mapping[str, str]) -> int:

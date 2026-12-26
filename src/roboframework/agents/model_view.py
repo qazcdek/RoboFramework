@@ -21,7 +21,7 @@ from typing import Any
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import read_json, write_json
 from roboframework.agents.paths import AgentPaths
-from roboframework.agents.proposals import experiment_periods
+from roboframework.agents.proposals import Proposal, experiment_periods
 from roboframework.agents.view import clean_value, write_view
 
 # 보기의 이름과 모양.
@@ -676,6 +676,28 @@ def reason_parts(reason: str) -> tuple[str, str | None, bool]:
     """
     words = reason.split()
     return "far" if words[:1] == ["far"] else "near", words[1] if len(words) > 1 else None, "low" in words[2:-2]
+
+
+def shares_left(view: Mapping[str, Any], mine: Iterable[tuple[int, Proposal, Any]]) -> dict[str, int]:
+    """보기의 남은 몫(`state.remaining`)에서 그 보기를 쓴 뒤(`created_at` 뒤)에 낸 자기 제안을 뺀 것. 회차가 죽고 남은
+    자식이 낸 제안은 다음 회차의 보기가 모른다. 모델 에이전트와 운용 에이전트가 묻기 바로 앞에 함께 쓴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    remaining = {key: int(value) for key, value in ((view.get("state") or {}).get("remaining") or {}).items()}
+    if view.get("created_at") is None:
+        return remaining
+    written = dt.datetime.fromisoformat(str(view["created_at"]))
+    for _, proposal, _ in mine:
+        if proposal.submitted_at <= written:
+            continue
+        kind, _, low_base = reason_parts(proposal.reason)
+        for name, counts in ((kind, True), ("near_low", kind == "near" and low_base),
+                             ("far_tool", kind == "far" and bool(proposal.tool_ids))):
+            if counts and name in remaining:
+                remaining[name] = max(0, remaining[name] - 1)
+    return remaining
 
 
 def _week_of_text(text: Any, week_of: Any) -> str | None:

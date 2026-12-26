@@ -5,6 +5,7 @@
 
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
@@ -49,6 +50,7 @@ from roboframework.agents.model_view import (
     build_model_view,
     model_history,
     read_attempts,
+    shares_left,
 )
 from roboframework.agents.proposals import (
     MarkState,
@@ -777,3 +779,42 @@ def test_handle_counts_only_bases_after_the_top_five_as_low(paths: AgentPaths, t
     assert set(made) == {tops[0], low}
     assert " low " not in made[tops[0]] and made[tops[0]].startswith("near ")
     assert made[low].split()[2] == "low"
+
+
+def test_overlapping_rounds_do_not_pass_the_share(paths: AgentPaths, tmp_path: Path) -> None:
+    """앞 회차가 도는 동안의 둘째 회차는 `busy`이고 보기를 지우지 않는다. 보기를 쓴 뒤에 다른 자식이 낸 제안은 남은 몫에서
+    빠져, 몫이 하나 남은 보기로는 묻지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    journal = tmp_path / "journal"
+    base = _attempt(journal, 1, _doc())
+    view_file = paths.views_dir / f"{MODEL_VIEW_NAME}.json"
+    seen: list = []
+
+    def round_(spawn, minute: int = 0) -> dict:
+        return model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths),
+                           now=NIGHT + dt.timedelta(minutes=minute), child_env={}, spawn=spawn, allowed=ALLOWED)
+
+    def spawn(argv, env) -> int:
+        before = view_file.read_bytes()
+        seen.append(round_(lambda argv, env: seen.append("child") or 0, 1))
+        assert view_file.read_bytes() == before
+        return 0
+
+    round_(spawn)
+    assert seen == [{"skipped": "busy"}]
+    assert "exit_code" in round_(lambda argv, env: 0)  # 잠금이 풀렸다.
+
+    # 몫이 하나 남은 보기를 쓴 뒤, 죽은 회차의 자식이 그 하나를 냈다.
+    view = json.loads(view_file.read_text())
+    view["state"]["remaining"] = {"near": 1, "far": 0, "near_low": 1, "far_tool": 0}
+    view_file.write_text(json.dumps(view))
+    digest = hashlib.sha256(view_file.read_bytes()).hexdigest()
+    ProposalQueue(paths).submit("model", Proposal(
+        kind=ProposalKind.EXPERIMENT, file=_doc(depth=5), reason="near near low [model-view 0123456789abcdef]",
+        proposed_by="agent.model", submitted_at=NIGHT + dt.timedelta(minutes=2), parent=base))
+    assert shares_left(view, own_proposals(paths)) == {"near": 0, "far": 0, "near_low": 0, "far_tool": 0}
+    client = PaidLLM([])
+    model_once(client, ZeroSpend(), paths, _settings(), view_sha256=digest, now=lambda: NIGHT + dt.timedelta(minutes=5))
+    assert client.sent == [] and len(own_proposals(paths)) == 1

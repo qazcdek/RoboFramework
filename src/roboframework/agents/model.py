@@ -29,6 +29,7 @@ from roboframework.agents.model_view import (
     MODEL_VIEW_NAME,
     TOP_BASES,
     feature_key,
+    shares_left,
 )
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.proposals import (
@@ -634,7 +635,7 @@ class ModelTask:
             return ItemResult("done")
         moment = context.clock()
         waiting = sum(is_waiting(mark, moment) for _, _, mark in mine)
-        remaining = {key: int(value) for key, value in ((self._view.get("state") or {}).get("remaining") or {}).items()}
+        remaining = shares_left(self._view, mine)
         room = min(daily_share(context.settings) - waiting, remaining.get("near", 0) + remaining.get("far", 0))
         if room <= 0:
             return ItemResult("skipped")

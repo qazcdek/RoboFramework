@@ -9,6 +9,10 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import shutil
+import signal
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +28,7 @@ from roboframework.agents.trade import (
     build_messages,
     check_proposal,
     normal_setting,
+    own_proposals,
     prediction_name,
     read_trade_view,
     trade_once,
@@ -124,11 +129,12 @@ class World:
                                                     for day, value in enumerate(returns, start=2)))
 
     def own(self, setting: Mapping, *, t: float | None = None, kind: str = "near", at: dt.datetime = LAST_WEEK,
-            state: MarkState | None = MarkState.DONE, reason: str | None = None, **values) -> int:
-        """자기 제안 하나와 그 처리 표시, 끝났으면 운용 시도의 기록."""
+            state: MarkState | None = MarkState.DONE, reason: str | None = None, source: int = 33, name: str = "",
+            **values) -> int:
+        """자기 제안 하나와 그 처리 표시, 끝났으면 운용 시도의 기록. name은 까닭 글에 적는 예측의 이름이다."""
         number = self.queue.submit("trade", Proposal(
-            kind=ProposalKind.ALLOCATION, file={"prediction": 33 + self.shift, "setting": dict(setting)},
-            reason=f"{kind} {kind} [trade-view 0123456789abcdef]", proposed_by="agent.trade", submitted_at=at))
+            kind=ProposalKind.ALLOCATION, file={"prediction": source + self.shift, "setting": dict(setting)},
+            reason=" ".join(filter(None, (kind, kind, name, "[trade-view 0123456789abcdef]"))), proposed_by="agent.trade", submitted_at=at))
         if state is not None:
             entry = 60 + number + self.shift
             if t is not None:
@@ -450,3 +456,163 @@ def test_off_and_broken_lists_call_nobody(tmp_path: Path, capsys: pytest.Capture
     assert reason() == "lists_missing"
     with pytest.raises(TradeListsError):
         world.view()
+
+
+def _child(world: World, digest: str, llm: LLMClient, now: dt.datetime) -> None:
+    trade_once(llm, ZeroSpend(), world.paths, SETTINGS, read_trade_view(world.paths, digest), digest, now=lambda: now)
+
+
+FRESH = [_item([_cash(value)]) for value in ("0.41", "0.42", "0.43")] + [
+    _item([{"op": "set_rule", "rule": "equal_weight"}, {"op": "add_portfolio", "name": "beta"},
+           {"op": "add_portfolio", "name": "wide_top"}, _cash(value)], prediction=prediction_name(OTHER_EXPERIMENT),
+          kind="far") for value in ("0.44", "0.45")]
+MORE = [_item([_cash(value)]) for value in ("0.51", "0.52", "0.53")]
+
+
+def test_overlapping_round_rests_and_leaves_the_view(tmp_path: Path) -> None:
+    """앞 회차의 자식이 도는 동안 부른 둘째 회차는 `busy`로 쉬고, 보기를 바꾸거나 자식을 부르지 않는다. 앞 회차가 끝나면
+    잠금이 풀린다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    view_file = world.paths.views_dir / "trade.json"
+    seen = []
+
+    def nobody(argv, env) -> int:
+        raise AssertionError("no child may start")
+
+    def spawn(argv, env) -> int:
+        before = view_file.read_bytes()
+        seen.append(rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT + dt.timedelta(minutes=1),
+                                child_env={}, spawn=nobody))
+        assert view_file.read_bytes() == before
+        return 0
+
+    for _ in range(2):
+        assert rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT, child_env={},
+                           spawn=spawn)["exit_code"] == 0
+    assert seen == [{"skipped": "busy"}] * 2
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_child_left_by_a_dead_round_still_answers_once(tmp_path: Path, forgotten: bool) -> None:
+    """앞 회차가 죽고 그 자식이 답을 기다리는 사이 둘째 회차가 보기를 쓰고, 앞 자식이 끝난 직후 둘째 자식이 시작하는
+    차례다. 둘째 자식은 묻지 않고 끝난다. 앞 자식의 부름 기록이 사라졌어도(forgotten) 제안은 한 주의 몫을 넘지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    digests: list[str] = []
+
+    def keep(argv, env) -> int:
+        digests.append(argv[-1])
+        return -9  # 회차는 여기서 끝나고(잠금이 풀림) 자식은 아래에서 따로 돈다.
+
+    def round_(minute: int) -> dict:
+        return rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT + dt.timedelta(minutes=minute),
+                           child_env={}, spawn=keep)
+
+    class Waiting(PaidLLM):
+        def _complete(self, messages, max_output_tokens, options):
+            assert "exit_code" in round_(1)  # 답을 기다리는 사이 둘째 회차가 보기를 쓴다.
+            return super()._complete(messages, max_output_tokens, options)
+
+    round_(0)
+    first, second = Waiting([{"proposals": FRESH, "notes": ""}] * 2), PaidLLM([{"proposals": MORE, "notes": ""}] * 2)
+    room = sum(world.view()["state"]["remaining"].values())
+    before = len(own_proposals(world.paths))
+    trade_once(first, ZeroSpend(), world.paths, dataclasses.replace(SETTINGS, calls_per_item=1),
+               read_trade_view(world.paths, digests[0]), digests[0], now=lambda: NIGHT + dt.timedelta(minutes=2))
+    made = len(own_proposals(world.paths)) - before
+    assert len(digests) == 2 and digests[0] != digests[1] and len(first.sent) == 1 and made >= room - 1
+    if forgotten:
+        for file in world.paths.runs_dir("trade").glob("*/calls.jsonl"):
+            file.unlink()
+    _child(world, digests[1], second, NIGHT + dt.timedelta(minutes=3))
+    assert len(own_proposals(world.paths)) - before <= room
+    if not forgotten:
+        assert second.sent == [] and len(own_proposals(world.paths)) - before == made
+        assert round_(4) == {"skipped": "weekly_calls"}
+
+
+def test_killed_round_leaves_no_lock(tmp_path: Path) -> None:
+    """회차의 프로세스가 자식을 기다리다 `SIGKILL`로 죽으면 잠금이 풀려 다음 회차가 돈다. 살아 있는 동안은 `busy`다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    code = f"""
+import datetime as dt, pathlib, time
+from roboframework.agents import AgentPaths, AgentSettings
+from roboframework.agents.trade_round import rules_round
+def spawn(argv, env):
+    print("waiting", flush=True)
+    time.sleep(600)
+rules_round(AgentPaths(pathlib.Path({str(world.paths.root)!r})), AgentSettings(trade_agent=True),
+            journal_dir=pathlib.Path({str(world.journal)!r}), now=dt.datetime.fromisoformat({NIGHT.isoformat()!r}),
+            child_env={{}}, spawn=spawn)
+"""
+
+    def round_() -> dict:
+        return rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT, child_env={},
+                           spawn=lambda argv, env: 0)
+
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout is not None and process.stdout.readline() == "waiting\n"
+            assert round_() == {"skipped": "busy"}
+        finally:
+            process.send_signal(signal.SIGKILL)
+        process.wait(timeout=30)
+    assert round_()["exit_code"] == 0
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_lost_source_attempt_changes_nothing(tmp_path: Path, broken: bool) -> None:
+    """자기 제안이 빌린 예측의 시도 기록이 지워지거나 깨져도 보기, 보내는 글, 몫, 되풀이 검사의 답이 그대로다. 이름을 끝내
+    모르는 제안과 설정을 읽지 못하는 제안도 몫에 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    worlds = World(tmp_path / "a"), World(tmp_path / "b")
+    for world in worlds:
+        world.attempt(20, EXPERIMENT)  # 목록에 없는 번호로 낸 같은 실험
+        world.own(_setting("0.6"), t=3.0, source=20, name=P)
+        world.own(_setting("0.3"), state=None, at=NIGHT, source=20, name=P)
+    folder = worlds[1].journal / "000020"
+    if broken:
+        (folder / "proposal.json").write_text("{broken")
+    else:
+        shutil.rmtree(folder)
+    plain, lost = (world.view() for world in worlds)
+    assert plain == lost and view_text(plain) == view_text(lost) and _checked(plain) == _checked(lost)
+    assert lost["trials"][0]["name"] == trial_name(P, normal_setting(_setting("0.6"))[1])
+    with pytest.raises(ProposalProblem) as caught:
+        check_proposal(_item([_cash("0.3")]), lost, RoundState(remaining={"near": 3, "far": 2}))
+    assert caught.value.code == "same_trial"
+
+    world, left = worlds[1], lost["state"]["remaining"]
+    world.own(_setting("0.33"), state=None, at=NIGHT, source=21)
+    world.own(_setting("0.34"), t=9.0, source=21)
+    view = world.view()
+    assert view["state"]["remaining"] == {**left, "near": left["near"] - 1}
+    assert view["trials"] == lost["trials"]  # 이름을 모르면 값이 있어도 세우지 않는다.
+    with pytest.raises(ProposalProblem) as caught:
+        check_proposal(_item([_cash("0.33")]), view, RoundState(remaining={"near": 3, "far": 2}))
+    assert caught.value.code == "same_trial"
+    world.own({"format": "gone"}, state=None, at=NIGHT, kind="far", name=P)
+    after = world.view()
+    assert after["state"]["remaining"] == {**view["state"]["remaining"], "far": view["state"]["remaining"]["far"] - 1}
+    assert view_text(after)
+
+
+def test_written_proposals_name_their_prediction(tmp_path: Path) -> None:
+    """코드가 쓴 제안의 까닭 글에 빌린 예측의 이름이 있다. 그래서 시도 기록이 없어도 다음 보기가 그 이름을 안다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    _round(world)
+    made = [proposal for _, proposal, _ in own_proposals(world.paths)][2:]
+    assert made and all(proposal.reason.split()[2] in (P, prediction_name(OTHER_EXPERIMENT)) for proposal in made)
