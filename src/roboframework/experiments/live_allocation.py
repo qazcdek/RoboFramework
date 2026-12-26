@@ -28,6 +28,7 @@ from roboframework.models import AllocationInputs, Experiment
 from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
 from .allocation import AllocationSetting
+from .counted_run import describe_error
 from .exploration_slot import AccountDays, compare_accounts
 from .runner import make_allocation_specs
 
@@ -70,6 +71,8 @@ class LiveAllocation:
     missing_inputs: tuple[str, ...]
     # 시험 중인 후보가 있을 때 들어온 날부터의 두 계좌(5.8). 없으면 None이다.
     accounts: AccountDays | None = None
+    # 후보가 있는데 두 계좌를 견주지 못한 까닭. 목표는 그대로 낸다.
+    accounts_problem: str | None = None
 
 
 def policy_fingerprint(files: Mapping[str, bytes]) -> str:
@@ -177,15 +180,19 @@ def allocation_parts(
         )
 
     day = decide(setting)
-    accounts = None
+    accounts = accounts_problem = None
     if setting.trial is not None and setting.exploration is not None:
-        accounts = compare_accounts(
-            day.lines,
-            decide(setting.without_trial()).lines,
-            trial=setting.trial,
-            entered_on=setting.exploration.entered_on,  # type: ignore[arg-type]
-            trading_days=trading_days,
-        )
+        try:
+            accounts = compare_accounts(
+                day.lines,
+                decide(setting.without_trial()).lines,
+                trial=setting.trial,
+                entered_on=setting.exploration.entered_on,  # type: ignore[arg-type]
+                trading_days=trading_days,
+                left=setting.exploration.left,
+            )
+        except Exception as error:  # noqa: BLE001 - 견줌은 기록이라, 실패해도 그날의 목표는 낸다
+            accounts_problem = describe_error(error)
     schedule = make_schedule(horizon, settings)
     # make_portfolio_strategies는 일정의 차례대로 몫마다 전략 하나를 만든다. 몫 하나로 날마다 고르는 전략은
     # 고르는 날이 결정하는 날 하나다.
@@ -207,6 +214,7 @@ def allocation_parts(
         trial_count=trial_count,
         missing_inputs=missing_inputs(day.last_decision.inputs),
         accounts=accounts,
+        accounts_problem=accounts_problem,
     )
 
 

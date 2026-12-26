@@ -24,6 +24,7 @@ from roboframework.experiments import (
 from roboframework.experiments.exploration import Exploration, PortfolioLine
 from roboframework.experiments.exploration_slot import (
     AccountDays,
+    AccountDaysBook,
     ExplorationBook,
     ExplorationSlot,
     QueuedPortfolio,
@@ -207,6 +208,10 @@ def test_accounts_must_have_the_same_trading_days() -> None:
     compare = partial(compare_accounts, trial="new", entered_on=DAYS[3], trading_days=DAYS)
     found = compare(ours, theirs)
     assert found.days == tuple(DAYS[3:10]) and found.differences == pytest.approx([0.01] * 7)
+    # 거래일이 아닌 날에 들어왔으면 그 뒤 첫 거래일부터 센다.
+    holiday = [day for day in DAYS if day != DAYS[3]]
+    shifted = compare(ours[:3] + ours[4:], theirs[:3] + theirs[4:], trading_days=holiday)
+    assert shifted.days == tuple(DAYS[4:10]) and shifted.entered_on == DAYS[3]
     for left, right in ((ours, theirs[:-1]), (ours, theirs[:5] + theirs[6:]), (ours[:5] + ours[6:], theirs)):
         with pytest.raises(ValueError, match="same trading days"):
             compare(left, right)
@@ -222,11 +227,20 @@ def test_files_round_trip(tmp_path: Path) -> None:
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
     book = ExplorationBook(tmp_path)
-    assert book.read() is None and book.read_days() is None
+    days = AccountDaysBook(tmp_path)
+    assert book.read() is None and days.read() is None
     slot = _slot(_queued("new"), _queued("more", date(2024, 4, 5))).enter(TODAY, _far)
     book.write(slot)
-    book.write_days(_accounts(70))
-    assert book.read() == slot and book.read_days() == _accounts(70)
+    days.write(_accounts(70))
+    assert book.read() == slot and days.read() == _accounts(70)
+    # 같은 후보의 더 짧은 날들이나 먼저 들어온 후보의 것으로 덮지 않는다. 다음 후보의 것은 바꾼다.
+    days.write(_accounts(60))
+    days.write(_accounts(0))
+    assert days.read() == _accounts(70)
+    later = _accounts(1, trial="more", entered_on=DAYS[80])
+    days.write(later)
+    days.write(_accounts(75))
+    assert days.read() == later
     assert ExperimentJournal(tmp_path).count() == 0
     assert not [path for path in tmp_path.iterdir() if path.name.startswith(".")]
     book.slot_path.write_text("{", encoding="utf-8")

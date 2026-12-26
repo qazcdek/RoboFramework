@@ -1,11 +1,13 @@
-"""탐색 자리의 장부: 기다리는 줄, 들어오고 나가는 일, 두 계좌의 날마다 차이와 판단.
+"""탐색 자리의 장부: 기다리는 줄, 들어오고 나가는 일, 두 계좌의 날마다 차이와 판단, 그 파일들.
 
 @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
 """
 
+import fcntl
 import json
 import os
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -71,6 +73,9 @@ class SlotEvent:
 class AccountDays:
     """들어온 날부터 두 계좌의 날마다 수익률과, 후보가 바란 금액과 사지 못한 금액(배분하지 않은 날은 None).
 
+    left는 후보 때문에 나간 포트폴리오이고 left_shares는 뺀 쪽 계좌가 날마다 그것에 맡긴 비중이다. 나간 것이 없으면
+    None과 빈 값이다.
+
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
 
@@ -80,14 +85,19 @@ class AccountDays:
     with_trial: tuple[float, ...]
     without_trial: tuple[float, ...]
     watched: tuple[tuple[Decimal, Decimal] | None, ...]
+    left: str | None = None
+    left_shares: tuple[Decimal, ...] = ()
 
     def __post_init__(self) -> None:
+        if len(self.left_shares) != (0 if self.left is None else len(self.days)):
+            raise ValueError("left_shares must have one value for each day when a portfolio left")
         if not len(self.days) == len(self.with_trial) == len(self.without_trial) == len(self.watched):
             raise ValueError("the days and the values of the two accounts must have the same length")
         if list(self.days) != sorted(set(self.days)):
             raise ValueError("days must be in order without repeats")
-        if self.days and self.days[0] != self.entered_on:
-            raise ValueError(f"the days must start on {self.entered_on}, got {self.days[0]}")
+        # 거래일이 아닌 날에 들어왔으면 그 뒤 첫 거래일부터 있다.
+        if self.days and self.days[0] < self.entered_on:
+            raise ValueError(f"the days must not start before {self.entered_on}, got {self.days[0]}")
 
     @property
     def differences(self) -> tuple[float, ...]:
@@ -115,6 +125,8 @@ class AccountDays:
             "with_trial": list(self.with_trial),
             "without_trial": list(self.without_trial),
             "watched": [None if item is None else [str(item[0]), str(item[1])] for item in self.watched],
+            "left": self.left,
+            "left_shares": [str(value) for value in self.left_shares],
         }
 
     @classmethod
@@ -122,7 +134,7 @@ class AccountDays:
         """JSON 값에서 만든다. 틀리면 ValueError."""
         _require_document(
             document,
-            {"trial", "entered_on", "days", "with_trial", "without_trial", "watched"},
+            {"trial", "entered_on", "days", "with_trial", "without_trial", "watched", "left", "left_shares"},
             DAYS_FORMAT,
         )
         assert isinstance(document, Mapping)
@@ -137,6 +149,8 @@ class AccountDays:
                     None if item is None else (Decimal(item[0]), Decimal(item[1]))
                     for item in document["watched"]
                 ),
+                left=document["left"],
+                left_shares=tuple(Decimal(value) for value in document["left_shares"]),
             )
         except (TypeError, IndexError, InvalidOperation) as error:
             raise ValueError(f"broken exploration days: {error!r}") from error
@@ -149,6 +163,7 @@ def compare_accounts(
     trial: str,
     entered_on: date,
     trading_days: Sequence[date],
+    left: str | None = None,
 ) -> AccountDays:
     """두 계좌의 줄에서 들어온 날부터의 값을 모은다. 두 계좌의 날이 거래일과 하나라도 다르면 ValueError.
 
@@ -161,7 +176,7 @@ def compare_accounts(
         raise ValueError("the two accounts do not have the same trading days")
     if days:
         expected = [day for day in trading_days if entered_on <= day <= days[-1]]
-        if days != expected or days[0] != entered_on:
+        if days != expected:
             raise ValueError(f"the accounts miss trading days from {entered_on} to {days[-1]}")
     return AccountDays(
         trial=trial,
@@ -170,6 +185,8 @@ def compare_accounts(
         with_trial=tuple(line.daily_return for line in ours),
         without_trial=tuple(line.daily_return for line in theirs),
         watched=tuple(line.watched for line in ours),
+        left=left,
+        left_shares=() if left is None else tuple(line.weights.get(left, Decimal(0)) for line in theirs),
     )
 
 
@@ -197,12 +214,12 @@ class ExplorationSlot:
         if taken:
             raise ValueError(f"{sorted(taken)} are already in the running setting")
 
-    def add(self, candidate: QueuedPortfolio, today: date) -> "ExplorationSlot":
+    def add(self, candidate: QueuedPortfolio, today: date, reason: str = "passed gate 5") -> "ExplorationSlot":
         """합격한 후보를 기다리는 줄에 세운다."""
         return replace(
             self,
             queue=(*self.queue, candidate),
-            events=(*self.events, SlotEvent(day=today, name=candidate.name, kind="queued", reason="passed gate 5")),
+            events=(*self.events, SlotEvent(day=today, name=candidate.name, kind="queued", reason=reason)),
         )
 
     def enter(
@@ -270,10 +287,7 @@ class ExplorationSlot:
         lines = {} if self.running.exploration is None else dict(self.running.exploration.lines)
         left = None
         if len(portfolios) >= MAX_PORTFOLIOS:
-            if shares is None or set(shares) != set(portfolios):
-                raise ValueError(f"shares of exactly {sorted(portfolios)} are needed to choose who leaves")
-            order = sorted(portfolios, key=lambda name: (_entered_on(lines.get(name)), name))
-            left = least_allocated(shares, order, fallback)
+            left = leaving_portfolio(self.running, shares, fallback)
         lines[chosen.name] = replace(chosen.line, entered_on=today)
         left_portfolio = None if left is None else portfolios.pop(left)
         portfolios[chosen.name] = chosen.portfolio
@@ -413,15 +427,38 @@ class ExplorationSlot:
             raise ValueError(f"broken exploration slot: {error!r}") from error
 
 
+def leaving_portfolio(
+    setting: AllocationSetting,
+    shares: Mapping[str, Sequence[Decimal | None]] | None,
+    fallback: Mapping[str, Sequence[Decimal]] | None = None,
+) -> str:
+    """포트폴리오가 한도일 때 새 후보 대신 나갈 것: 최근에 가장 적게 맡긴 것, 같으면 먼저 들어온 것.
+
+    @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+    """
+    if shares is None or set(shares) != set(setting.portfolios):
+        raise ValueError(f"shares of exactly {sorted(setting.portfolios)} are needed to choose who leaves")
+    lines = {} if setting.exploration is None else setting.exploration.lines
+    order = sorted(setting.portfolios, key=lambda name: (_entered_on(lines.get(name)), name))
+    return least_allocated(shares, order, fallback)
+
+
 class ExplorationBook:
-    """운용 시도 기록 폴더 안의 탐색 자리 파일 둘: 장부(exploration.json)와 두 계좌의 날들.
+    """운용 시도 기록 폴더 안의 탐색 자리 장부(exploration.json). 고칠 때는 lock으로 묶어 읽고 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
 
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self.slot_path = Path(directory) / "exploration.json"
-        self.days_path = Path(directory) / "exploration_days.json"
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """읽고 고쳐 쓰는 사이에 다른 프로세스가 고치지 못하게 한다. 프로세스가 죽으면 저절로 풀린다."""
+        self.slot_path.parent.mkdir(parents=True, exist_ok=True)
+        with (self.slot_path.parent / ".exploration.lock").open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     def read(self) -> ExplorationSlot | None:
         """장부. 파일이 없으면 None(탐색 자리를 쓰지 않음)이고, 읽을 수 없으면 ValueError."""
@@ -432,14 +469,39 @@ class ExplorationBook:
         """장부를 바꿔치기로 쓴다."""
         _write(self.slot_path, slot.to_document())
 
-    def read_days(self) -> AccountDays | None:
-        """두 계좌의 날들. 파일이 없으면 None."""
-        document = _read(self.days_path)
+
+class AccountDaysBook:
+    """목표 폴더 안의 두 계좌의 날들(exploration_days.json). 그날의 목표를 만들 때마다 새로 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+    """
+
+    def __init__(self, directory: str | os.PathLike[str]) -> None:
+        self.path = Path(directory) / "exploration_days.json"
+
+    def read(self) -> AccountDays | None:
+        """두 계좌의 날들. 파일이 없으면 None이고, 읽을 수 없으면 ValueError."""
+        document = _read(self.path)
         return None if document is None else AccountDays.from_document(document)
 
-    def write_days(self, accounts: AccountDays) -> None:
-        """두 계좌의 날들을 바꿔치기로 쓴다."""
-        _write(self.days_path, accounts.to_document())
+    def write(self, accounts: AccountDays) -> None:
+        """바꿔치기로 쓴다. 더 늦은 날까지 있는 같은 후보의 파일과 더 늦게 들어온 후보의 파일은 덮지 않는다."""
+        try:
+            saved = self.read()
+        except ValueError:
+            # 깨진 파일은 들어온 날부터 새로 셈한 것으로 바꾼다.
+            saved = None
+        if saved is not None and _is_newer(saved, accounts):
+            return
+        _write(self.path, accounts.to_document())
+
+
+def _is_newer(saved: AccountDays, accounts: AccountDays) -> bool:
+    if saved.entered_on != accounts.entered_on:
+        return saved.entered_on > accounts.entered_on
+    if saved.trial != accounts.trial or not saved.days:
+        return False
+    return not accounts.days or saved.days[-1] > accounts.days[-1]
 
 
 def _entered_on(line: PortfolioLine | None) -> date:

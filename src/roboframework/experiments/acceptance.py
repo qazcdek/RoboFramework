@@ -17,6 +17,8 @@ from roboframework.models import daily_mean
 _YEAR_DAYS = 252
 # 날마다 차이의 t값을 재려면 이만큼의 날이 있어야 한다.
 _MIN_DIFFERENCE_DAYS = 3
+# 회귀의 나머지가 원래 흩어짐의 이만큼도 안 되면 셈의 끝자리로 본다.
+_NO_REST = 1e-20
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -75,6 +77,10 @@ class AcceptanceCriteria:
 # 기준 판 3의 문턱(9.3)과 사용자의 답(S68: 비용 1.5배, 나머지는 추천대로). 바꾸면 판을 올린다.
 # @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
 CRITERIA = AcceptanceCriteria()
+# 2층의 기준 판 2(Portfolio.md 12.3)의 문턱. 값은 1층과 같은 필드에 있다: confirmation_m은 m₂의 문턱,
+# stress_ic_t_floor는 2020년의 t_더함의 문턱이다. 한도와 잰 구간의 문턱도 1층과 같다.
+# @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+PORTFOLIO_CRITERIA = AcceptanceCriteria(version=2)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -218,6 +224,56 @@ def annual_alpha(returns: Mapping[date, float], benchmark: Mapping[date, float])
     xx = math.sumprod(x, x)
     beta = math.sumprod(x, [value - own_mean for value in own]) / xx if xx > 0 else 0.0
     return (own_mean - beta * market_mean) * _YEAR_DAYS
+
+
+def added_t(candidate: Mapping[date, float], existing: Mapping[date, float]) -> float:
+    """후보의 날마다 수익을 이미 쓰는 묶음의 수익에 최소제곱으로 회귀한 절편의 t값(보통의 표준오차).
+
+    나머지가 없으면(후보가 묶음의 배수) 더하는 것이 없어 0이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    _require_values(candidate, "candidate")
+    _require_values(existing, "existing")
+    if candidate.keys() != existing.keys():
+        raise ValueError("candidate and existing must have the same days")
+    count = len(candidate)
+    if count < _MIN_DIFFERENCE_DAYS:
+        raise ValueError(f"need at least {_MIN_DIFFERENCE_DAYS} days, got {count}")
+    days = sorted(candidate)
+    own = [candidate[day] for day in days]
+    base = [existing[day] for day in days]
+    own_mean, base_mean = statistics.fmean(own), statistics.fmean(base)
+    x = [value - base_mean for value in base]
+    y = [value - own_mean for value in own]
+    xx, yy = math.sumprod(x, x), math.sumprod(y, y)
+    slope = math.sumprod(x, y) / xx if xx > 0 else 0.0
+    rest = [b - slope * a for a, b in zip(x, y, strict=True)]
+    square = math.sumprod(rest, rest)
+    if square <= _NO_REST * yy or square == 0:
+        return 0.0
+    variance = square / (count - 2)
+    error = math.sqrt(variance * (1 / count + (base_mean * base_mean / xx if xx > 0 else 0.0)))
+    return (own_mean - slope * base_mean) / error
+
+
+def yearly_mean_t(returns: Mapping[date, float]) -> dict[int, float]:
+    """해마다의 날마다 수익 평균의 t값(보통의 표준오차). 흩어짐이 없는 해는 뺀다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    _require_values(returns, "returns")
+    years: dict[int, list[float]] = {}
+    for day in sorted(returns):
+        years.setdefault(day.year, []).append(returns[day])
+    found = {}
+    for year, values in years.items():
+        if len(values) < _MIN_DIFFERENCE_DAYS:
+            continue
+        spread = statistics.stdev(values)
+        if spread > 0:
+            found[year] = statistics.fmean(values) / (spread / math.sqrt(len(values)))
+    return found
 
 
 def join_days(*parts: Mapping[date, float]) -> dict[date, float]:

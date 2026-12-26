@@ -45,6 +45,9 @@ from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
 from .choosing import DEFAULT_REFERENCE, choosing_report
+from .cli_common import fail as _fail
+from .cli_common import print_json as _print
+from .cli_common import read_environment as _environment
 from .combination import load_members
 from .confirmation import ConfirmationAlreadyUsedError, ConfirmationLimitError
 from .confirmation_run import (
@@ -80,6 +83,8 @@ from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarte
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
 from .policy_test import DEFAULT_SEED_COUNT, run_policy_command
 from .portfolio_choice import read_choice, rules_version_of
+from .portfolio_cli import COMMANDS as PORTFOLIO_COMMANDS
+from .portfolio_cli import add_portfolio_commands, finished_confirmations, refresh_mark, run_portfolio_command
 from .runner import ExperimentRunner
 from .screening import (
     ScreeningAttempt,
@@ -114,6 +119,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _catalog(options)
     if options.command == "confirm":
         return _confirm(options)
+    if options.command in PORTFOLIO_COMMANDS:
+        return run_portfolio_command(options)
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
@@ -296,11 +303,6 @@ def _refuse_early(command: argparse.ArgumentParser) -> None:
     command.add_argument("--accept-survivors-only", action="store_true", help="refused with --early-start")
 
 
-def _fail(error: Exception) -> int:
-    print(f"error: {error}", file=sys.stderr)
-    return 2
-
-
 def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m roboframework.experiments")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -469,6 +471,12 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     confirm.add_argument("--incumbent", type=Path, help="the saved model of attempt 33, run with the same policy")
     confirm.add_argument("--journal-dir", type=Path, help="the attempt journal that has attempt 33 (with --incumbent)")
     confirm.add_argument("--alpha-samples", type=Path, help="JSON: statistic column name -> [first, last] sample day")
+    confirm.add_argument(
+        "--portfolio-confirmation-dir",
+        type=Path,
+        help="the layer 2 confirmation folder: refresh the reinforcement learning mark from both ledgers afterwards",
+    )
+    add_portfolio_commands(commands)
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
     catalog.add_argument("view", choices=("list", "show", "current"))
     catalog.add_argument("number", type=int, nargs="?")
@@ -672,7 +680,13 @@ def _confirm(options: argparse.Namespace) -> int:
     try:
         # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
         experiment = load_experiment_model(options.model).experiment
-        require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
+        try:
+            require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
+        except ConfirmationAlreadyUsedError:
+            # 적은 뒤 표시를 새로 하기 앞에 죽었을 수 있다.
+            if options.portfolio_confirmation_dir is not None:
+                refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)
+            raise
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         status = read_backfill_status(options.data_dir, Market.KR)
         require_merged(status, CONFIRMATION_FIRST_DAY)
@@ -703,6 +717,7 @@ def _confirm(options: argparse.Namespace) -> int:
             alpha_samples=samples,
             incumbent_id=incumbent_id,
             create_ledger=options.new_ledger,
+            finished_portfolio_confirmations=finished_confirmations(options.portfolio_confirmation_dir),
         )
         verdict = runner.confirm(options.model, incumbent=options.incumbent)
     except (
@@ -716,7 +731,10 @@ def _confirm(options: argparse.Namespace) -> int:
         ConfirmationLimitError,
     ) as error:
         return _fail(error)
-    _print(verdict.to_document())
+    document = verdict.to_document()
+    if options.portfolio_confirmation_dir is not None:
+        document["trade_gate"] = refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)
+    _print(document)
     return 0 if verdict.outcome == "passed" else 1
 
 
@@ -794,6 +812,13 @@ def _targets(
         return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
     except ValueError as error:
         return _fail(error)
+    explored = (document.get("allocation") or {}).get("exploration")  # type: ignore[attr-defined]
+    if explored is not None and not explored.get("days_saved"):
+        print(
+            f"warning: the days of the candidate {explored['trial']} were not saved, the targets are made: "
+            f"{explored.get('days_problem')}",
+            file=sys.stderr,
+        )
     _print(document)
     return 0
 
@@ -810,17 +835,6 @@ def _market_holidays(path: Path | None) -> MarketHolidays:
         return read_market_holidays(path)
     except ValueError as error:
         raise TargetsRefused(RefusalReason.UNKNOWN_CALENDAR, str(error)) from None
-
-
-def _environment[T](name: str, convert: Callable[[str], T]) -> T | None:
-    """비었으면 None. 값이 틀리면 변수 이름을 담은 ValueError."""
-    text = os.environ.get(name, "").strip()
-    if not text:
-        return None
-    try:
-        return convert(text)
-    except ValueError as error:
-        raise ValueError(f"{name}={text!r} is not valid: {error}") from None
 
 
 def _stored_quotes(data_dir: Path, close_day: date) -> StoredDailyMarketData:
@@ -1028,10 +1042,6 @@ def _to_json(attempt: Attempt) -> dict[str, object]:
         name: value.isoformat() if isinstance(value, datetime) else value
         for name, value in asdict(attempt).items()
     }
-
-
-def _print(content: object) -> None:
-    print(json.dumps(content, ensure_ascii=False, indent=2))
 
 
 def _experiment_of(document: object) -> object:

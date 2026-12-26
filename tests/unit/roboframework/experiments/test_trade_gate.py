@@ -10,9 +10,19 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.experiments.acceptance import CRITERIA
-from roboframework.experiments.confirmation import TRADE_GATE_FILE, ConfirmationAttempt, ConfirmationLedger
-from roboframework.experiments.trade_gate import TrainingNotAllowed, refresh_trade_gate, require_trade_gate
+from roboframework.experiments.acceptance import CRITERIA, PORTFOLIO_CRITERIA
+from roboframework.experiments.confirmation import (
+    TRADE_GATE_FILE,
+    ConfirmationAttempt,
+    ConfirmationLedger,
+    PortfolioConfirmationAttempt,
+)
+from roboframework.experiments.trade_gate import (
+    TrainingNotAllowed,
+    refresh_from_ledgers,
+    refresh_trade_gate,
+    require_trade_gate,
+)
 from roboframework.storage import StorageError
 
 NOW = datetime(2027, 1, 4, 3, tzinfo=UTC)
@@ -147,3 +157,56 @@ def test_training_needs_the_mark(tmp_path: Path) -> None:
     path.write_text(json.dumps(good))
     (tmp_path / "link").symlink_to(folder)
     refused("symbolic link", tmp_path / "link")
+
+
+def test_a_folder_without_permission_is_refused_like_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """표시의 폴더에 들어갈 권한이 없어도 OSError가 아니라 다른 거절과 같은 예외다.
+
+    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+    """
+
+    def denied(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    # root로 돌리는 곳에서는 권한이 막히지 않으므로 오류를 흉내 낸다.
+    monkeypatch.setattr(Path, "is_file", denied)
+    with pytest.raises(TrainingNotAllowed, match="Permission denied"):
+        require_trade_gate(tmp_path)
+
+
+def test_the_mark_needs_passes_of_the_current_versions_in_both_ledgers(tmp_path: Path) -> None:
+    """두 장부 모두 지금 판으로 통과한 확인만 센다. 다시 보기는 세지 않고, 2층 장부가 깨지면 표시를 지운다.
+
+    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+    """
+    now = datetime(2026, 12, 26, tzinfo=UTC)
+    common = {
+        "settings_id": "s", "model_sha256": "b" * 64, "early_data": {}, "delisted_sha256": None, "started_at": now,
+        "passed": True, "gates": {},
+    }  # fmt: skip
+    one, two = tmp_path / "one", tmp_path / "two"
+
+    def put(folder: Path, attempt: ConfirmationAttempt) -> bool:
+        ledger = ConfirmationLedger(folder, record=type(attempt))
+        ledger.begin(replace(attempt, passed=None, gates=None))
+        ledger.finish(attempt)
+        return refresh_from_ledgers(one, two, checked_at=now)
+
+    def portfolio(letter: str, version: int, kind: str) -> ConfirmationAttempt:
+        return PortfolioConfirmationAttempt(
+            candidate_id=letter * 64, criteria_version=version, portfolio={"kind": kind}, **common
+        )
+
+    assert not refresh_from_ledgers(one, two, checked_at=now)
+    assert not put(one, ConfirmationAttempt(candidate_id="a" * 64, criteria_version=CRITERIA.version, **common))
+    assert not put(two, portfolio("b", PORTFOLIO_CRITERIA.version + 1, "confirmation"))
+    assert not put(two, portfolio("c", PORTFOLIO_CRITERIA.version, "review"))
+    assert put(two, portfolio("d", PORTFOLIO_CRITERIA.version, "confirmation"))
+    require_trade_gate(one, now=now)
+    assert "b" * 64 not in (one / TRADE_GATE_FILE).read_text(encoding="utf-8")
+    (two / f"{'e' * 64}.json").write_text("{", encoding="utf-8")
+    with pytest.raises(StorageError):
+        refresh_from_ledgers(one, two, checked_at=now)
+    assert not (one / TRADE_GATE_FILE).exists()

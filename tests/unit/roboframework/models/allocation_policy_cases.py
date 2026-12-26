@@ -8,6 +8,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import torch
+from safetensors.torch import load, save
 
 from roboframework.models import (
     AdvantageMode,
@@ -149,6 +151,107 @@ class TestFiles:
             AllocationPolicy.from_files({**files, WEIGHTS_FILE: other[WEIGHTS_FILE]}, device="cpu")
         with pytest.raises(ValueError):
             AllocationPolicy.from_files({**files, POLICY_FILE: b'{"format_version": 99}'}, device="cpu")
+
+
+def _learn(policy: AllocationPolicy, rounds: range) -> None:
+    given = inputs()
+    for number in rounds:
+        policy.begin_round()
+        group = policy.sample_group(given, seed=number)
+        rewards = tuple(float(sample.decision.weights["a"]) for sample in group)
+        policy.update([GroupOutcome(samples=group, rewards=rewards, rule_rewards=(0.2, 0.25))])
+
+
+class TestTrainingState:
+    """학습 상태(Adam)를 내고 되돌린다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+
+    @pytest.mark.parametrize("choose_settings", [False, True])
+    def test_resumed_learning_is_the_same_to_the_byte(self, choose_settings: bool) -> None:
+        changes = {"choose_settings": choose_settings, "learning_rate": 0.01}
+        whole = _policy(**changes)
+        _learn(whole, range(3))
+        files, state = whole.to_files(), load(save(whole.training_state()))
+        kept = {name: value.clone() for name, value in state.items()}
+        _learn(whole, range(3, 6))
+
+        resumed = AllocationPolicy.from_files(files, device="cpu")
+        resumed.load_training_state(state)
+        assert resumed.to_files() == files
+        assert save(resumed.training_state()) == save(kept)
+        _learn(resumed, range(3, 6))
+        assert resumed.to_files() == whole.to_files()
+        assert save(resumed.training_state()) == save(whole.training_state())
+        # 이어 배워도 넘긴 값은 그대로다.
+        assert save(state) == save(kept)
+
+        fresh = AllocationPolicy.from_files(files, device="cpu")
+        _learn(fresh, range(3, 6))
+        assert fresh.to_files() != whole.to_files()
+
+    def test_same_as_the_numbers_already_written(self) -> None:
+        """운용 시도의 training.safetensors를 쓴 방식(grpo.py)과 바이트까지 같다."""
+        policy = _policy(choose_settings=True)
+        _learn(policy, range(2))
+        written = {
+            f"adam.{number}.{name}": value.detach().cpu().contiguous()
+            for number, values in policy._optimizer.state_dict()["state"].items()
+            for name, value in values.items()
+        }
+        state = policy.training_state()
+        assert list(state) == list(written)
+        assert save(state) == save(written)
+        # 낸 값은 복사본이다.
+        before = save(state)
+        _learn(policy, range(2, 3))
+        assert save(state) == before != save(policy.training_state())
+
+    def test_only_learned_weights_have_a_state(self) -> None:
+        policy = _policy()
+        assert policy.training_state() == {}
+        _learn(policy, range(1))
+        state = policy.training_state()
+        assert {int(name.split(".")[1]) for name in state} == set(range(13))
+        assert float(state["adam.0.step"]) == policy.settings.steps
+        # 빈 상태를 되돌리면 새로 시작한다.
+        policy.load_training_state({})
+        assert policy.training_state() == {}
+
+    def test_rejects_a_state_of_another_policy(self) -> None:
+        policy = _policy()
+        _learn(policy, range(1))
+        good = policy.training_state()
+        other = _policy(hidden=8)
+        _learn(other, range(1))
+        without = {name: value for name, value in good.items() if name != "adam.3.exp_avg"}
+        no_weight = {name: value for name, value in good.items() if not name.startswith("adam.12.")}
+        half_head = {name.replace("adam.0.", "adam.13."): good[name] for name in good if name.startswith("adam.0.")}
+        half_head["adam.13.exp_avg"] = half_head["adam.13.exp_avg_sq"] = torch.zeros(
+            policy._parameters["head_1.weight"].shape, dtype=torch.float64
+        )
+        bad = [
+            other.training_state(),
+            without,
+            no_weight,
+            {**good, **half_head},
+            {**good, "adam.99.step": good["adam.0.step"]},
+            {**good, "adam.0.max_exp_avg_sq": good["adam.0.exp_avg_sq"]},
+            {**good, "weight.log_sigma": good["adam.12.exp_avg"]},
+            {**good, "adam.0.step": torch.tensor(1.5)},
+            {**good, "adam.0.step": torch.tensor(0.0)},
+            {**good, "adam.12.exp_avg": torch.tensor([float("nan")])},
+            {**good, "adam.12.exp_avg": torch.tensor([1])},
+            {**good, "adam.12.exp_avg_sq": torch.tensor([-1.0])},
+        ]
+        for state in bad:
+            with pytest.raises(ValueError):
+                policy.load_training_state(state)
+        for wrong in ([], {**good, "adam.0.step": 4.0}):
+            with pytest.raises(TypeError):
+                policy.load_training_state(wrong)  # type: ignore[arg-type]
+        assert save(policy.training_state()) == save(good)
 
 
 # 고치기 전의 코드로 배워 저장한 옛 판(설정에 advantage, state_version이 없음)의 정책 파일.

@@ -33,7 +33,7 @@ from roboframework.experiments import (
 )
 from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.exploration import PortfolioLine
-from roboframework.experiments.exploration_slot import ExplorationBook, ExplorationSlot, QueuedPortfolio
+from roboframework.experiments.exploration_slot import AccountDaysBook, ExplorationBook, ExplorationSlot, QueuedPortfolio
 from roboframework.experiments.live_allocation import (
     PolicyUnusable,
     allocation_parts,
@@ -382,7 +382,7 @@ def test_a_candidate_on_trial_gets_its_share(world: World) -> None:
     book.write(slot)
     # 시험 중인 후보가 없으면 배포된 시도의 답이 그대로다.
     assert world.make(REBALANCE_ORDER, number, book="empty") == plain
-    assert book.read_days() is None
+    assert AccountDaysBook(world.folder / "empty").read() is None
     line = PortfolioLine(
         passed_on=date(2024, 8, 1), chosen_on=date(2024, 7, 1), review_id="b" * 64, review_version=1, trial_count=3
     )
@@ -394,10 +394,14 @@ def test_a_candidate_on_trial_gets_its_share(world: World) -> None:
     book.write(slot)
     tested = world.make(REBALANCE_ORDER, number, book="tested")
     found = tested["allocation"]
-    assert found["exploration"] == {"trial": "new", "entered_on": "2024-08-20"}
+    assert found["exploration"] == {
+        "trial": "new", "entered_on": "2024-08-20", "days_saved": True, "days_problem": None,
+    }  # fmt: skip
     assert Decimal("0.15") <= Decimal(found["policy_weights"]["new"]) <= Decimal("0.25")
     assert _total(tested["target"]) == 1
-    accounts = book.read_days()
+    # 두 계좌의 날들은 읽기 전용인 운용 시도 폴더가 아니라 목표 폴더에 있다.
+    accounts = AccountDaysBook(world.folder / "tested").read()
+    assert not (world.allocations.directory / "exploration_days.json").exists()
     assert accounts.trial == "new" and accounts.days[0] == entered_on and accounts.days[-1] == date(2024, 8, 30)
     assert "exploration_days" not in tested
     assert world.allocations.count() == 1

@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -81,6 +82,23 @@ class PortfolioChoice:
             raise ValueError(f"{self.strategy} has no parameters {sorted(unknown)}")
         arguments = {name: _convert(value, types[name], name) for name, value in self.parameters.items()}
         return kind(horizon_days=horizon_days, **arguments).with_settings(self.settings)
+
+    def resolved(self) -> dict[str, object]:
+        """적지 않은 값까지 채우고 비율의 적는 법을 맞춘 전략. 같은 전략이면 적은 법과 관계없이 같다.
+
+        @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+        """
+        kind, types = _STRATEGIES[self.strategy]
+        defaults = inspect.signature(kind).parameters
+        parameters = {
+            name: _convert(self.parameters[name], types[name], name) if name in self.parameters else defaults[name].default
+            for name in types
+        }
+        return {
+            "strategy": self.strategy,
+            "parameters": {name: _same_text(value) for name, value in sorted(parameters.items())},
+            "settings": {name: _same_text(value) for name, value in sorted(self.build(1).settings.items())},
+        }
 
     def to_document(self) -> dict[str, object]:
         """전략 파일의 JSON 값."""
@@ -213,6 +231,14 @@ def _convert(value: object, kind: type, name: str) -> object:
         except InvalidOperation as error:
             raise ValueError(f"{name} must be a decimal string, got {value!r}") from error
     return value
+
+
+def _same_text(value: object) -> object:
+    """같은 수면 같은 글이 되게 한다(0.10과 0.1). 글은 그대로다."""
+    if isinstance(value, bool | str):
+        return value
+    number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)  # type: ignore[arg-type]
+    return format(number.normalize(), "f")
 
 
 def _digest(content: Mapping[str, object]) -> str:

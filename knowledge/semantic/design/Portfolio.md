@@ -821,7 +821,14 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 - 그룹 묶음마다 `steps`번(기본 4) Adam(학습률 3×10⁻⁴)으로 내린다. 기준 정책은 `begin_round()`를 부를 때의 정책이다(처음은 처음 정책). [UpdateReport](../../../src/roboframework/models/allocation_policy.py#UpdateReport)는 마지막 단계의 `loss`, `kl`, `entropy`, `clipped_share`(잘린 것의 비율)다.
 - [GrpoSettings](../../../src/roboframework/models/allocation_policy.py#GrpoSettings)`(group_size=16, clip=0.2, kl=0.02, entropy=0.01, steps=4, learning_rate=3e-4, hidden=32, choose_settings=False, advantage="group_std", state_version=1)`: 11.5의 권장 값. 운용 시도의 설정에 든다(11.6). `advantage`는 위의 방식(문자열이나 `AdvantageMode`, 모르는 값이면 `ValueError`), `state_version`은 숫자 묶음의 상태 판(1, 2)이다. 기본값은 지금까지의 동작 그대로다.
 
-**저장과 읽기** `to_files() -> Mapping[str, bytes]`, `AllocationPolicy.from_files(files, *, device=None)`: `policy.json`(형식 버전, 설정, 묶음의 크기와 어휘, PyTorch 버전)과 `weights.safetensors`(배정밀도. 읽은 정책이 저장한 정책과 같은 결정을 내게 한다). 설정에 `advantage`와 `state_version`이 없는 옛 파일은 기본값(`group_std`, 1)으로 읽고, `overall_size`는 그 상태 판의 길이와 맞아야 한다. 형식 버전은 1 그대로다. 읽으면 기준 정책은 읽은 정책이고, Adam의 상태는 새로 시작한다. 모양이 맞지 않거나 숫자가 유한하지 않으면 `ValueError`다.
+**저장과 읽기** `to_files() -> Mapping[str, bytes]`, `AllocationPolicy.from_files(files, *, device=None)`: `policy.json`(형식 버전, 설정, 묶음의 크기와 어휘, PyTorch 버전)과 `weights.safetensors`(배정밀도. 읽은 정책이 저장한 정책과 같은 결정을 내게 한다). 설정에 `advantage`와 `state_version`이 없는 옛 파일은 기본값(`group_std`, 1)으로 읽고, `overall_size`는 그 상태 판의 길이와 맞아야 한다. 형식 버전은 1 그대로다. 읽으면 기준 정책은 읽은 정책이고, Adam의 상태는 새로 시작한다(이으려면 아래의 학습 상태를 되돌린다). 모양이 맞지 않거나 숫자가 유한하지 않으면 `ValueError`다.
+
+**학습 상태** `training_state() -> dict[str, Tensor]`, `load_training_state(state: Mapping[str, Tensor]) -> None`: 끊은 학습을 잇는 데 드는 Adam의 상태를 내고 되돌린다(M5-T6). 정책 파일에는 들지 않으므로 부르는 쪽이 정책의 두 파일과 함께 보관한다.
+
+- **이름과 값.** 이름은 `adam.<번호>.<칸>`이다. 번호는 가중치를 만든 차례(0부터)이고 칸은 `step`(배운 횟수, 크기 없는 숫자), `exp_avg`, `exp_avg_sq`(그 가중치와 같은 모양)다. 값은 CPU에 둔 복사본이라, 낸 뒤에 더 배워도 바뀌지 않는다. 운용 시도의 `latest/training.safetensors`가 담는 `adam.` 숫자와 이름, 값, 꼴이 같다. 이미 쓴 파일을 그대로 읽는다.
+- **경사를 받지 않은 가중치는 없다.** 하이퍼파라미터를 뽑지 않은 학습에는 머리의 상태가 없고, 한 번도 배우지 않은 정책의 상태는 빈 것이다. 빈 것을 되돌리면 Adam을 새로 시작한다.
+- **되돌리기.** `from_files`로 읽은 정책에 되돌리고 이어서 배우면(바퀴의 처음에 `begin_round()`를 부른다) 끊지 않은 학습과 가중치까지 바이트가 같다. 받은 값은 복사해 쓴다. 학습률은 상태가 아니라 정책의 설정을 따르고, 기준 정책과 가중치는 건드리지 않는다. 그래서 바퀴 가운데가 아니라 바퀴의 끝에서 내고 되돌린다.
+- **거절.** 모르는 이름이나 번호, 빠진 칸, 가중치와 다른 모양, 실수가 아니거나 유한하지 않은 숫자, 음수인 `exp_avg_sq`, 1 이상의 정수가 아닌 `step`은 `ValueError`다. 비지 않은 상태에 머리 밖의 가중치가 하나라도 빠져도, 층의 가중치와 치우침 가운데 한쪽만 있어도 `ValueError`다. 묶음이 `Mapping`이 아니거나 값이 텐서가 아니면 `TypeError`다. 거절하면 정책의 Adam은 그대로다.
 
 - 장치는 [choose_device](Models.md#128-장치-선택)로 고른다(GPU가 있으면 씀). 계산은 Mac GPU가 아니면 배정밀도다. 숫자가 수만 개라 CPU로도 충분하다.
 - PyTorch가 없어도 패키지는 가져올 수 있고, 정책을 만들 때 `ImportError`다.

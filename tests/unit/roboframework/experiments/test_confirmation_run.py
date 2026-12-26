@@ -38,6 +38,7 @@ from roboframework.experiments.confirmation import (
     ConfirmationAlreadyUsedError,
     ConfirmationLedger,
     ConfirmationLimitError,
+    PortfolioConfirmationAttempt,
     candidate_id,
 )
 from roboframework.experiments.confirmation_run import (
@@ -397,6 +398,34 @@ class TestConfirm:
         assert here["gates"]["confirmation"]["sharpe"] == there["gates"]["confirmation"]["sharpe"]
         assert here["gates"]["confirmation"]["references"] == there["gates"]["confirmation"]["references"]
         assert here["candidate_id"] == there["candidate_id"]
+
+    def test_the_portfolio_ledger_refreshes_the_mark_and_is_noted(
+        self, early: StoredDailyMarketData, early_dir: Path, models: dict, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        layer2 = ConfirmationLedger(tmp_path / "layer2", record=PortfolioConfirmationAttempt)
+        attempt = PortfolioConfirmationAttempt(
+            candidate_id="c" * 64, settings_id="s", criteria_version=2, model_sha256="b" * 64, early_data={},
+            delisted_sha256=None, started_at=NOW, portfolio={"kind": "confirmation"},
+        )  # fmt: skip
+        layer2.begin(attempt)
+        layer2.finish(dataclasses.replace(attempt, passed=False, gates={}))
+        settings = tmp_path / "settings.json"
+        settings.write_text(_settings().to_json(), encoding="utf-8")
+        arguments = [
+            "confirm", os.fspath(models["candidate"]), "--settings", os.fspath(settings), "--data-dir",
+            os.fspath(early_dir), "--confirmation-dir", os.fspath(tmp_path / "layer1"), "--new-ledger",
+            "--portfolio-confirmation-dir", os.fspath(tmp_path / "layer2"),
+        ]  # fmt: skip
+        mark = tmp_path / "layer1" / "trade_gate.json"
+        assert main(arguments) in (0, 1)
+        printed = json.loads(capsys.readouterr().out)
+        assert set(printed) == _SHOWN | {"trade_gate"} and printed["trade_gate"] is False
+        (record,) = ConfirmationLedger(tmp_path / "layer1").attempts()
+        assert record.finished_portfolio_confirmations == 1
+        # 이미 확인한 후보로 다시 불러도 낡은 표시를 지운다.
+        mark.write_text("{}", encoding="utf-8")
+        assert main(arguments) == 2
+        assert not mark.exists()
 
     def test_the_command_refuses_unmerged_data_without_counting(
         self, early_dir: Path, models: dict, tmp_path: Path, capsys: pytest.CaptureFixture

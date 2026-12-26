@@ -3,13 +3,15 @@
 @doc: knowledge/semantic/design/Backtest.md#68-견줄-기준
 """
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from roboframework.features import MAX_STALE_DAYS, PartChoice, compute_selected_features
-from roboframework.market import Instrument
+from roboframework.market import Currency, Instrument
+from roboframework.models import TargetWeights
 
 from .comparison import (
     BENCHMARK_CASH,
@@ -37,6 +39,7 @@ _VOLATILITY = PartChoice("volatility", {"days": _VOLATILITY_DAYS})
 _UNIVERSE = PartChoice(
     "top_trading_value", {"days": BENCHMARK_VALUE_DAYS, "size": BENCHMARK_SIZE}
 )
+_WEIGHT_UNIT = Decimal("1e-12")
 # 첫 일수익률의 기준 가격을 찾는 날까지 든다.
 _WINDOW = _VOLATILITY_DAYS + MAX_STALE_DAYS + 1
 
@@ -168,7 +171,34 @@ def run_references(
     )
 
 
+class InverseVolatilityStrategy(EqualWeightStrategy):
+    """정한 주기마다 거래대금 상위 200종목을 60일 변동성의 역수에 비례해 담는 전략.
+
+    @doc: knowledge/semantic/design/Backtest.md#68-견줄-기준
+    """
+
+    def __init__(self, *, rebalance_days: int, offset: int = 0) -> None:
+        super().__init__(choose_largest, rebalance_days=rebalance_days, offset=offset)
+
+    def decide(self, market: PastMarketData) -> TargetWeights:
+        """바로 앞(그날 포함)의 고르는 날의 변동성으로 나눈 비중."""
+        volatility = _volatilities(PastMarketData(market, self._choice_day(market)))
+        inverse = {item: 1 / volatility[item] for item in sorted(volatility, key=lambda item: item.symbol) if volatility[item] > 0}
+        total = math.fsum(inverse.values())
+        weights = {
+            item: Decimal(repr(value / total)).quantize(_WEIGHT_UNIT, rounding=ROUND_FLOOR)
+            for item, value in inverse.items()
+        }
+        cash = 1 - sum(weights.values(), Decimal(0))
+        return TargetWeights(as_of=market.as_of, weights=weights, cash={Currency.KRW: cash})
+
+
 def _least_volatile(market: PastMarketData, count: int) -> list[Instrument]:
+    volatility = _volatilities(market)
+    return sorted(volatility, key=lambda item: (volatility[item], item.symbol))[:count]
+
+
+def _volatilities(market: PastMarketData) -> dict[Instrument, float]:
     day = market.last_day
     rows = compute_selected_features(
         market.trading_days()[-_WINDOW:],
@@ -178,5 +208,4 @@ def _least_volatile(market: PastMarketData, count: int) -> list[Instrument]:
         features=(_VOLATILITY,),
         horizon_days=1,
     )[day]
-    volatility = {instrument: next(iter(row.values())) for instrument, row in rows.items()}
-    return sorted(volatility, key=lambda item: (volatility[item], item.symbol))[:count]
+    return {instrument: float(next(iter(row.values()))) for instrument, row in rows.items()}

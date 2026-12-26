@@ -12,8 +12,8 @@ from pathlib import Path
 from roboframework.market import require_aware
 from roboframework.storage.files import write_atomically
 
-from .acceptance import CRITERIA, AcceptanceCriteria
-from .confirmation import TRADE_GATE_FILE, ConfirmationLedger
+from .acceptance import CRITERIA, PORTFOLIO_CRITERIA, AcceptanceCriteria
+from .confirmation import TRADE_GATE_FILE, ConfirmationLedger, PortfolioConfirmationAttempt
 
 _FORMAT = "roboframework.trade-gate"
 _FORMAT_VERSION = 1
@@ -42,9 +42,15 @@ def require_trade_gate(directory: str | os.PathLike[str] | None, *, now: datetim
         raise _refused(f"no folder of the mark was given (--trade-gate-dir or {TRADE_GATE_DIR_VARIABLE})")
     folder = Path(directory)
     path = folder / TRADE_GATE_FILE
-    if folder.is_symlink() or path.is_symlink():
+    try:
+        linked = folder.is_symlink() or path.is_symlink()
+        exists = path.is_file()
+    except OSError as error:
+        # 폴더의 권한이 없으면 있는지도 알 수 없다.
+        raise _refused(f"cannot read {path}: {error}") from error
+    if linked:
         raise _refused(f"{path} must not be a symbolic link")
-    if not path.is_file():
+    if not exists:
         raise _refused(f"{path} does not exist")
     try:
         with path.open("rb") as handle:
@@ -118,3 +124,30 @@ def refresh_trade_gate(
     text = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
     write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
     return True
+
+
+def refresh_from_ledgers(
+    layer1: str | os.PathLike[str],
+    layer2: str | os.PathLike[str],
+    *,
+    checked_at: datetime,
+    criteria: AcceptanceCriteria = CRITERIA,
+    portfolio_criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
+) -> bool:
+    """두 층의 확인 장부를 읽어 1층 장부의 폴더에 있는 표시를 새로 하고, 두 층에 모두 통과가 있는지 돌려준다.
+
+    두 층 모두 지금 기준의 판으로 통과한 확인만 센다. 2층의 다시 보기는 세지 않는다. 어느 장부든 읽을 수 없으면
+    표시를 지우고 그 오류를 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+    """
+    try:
+        passed = [
+            item.candidate_id
+            for item in ConfirmationLedger(layer2, record=PortfolioConfirmationAttempt).attempts()
+            if item.passed and item.is_counted and item.criteria_version == portfolio_criteria.version
+        ]
+    except BaseException:
+        (Path(layer1) / TRADE_GATE_FILE).unlink(missing_ok=True)
+        raise
+    return refresh_trade_gate(ConfirmationLedger(layer1), passed, checked_at=checked_at, criteria=criteria)

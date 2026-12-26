@@ -16,6 +16,7 @@ from itertools import pairwise
 
 from roboframework.market import Instrument
 from roboframework.models import (
+    AllocationRule,
     Experiment,
     ExperimentModel,
     compute_experiment_future_returns,
@@ -23,13 +24,14 @@ from roboframework.models import (
     daily_mean,
 )
 
+from .allocation_run import PortfolioSpec, run_allocation
 from .comparison import run_benchmark
 from .fills import FillModel
 from .market_data import DailyMarketData, PastMarketData, require_day
 from .metrics import daily_returns, measure_costs
 from .predictions import PredictionTable, predict_days
 from .research import ResearchSettings
-from .runner import DELISTED_HALT_DAYS, BacktestResult, run_tranches
+from .runner import DELISTED_HALT_DAYS, AnyStrategy, BacktestResult, run_tranches
 from .validation import make_schedule, make_strategies
 
 # 폐지 전 마지막 이만큼의 봉 안에 산 것을 정리매매 안의 매수로 본다(Experiments.md 9.6).
@@ -38,6 +40,10 @@ LIQUIDATION_BARS = 7
 # 가짜 알파 배율을 잴 때 만드는 가짜 알파의 수.
 # @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
 NULL_SCALE_COUNT = 50
+# 우리 계좌의 돈(Portfolio.md 12.1). 여러 포트폴리오를 합친 계좌는 이 돈으로 돌린다.
+# @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+# @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+OUR_ACCOUNT_CASH = Decimal(10_000_000)
 # 이보다 덜 닮게 자른다. 알파 검사와 같은 값이다.
 _MAX_PERSISTENCE = 0.99
 
@@ -231,16 +237,45 @@ def measure_table(
 
     @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
     """
+    return measure_strategies(
+        data,
+        make_strategies(table, horizon_days, settings),
+        settings=settings,
+        start=start,
+        end=end,
+        fills=fills,
+        daily_ic=None if returns is None else daily_ic(table, returns),
+        null_scale=null_scale,
+    )
+
+
+def measure_strategies(
+    data: DailyMarketData,
+    strategies: Sequence[AnyStrategy],
+    *,
+    settings: ResearchSettings,
+    start: date,
+    end: date,
+    initial_cash: Decimal | None = None,
+    skip_threshold: Decimal | None = None,
+    fills: Sequence[FillModel] | None = None,
+    daily_ic: dict[date, float] | None = None,
+    null_scale: float | None = None,
+) -> GateMeasure:
+    """몫마다의 전략을 start~end에서 체결 씨앗마다 돌린다. 현금과 건너뛰기를 주지 않으면 연구 설정의 것이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    """
     visible = PastMarketData(data, require_day(end, "end"))
     backtests = [
         run_tranches(
             data=visible,
-            strategies=make_strategies(table, horizon_days, settings),
+            strategies=strategies,
             start=start,
             end=end,
-            initial_cash=settings.initial_cash,
+            initial_cash=settings.initial_cash if initial_cash is None else initial_cash,
             cost_model=settings.cost_model,
-            skip_threshold=settings.skip_threshold,
+            skip_threshold=settings.skip_threshold if skip_threshold is None else skip_threshold,
             annualization=settings.annualization,
             fill=fill,
         )
@@ -259,9 +294,72 @@ def measure_table(
             ).annual_cost
             for item in backtests
         ),
-        daily_ic=None if returns is None else daily_ic(table, returns),
+        daily_ic=daily_ic,
         null_scale=null_scale,
         backtest=backtests[0],
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AccountMeasure:
+    """여러 포트폴리오를 합친 계좌를 체결 씨앗마다 돌린 날마다의 수익과, 지켜본 포트폴리오가 사지 못한 몫의 평균.
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    """
+
+    seed_returns: tuple[dict[date, float], ...]
+    benchmark: dict[date, float]
+    unbought_share: float | None
+
+
+def measure_account(
+    data: DailyMarketData,
+    portfolios: Sequence[PortfolioSpec],
+    rule: AllocationRule,
+    *,
+    settings: ResearchSettings,
+    start: date,
+    end: date,
+    rebalance_days: int,
+    watch: str | None = None,
+) -> AccountMeasure:
+    """포트폴리오들을 한 계좌(OUR_ACCOUNT_CASH)에서 rule로 나눠 start~end에서 체결 씨앗마다 돌린다.
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    visible = PastMarketData(data, require_day(end, "end"))
+    benchmark = dict(run_benchmark(visible, start, end))
+    seeds, unbought = [], []
+    for fill in settings.fills():
+        found = run_allocation(
+            data=visible,
+            portfolios=portfolios,
+            rule=rule,
+            start=start,
+            end=end,
+            initial_cash=OUR_ACCOUNT_CASH,
+            cost_model=settings.cost_model,
+            costs=settings.trade_costs,
+            skip_threshold=settings.skip_threshold,
+            annualization=settings.annualization,
+            rebalance_days=rebalance_days,
+            benchmark=benchmark,
+            keep_history=False,
+            # 단순한 규칙은 시장 상태를 쓰지 않으므로 지수가 없는 날에도 잰다.
+            market_index=None,
+            fill=fill,
+            watch=watch,
+        )
+        seeds.append({line.day: line.daily_return for line in found.lines})
+        watched = [line.watched for line in found.lines if line.watched is not None]
+        wanted = sum((item[0] for item in watched), Decimal(0))
+        if wanted > 0:
+            unbought.append(float(sum((item[1] for item in watched), Decimal(0)) / wanted))
+    return AccountMeasure(
+        seed_returns=tuple(seeds),
+        benchmark=benchmark,
+        unbought_share=statistics.fmean(unbought) if unbought else None,
     )
 
 

@@ -31,6 +31,9 @@ POLICY_FILE = "policy.json"
 WEIGHTS_FILE = "weights.safetensors"
 _CELLS = (0.0, 0.25, 0.5, 0.75, 1.0)
 _LAST_SCALE = 0.1
+# 학습 상태의 이름 앞과, Adam이 가중치마다 두는 칸.
+_ADAM = "adam"
+_ADAM_PARTS = ("step", "exp_avg", "exp_avg_sq")
 # 학습 바퀴의 시작 금액을 내리는 단위(원).
 _EQUITY_STEP = 10_000
 
@@ -517,7 +520,7 @@ class AllocationPolicy:
 
     @classmethod
     def from_files(cls, files: Mapping[str, bytes], *, device: str | None = None) -> "AllocationPolicy":
-        """to_files가 준 것에서 다시 만든다. 기준 정책은 읽은 정책이고 Adam은 새로 시작한다."""
+        """to_files가 준 것에서 다시 만든다. 기준 정책은 읽은 정책이고 Adam은 새로 시작한다(load_training_state로 잇는다)."""
         torch = _torch._load_library()
         from safetensors import SafetensorError
         from safetensors.torch import load
@@ -555,6 +558,65 @@ class AllocationPolicy:
                 policy._parameters[name].copy_(value.to(device=policy.device, dtype=policy._dtype))
         policy.begin_round()
         return policy
+
+    def training_state(self) -> dict[str, Any]:
+        """Adam의 상태: adam.<가중치의 번호>.<칸> → CPU 텐서의 복사본. 배운 적이 없으면 비어 있다."""
+        return {
+            f"{_ADAM}.{number}.{part}": value.detach().cpu().contiguous().clone()
+            for number, values in self._optimizer.state_dict()["state"].items()
+            for part, value in values.items()
+        }
+
+    def load_training_state(self, state: Mapping[str, Any]) -> None:
+        """training_state가 준 것으로 Adam을 되돌린다. 이 정책의 것이 아니면 ValueError이고 Adam은 그대로다."""
+        if not isinstance(state, Mapping):
+            raise TypeError(f"state must be a mapping, got {type(state).__name__}")
+        self._check_training_state(state)
+        # Adam은 받은 텐서를 그 자리에서 고친다. 부른 쪽의 값이 바뀌지 않게 복사한다.
+        found = {
+            number: {part: state[f"{_ADAM}.{number}.{part}"].detach().clone() for part in _ADAM_PARTS}
+            for number in range(len(self._parameters))
+            if f"{_ADAM}.{number}.step" in state
+        }
+        groups = self._optimizer.state_dict()["param_groups"]
+        self._optimizer.load_state_dict({"state": found, "param_groups": groups})
+
+    def _check_training_state(self, state: Mapping[str, Any]) -> None:
+        torch = _torch._load_library()
+        places = {
+            f"{_ADAM}.{number}.{part}": (name, part)
+            for number, name in enumerate(self._parameters)
+            for part in _ADAM_PARTS
+        }
+        unknown = sorted(str(key) for key in state if key not in places)
+        if unknown:
+            raise ValueError(f"the training state has names this policy does not have: {unknown}")
+        layers = {places[key][0].rpartition(".")[0] for key in state}
+        if layers:
+            # 머리는 하이퍼파라미터를 뽑은 학습에만 상태가 있다. 나머지는 한 번 배우면 모두 생긴다.
+            layers |= {
+                name.rpartition(".")[0] for name in self._parameters if not name.startswith("head")
+            }
+        missing = sorted(
+            key
+            for key, (name, _) in places.items()
+            if name.rpartition(".")[0] in layers and key not in state
+        )
+        if missing:
+            raise ValueError(f"the training state misses {missing}")
+        for key, value in state.items():
+            name, part = places[key]
+            if not isinstance(value, torch.Tensor):
+                raise TypeError(f"{key} must be a tensor, got {type(value).__name__}")
+            shape = () if part == "step" else tuple(self._parameters[name].shape)
+            if tuple(value.shape) != shape:
+                raise ValueError(f"{key} must have shape {shape}, got {tuple(value.shape)}")
+            if not value.is_floating_point() or not bool(torch.isfinite(value).all()):
+                raise ValueError(f"{key} must hold finite real numbers")
+            if part == "exp_avg_sq" and bool((value < 0).any()):
+                raise ValueError(f"{key} must not be negative")
+            if part == "step" and (float(value) < 1 or not float(value).is_integer()):
+                raise ValueError(f"{key} must be a whole number of at least 1, got {float(value)}")
 
 
 def _starting_equity(value: Any) -> tuple[int, int]:

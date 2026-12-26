@@ -193,9 +193,11 @@ class EnteringRule(AllocationRule):
         self._after = frozenset(portfolios)
         self._before = (self._after - {exploration.trial}) | ({exploration.left} - {None})
         self._entered_on = exploration.entered_on
+        # 거래일이 아닌 날이 적혔으면 그 뒤 첫 거래일에 들어온 것으로 센다. 그 까닭으로 목표가 막히지 않게 한다.
+        entered_on = min((day for day in trading_days if day >= self._entered_on), default=self._entered_on)
         self._rule = rule
         self._slot = ExplorationSlotRule(
-            rule, TrialPortfolio(name=exploration.trial, entered_on=self._entered_on), trading_days, today
+            rule, TrialPortfolio(name=exploration.trial, entered_on=entered_on), trading_days, today
         )
         self._today = today
 

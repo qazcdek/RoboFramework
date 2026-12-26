@@ -246,6 +246,14 @@ class PortfolioModelStrategy(HoldingStrategy):
             + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in self._features]
         )
 
+    def countable(self, market: PastMarketData, day: date) -> int:
+        """그날 고른다면 예측과 전략의 통계량이 모두 있는 종목의 수. 창이 덜 찼으면 0이다."""
+        row = self._predictions.days.get(day) or {}
+        past = PastMarketData(market, day)
+        if not row or len(past.trading_days()) < self.history_days:
+            return 0
+        return len(self._compute_features(past, row.keys())) if self._features else len(row)
+
     @property
     def needs_long_history(self) -> bool:
         """기본 지표 넷 밖의 통계량(베타, 일수익률 흐름)을 쓰는지. 그 창이 차기 전에는 전략이 아무것도 들지 못한다."""

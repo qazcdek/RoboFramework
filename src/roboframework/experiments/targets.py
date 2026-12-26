@@ -32,7 +32,7 @@ from roboframework.models import (
 from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 
 from .allocation import AllocationSetting, is_allocation_document
-from .exploration_slot import AccountDays, ExplorationBook
+from .exploration_slot import AccountDays, AccountDaysBook, ExplorationBook
 from .grpo import POLICY_FOLDER, fold_folder
 from .journal import Attempt, AttemptStatus, ExperimentJournal, early_data_message, quarter_at
 from .live_allocation import (
@@ -314,6 +314,11 @@ class TargetsBook:
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self._directory = Path(directory)
 
+    @property
+    def directory(self) -> Path:
+        """목표 폴더."""
+        return self._directory
+
     def path(self, day: date) -> Path:
         """그날 파일의 경로."""
         return self._directory / f"{day.isoformat()}.json"
@@ -429,10 +434,7 @@ def make_daily_targets(
     if not isinstance(outcome, dict):
         raise TargetsRefused(RefusalReason.FAILED, str(getattr(outcome, "error", outcome)))
     if policy is not None:
-        accounts = outcome.pop("exploration_days", None)
-        if accounts is not None and allocations is not None:
-            # 두 계좌의 수익은 목표 파일에 적지 않고 운용 시도 기록 폴더에 둔다.
-            ExplorationBook(allocations.directory).write_days(AccountDays.from_document(accounts))
+        explored = _save_days(book, outcome)
         outcome = {
             **outcome,
             "allocation": {
@@ -442,6 +444,7 @@ def make_daily_targets(
                 "fingerprint": policy.fingerprint,
                 "learned_on": dict(policy.learned_on),
                 **outcome["allocation"],
+                **explored,
             },
         }
     created_at = require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
@@ -450,13 +453,32 @@ def make_daily_targets(
     return document
 
 
+def _save_days(book: TargetsBook, outcome: dict[str, object]) -> dict[str, object]:
+    """두 계좌의 날들을 목표 폴더에 쓰고 목표 파일의 exploration 칸을 만든다. 후보가 없으면 빈 값이다.
+
+    두 계좌의 수익은 목표 파일에 적지 않는다. 쓰지 못해도 목표를 막지 않고 까닭만 적는다. 날들은 날마다 들어온 날부터
+    새로 셈하므로 다음 날 다시 다 찬다.
+    """
+    found = outcome.pop("exploration", None)
+    if not isinstance(found, dict):
+        return {}
+    accounts, problem = found.pop("accounts"), found.pop("problem")
+    if accounts is not None:
+        try:
+            AccountDaysBook(book.directory).write(AccountDays.from_document(accounts))
+        except (OSError, ValueError) as error:
+            problem = _describe(error)
+    return {"exploration": {**found, "days_saved": problem is None, "days_problem": problem}}
+
+
 def _explored(policy: ChosenPolicy, allocations: ExperimentJournal) -> ChosenPolicy:
     """탐색 자리의 장부가 있으면 그 지금 설정으로 바꾼다. 없으면 배포된 시도의 설정 그대로다."""
     try:
         slot = ExplorationBook(allocations.directory).read()
     except (OSError, ValueError) as error:
         raise TargetsRefused(RefusalReason.NO_POLICY, f"the exploration slot cannot be read: {error}") from None
-    if slot is None:
+    # 줄에 서 있기만 하면 매일의 목표는 장부와 관계없다.
+    if slot is None or slot.running == slot.base:
         return policy
     if slot.base != policy.setting:
         raise TargetsRefused(
@@ -554,10 +576,10 @@ def _allocate_in_process(
         return refused
     except InputsUnavailable as missing:
         return TargetsRefused(RefusalReason.NO_INPUTS, str(missing))
-    return _allocation_parts(found)
+    return _allocation_parts(found, chosen)
 
 
-def _allocation_parts(found: LiveAllocation) -> dict[str, object]:
+def _allocation_parts(found: LiveAllocation, setting: AllocationSetting) -> dict[str, object]:
     result = found.day
     decision = result.last_decision.decision
     parts = {
@@ -590,11 +612,12 @@ def _allocation_parts(found: LiveAllocation) -> dict[str, object]:
             "missing_inputs": list(found.missing_inputs),
         },
     }
-    if found.accounts is not None:
-        parts["exploration_days"] = found.accounts.to_document()
-        parts["allocation"]["exploration"] = {  # type: ignore[index]
-            "trial": found.accounts.trial,
-            "entered_on": found.accounts.entered_on.isoformat(),
+    if setting.trial is not None and setting.exploration is not None:
+        parts["exploration"] = {
+            "trial": setting.trial,
+            "entered_on": setting.exploration.entered_on.isoformat(),  # type: ignore[union-attr]
+            "accounts": None if found.accounts is None else found.accounts.to_document(),
+            "problem": found.accounts_problem,
         }
     return parts
 

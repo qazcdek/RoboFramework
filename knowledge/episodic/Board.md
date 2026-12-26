@@ -46,20 +46,13 @@
 - 참고: 실제 systemd에 설치하거나 켜지 마라. 시험은 임시 폴더로만 한다. `services/trading*`, `feedback*`, `collection_flows.py`는 평가 중이니 두어라.
 - 고칠 점: [모두 수락됨] 켜는 일은 리드가 사용자에게 알린 뒤 한다.
 
-### M5-T6 → models
-
-- 목표: 강화학습의 학습 상태(Adam)를 내고 되읽는 공개 메서드를 정책에 두어, experiments가 `policy._optimizer`를 바로 만지지 않게 한다.
-- 범위: `src/roboframework/models/allocation_policy.py`, 그 시험, Portfolio.md 11.11. `Models.md` 13.10이 권한 꼴을 지금의 숙제 칸 `screening.families`(ExperimentsHomework.md)에 맞춘다.
-- 완료 조건: (1) 상태를 이름 붙은 숫자 묶음으로 내고, 그것으로 되돌린다. 담는 값과 꼴은 지금 `experiments/grpo.py`의 543~580줄 둘레가 만드는 것과 바이트까지 같아 이미 쓴 `latest/training.safetensors`를 읽을 수 있다. (2) 정책의 크기나 이름이 다른 상태는 거절한다. (3) 되돌린 뒤의 학습이 끊지 않은 것과 바이트까지 같다(CPU, 작은 자료). (4) 있던 정책의 저장과 읽기, 내는 비중은 바이트까지 그대로다. (5) `check_docs`, `check_pointers`, `tests/unit/roboframework/models`.
-- 참고: `grpo.py`를 옮기는 일은 뒤에 backtest가 한다. S64: 실제 자료로 배우지 않는다.
-
 ### M10-T3 → backtest
 
-- 목표: 2층(포트폴리오 전략)의 확인 명령을 만들고, 통과한 전략을 탐색 자리에 들이고 내보내는 길을 끝까지 잇는다(Portfolio.md 12.9의 3단계).
-- 범위: `src/roboframework/experiments/`, `src/roboframework/backtest/`, 그 시험, Experiments.md, Backtest.md. Portfolio.md는 models의 문서라 바꿀 것이 있으면 보고에 적는다. 1층 확인 명령(`confirmation*.py`)은 수락되었다. 장부, 새 프로세스, 죽었다 다시 시작, 쓰기 확인, 95% 문턱의 코드는 다시 쓴다.
-- 완료 조건: (1) Portfolio.md 12.2~12.6대로 관문 2와 3을 재고 2층 확인 장부(1층과 따로, 모두 10번과 분기 3번)에 돌리기 전에 적는다. 아무 데서나 죽여도 횟수가 새거나 두 번 쓰이지 않는다. (2) 확인이 끝나면 `refresh_trade_gate`를 부른다. 1층과 2층 기록의 `criteria_version`을 모두 본다. (3) 통과한 전략을 탐색 자리에 `add`하고, 사람이 부르는 명령으로 `enter`, `settle`한다(`enter`는 매일의 모의투자를 바꾸므로 저절로 하지 않는다). (4) `enter`는 거래일이 아니면 거절한다(지금은 토요일에 들이면 날마다 목표가 거부된다). (5) `exploration_days.json`을 읽기 전용인 운용 시도 폴더가 아니라 **그날의 목표 파일을 쓰는 폴더**에 쓰고, 쓰지 못해도 목표는 나오며 그 사실을 드러낸다. 더 짧은 것으로 덮지 않고, 종목을 정렬해 더해 같은 날은 바이트까지 같다. (6) 후보가 없는 날의 목표 파일은 지금과 바이트까지 같다. (7) 가짜 자료로 확인 → 들이기 → 날마다의 목표 → 판단 → 내보내기를 한 번에 잇는 시험. (8) 몫의 첫 배분이 들어온 뒤 첫 결정 시점임을 Experiments.md 5.8에 적는다. 1층 확인은 `CONFIRMATION_LAST_DAY`가 날들에 없으면 거절하게 한다(12월 30일만 빠진 저장소가 지나간다).
-- 참고: Portfolio.md 12~13절, Experiments.md 5.8, 9절, 9.16, S62, S64, S68, S72, R77. 실제 자료의 확인은 리드가 한다. 강화학습은 다시 배우지 않는다.
-- 고칠 점: [gate1 평가에서, 작은 것] `require_trade_gate`가 표시 폴더의 권한이 없을 때 `OSError`로 1이 되지 않고 다른 거절처럼 까닭과 2로 끝나게 한다.
+- 목표: 2층(포트폴리오 전략)의 남은 두 관문, 잠근 시험(관문 4)과 비용 견딤(관문 5)을 재는 명령을 만들어, 줄에 선 후보를 잠정이 아니라 2층 합격으로 만들 수 있게 한다(Portfolio.md 12.9의 단계 4).
+- 범위: `src/roboframework/experiments/`, `src/roboframework/backtest/`, 그 시험, Experiments.md, Backtest.md. Portfolio.md는 models의 문서라 바꿀 것은 보고에 적는다. 1층의 관문 4와 5에 쓴 코드와 횟수 장부를 다시 쓴다.
+- 완료 조건: (1) Portfolio.md 12장의 관문 4와 5를 그대로 재고, 홀드아웃을 보기 전에 장부에 적는다. 아무 데서나 죽여도 횟수가 새거나 두 번 쓰이지 않는다. (2) 관문 2와 3을 지난 확인 기록이 없는 전략은 시작하기 전에 거절한다. (3) 화면에는 통과 여부만 보이고 홀드아웃의 값은 장부에만 남는 1층의 방식과 같다. (4) 지난 후보는 `enter`가 `--accept-provisional` 없이 들인다. 지나지 못한 후보는 줄에서 빠지고 까닭이 남는다. (5) 후보가 없는 날의 `targets`는 바이트까지 그대로다. (6) `check_docs`, `check_pointers`, `tests/unit/roboframework/experiments`와 `backtest`.
+- 참고: Portfolio.md 12장, Experiments.md 9.12~9.17, S62, S64, S68, S72. 실제 자료로는 돌리지 않는다.
+- 고칠 점: 함께 할 작은 것 셋. (가) `experiments/grpo.py`가 `policy._optimizer` 대신 `training_state`와 `load_training_state`를 쓴다. 이미 쓴 파일을 읽을 수 있어야 하고, 견줄 때는 파일 전체가 아니라 값의 묶음으로 견준다. (나) `refresh_mark`에 없는 2층 폴더를 주면 표준 오류에 까닭을 한 줄 적는다. (다) ExperimentsHomework.md의 "models의 권장 안(`screening.levels`)과 달리"는 낡은 말이라 지운다.
 
 ### M3-T10 → data
 

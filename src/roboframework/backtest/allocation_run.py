@@ -831,7 +831,12 @@ class _Engine:
         wanted = missing = Decimal(0)
         with localcontext() as context:
             context.prec = _PRECISION
-            for item, weight in target.weights.items():
+            # 더하는 차례가 바뀌면 끝자리가 달라지므로 종목의 차례를 정해 둔다.
+            ordered = sorted(
+                target.weights.items(),
+                key=lambda pair: (pair[0].market.value, pair[0].asset_class.value, pair[0].symbol),
+            )
+            for item, weight in ordered:
                 own = self.weights[self.watch] * weight * equity  # type: ignore[index]
                 goal = decided.target.weights.get(item, Decimal(0)) * equity
                 if own <= 0 or goal <= 0:

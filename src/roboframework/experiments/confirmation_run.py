@@ -6,16 +6,11 @@
 import dataclasses
 import hashlib
 import math
-import multiprocessing
 import os
-import pickle
 import statistics
-import tempfile
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from multiprocessing.connection import Connection
 from pathlib import Path
 
 from roboframework.backtest import (
@@ -68,6 +63,17 @@ from .confirmation import (
     ConfirmationLedger,
     candidate_id,
 )
+from .counted_run import (
+    ConfirmationRunError as ConfirmationRunError,
+)
+from .counted_run import (
+    LocalSession,
+    ProcessSession,
+    prepare_folder,
+    require_loader,
+    returns_file,
+    run_counted,
+)
 
 # 정답(예측 대상)을 재는 방법의 판. 이름은 같은데 재는 방법이 바뀌면(예: 배당을 넣음) 올린다.
 # 올리면 같은 실험도 장부에서 다른 후보로 센다.
@@ -88,10 +94,12 @@ CONFIRMATION_LAST_DAY = date(2019, 12, 30)
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
 CONFIRMATION_REQUIRED_YEARS = (2017, 2018, 2019)
 # 학습이 이날보다 일찍 시작하면 2020년을 배운 것이라 견딤을 잴 수 없다(9.2).
-_STRESS_TRAINING_FROM = date(2021, 1, 4)
+# @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+STRESS_TRAINING_FROM = date(2021, 1, 4)
 # 9.6의 문턱: 정리매매 안의 매수가 낳은 손익의 몫, 보류로 보는 몫.
-_LIQUIDATION_LIMIT = 0.05
-_HOLD_LIMIT = 0.01
+# @doc: knowledge/semantic/design/Experiments.md#96-폐지-종목까지-든-긴-자료와-거꾸로-시험의-치우침
+LIQUIDATION_LIMIT = 0.05
+HOLD_LIMIT = 0.01
 # 9.4: 관문 1을 지난 우연한 후보가 관문 2를 지날 확률의 모의 범위(정답 5일~20일).
 _CHANCE_PER_LOOK = (0.021, 0.029)
 _FORMAT = "roboframework.confirmation-gates"
@@ -99,13 +107,6 @@ _FORMAT = "roboframework.confirmation-gates"
 
 class ConfirmationDataError(Exception):
     """폐지 종목을 합치기 전의 자료라 확인을 할 수 없다. 장부에 세지 않는다.
-
-    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
-    """
-
-
-class ConfirmationRunError(Exception):
-    """확인이 실패했다. 확인 구간의 값이 새지 않게 원래 오류를 담지 않고 장부에만 적는다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
@@ -195,14 +196,19 @@ def require_merged(status: BackfillStatus | None, first_day: date) -> BackfillSt
     return status
 
 
-def require_not_confirmed(directory: str | os.PathLike[str], candidate: str) -> None:
+def require_not_confirmed(
+    directory: str | os.PathLike[str],
+    candidate: str,
+    *,
+    record: type[ConfirmationAttempt] = ConfirmationAttempt,
+) -> None:
     """장부에 이 후보의 기록이 있으면 언제 어떻게 끝났는지와 함께 ConfirmationAlreadyUsedError. 자료를 보지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
     if not Path(directory).is_dir():
         return
-    for item in ConfirmationLedger(directory).attempts():
+    for item in ConfirmationLedger(directory, record=record).attempts():
         if item.candidate_id != candidate:
             continue
         if not item.is_finished:
@@ -213,6 +219,30 @@ def require_not_confirmed(directory: str | os.PathLike[str], candidate: str) -> 
             result = "passed" if item.passed else "failed"
         raise ConfirmationAlreadyUsedError(
             f"candidate {candidate} was already confirmed at {item.started_at.isoformat()}: {result}"
+        )
+
+
+def require_usable(model: ExperimentModel, settings: ResearchSettings, open_end: date) -> None:
+    """확인할 수 있는 모델인지 본다: 매매할 수 있는 대상, 맞는 설정, 열린 구간과 확인 구간 밖의 학습. 아니면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    if not model.experiment.is_tradable:
+        raise ValueError("the experiment predicts something that cannot be traded")
+    require_fitting_gap(model.experiment, settings)
+    settings.require_calibration_choice(model.experiment)
+    period = model.manifest.training_period
+    if period is None:
+        raise ValueError("the model does not say when it was trained")
+    # 설명서의 기간은 끝을 포함하지 않으므로 마지막 학습일은 하루 앞이다.
+    last_day = period.end.astimezone(Market.KR.timezone).date() - timedelta(days=1)
+    if last_day > open_end:
+        raise ValueError(f"the model was trained after the open period ends on {open_end}")
+    first_day = period.start.astimezone(Market.KR.timezone).date()
+    if first_day <= CONFIRMATION_PERIOD[1] and last_day >= CONFIRMATION_PERIOD[0]:
+        raise ValueError(
+            f"the model learned from {first_day} to {last_day}, inside the confirmation period "
+            f"{CONFIRMATION_PERIOD[0]} to {CONFIRMATION_PERIOD[1]}"
         )
 
 
@@ -234,6 +264,7 @@ class ConfirmationRunner:
         alpha_samples: Mapping[str, tuple[date, date]] | None = None,
         incumbent_id: str | None = None,
         create_ledger: bool = False,
+        finished_portfolio_confirmations: int = 0,
         criteria: AcceptanceCriteria = CRITERIA,
         null_scale_count: int = NULL_SCALE_COUNT,
     ) -> None:
@@ -244,30 +275,26 @@ class ConfirmationRunner:
         if not isinstance(settings, ResearchSettings):
             raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
         if load_data is not None:
-            if not callable(load_data):
-                raise TypeError("load_data must be callable")
-            try:
-                pickle.dumps(load_data)
-            except Exception as error:
-                raise TypeError(f"load_data must be picklable: {error}") from error
+            require_loader(load_data)
         self._status = backfill_status
         self._data = data
         self._settings = settings
         self._load_data = load_data
         self._clock = clock or (lambda: datetime.now(UTC))
         self._ledger = ConfirmationLedger(directory, criteria=criteria)
-        self._directory = Path(directory)
         self._criteria = criteria
         self._samples = dict(alpha_samples or {})
         self._null_scale_count = null_scale_count
         self._incumbent_id = incumbent_id
         self._create_ledger = create_ledger
+        # 이 후보보다 먼저 끝난 2층 확인의 수. 0이면 장부의 모양이 앞과 같다.
+        self._finished_portfolios = finished_portfolio_confirmations or None
         today = require_aware(self._clock(), "clock").astimezone(Market.KR.timezone).date()
         self._open_end = split_holdout(data.trading_days(), as_of=today, gap_days=settings.gap_days).open_end
 
     def returns_path(self, candidate: str) -> Path:
         """후보의 확인 구간의 날마다의 수익 파일."""
-        return self._directory / "returns" / f"{candidate}.json"
+        return returns_file(self._ledger, candidate)
 
     def confirm(
         self, folder: str | os.PathLike[str], *, incumbent: str | os.PathLike[str] | None = None
@@ -280,13 +307,13 @@ class ConfirmationRunner:
         experiment = model.experiment
         candidate = confirmation_candidate([experiment.id])
         # 이미 확인한 후보면 다른 검사보다 먼저 그렇다고 답한다.
-        require_not_confirmed(self._directory, candidate)
+        require_not_confirmed(self._ledger.directory, candidate)
         status = require_merged(self._status, CONFIRMATION_FIRST_DAY)
-        self._require_usable(model)
+        require_usable(model, self._settings, self._open_end)
         incumbent_record = None
         if incumbent is not None:
             other = load_experiment_model(incumbent)
-            self._require_usable(other)
+            require_usable(other, self._settings, self._open_end)
             if self._incumbent_id is None:
                 raise ValueError("the experiment ID of attempt 33 is needed to confirm with an incumbent")
             if other.experiment.id != self._incumbent_id:
@@ -304,7 +331,7 @@ class ConfirmationRunner:
         model_sha256 = folder_sha256(folder)
         if self._load_data is not None:
             del model
-        self._require_folder(candidate)
+        prepare_folder(self._ledger, candidate, create=self._create_ledger)
         probe = self._attempt(candidate, model_sha256, status, incumbent_record)
         self._ledger.require_open(probe)
         arguments = (
@@ -317,38 +344,22 @@ class ConfirmationRunner:
         )
         # 준비(시세, 예측, 첫날)는 정답과 수익을 보지 않는다. 여기서 실패하면 세지 않는다.
         session = (
-            _ProcessSession(self._load_data, arguments)
+            ProcessSession(self._load_data, prepare_confirmation, measure_confirmation, arguments)
             if self._load_data is not None
-            else prepare_confirmation(self._data, *arguments)
+            else LocalSession(prepare_confirmation(self._data, *arguments), measure_confirmation)
         )
         started = self._attempt(candidate, model_sha256, status, incumbent_record)
-        try:
-            # 준비하는 동안 바뀌었을 수 있어 적기 바로 앞에서 한 번 더 본다.
-            self._require_writable_returns()
-            # 돌리다 멈춰도 다시 확인하지 못하게 재기 전에 적는다.
-            self._ledger.begin(started)
-        except BaseException:
-            if isinstance(session, _ProcessSession):
-                session.stop()
-            raise
-        outcome: dict[str, object] | None = None
-        finished: ConfirmationAttempt | None = None
-        interrupted = False
-        try:
-            found = (
-                session.measure(self._null_scale_count)
-                if isinstance(session, _ProcessSession)
-                else measure_confirmation(session, self._null_scale_count)
-            )
+
+        def judge(found: Mapping[str, object]) -> tuple[bool, dict[str, object], ConfirmationVerdict]:
             outcome = self._judge(found, experiment.answer_days)
             outcome["seen_alphas"] = list(seen)
             outcome["unknown_alphas"] = list(unknown)
             # 장부에 결과를 적기 전에 날마다의 수익을 남긴다. 그 사이에 죽으면 끝나지 않은 기록으로 남고,
             # 관문 5는 이 파일로만 잰다.
-            outcome["returns_saved"] = _returns_saved(self.returns_path(candidate), found["candidate"])
+            outcome["returns_saved"] = save_returns(self.returns_path(candidate), found["candidate"])
             held = bool(outcome["held"])
             passed = bool(outcome["confirmation"]["passed"]) and bool(outcome["stress"]["passed"]) and not held
-            verdict = ConfirmationVerdict(
+            return passed, outcome, ConfirmationVerdict(
                 candidate_id=candidate,
                 outcome="held" if held else "passed" if passed else "failed",
                 confirmation_passed=bool(outcome["confirmation"]["passed"]),
@@ -361,21 +372,8 @@ class ConfirmationRunner:
                 day_count=int(outcome["confirmation"]["day_count"]),
                 returns_saved=bool(outcome["returns_saved"]),
             )
-            # JSON으로 적을 수 없는 값(무한대 등)이면 여기서 실패로 적힌다.
-            finished = dataclasses.replace(started, passed=passed, gates=outcome)
-        except KeyboardInterrupt:
-            interrupted = True
-        except _ProcessFailure as error:
-            failure = error.text
-        except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 실패로 적는다
-            failure = _describe(error)
-        if interrupted:
-            raise KeyboardInterrupt
-        if finished is None:
-            self._ledger.finish(dataclasses.replace(started, error=failure))
-            raise ConfirmationRunError(f"confirmation of {candidate} failed; see the ledger")
-        self._ledger.finish(finished)
-        return verdict
+
+        return run_counted(self._ledger, session, started, judge, self._null_scale_count)
 
     def _attempt(
         self,
@@ -397,51 +395,8 @@ class ConfirmationRunner:
             delisted_sha256=status.delisted_sha256,
             started_at=self._clock(),
             incumbent=None if incumbent is None else dict(incumbent),
+            finished_portfolio_confirmations=self._finished_portfolios,
         )
-
-    def _require_folder(self, candidate: str) -> None:
-        """장부의 폴더가 없거나 기록이 없으면 만들라고 밝혔을 때만 쓴다. 모르는 파일이나 이 후보의 수익 파일이 있으면 거절."""
-        if self._directory.exists() and not self._directory.is_dir():
-            raise ValueError(f"the confirmation folder {self._directory} is not a folder")
-        if not self._create_ledger and (not self._directory.exists() or self._ledger.count() == 0):
-            state = "has no confirmation record" if self._directory.exists() else "does not exist"
-            raise ValueError(
-                f"the confirmation folder {self._directory} {state}; say that a new ledger is wanted to use it"
-            )
-        self._directory.mkdir(parents=True, exist_ok=True)
-        self._ledger.require_known_files()
-        if self.returns_path(candidate).exists():
-            raise ValueError(f"a returns file for {candidate} already exists without a ledger record")
-        self._require_writable_returns()
-
-    def _require_writable_returns(self) -> None:
-        """수익 폴더를 만들고 실제로 파일을 써 본다. 쓸 수 없으면 적기 전에 ValueError."""
-        folder = self._directory / "returns"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=folder, prefix=".", suffix=".tmp") as probe:
-                probe.write(b"{}")
-        except OSError as error:
-            raise ValueError(f"the returns folder {folder} cannot be written: {error}") from error
-
-    def _require_usable(self, model: ExperimentModel) -> None:
-        if not model.experiment.is_tradable:
-            raise ValueError("the experiment predicts something that cannot be traded")
-        require_fitting_gap(model.experiment, self._settings)
-        self._settings.require_calibration_choice(model.experiment)
-        period = model.manifest.training_period
-        if period is None:
-            raise ValueError("the model does not say when it was trained")
-        # 설명서의 기간은 끝을 포함하지 않으므로 마지막 학습일은 하루 앞이다.
-        last_day = period.end.astimezone(Market.KR.timezone).date() - timedelta(days=1)
-        if last_day > self._open_end:
-            raise ValueError(f"the model was trained after the open period ends on {self._open_end}")
-        first_day = period.start.astimezone(Market.KR.timezone).date()
-        if first_day <= CONFIRMATION_PERIOD[1] and last_day >= CONFIRMATION_PERIOD[0]:
-            raise ValueError(
-                f"the model learned from {first_day} to {last_day}, inside the confirmation period "
-                f"{CONFIRMATION_PERIOD[0]} to {CONFIRMATION_PERIOD[1]}"
-            )
 
     def _judge(self, found: Mapping[str, object], answer_days: int) -> dict[str, object]:
         criteria = self._criteria
@@ -458,8 +413,8 @@ class ConfirmationRunner:
         if check.rewritten_daily_ic:
             again = _ic_values(check.rewritten_daily_ic, candidate, answer_days, scale, criteria)
             rewritten_ok = _ic_passes(again, criteria) or not _ic_passes(values, criteria)
-        delisting_ok = check.liquidation_share <= _LIQUIDATION_LIMIT and rewritten_ok
-        held = check.missing_adjusted_share > _HOLD_LIMIT or check.unpriced_share > _HOLD_LIMIT
+        delisting_ok = check.liquidation_share <= LIQUIDATION_LIMIT and rewritten_ok
+        held = check.missing_adjusted_share > HOLD_LIMIT or check.unpriced_share > HOLD_LIMIT
         gate = confirmation_gate(
             sharpe=sharpe,
             m=values["m"],
@@ -542,6 +497,28 @@ class ConfirmationRunner:
         return document
 
 
+def confirmation_days(days: Sequence[date]) -> list[date]:
+    """시세의 거래일에서 확인 구간의 날들. 첫 거래일이나 마지막 거래일(2019-12-30)이 없으면 ConfirmationDataError.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    inside = [day for day in days if CONFIRMATION_PERIOD[0] <= day <= CONFIRMATION_PERIOD[1]]
+    if not inside:
+        raise ConfirmationDataError("the data has no day from 2016 to 2019")
+    if inside[0] != CONFIRMATION_FIRST_DAY:
+        raise ConfirmationDataError(
+            f"the data from 2016 starts on {inside[0]}, not on the first trading day {CONFIRMATION_FIRST_DAY}"
+        )
+    if inside[-1] < CONFIRMATION_LAST_DAY:
+        raise ConfirmationDataError(
+            f"the data ends on {inside[-1]} in 2019, before the last trading day {CONFIRMATION_LAST_DAY}"
+        )
+    if CONFIRMATION_LAST_DAY not in inside:
+        # 뒤의 날(휴장인 12월 31일)만 있는 저장소도 마지막 거래일이 빠진 것이다.
+        raise ConfirmationDataError(f"the data has no {CONFIRMATION_LAST_DAY}, the last trading day of 2019")
+    return inside
+
+
 @dataclass(slots=True, kw_only=True)
 class PreparedConfirmation:
     """준비를 마친 확인: 시세, 모델, 정한 첫날과 끝날, 표. 정답과 수익은 아직 보지 않았다.
@@ -586,18 +563,8 @@ def prepare_confirmation(
     horizon = experiment.horizon_days
     visible = PastMarketData(data, open_end)
     days = visible.trading_days()
-    inside = [day for day in days if CONFIRMATION_PERIOD[0] <= day <= CONFIRMATION_PERIOD[1]]
-    if not inside:
-        raise ConfirmationDataError("the data has no day from 2016 to 2019")
-    if inside[0] != CONFIRMATION_FIRST_DAY:
-        raise ConfirmationDataError(
-            f"the data from 2016 starts on {inside[0]}, not on the first trading day {CONFIRMATION_FIRST_DAY}"
-        )
+    inside = confirmation_days(days)
     end = inside[-1]
-    if end < CONFIRMATION_LAST_DAY:
-        raise ConfirmationDataError(
-            f"the data ends on {end} in 2019, before the last trading day {CONFIRMATION_LAST_DAY}"
-        )
     full = predict_table(model, visible, inside)
     full_baselines = baseline_tables(visible, inside, horizon_days=horizon)
     groups: list[tuple[list[PredictionTable], int]] = [([full, *full_baselines.values()], horizon)]
@@ -606,7 +573,7 @@ def prepare_confirmation(
         other = load_experiment_model(incumbent)
         other_full = predict_table(other, visible, inside)
         groups.append(([other_full], other.experiment.horizon_days))
-    start, day_lists = _first_measured_day(days, inside, groups, settings, criteria.min_value_stocks)
+    start, day_lists = first_measured_day(days, inside, groups, settings, criteria.min_value_stocks)
     table_days = day_lists[0]
     table = PredictionTable(prediction_name=full.prediction_name, days={day: full.days[day] for day in table_days})
     # 늘 같은 순위가 첫날의 순위를 쓰도록 견줄 대상의 표는 잴 날로 다시 만든다.
@@ -622,7 +589,7 @@ def prepare_confirmation(
     coverage = measured_coverage(inside, start, measured, criteria)
     stress_table = stress_answer_end = None
     stress_days = [day for day in days if STRESS_PERIOD[0] <= day <= STRESS_PERIOD[1]]
-    if stress_days and training_start >= _STRESS_TRAINING_FROM:
+    if stress_days and training_start >= STRESS_TRAINING_FROM:
         stress_table = predict_table(
             model, visible, period_days(visible, stress_days[0], stress_days[-1], horizon_days=horizon, settings=settings)
         )
@@ -718,7 +685,7 @@ def feature_columns(experiment: Experiment) -> list[str]:
     return sorted(columns)
 
 
-def _first_measured_day(
+def first_measured_day(
     days: Sequence[date],
     inside: Sequence[date],
     groups: Sequence[tuple[Sequence[PredictionTable], int]],
@@ -729,6 +696,8 @@ def _first_measured_day(
 
     값을 가진다는 것은 그날 min_stocks종목 이상을 가진 것이다. 고르는 날은 묶음마다 자기 예측 기간으로 짜고,
     확인 구간 안이고 그 묶음의 모든 표가 값을 가져야 한다. 자료와 창만으로 정해진다.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
     schedules = [make_schedule(horizon_days, settings) for _, horizon_days in groups]
     first_inside = days.index(inside[0])
@@ -923,8 +892,11 @@ def _adjusted_mean(measure: GateMeasure) -> dict[date, float]:
     return market_adjusted(mean, measure.benchmark)
 
 
-def _returns_saved(path: Path, measure: GateMeasure) -> bool:
-    """수익 파일을 쓴다. 쓰지 못하면(쓸 수 없음, 적을 수 없는 값) 거짓이다. 이미 잰 것은 되돌릴 수 없어 멈추지 않는다."""
+def save_returns(path: Path, measure: GateMeasure) -> bool:
+    """수익 파일을 쓴다. 쓰지 못하면(쓸 수 없음, 적을 수 없는 값) 거짓이다. 이미 잰 것은 되돌릴 수 없어 멈추지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
     try:
         write_returns(path, measure)
     except (OSError, ValueError):
@@ -935,103 +907,3 @@ def _returns_saved(path: Path, measure: GateMeasure) -> bool:
 def _covers(sample: tuple[date, date]) -> bool:
     start, end = sample
     return start <= CONFIRMATION_PERIOD[1] and end >= CONFIRMATION_PERIOD[0]
-
-
-class _ProcessFailure(Exception):
-    def __init__(self, text: str) -> None:
-        super().__init__(text)
-        self.text = text
-
-
-class _ProcessSession:
-    """새 프로세스에서 준비하고, 부른 쪽이 장부에 적은 뒤에 재라고 하면 잰다.
-
-    준비가 실패하거나 준비를 마치기 전에 죽으면 ValueError라 세지 않는다.
-    """
-
-    def __init__(self, load_data: Callable[[], DailyMarketData], arguments: tuple) -> None:
-        context = multiprocessing.get_context("spawn")
-        self._connection, child = context.Pipe(duplex=True)
-        self._process = context.Process(target=_confirm_in_process, args=(child, load_data, *arguments))
-        try:
-            self._process.start()
-            child.close()
-            try:
-                kind, value = self._connection.recv()
-            except EOFError:
-                self._process.join()
-                raise ValueError(
-                    f"the confirmation process ended while preparing, exit code {self._process.exitcode}; "
-                    "nothing was recorded"
-                ) from None
-        except BaseException:
-            self.stop()
-            raise
-        if kind != "ready":
-            self.stop()
-            raise ValueError(f"the confirmation cannot run, nothing was recorded: {value}")
-
-    def measure(self, null_scale_count: int) -> dict[str, object]:
-        try:
-            self._connection.send(("go", null_scale_count))
-            try:
-                kind, value = self._connection.recv()
-            except EOFError:
-                self._process.join()
-                raise _ProcessFailure(
-                    f"the confirmation process ended without a result, exit code {self._process.exitcode}"
-                ) from None
-            self._process.join()
-        except KeyboardInterrupt:
-            self._process.terminate()
-            raise
-        finally:
-            self._connection.close()
-        if kind != "result":
-            raise _ProcessFailure(value)
-        return value
-
-    def stop(self) -> None:
-        """재지 않고 끝낸다."""
-        if self._process.is_alive():
-            self._process.terminate()
-        self._process.join()
-        self._connection.close()
-
-
-def _confirm_in_process(
-    connection: Connection, load_data: Callable[[], DailyMarketData], *arguments: object
-) -> None:
-    threading.Thread(target=_exit_with_parent, daemon=True).start()
-    try:
-        prepared = prepare_confirmation(load_data(), *arguments)
-    except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 글로만 보낸다
-        connection.send(("refused", _describe(error)))
-        return
-    connection.send(("ready", None))
-    try:
-        command, null_scale_count = connection.recv()
-    except EOFError:
-        return
-    if command != "go":
-        return
-    try:
-        message: tuple[str, object] = ("result", measure_confirmation(prepared, null_scale_count))
-    except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 글로만 보낸다
-        message = ("error", _describe(error))
-    connection.send(message)
-
-
-def _exit_with_parent() -> None:
-    parent = multiprocessing.parent_process()
-    if parent is not None:
-        parent.join()
-        os._exit(1)
-
-
-def _describe(error: BaseException) -> str:
-    try:
-        text = f"{type(error).__name__}: {error}"
-    except BaseException:  # noqa: BLE001 - 글로 바꾸다 또 실패할 수 있다
-        text = type(error).__name__
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")

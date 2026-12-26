@@ -7,11 +7,13 @@ import json
 import random
 from collections.abc import Callable, Mapping
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import DELISTED_HALT_DAYS, DailyQuote, PredictionTable
+from roboframework.backtest import DELISTED_HALT_DAYS, DailyQuote, PastMarketData, PortfolioSpec, PredictionTable
+from roboframework.backtest.comparison import EqualWeightStrategy
 from roboframework.backtest.gate_measure import (
     LIQUIDATION_BARS,
     check_delistings,
@@ -19,12 +21,16 @@ from roboframework.backtest.gate_measure import (
     excess_mean,
     index_returns,
     market_adjusted,
+    measure_account,
+    measure_strategies,
     measure_table,
     period_days,
 )
 from roboframework.backtest.holdout import read_returns, write_returns
+from roboframework.backtest.references import InverseVolatilityStrategy
 from roboframework.features import risk_premium_name
 from roboframework.market import AssetClass, Instrument, Market
+from roboframework.models import EqualWeightRule
 from roboframework.storage import StorageError
 
 from .conftest import FakeMarketData, make_quote
@@ -226,3 +232,46 @@ class TestReturnsFile:
         path.write_text(json.dumps(content), encoding="utf-8")
         with pytest.raises(StorageError, match="do not match"):
             read_returns(path)
+
+
+def test_an_account_of_two_portfolios_and_what_the_watched_one_could_not_buy(
+    market_data: Callable, random_walk: Callable, settings: Callable
+) -> None:
+    """합친 계좌는 1,000만 원으로 씨앗마다 돌리고, 한 주가 몫보다 비싼 종목은 사지 못한 몫으로 드러난다.
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    """
+    prices = random_walk(6, 80)
+    data = market_data(prices)
+    chosen = settings(fill_model="uniform", fill_seeds=2)
+    first, *rest = sorted(prices, key=lambda item: item.symbol)
+
+    def spec(name: str, items: list[Instrument]) -> PortfolioSpec:
+        return PortfolioSpec(name=name, make=lambda _: [EqualWeightStrategy(lambda market: items, rebalance_days=5)])
+
+    period = {"settings": chosen, "start": data.days[40], "end": data.days[70]}
+    specs = [spec("one", [first]), spec("two", rest)]
+    found = measure_account(data, specs, EqualWeightRule(), rebalance_days=5, watch="two", **period)
+    assert len(found.seed_returns) == 2 and found.seed_returns[0] != found.seed_returns[1]
+    assert all(seed.keys() == found.benchmark.keys() for seed in found.seed_returns)
+    assert found.unbought_share is not None and 0 <= found.unbought_share < 0.2
+    assert measure_account(data, specs, EqualWeightRule(), rebalance_days=5, **period).unbought_share is None
+    again = measure_strategies(data, specs[0].make({}), **period)
+    small = measure_strategies(data, specs[0].make({}), initial_cash=Decimal(1), **period)
+    assert any(again.seed_returns[0].values()) and not any(small.seed_returns[0].values())
+
+
+def test_inverse_volatility_weights(market_data: Callable, random_walk: Callable) -> None:
+    """변동성이 큰 종목일수록 적게 담고 비중의 합은 1을 넘지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#68-견줄-기준
+    """
+    calm, wild = sorted(random_walk(2, 120), key=lambda item: item.symbol)
+    prices = {
+        calm: [(1000 + 10 * (number % 2),) * 2 for number in range(120)],
+        wild: [(1000 + 30 * (number % 2),) * 2 for number in range(120)],
+    }
+    data = market_data(prices)
+    target = InverseVolatilityStrategy(rebalance_days=5).decide(PastMarketData(data, data.days[-1]))
+    assert float(target.weights[calm] / target.weights[wild]) == pytest.approx(2.97, abs=0.05)
+    assert 1 - Decimal("1e-11") < sum(target.weights.values()) <= 1

@@ -1,4 +1,4 @@
-"""1층 확인(2016~2019)의 시도를 돌리기 전에 적고 세는 확인 장부.
+"""1층과 2층 확인(2016~2019)의 시도를 돌리기 전에 적고 세는 확인 장부.
 
 @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
 """
@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from roboframework.backtest import quarter_of
 from roboframework.market import Market, require_aware
@@ -23,6 +23,7 @@ from roboframework.storage.files import StorageError, write_atomically
 from .acceptance import CRITERIA, AcceptanceCriteria
 
 _FORMAT = "roboframework.confirmation"
+_PORTFOLIO_FORMAT = "roboframework.portfolio-confirmation"
 _FORMAT_VERSION = 1
 # 파일 이름과 해시로 쓰므로 형식을 검사한다.
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -42,8 +43,11 @@ _KEYS = frozenset(
         "error",
     }
 )
-# 시도 33을 함께 잰 기록에만 있다. 옛 기록은 이 키가 없다.
-_OPTIONAL_KEYS = frozenset({"incumbent"})
+# 시도 33을 함께 잰 기록, 끝난 2층 확인이 있을 때의 기록에만 있다. 옛 기록은 이 키가 없다.
+_OPTIONAL_KEYS = frozenset({"incumbent", "finished_portfolio_confirmations"})
+# 2층 기록의 종류: 한도에 세는 확인과, 적기만 하는 다시 보기(Portfolio.md 12.6).
+# @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+PORTFOLIO_KINDS = ("confirmation", "review")
 
 
 class ConfirmationAlreadyUsedError(Exception):
@@ -91,6 +95,9 @@ class ConfirmationAttempt:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
+    format_name: ClassVar[str] = _FORMAT
+    required_keys: ClassVar[frozenset[str]] = _KEYS
+
     candidate_id: str
     settings_id: str
     criteria_version: int
@@ -102,6 +109,7 @@ class ConfirmationAttempt:
     gates: Any = None
     error: str | None = None
     incumbent: Any = None
+    finished_portfolio_confirmations: int | None = None
 
     def __post_init__(self) -> None:
         _require_hex(self.candidate_id, "candidate_id")
@@ -126,6 +134,14 @@ class ConfirmationAttempt:
             raise ValueError("passed and gates must be given together")
         if self.passed is not None and self.error is not None:
             raise ValueError("error must not be given with a result")
+        seen = self.finished_portfolio_confirmations
+        if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or seen < 1):
+            raise ValueError(f"finished_portfolio_confirmations must be a positive integer, got {seen!r}")
+
+    @property
+    def is_counted(self) -> bool:
+        """확인의 한도와 횟수에 드는지. 1층의 기록은 늘 든다."""
+        return True
 
     @property
     def quarter(self) -> str:
@@ -140,7 +156,7 @@ class ConfirmationAttempt:
     def to_document(self) -> dict[str, object]:
         """파일에 적는 JSON 값. 시도 33이 없으면 incumbent 키를 넣지 않는다(옛 기록과 같은 모양)."""
         document: dict[str, object] = {
-            "format": _FORMAT,
+            "format": self.format_name,
             "format_version": _FORMAT_VERSION,
             "candidate_id": self.candidate_id,
             "settings_id": self.settings_id,
@@ -155,14 +171,17 @@ class ConfirmationAttempt:
         }
         if self.incumbent is not None:
             document["incumbent"] = self.incumbent
+        if self.finished_portfolio_confirmations is not None:
+            document["finished_portfolio_confirmations"] = self.finished_portfolio_confirmations
         return document
 
     @classmethod
-    def from_document(cls, document: object) -> "ConfirmationAttempt":
+    def from_document(cls, document: object) -> Self:
         """to_document의 값을 되돌린다. 모르는 키, 빠진 키, 틀린 값은 ValueError나 TypeError다."""
-        if not isinstance(document, dict) or not _KEYS <= document.keys() <= _KEYS | _OPTIONAL_KEYS:
+        known = cls.required_keys
+        if not isinstance(document, dict) or not known <= document.keys() <= known | _OPTIONAL_KEYS:
             raise ValueError("confirmation record must have exactly the known keys")
-        if document["format"] != _FORMAT or document["format_version"] != _FORMAT_VERSION:
+        if document["format"] != cls.format_name or document["format_version"] != _FORMAT_VERSION:
             raise ValueError("unknown confirmation record format")
         started = document["started_at"]
         if not isinstance(started, str):
@@ -179,7 +198,42 @@ class ConfirmationAttempt:
             gates=document["gates"],
             error=document["error"],
             incumbent=document.get("incumbent"),
+            finished_portfolio_confirmations=document.get("finished_portfolio_confirmations"),
+            **{name: document[name] for name in known - _KEYS},
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PortfolioConfirmationAttempt(ConfirmationAttempt):
+    """2층 확인 하나의 기록. portfolio에 무엇을 신청했는지(종류, 이름, 전략, E 등)를 적는다.
+
+    형식 이름이 달라, 두 층의 장부가 섞이면 읽을 수 없는 장부로 거절된다.
+
+    @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
+    """
+
+    format_name: ClassVar[str] = _PORTFOLIO_FORMAT
+    required_keys: ClassVar[frozenset[str]] = _KEYS | {"portfolio"}
+
+    portfolio: Any = None
+
+    def __post_init__(self) -> None:
+        # slots를 쓰는 dataclass에서는 인자 없는 super()를 쓸 수 없다.
+        ConfirmationAttempt.__post_init__(self)
+        if not isinstance(self.portfolio, Mapping):
+            raise TypeError(f"portfolio must be a mapping, got {type(self.portfolio).__name__}")
+        _require_json(self.portfolio, "portfolio")
+        if self.portfolio.get("kind") not in PORTFOLIO_KINDS:
+            raise ValueError(f"portfolio kind must be one of {PORTFOLIO_KINDS}, got {self.portfolio.get('kind')!r}")
+
+    @property
+    def is_counted(self) -> bool:
+        """확인이면 참, 12.6의 다시 보기면 거짓이다."""
+        return self.portfolio["kind"] == "confirmation"
+
+    def to_document(self) -> dict[str, object]:
+        """파일에 적는 JSON 값."""
+        return {**ConfirmationAttempt.to_document(self), "portfolio": dict(self.portfolio)}
 
 
 class ConfirmationLedger:
@@ -188,11 +242,18 @@ class ConfirmationLedger:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    def __init__(self, directory: str | os.PathLike[str], *, criteria: AcceptanceCriteria = CRITERIA) -> None:
+    def __init__(
+        self,
+        directory: str | os.PathLike[str],
+        *,
+        criteria: AcceptanceCriteria = CRITERIA,
+        record: type[ConfirmationAttempt] = ConfirmationAttempt,
+    ) -> None:
         if not isinstance(criteria, AcceptanceCriteria):
             raise TypeError(f"criteria must be AcceptanceCriteria, got {type(criteria).__name__}")
         self._directory = Path(directory)
         self._criteria = criteria
+        self._record = record
 
     @property
     def directory(self) -> Path:
@@ -201,8 +262,7 @@ class ConfirmationLedger:
 
     def begin(self, attempt: ConfirmationAttempt) -> None:
         """돌리기 전에 적는다. 같은 후보가 있거나 한도를 다 썼거나 장부가 깨졌으면 거부한다."""
-        if not isinstance(attempt, ConfirmationAttempt):
-            raise TypeError(f"attempt must be ConfirmationAttempt, got {type(attempt).__name__}")
+        self._require_record(attempt)
         if attempt.is_finished:
             raise ValueError("attempt must not have a result yet")
         self._directory.mkdir(parents=True, exist_ok=True)
@@ -232,15 +292,14 @@ class ConfirmationLedger:
 
     def finish(self, attempt: ConfirmationAttempt) -> None:
         """시작한 기록에 결과를 적는다. 결과가 아닌 값은 시작할 때와 같아야 한다."""
-        if not isinstance(attempt, ConfirmationAttempt):
-            raise TypeError(f"attempt must be ConfirmationAttempt, got {type(attempt).__name__}")
+        self._require_record(attempt)
         if not attempt.is_finished:
             raise ValueError("attempt must have a result or an error")
         path = self._path(attempt.candidate_id)
         with self._lock():
             if not path.exists():
                 raise ValueError(f"candidate {attempt.candidate_id} was not started")
-            started = _read(path)
+            started = self._read(path)
             if started.is_finished:
                 raise ValueError(f"candidate {attempt.candidate_id} is already finished")
             if replace(attempt, passed=None, gates=None, error=None) != started:
@@ -248,18 +307,26 @@ class ConfirmationLedger:
             self._write(attempt)
 
     def count(self) -> int:
-        """읽을 수 없는 파일과 멈춘 확인까지 넣은 전체 횟수."""
-        return len(self._files())
+        """읽을 수 없는 파일과 멈춘 확인까지 넣은 전체 횟수. 세지 않는 기록(다시 보기)만 뺀다."""
+        return sum(self._counts(path) for path in self._files())
+
+    @property
+    def is_empty(self) -> bool:
+        """기록 파일이 하나도 없으면 참."""
+        return not self._files()
 
     def attempts(self) -> tuple[ConfirmationAttempt, ...]:
         """모든 확인을 시작한 순서로 돌려준다. 읽을 수 없는 파일이 있으면 StorageError다."""
-        return tuple(sorted((_read(path) for path in self._files()), key=lambda item: item.started_at))
+        return tuple(sorted((self._read(path) for path in self._files()), key=lambda item: item.started_at))
 
     def _require_room(self, attempt: ConfirmationAttempt) -> None:
         # 깨진 파일을 건너뛰고 세면 한도를 넘을 수 있다. 장부 전체를 거절한다.
         found = self.attempts()
         if any(item.candidate_id == attempt.candidate_id for item in found):
             raise ConfirmationAlreadyUsedError(f"candidate {attempt.candidate_id} was already confirmed")
+        if not attempt.is_counted:
+            return
+        found = tuple(item for item in found if item.is_counted)
         if len(found) >= self._criteria.confirmations_total:
             raise ConfirmationLimitError(
                 f"{len(found)} confirmations were already made, the limit is {self._criteria.confirmations_total}"
@@ -290,16 +357,25 @@ class ConfirmationLedger:
         path = self._path(attempt.candidate_id)
         write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
 
+    def _require_record(self, attempt: object) -> None:
+        if type(attempt) is not self._record:
+            raise TypeError(f"attempt must be {self._record.__name__}, got {type(attempt).__name__}")
 
-def _read(path: Path) -> ConfirmationAttempt:
-    try:
-        attempt = ConfirmationAttempt.from_document(json.loads(path.read_text(encoding="utf-8")))
-    # 너무 깊게 겹친 JSON은 RecursionError로 끝나므로 깨진 파일로 센다.
-    except (OSError, ValueError, TypeError, RecursionError) as error:
-        raise StorageError(f"cannot read the confirmation record {path}: {error}") from error
-    if path.stem != attempt.candidate_id:
-        raise StorageError(f"the confirmation record {path} names another candidate")
-    return attempt
+    def _counts(self, path: Path) -> bool:
+        try:
+            return self._read(path).is_counted
+        except StorageError:
+            return True
+
+    def _read(self, path: Path) -> ConfirmationAttempt:
+        try:
+            attempt = self._record.from_document(json.loads(path.read_text(encoding="utf-8")))
+        # 너무 깊게 겹친 JSON은 RecursionError로 끝나므로 깨진 파일로 센다.
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            raise StorageError(f"cannot read the confirmation record {path}: {error}") from error
+        if path.stem != attempt.candidate_id:
+            raise StorageError(f"the confirmation record {path} names another candidate")
+        return attempt
 
 
 def _unknown_file(path: Path) -> str:

@@ -1050,6 +1050,7 @@ def _run_allocation_setting(
             trial=chosen.trial,
             entered_on=chosen.exploration.entered_on,  # type: ignore[arg-type]
             trading_days=trading_days,
+            left=chosen.exploration.left,
         )
         summary["allocation"]["exploration_days"] = accounts.to_document()  # type: ignore[index]
     return _Outcome(
@@ -1067,7 +1068,7 @@ def make_allocation_specs(
     is_calibrated: bool,
     experiment_id: str,
     trial_count: int,
-    model_days: dict[date, date],
+    model_days: dict[date, date] | None,
     answer_days: int,
 ) -> list[PortfolioSpec]:
     """운용 설정의 포트폴리오마다 함께 굴릴 명세를 만든다. 운용 시도와 그날의 목표가 함께 쓴다.
