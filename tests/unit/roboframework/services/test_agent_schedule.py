@@ -183,7 +183,7 @@ def test_fire_times_follow_the_table() -> None:
     assert clock["collect"] == ["17:10", "19:10"]
     assert clock["convert"] == ["19:40"]
     assert clock["model"] == ["09:30", "20:30"]
-    assert clock["trade"] == ["18:20"]  # 월요일
+    assert clock["trade"] == ["18:25"]  # 월요일
     assert clock["execute"] == ["00:05"] + [f"{hour}:05" for hour in range(10, 24)]
 
 
@@ -404,17 +404,17 @@ def test_cli_parses_the_agents_command(env: dict[str, str], capsys: pytest.Captu
 
 
 def test_trade_round_runs_once_a_week_away_from_the_others(env: dict[str, str]) -> None:
-    """월요일 18:20에 한 번이고, 한도까지 돌아도 수집, 모델 회차, 저녁 일봉, 07:00~09:10, 장중에 걸리지 않는다.
+    """월요일 18:25에 한 번이고, 한도까지 돌아도 수집, 모델 회차, 저녁 일봉, 07:00~09:10, 장중에 걸리지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#181-예약표
     """
     trade = schedule.job_named("trade")
-    assert trade.on_calendar() == ("Mon *-*-* 18:20:00 Asia/Seoul",)
+    assert trade.on_calendar() == ("Mon *-*-* 18:25:00 Asia/Seoul",)
     week = [dt.date(2027, 1, 4) + dt.timedelta(days=number) for number in range(7)]
     (start,) = [moment for day in week for moment in schedule.fire_times(trade, day)]
-    assert start == kst("2027-01-04 18:20")
-    assert schedule.next_fires(trade, start, 2) == [kst("2027-01-11 18:20"), kst("2027-01-18 18:20")]
-    assert schedule.due_slot(trade, kst("2027-01-05 18:20")) is None
+    assert start == kst("2027-01-04 18:25")
+    assert schedule.next_fires(trade, start, 2) == [kst("2027-01-11 18:25"), kst("2027-01-18 18:25")]
+    assert schedule.due_slot(trade, kst("2027-01-05 18:25")) is None
     slack = dt.timedelta(minutes=2)  # AccuracySec 1분과 TimeoutStopSec 60초
     end = start + dt.timedelta(seconds=trade.max_seconds) + slack
     for name in ("collect", "convert", "model"):
@@ -422,6 +422,7 @@ def test_trade_round_runs_once_a_week_away_from_the_others(env: dict[str, str]) 
         for moment in schedule.fire_times(job, week[0]):
             assert end <= moment or moment + dt.timedelta(seconds=job.max_seconds) + slack <= start, (name, moment)
     assert end <= kst("2027-01-04 20:30")  # 저녁 일봉
+    assert start - kst("2027-01-04 18:10") >= dt.timedelta(minutes=15)  # 재학습 설계가 잡아 둔 때(10여 분)
     for holidays in ({}, {2027: frozenset({week[0]})}):
         assert schedule.blocked_reason(start, holidays) is None
 
@@ -458,7 +459,7 @@ def test_real_trade_round_rests_without_failing(env: dict[str, str]) -> None:
     agents = Path(env["ROBOFRAMEWORK_AGENTS_DIR"])
     for settings, reason in (("false", "off"), ("true", "lists_missing")):
         (agents / "agents.toml").write_text(f"[enable]\ntrade_agent = {settings}\n", encoding="utf-8")
-        code = schedule.run_cli("run", job="trade", environ=env, now=kst("2027-01-04 18:21"), say=lambda _: None)
+        code = schedule.run_cli("run", job="trade", environ=env, now=kst("2027-01-04 18:26"), say=lambda _: None)
         lines = (agents / "runs" / "trade" / "skipped.jsonl").read_text(encoding="utf-8").splitlines()
         assert code == 0 and json.loads(lines[-1])["reason"] == reason
     spent = [path for path in Path(env["ROBOFRAMEWORK_LLM_DIR"]).rglob("*") if path.is_file()]
@@ -492,7 +493,7 @@ def test_a_computer_without_the_trade_timer_works_as_before(env: dict[str, str])
     _, (text,) = cli("status", env, FakeSystemctl())
     assert "에이전트 예약: 설치됨" in text
     (line,) = [line for line in text.splitlines() if "단위 파일이 없음" in line]
-    assert line.startswith("  trade: 매주 월 18:20")
+    assert line.startswith("  trade: 매주 월 18:25")
 
 
 def test_installed_trade_timer_is_stopped_and_removed(env: dict[str, str]) -> None:

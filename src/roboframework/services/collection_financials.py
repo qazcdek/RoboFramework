@@ -32,7 +32,7 @@ FINANCIALS_FILE = "financials.json"
 _RESULT = "dart"
 _FILLED = "filled"
 _TRIES = "tries"
-# 예정 시각마다 시작하는 수의 한도. 도중에 죽거나 꺼진 것만 되풀이되고, 끝난 것은 성패와 상관없이 다시 하지 않는다.
+# 예정 시각마다 시작하는 수의 한도. 도중에 죽은 것만 세어 되풀이되고, 끝난 것은 성패와 상관없이 다시 하지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 TRIES_PER_SLOT = 3
 # 같은 키로 DART를 부르는 수집 단계들. 하나가 막혀 쉬는 동안에는 다른 단계도 부르지 않는다.
@@ -70,7 +70,6 @@ class DailyFinancials(DailyFlows):
 
     때를 고르고 상태를 남기고 알리는 방법은 시세 밖 자료(DailyFlows)와 같다. collect는 run_daily_financials를 부르는
     함수다. DART가 막혀 쉬는 중이거나 채우기가 끝나지 않은 저장소면 부르지 않고 까닭을 남긴다.
-    stopping은 서비스가 꺼지는 중인지다. 끊긴 것이 꺼진 것인지 자리를 내준 것인지 가린다.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
@@ -87,17 +86,15 @@ class DailyFinancials(DailyFlows):
         *,
         telegram_dir: Path | None = None,
         clock: Callable[[], datetime] | None = None,
-        stopping: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__(
             data_dir, (_RESULT,), self._fetch, state, enabled_jobs, telegram_dir=telegram_dir, clock=clock,
         )
         self._collect = collect
-        self._stopping = stopping
         self._over = False
 
     def run(self, slot: datetime) -> None:
-        """시작한 수를 먼저 적고 한 번 받는다. 자리를 내주려고 끊긴 것은 따로 세어 시도에서 뺀다.
+        """시작한 수를 먼저 적고 한 번 받는다. 자리를 내주거나 종료 신호로 끊긴 것은 따로 세어 시도에서 뺀다.
 
         @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
         """
@@ -110,13 +107,12 @@ class DailyFinancials(DailyFlows):
         try:
             super().run(slot)
         except CollectionInterrupted:
-            if not self._stopping():
-                tries["yielded"] += 1
-                self._keep(**{_TRIES: tries})
+            tries["yielded"] += 1
+            self._keep(**{_TRIES: tries})
             raise
 
     def _tries(self, slot: datetime) -> dict[str, Any]:
-        """그 예정 시각에 시작한 수와 자리를 내준 수. 다른 예정 시각의 것이거나 모양이 틀리면 0부터다."""
+        """그 예정 시각에 시작한 수와 스스로 끊은 수. 다른 예정 시각의 것이거나 모양이 틀리면 0부터다."""
         kept = self.state.results.get(_TRIES)
         found = {"slot": slot.isoformat(), "started": 0, "yielded": 0}
         if isinstance(kept, Mapping) and kept.get("slot") == found["slot"]:
@@ -132,7 +128,7 @@ class DailyFinancials(DailyFlows):
 
     def _fetch(self) -> dict[str, Any]:
         if self._over:
-            return {"error": f"이 예정 시각에 {TRIES_PER_SLOT}번 시작했으나 도중에 꺼져 끝내지 못함"}
+            return {"error": f"이 예정 시각에 {TRIES_PER_SLOT}번 시작했으나 도중에 죽어 끝내지 못함"}
         if read_flows_state(self._data_dir, self.file_name).results.get(_TRIES) != self.state.results.get(_TRIES):
             # 시작한 수를 적지 못하면(디스크가 가득 참) 다시 켤 때마다 처음인 줄 알고 부르게 된다.
             return {"error": "시작한 수를 상태 파일에 적지 못해 하지 않음"}

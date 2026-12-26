@@ -233,7 +233,7 @@ class World:
         if build is not None:
             financials = build(break_point, state, **options)
         elif self.on:
-            financials = DailyFinancials(self.data_dir, collect, state, jobs, stopping=stop.is_set, **options)
+            financials = DailyFinancials(self.data_dir, collect, state, jobs, **options)
         extra = DailyFlows(self.data_dir, ("investor",), run_flows, state, jobs, **options) if flows else None
 
         def collected(job: CollectionJob) -> None:
@@ -492,43 +492,41 @@ def test_dying_midway_does_not_ask_forever(tmp_path: Path) -> None:
         world.run(kst(14, 23, 30))
     assert len(world.times("financials")) == TRIES_PER_SLOT
     problem = str(read_flows_state(world.data_dir, FINANCIALS_FILE).problem)
-    assert problem == "이 예정 시각에 3번 시작했으나 도중에 꺼져 끝내지 못함"
+    assert problem == "이 예정 시각에 3번 시작했으나 도중에 죽어 끝내지 못함"
     world.run(kst(15, 23))
     assert len(world.times("financials")) == TRIES_PER_SLOT + 1
     assert read_flows_state(world.data_dir, FINANCIALS_FILE).problem is None
 
 
-def test_stopping_counts_and_yielding_does_not(tmp_path: Path) -> None:
-    """서비스를 끈 것은 시도로 세고, 다른 수집에 자리를 내준 것은 따로 세어 한도에 넣지 않는다.
+def test_an_interrupted_run_is_not_a_try(tmp_path: Path) -> None:
+    """자리를 내주거나 종료 신호로 끊긴 것은 몇 번이든 한도에 넣지 않아, 다시 켜면 그날 이어서 받는다.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
     counts = []
-    stopping = False
 
     def collect() -> Mapping[str, Any]:
         counts.append(1)
-        raise CollectionInterrupted
+        if len(counts) <= TRIES_PER_SLOT + 2:
+            raise CollectionInterrupted
+        return DONE
 
     fill(tmp_path)
     slot = kst(14, 20, 30)
 
     def service() -> DailyFinancials:
-        return DailyFinancials(tmp_path, collect, CollectionState(tmp_path), JOBS, clock=lambda: kst(14, 21),
-                               stopping=lambda: stopping)
+        return DailyFinancials(tmp_path, collect, CollectionState(tmp_path), JOBS, clock=lambda: kst(14, 21))
 
-    for _ in range(5):
+    for _ in range(TRIES_PER_SLOT + 2):
         with pytest.raises(CollectionInterrupted):
             service().run(slot)
-    assert service().state.results["tries"] == {"slot": slot.isoformat(), "started": 5, "yielded": 5}
-    stopping = True
-    for _ in range(TRIES_PER_SLOT):
-        with pytest.raises(CollectionInterrupted):
-            service().run(slot)
+    kept = service().state
+    assert kept.results["tries"] == {"slot": slot.isoformat(), "started": 5, "yielded": 5}
+    assert (kept.problem, kept.failures, kept.completed_slot) == (None, 0, None)
     last = service()
     last.run(slot)
-    assert len(counts) == 5 + TRIES_PER_SLOT
-    assert last.state.completed_slot == slot
+    assert len(counts) == TRIES_PER_SLOT + 3
+    assert last.state.last_success_at == kst(14, 21)
 
 
 def test_an_unwritable_count_is_not_a_reason_to_ask(tmp_path: Path, monkeypatch) -> None:

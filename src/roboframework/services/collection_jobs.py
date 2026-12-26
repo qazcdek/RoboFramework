@@ -18,9 +18,9 @@ from roboframework.collector import (
 )
 from roboframework.collector.failures import FailureGuard
 from roboframework.market import AssetClass, Instrument, InstrumentInfo, Market
-from roboframework.marketdata import FailureKind
+from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.datagokr import DataGoKrDailyPriceSource
-from roboframework.marketdata.http import HttpRequest, HttpResponse, urllib_http
+from roboframework.marketdata.http import STOPPED_CODE, HttpRequest, HttpResponse, stoppable_http
 from roboframework.marketdata.kis import (
     EtfComponents,
     KisIndex,
@@ -143,16 +143,12 @@ def build_jobs(
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
-    send = http if http is not None else urllib_http
+    guarded_http = _guarded_http(break_point, http)
     now = clock if clock is not None else lambda: datetime.now(UTC)
     data_dir = settings.data_dir
 
-    def guarded_http(request: HttpRequest) -> HttpResponse:
-        break_point.check()
-        return send(request)
-
     if kis is None:
-        kis = kis_source(settings, break_point, http=send, clock=now)
+        kis = kis_source(settings, break_point, http=http, clock=now)
     common = {"clock": now, "sleep": break_point.sleep, "on_stop": _log_stop}
 
     def today() -> date:
@@ -237,6 +233,28 @@ def build_jobs(
     return {job: jobs[job] for job in settings.jobs}
 
 
+def _guarded_http(
+    break_point: BreakPoint, http: Callable[[HttpRequest], HttpResponse] | None
+) -> Callable[[HttpRequest], HttpResponse]:
+    """수집의 모든 연결이 쓰는 HTTP 함수. 보내기 전에 끊는 곳을 거치고, 종료 신호가 오면 받는 중에도 끊는다(8.4).
+
+    자리를 내줄 때(must_yield)는 받던 답을 끝까지 받는다. 급하지 않은데 끊으면 같은 것을 다시 받아야 한다.
+    """
+    send = http if http is not None else stoppable_http(break_point.stop.is_set)
+
+    def guarded(request: HttpRequest) -> HttpResponse:
+        break_point.check()
+        try:
+            return send(request)
+        except MarketDataError as error:
+            if error.code != STOPPED_CODE:
+                raise
+            # MarketDataError로 두면 공급원과 수집기가 실패로 세고 쉬었다 다시 한다.
+            raise CollectionInterrupted from None
+
+    return guarded
+
+
 def kis_source(
     settings: CollectionSettings,
     break_point: BreakPoint,
@@ -248,18 +266,12 @@ def kis_source(
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
-    send = http if http is not None else urllib_http
-
-    def guarded_http(request: HttpRequest) -> HttpResponse:
-        break_point.check()
-        return send(request)
-
     return KisMarketDataSource(
         app_key=settings.kis_app_key,
         app_secret=settings.kis_app_secret,
         token_path=service_folder(settings.data_dir) / "kis_token.json",
         call_interval=settings.kis_call_interval,
-        http=guarded_http,
+        http=_guarded_http(break_point, http),
         clock=clock if clock is not None else lambda: datetime.now(UTC),
     )
 
@@ -314,12 +326,8 @@ def build_daily_financials(
     if settings.dart_key is None:
         raise ValueError("the daily financials need the disclosures collection and its DART key")
     key = settings.dart_key
-    send = http if http is not None else urllib_http
+    guarded_http = _guarded_http(break_point, http)
     now = clock if clock is not None else lambda: datetime.now(UTC)
-
-    def guarded_http(request: HttpRequest) -> HttpResponse:
-        break_point.check()
-        return send(request)
 
     def collect() -> dict[str, object]:
         source = DartDisclosureSource(api_key=key, http=guarded_http, sleep=break_point.sleep)
@@ -330,7 +338,6 @@ def build_daily_financials(
 
     return DailyFinancials(
         settings.data_dir, collect, state, settings.jobs, telegram_dir=telegram_dir, clock=now,
-        stopping=break_point.stop.is_set,
     )
 
 

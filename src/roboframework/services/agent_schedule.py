@@ -152,8 +152,8 @@ JOBS: tuple[AgentJob, ...] = (
         12 * 3600 + 1800,
         "execute",
     ),
-    # 두 수집(17:10, 19:10) 사이. 한도 40분이면 늦어도 19:02에 끝난다.
-    AgentJob("trade", "roboframework.agents.trade_round", (dt.time(18, 20),), 2400, "trade", weekday=0),
+    # 두 수집(17:10, 19:10) 사이. 한도 40분이면 늦어도 19:07에 끝난다. 재학습 설계의 18:10에는 15분을 비워 둔다.
+    AgentJob("trade", "roboframework.agents.trade_round", (dt.time(18, 25),), 2400, "trade", weekday=0),
 )
 # 뒤에 더한 예약. 단위 파일이 없으면(더하기 앞에 설치했거나 설치하지 않은 컴퓨터) systemctl에 그 이름을 주지 않는다.
 # 없는 단위의 이름이 하나라도 있으면 systemctl이 실패로 끝난다.
@@ -237,7 +237,7 @@ def allowed_names(job: AgentJob) -> tuple[str, ...]:
     if job.agent == "model":
         names += [_JOURNAL, _CONFIRMATION_NAMES]
     if job.agent == "trade":
-        # 매매 관문과 확인 장부의 폴더는 주지 않는다. 휴장일 파일도 필요 없다(18:20은 어느 날에도 막는 때가 아니다).
+        # 매매 관문과 확인 장부의 폴더는 주지 않는다. 휴장일 파일도 필요 없다(18:25은 어느 날에도 막는 때가 아니다).
         names.append(_JOURNAL)
     if job.agent in ("execute", "model"):
         names.append(_HOLIDAYS)
