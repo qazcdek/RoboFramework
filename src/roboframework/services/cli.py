@@ -349,14 +349,14 @@ def _run_telegram(
         folder = TelegramFolder(telegram_settings.telegram_dir)
         # 에이전트 창구(Deploy.md 14.7). 끈 때(처음 값)는 None이고 연결도 고리도 이 기능 전과 같다.
         agents = _agents_desk(telegram_settings.telegram_dir, environ, stop)
-        connection: type[TelegramBot] = TelegramBot
+        extra: dict[str, object] = {}
         if agents is not None:
-            from roboframework.services.telegram_agents_bot import AgentsTelegramBot
+            from roboframework.services.telegram_agents_bot import BUTTON_PREFIXES, EXTRA_COMMANDS
 
-            connection = AgentsTelegramBot
+            extra = {"button_prefixes": BUTTON_PREFIXES, "extra_commands": EXTRA_COMMANDS}
         # 받기의 429에서도 잠들지 않는다(14.2). 보내기는 모두 기다리지 않는 보내기(quick)다.
-        bot = connection.from_env(
-            state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0
+        bot = TelegramBot.from_env(
+            state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0, **extra
         )
         with TelegramLock(folder):
             desk = None

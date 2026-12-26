@@ -589,7 +589,7 @@ class ProposalRunner:
     def __init__(self, queue: ProposalQueue, settings: AgentSettings) -> None:
         self._queue = queue
         self._settings = settings
-        self._paused: set[tuple[str, int]] = set()  # 이 실행에서 멈춘 제안(같은 실행에서 다시 부르지 않음)
+        self._paused: set[tuple[str, int]] = set()  # 이 실행에서 멈췄거나 실패한 운용 시도(같은 실행에서 다시 부르지 않음)
 
     def run_once(
         self,
@@ -779,7 +779,7 @@ class ProposalRunner:
             return ExecuteOutcome(item.agent, item.number, "paused", reason)
         except ProposalRefused as error:
             self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=str(error),
-                                   attempts=int(mark.get("attempts", 0)), was_started=error.recorded, **keep)
+                                   attempts=int(mark.get("attempts", 0)), was_started=error.recorded or int(mark.get("pauses", 0)) > 0, **keep)
             return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, str(error))
         except ProposalFailed as error:
             self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
@@ -787,6 +787,8 @@ class ProposalRunner:
                                    attempts=int(mark.get("attempts", 0)) + 1, **keep)
             return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, str(error)[:200])
         except Exception as error:  # executor의 실패는 그 제안만의 실패다(다음 바퀴에 다시).
+            if item.proposal.kind is ProposalKind.ALLOCATION:
+                self._paused.add((item.agent, item.number))
             attempts = int(mark.get("attempts", 0)) + 1
             state = MarkState.FAILED if attempts >= EXECUTE_ATTEMPTS else MarkState.STARTED
             self._queue.write_mark(item.agent, item.number, state, at=moment, reason=type(error).__name__,

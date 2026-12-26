@@ -433,6 +433,13 @@ def _small_market(folder: Path) -> None:
     SecurityGroupStore(folder).update(market, {item.symbol: "ST" for item in items})
 
 
+def _tree_env() -> dict[str, str]:
+    # 진짜 명령의 자식이 설치된 판이 아니라 지금 시험하는 나무의 코드를 쓰게 한다.
+    import roboframework
+
+    return {"PATH": "/usr/bin", "PYTHONPATH": str(Path(roboframework.__file__).parents[1])}
+
+
 def _prediction(places: ExecutePlaces, folder: Path) -> None:
     # 진짜 `run`으로 작은 예측 시도 1을 만든다.
     from roboframework.allocation import RateCostModel
@@ -453,14 +460,14 @@ def _prediction(places: ExecutePlaces, folder: Path) -> None:
     subprocess.run([sys.executable, "-m", "roboframework.experiments", "run", str(folder / "experiment.json"),
                     "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir), "--settings",
                     str(places.settings_file), "--reason", "base", "--proposed-by", "user"],
-                   env={"PATH": "/usr/bin"}, check=True, capture_output=True)
+                   env=_tree_env(), check=True, capture_output=True)
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_real_allocate_sees_the_gate_the_executor_passes(paths: AgentPaths, places: ExecutePlaces, tmp_path: Path,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     """(표의 ID가 든 것으로 바꿔) 실행기의 명령을 진짜 `allocate`에 준다. 표시가 있으면 S64의 검사를 지나 운용 시도를
-    적고, 창이 지났으므로 바퀴 앞에서 3으로 멈춘다. 부르기 바로 앞에 표시가 사라지면 2로 끝나고 제안은 `refused`다:
+    적고, 창이 지난 것으로 했으므로 바퀴 앞에서 3으로 멈춘다. 부르기 바로 앞에 표시가 사라지면 2로 끝나고 제안은 `refused`다:
     시도 수 0, 새것은 한 주의 셈에 들지 않고 멈춘 기록이 있던 것은 셈에 남는다. 표시의 폴더는 환경으로 넘기지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
@@ -470,20 +477,25 @@ def test_real_allocate_sees_the_gate_the_executor_passes(paths: AgentPaths, plac
     monkeypatch.setattr(trade_round, "TABLE_IDS_READY", True)
     _small_market(places.data_dir)
     _prediction(places, tmp_path)
-    night = dt.datetime(2026, 1, 7, 21, 30, tzinfo=KST)  # 지난 창이라 `--stop-at`이 진짜 시계보다 앞이다.
+    # 자식은 진짜 시계로 분기를 정하므로 같은 분기의 첫 수요일 밤을 쓴다.
+    today = dt.datetime.now(KST)
+    night = today.replace(month=(today.month - 1) // 3 * 3 + 1, day=1, hour=21, minute=30, second=0, microsecond=0)
+    night += dt.timedelta(days=(2 - night.weekday()) % 7)
     gate_dir = tmp_path / "ledgers"
     gate_dir.mkdir()
     gate = gate_dir / TRADE_GATE_FILE
     layer = {"passed": True, "evidence": "x"}
     text = json.dumps({"format": "roboframework.trade-gate", "format_version": 1, "layer1": layer, "layer2": layer,
-                       "checked_at": "2026-01-05T09:00:00+09:00"})
+                       "checked_at": "2020-01-05T09:00:00+09:00"})
     codes: list[int] = []
 
     def real(argv, env, fds, deadline, *, lose_gate: bool = False) -> ChildResult:
         assert "ROBOFRAMEWORK_TRADE_GATE_DIR" not in env
         if lose_gate:
             gate.unlink()
-        done = subprocess.run(argv, env=env, pass_fds=fds, capture_output=True, text=True)
+        argv = list(argv)
+        argv[argv.index("--stop-at") + 1] = "2020-01-01T00:00:00+09:00"  # 창이 지난 것으로 해 바퀴 앞에서 멈춘다.
+        done = subprocess.run(argv, env={**env, **_tree_env()}, pass_fds=fds, capture_output=True, text=True)
         codes.append(done.returncode)
         assert done.returncode != 2 or "S64" in done.stderr, done.stderr
         return ChildResult(done.returncode, output=done.stdout)
@@ -575,3 +587,113 @@ def test_paused_training_without_a_readable_gate(paths: AgentPaths, places: Exec
     gate.write_text(text)
     _execute(paths, places, fake, moment=later, gate=gate_dir)
     assert {queue.mark("trade", number)["state"] for number in (paused, fresh)} == {"done"}
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_failure_after_a_pause_is_counted_once_a_run(paths: AgentPaths, places: ExecutePlaces,
+                                                     monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """멈춘 `grpo`가 표시와 관계없는 1이나 2로 끝나면 실행 한 번에 자식을 한 번만 부르고 시도 수를 세어, 세 번째에
+    `failed`로 닫는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    queue = ProposalQueue(paths)
+    number = _submit(paths, _setting("grpo"))
+    _execute(paths, places, FakeAllocate(["pause"]))
+    calls = []
+
+    def fails(argv, env, fds, deadline) -> ChildResult:
+        calls.append(argv)
+        return ChildResult(code)
+
+    for run in range(1, 5):
+        _execute(paths, places, fails, moment=NIGHT + dt.timedelta(hours=run / 2))
+        mark = queue.mark("trade", number)
+        assert (len(calls), mark["attempts"], mark["pauses"]) == (min(run, 3), min(run, 3), 1)
+        assert mark["state"] == ("started" if run < 3 else "failed")
+
+
+@pytest.mark.parametrize("changed", ["settings_changed", "quarter_changed"])
+def test_paused_training_that_cannot_continue_is_closed(paths: AgentPaths, places: ExecutePlaces,
+                                                        monkeypatch: pytest.MonkeyPatch, changed: str) -> None:
+    """멈춘 사이 연구 설정이나 분기가 바뀌면 `allocate`가 그 기록을 잇지 못하므로 자식 없이 까닭과 함께 `failed`다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+    from roboframework.allocation import RateCostModel
+    from roboframework.backtest import ResearchSettings
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    number = _submit(paths, _setting("grpo"))
+    fake = FakeAllocate(["pause"])
+    _execute(paths, places, fake)
+    moment = NIGHT + dt.timedelta(hours=1)
+    if changed == "settings_changed":
+        zero = Decimal(0)
+        places.settings_file.write_text(ResearchSettings(
+            cost_model=RateCostModel(buy_fee_rate=zero, sell_fee_rate=zero, sell_tax_rate=zero),
+            initial_cash=Decimal(100_000_000), calibrated_architectures=()).to_json(), encoding="utf-8")
+        record = places.journal_dir.parent / "allocations" / "000001" / "proposal.json"
+        record.write_text(json.dumps({**json.loads(record.read_text()), "settings_id": "b" * 64}))
+    else:
+        moment = dt.datetime(2027, 4, 7, 21, 30, tzinfo=KST)
+    _execute(paths, places, fake, moment=moment)
+    mark = ProposalQueue(paths).mark("trade", number)
+    assert len(fake.calls) == 1 and (mark["state"], mark["reason"]) == ("failed", changed)
+
+
+def test_continuing_a_closed_proposals_record_is_a_pause(paths: AgentPaths, places: ExecutePlaces,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """`allocate`가 닫힌 제안의 멈춘 기록을 이으면 새 제안의 지문은 기록에 없다. 그래도 3은 실패가 아니라 멈춤이고,
+    그 뒤 표시가 없어 닫히면 한 주의 셈에 남는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    queue = ProposalQueue(paths)
+    number = _submit(paths, _setting("grpo"))
+    calls = []
+
+    def pauses(argv, env, fds, deadline) -> ChildResult:
+        calls.append(argv)
+        return ChildResult(EXIT_PAUSED)
+
+    for run in range(1, 5):
+        _execute(paths, places, pauses, moment=NIGHT + dt.timedelta(hours=run / 2))
+        mark = queue.mark("trade", number)
+        assert (len(calls), mark["state"], mark["attempts"], mark["pauses"]) == (run, "started", 0, run)
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: False)
+    _execute(paths, places, pauses, moment=NIGHT + dt.timedelta(hours=3))
+    assert len(calls) == 4 and queue.mark("trade", number)["state"] == "refused"
+    assert queue.week_usage(NIGHT).allocations == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+@pytest.mark.parametrize("mode", [0o000, 0o500])
+def test_round_survives_a_gate_folder_without_permission(paths: AgentPaths, tmp_path: Path, mode: int) -> None:
+    """표시의 폴더를 보거나 쓸 권한이 없으면 트레이딩 회차는 죽지 않고 `gate_broken`으로 건너뛴다(LLM도 학습도 없음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    from roboframework.agents.trade_round import SKIPPED_FILE, trade_round
+
+    gate_dir = tmp_path / "ledgers"
+    gate_dir.mkdir()
+    layer = {"passed": False, "evidence": ""}
+    (gate_dir / TRADE_GATE_FILE).write_text(json.dumps({
+        "format": "roboframework.trade-gate", "format_version": 1, "layer1": layer, "layer2": layer,
+        "checked_at": "2027-01-05T09:00:00+09:00"}))
+    gate_dir.chmod(mode)
+    try:
+        found = trade_round(paths, enabled=True, gate_dir=gate_dir, table_finished_on=None, now=NIGHT,
+                            calls_this_week=0, call_agent=lambda phase: pytest.fail("called"))
+    finally:
+        gate_dir.chmod(0o700)
+    assert found == {"skipped": "gate_broken", "phase": "skip", "training": False}
+    assert "gate_broken" in (paths.runs_dir("trade") / SKIPPED_FILE).read_text()

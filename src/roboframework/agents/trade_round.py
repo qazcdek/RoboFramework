@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import append_line
 from roboframework.agents.paths import AgentPaths
 
@@ -184,7 +185,7 @@ def trade_round(paths: AgentPaths, *, enabled: bool, gate_dir: Path | None, tabl
     (보기를 쓰고 에이전트를 띄우는 일, 단계 2·3이 붙임). gate_dir는 TRADE_GATE_DIR_ENV의 값이다. 때와 까닭은 표시의
     폴더의 TRADE_ROUNDS_FILE(믿는 자리)에, 부르지 않은 회차의 까닭은 SKIPPED_FILE에 적는다. SKIPPED_FILE의 까닭은
     `off`, `gate_missing`, `gate_broken`, `weekly_calls`, `not_due`(표가 돌거나 쉬는 때)뿐이고 때는 적지 않는다.
-    표시가 없거나 깨졌으면 LLM도 학습도 시작하지 않는다. others는 자식이 쓸 수 있는 폴더다(child_dirs).
+    표시가 없거나 깨졌거나 그 폴더에 쓸 수 없으면(`gate_broken`) LLM도 학습도 시작하지 않는다. others는 자식이 쓸 수 있는 폴더다(child_dirs).
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
     """
@@ -193,9 +194,12 @@ def trade_round(paths: AgentPaths, *, enabled: bool, gate_dir: Path | None, tabl
     if reason is None and calls_this_week >= WEEKLY_CALLS[phase]:
         reason = "weekly_calls" if phase in ("rules_only", "open") else "not_due"
     training = phase != "skip" and training_allowed(phase)
-    if path is not None and path.parent.is_dir():
-        append_line(path.parent / TRADE_ROUNDS_FILE, {"at": now.isoformat(), "phase": phase, "reason": reason,
-                                                      "training": training})
+    try:
+        if path is not None and path.parent.is_dir():
+            append_line(path.parent / TRADE_ROUNDS_FILE, {"at": now.isoformat(), "phase": phase, "reason": reason,
+                                                          "training": training})
+    except (OSError, AgentFileError):  # 믿는 자리를 보거나 쓸 수 없다. 죽지 않고 건너뛴 회차로 드러낸다.
+        phase, reason, training = "skip", "gate_broken", False
     if reason is not None:
         append_line(paths.runs_dir("trade") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
         return {"skipped": reason, "phase": phase, "training": training}

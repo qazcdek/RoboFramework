@@ -46,7 +46,7 @@
 | [roboframework.services.telegram_service](../../../src/roboframework/services/telegram_service.py) | 텔레그램 봇 서비스. 14절 |
 | [roboframework.services.telegram_folder](../../../src/roboframework/services/telegram_folder.py) | 두 서비스가 주고받는 폴더. 14.3절 |
 | [roboframework.services.telegram_agents](../../../src/roboframework/services/telegram_agents.py) | 봇의 에이전트 창구(켤 때만)와 그 자식 프로세스의 명령. 14.7절 |
-| [roboframework.services.telegram_agents_bot](../../../src/roboframework/services/telegram_agents_bot.py) | 에이전트 창구를 켠 봇이 쓰는 텔레그램 연결. 14.7.4절 |
+| [roboframework.services.telegram_agents_bot](../../../src/roboframework/services/telegram_agents_bot.py) | 에이전트 창구를 켠 봇의 받기(연결의 공개 자리만 씀). 14.7.4절 |
 | [roboframework.services.session_check](../../../src/roboframework/services/session_check.py) | 매매 서비스의 회원 로그인 확인. 13.9절 |
 | [roboframework.services.engine_api](../../../src/roboframework/services/engine_api.py) | 엔진 API를 매매 컨테이너와 같은 폴더로 띄우기(호스트 명령). 17절 |
 | [roboframework.services.docker_cleanup](../../../src/roboframework/services/docker_cleanup.py) | 쓰지 않는 Docker 이미지와 빌드 캐시 정리(호스트 명령). 16절 |
@@ -1719,18 +1719,18 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 #### 14.7.2 받기
 
-연결(14.7.4)이 허락한 1:1 대화의 사용자가 누른 `ag:` 버튼을 [AgentButton](../../../src/roboframework/services/telegram_agents.py#AgentButton)으로, `/agents`와 `/card`를 [AgentCommand](../../../src/roboframework/services/telegram_agents.py#AgentCommand)로 준다.
+받기(14.7.4)가 허락한 1:1 대화의 사용자가 누른 `ag:` 버튼을 [AgentButton](../../../src/roboframework/services/telegram_agents.py#AgentButton)으로, `/agents`와 `/card`를 [AgentCommand](../../../src/roboframework/services/telegram_agents.py#AgentCommand)로 준다.
 
 - 고리는 사건마다 맨 먼저 [AgentsDesk.take](../../../src/roboframework/services/telegram_agents.py#AgentsDesk.take)에 묻는다. 창구의 것이면 메모리의 줄(`QUEUE_LIMIT` 20개)에 넣고 곧 돌아온다. 기다리지 않고 예외를 내지 않는다. 그래서 같은 묶음의 `/halt`, 승인 버튼, `/auto`는 자식이 멈춰 있어도 앞과 같은 차례와 빠르기로 다뤄진다.
 - 줄이 차면 받지 않고 `[에이전트] 밀린 일이 많아 받지 못했습니다. 잠시 뒤 다시 해 주세요.`를 답한다. 같은 `update_id`는 한 번만 넣는다(최근 1,000개).
-- 연결은 창구의 버튼과 명령을 다른 사건과 함께 `update_id`의 차례로 준다(14.7.4). 그래서 다시 돌림 버튼을 누른 뒤 보낸 `/agents stop`은 뒤에 넘어가고, 멈춘 것이 다시 돌지 않는다.
+- 받기는 창구의 버튼과 명령을 다른 사건과 함께 `update_id`의 차례로 준다(14.7.4). 그래서 다시 돌림 버튼을 누른 뒤 보낸 `/agents stop`은 뒤에 넘어가고, 멈춘 것이 다시 돌지 않는다.
 - **늦은 다시 돌림은 듣지 않는다.** 보낸 지 10분([RESUME_WITHIN](../../../src/roboframework/services/telegram_agents.py#RESUME_WITHIN))이 넘은 `/agents resume`은 넘기지 않고 다시 보내 달라고 답한다. 봇이 꺼져 있던 동안의 다시 돌림이 뒤늦게 실행되지 않게 한다. 텔레그램은 버튼을 누른 때를 주지 않으므로, 봇이 켜진 뒤 첫 묶음의 다시 돌림 버튼과 10분 넘게 받지 못하다 받은 묶음의 것은 누른 때를 모르는 것으로 보고 듣지 않는다(100개를 꽉 채운 묶음 뒤에는 밀린 것이 더 있을 수 있어 다음 묶음도 그렇다). **멈춤과 카드 거절은 늦어도 듣는다.**
   - **컴퓨터의 시계가 10분 넘게 앞서면 `/agents resume`은 늘 늦은 것이 된다.** 보낸 때는 텔레그램 서버의 시각이고 지금은 이 컴퓨터의 시각이라, 방금 보낸 것도 10분이 넘은 것으로 보인다. 답대로 다시 보내도 같다. 다시 돌리지 않는 쪽으로 틀리므로 안전하지만, 시계를 맞춰야(`timedatectl`로 `System clock synchronized: yes`인지 봄) 풀린다. 멈춤은 그대로 듣는다. 다시 돌림 버튼은 이 컴퓨터의 시계로 잰 두 받기 사이의 시간만 보므로 시계가 줄곧 앞서 있는 것에는 걸리지 않고, 도는 중에 10분 넘게 앞으로 뛰면 그 바로 뒤 묶음의 것만 듣지 않는다. 거꾸로 시계가 뒤처지면 그만큼 더 늦은 명령까지 듣는다.
 - 받지 않았다는 답(찬 줄, 늦은 다시 돌림)은 받는 동안 디스크에 쓰지 않고 메모리에 두었다가 보낼 차례에 종류마다 하나만 창구의 보낼 함에 둔다. 한 묶음에 많이 와도 같은 묶음의 `/halt`가 늦지 않게 한다.
 - 따로 도는 스레드([AgentsDesk.work_once](../../../src/roboframework/services/telegram_agents.py#AgentsDesk.work_once))가 하나씩 자식을 불러 `button --data <data>`는 `answer_button`에, `command --name <이름> -- <인자…>`는 `answer_command`에 넘기고, 그 답의 글을 창구의 보낼 함에 둔다(14.7.3).
 - 자식이 시간 안에 끝나지 않거나 실패하면 `[에이전트] 처리하지 못했습니다(<까닭>). …`를 답한다. 시간을 넘긴 것은 되었는지 모르므로 앱에서 확인하라고 적는다.
 - 줄은 메모리에만 있다. 봇이 꺼지면 처리하지 못한 버튼과 명령은 사라지고, 다시 켠 뒤에 묵은 멈춤이나 다시 돎이 실행되지 않는다.
-- 버튼의 짧은 알림 `받았습니다. 답은 곧 글로 옵니다.`는 **고리가 그 묶음의 긴급 정지와 승인을 모두 다루고 답까지 보낸 뒤에** `agents_round`(14.7.3)에서 띄운다([show_notice](../../../src/roboframework/services/telegram_agents_bot.py#AgentsTelegramBot.show_notice)). 한 바퀴에 많아야 하나(마지막 버튼의 것)이고, 받은 지 10초([NOTICE_KEEP](../../../src/roboframework/services/telegram_agents_bot.py#NOTICE_KEEP))가 넘었거나 창구가 보낼 수 없는 때(매매의 보낼 함이 차 있는 때 등)면 버린다. 버린 버튼도 처리되고 답은 글로 간다. 그래서 `ag:` 버튼 10번과 `/halt`가 한 묶음에 와도 `/halt`의 때와 그 묶음의 호출이 끈 봇과 같다. 호출의 한도는 `BUTTON_TIMEOUT` 3초이고 `429`는 로그만 남긴다.
+- 버튼의 짧은 알림 `받았습니다. 답은 곧 글로 옵니다.`는 **고리가 그 묶음의 긴급 정지와 승인을 모두 다루고 답까지 보낸 뒤에** `agents_round`(14.7.3)에서 띄운다([show_notice](../../../src/roboframework/services/telegram_agents_bot.py#AgentsReceiver.show_notice)). 한 바퀴에 많아야 하나(마지막 버튼의 것)이고, 받은 지 10초([NOTICE_KEEP](../../../src/roboframework/services/telegram_agents_bot.py#NOTICE_KEEP))가 넘었거나 창구가 보낼 수 없는 때(매매의 보낼 함이 차 있는 때 등)면 버린다. 버린 버튼도 처리되고 답은 글로 간다. 그래서 `ag:` 버튼 10번과 `/halt`가 한 묶음에 와도 `/halt`의 때와 그 묶음의 호출이 끈 봇과 같다. 호출의 한도는 연결이 정한 2.9초이고 `429`는 로그만 남긴다. 부른 바퀴에는 실패했어도 글을 보내지 않는다.
 - 지난 글의 버튼인지(버튼의 주가 마지막으로 넘긴 주인지), 같은 버튼을 두 번 눌렀는지는 엔진이 가린다.
 
 #### 14.7.3 보내기
@@ -1758,23 +1758,34 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 그래서 봇이 어느 때 죽고 다시 켜져도 같은 id가 두 번 가지 않는다. 그 값으로, 표시를 쓴 직후에 죽었거나 닿았는지 모르게 실패한 주의 요약은 가지 않을 수 있다(승인 요청과 반대의 선택이다. 14.2의 승인 요청은 두 번 가더라도 놓치지 않는다). 가지 않은 요약은 `agents/failed/`와 오류 로그에 남고, 같은 내용은 앱의 에이전트 화면에서 본다.
 
-- **꾸밈 없는 글.** 주간 요약은 연결의 `send_buttons`로 `parse_mode` 없이 보낸다(14.7.4). 글의 `*`, `_`, `[ ]( )`는 꾸밈이 되지 않고 글자 그대로 보인다. 답은 다른 답과 같이 `send_text`(글을 그대로 보이게 보냄)로 보낸다.
+- **꾸밈 없는 글.** 버튼이 달린 주간 요약은 연결의 `send_buttons`에 `plain=True`, `link_preview=False`를 주어 `parse_mode`와 링크 미리 보기 없이 보낸다. 버튼이 없는 글(보낸 기록이 깨졌다는 경고)은 연결이 `send_buttons`로 받지 않으므로 `send_text`로 보낸다. 글의 `*`, `_`, `[ ]( )`는 꾸밈이 되지 않고 글자 그대로 보인다. 답은 다른 답과 같이 `send_text`(글을 그대로 보이게 보냄)로 보낸다.
 - 보내기 전에 모양을 본다: 정한 id, 빈 글이 아닌 글, 버튼 줄 8개까지, 버튼 글 40자까지, `data`는 14.7.1의 세 모양. 틀리면 보내지 않고 `agents/failed/`로 옮긴다. 3,500자(UTF-16)를 넘는 글은 잘라 `…`를 붙여 한 통으로 보낸다.
 - 답은 둔 뒤 한 시간(`REPLY_KEEP`), 주간 요약은 사흘(`WEEKLY_KEEP`)이 지나도록 보내지 못했으면 `agents/failed/`로 옮긴다.
 
-#### 14.7.4 연결에 덧붙인 것
+#### 14.7.4 연결의 공개 자리와 받기
 
-텔레그램 연결([Connectors 8절](Connectors.md#8-텔레그램-봇))에는 버튼을 정해 보내는 함수와 `ag:` 버튼, `/agents`, `/card`를 받는 길이 없다. 그래서 창구를 켠 봇만 연결을 물려받은 [AgentsTelegramBot](../../../src/roboframework/services/telegram_agents_bot.py#AgentsTelegramBot)을 쓴다. 끈 봇은 원래 연결을 그대로 쓴다.
+텔레그램 연결은 승인과 상관없는 버튼과 명령을 받는 공개 자리를 준다([Connectors 8.3](Connectors.md#83-받기)의 "더 받는 버튼과 명령"). 창구를 켠 봇은 연결을 만들 때 `button_prefixes=("ag",)`([BUTTON_PREFIXES](../../../src/roboframework/services/telegram_agents_bot.py#BUTTON_PREFIXES)), `extra_commands=("agents", "card")`([EXTRA_COMMANDS](../../../src/roboframework/services/telegram_agents_bot.py#EXTRA_COMMANDS))를 준다. 끈 봇은 둘을 주지 않으므로 요청, 사건, 상태 파일이 이 기능 전과 같다. 연결을 이어받지 않고 그 안쪽(밑줄로 시작하는 이름)을 쓰지 않는다.
 
-| 덧붙인 것 | 동작 |
+연결은 모양만 바꿔 넘긴다. 나머지는 켠 봇의 고리가 연결의 `poll` 대신 부르는 [AgentsReceiver](../../../src/roboframework/services/telegram_agents_bot.py#AgentsReceiver)가 한다.
+
+| 하는 일 | 어떻게 |
 | --- | --- |
-| [send_buttons](../../../src/roboframework/services/telegram_agents_bot.py#AgentsTelegramBot.send_buttons) | `sendMessage`를 `parse_mode` 없이, 링크 미리 보기를 끄고, 준 버튼 줄과 함께 한 통으로 보낸다. 나누지 않는다. 연결의 상태 파일에 적지 않는다(승인 요청이 아니다) |
-| `ag:`로 시작하는 버튼 | 등록한 대화가 1:1이고 누른 사람이 그 대화의 사용자일 때만 `AgentButton`으로, 다른 사건과 섞어 `update_id`의 차례로 준다. 아니면 사건 없이 알림의 글만 `이 대화에서는 받지 않습니다.`가 된다. 받는 동안에는 알림을 띄우지 않고 적어 둔다(14.7.2). 다른 대화의 것은 원래대로 버린다. 승인 요청의 상태에는 닿지 않는다 |
-| [show_notice](../../../src/roboframework/services/telegram_agents_bot.py#AgentsTelegramBot.show_notice) | 적어 둔 알림 하나를 `answerCallbackQuery`로 띄운다. 실패해도 예외를 내지 않는다 |
-| `/agents`, `/card` | 같은 조건일 때만 `AgentCommand`로(보낸 때와 함께) 준다. 아니면 원래대로 모르는 명령이다 |
-| 그 밖의 버튼과 명령, 글 | 원래 연결의 함수에 그대로 넘긴다. 미루는 받기(`defer_answers`, 14.6.2)에서도 같다 |
+| 차례 | 연결은 더 받은 것을 묶음의 맨 뒤에 준다. [poll](../../../src/roboframework/services/telegram_agents_bot.py#AgentsReceiver.poll)이 다른 사건과 섞어 `update_id`의 차례로 되돌린다 |
+| 누가 보냈나 | 대화가 1:1(`chat_type`이 `private`)이고 보낸 사람이 등록한 대화의 사용자이며 봇이 아닐 때만 듣는다. 다른 대화의 것은 연결이 버린다 |
+| 듣지 않는 버튼 | 사건 없이 알림의 글만 `이 대화에서는 받지 않습니다.`가 된다. `data`가 64바이트를 넘는 것도 같다 |
+| 듣지 않는 명령 | 끈 봇과 같이 모르는 명령(`UNKNOWN`)으로 바꿔 도움말을 답한다 |
+| 늦은 버튼 | 밀린 것 없이 다 받은(`caught_up`) 마지막 받기를 **시작한** 때를 적어 둔다. 다음 묶음의 버튼은 받은 때(`pressed_at`)가 그 묶음 **앞에** 적어 둔 때에서 `RESUME_WITHIN`을 넘었거나 적어 둔 때가 없으면 늦은 것이다. 받기가 실패하면 적지 않는다 |
+| 알림 | 마지막 버튼의 것 하나를 적어 두고 [show_notice](../../../src/roboframework/services/telegram_agents_bot.py#AgentsReceiver.show_notice)가 연결의 `answer_press`로 띄운다. 받은 때에서 10초가 넘었거나 다음 받기를 시작하면 버린다 |
 
-- 이 클래스는 연결의 안쪽 함수(`_call`, `_updates`, `_message`, `_answer`)에 기댄다. 연결이 버튼을 정해 보내는 함수와 이 사건들을 공개로 주게 되면 이 클래스를 지우고 그것을 쓴다(연결의 일이다).
+연결의 안쪽을 이어받던 앞의 방식에서 옮기며 달라진 것은 다음뿐이다.
+
+| 달라진 것 | 앞 | 지금 | 드러나는 것 |
+| --- | --- | --- | --- |
+| 다 받은 때 | `getUpdates`가 돌아온 때 | 그 받기를 시작한 때. 연결이 돌아온 때를 주지 않고, `poll`이 돌아온 때는 승인의 답을 보내느라 늦어 묵은 버튼이 통할 수 있다 | 두 받기 사이가 10분에 가까울 때 받기에 걸린 만큼(보통 10초까지) 더 일찍 늦은 것으로 본다. 앞에서 듣지 않던 것을 듣는 일은 없다 |
+| 알림의 한도 | 3초 | 2.9초 | 없음 |
+| 알림의 10초 | 켜진 뒤의 시간(monotonic) | 봇의 시계 | 10초 사이에 시계가 뛰면 알림이 버려지거나 늦게 뜬다. 버튼의 처리는 같다 |
+| 버튼 없는 경고 | 꾸밈 없이, 링크 미리 보기 끔 | `send_text`(보이는 글은 같음) | 글에 링크가 있으면 미리 보기가 붙는다. 지금 경고에는 링크가 없다 |
+| 보내기의 답에 글 번호가 없을 때 | 보낸 것으로 봄 | 닿았는지 모르는 실패 | 다시 보내지 않는 것은 같고 `agents/failed/`에 남는다 |
 
 #### 14.7.5 시험
 

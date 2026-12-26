@@ -37,6 +37,7 @@ from roboframework.agents.allocation_run import (
     allocation_result,
     close_refused,
     is_training,
+    resume_refusal,
 )
 from roboframework.agents.backlog import (
     ScreeningCandidate,
@@ -497,6 +498,10 @@ class SubprocessExecutor:
         found = find_attempt(folder, tag)
         if found is not None and found[1] == "unfinished" and not training:
             raise ProposalLeftForPerson(f"allocation {found[0]} unfinished")
+        if found is not None and found[1] == "unfinished":
+            changed = resume_refusal(folder, found[0], settings_file=self._places.settings_file, now=guard.now())
+            if changed is not None:
+                raise ProposalFailed(changed)
         if found is None or found[1] == "unfinished":  # 없거나, 멈춘 GRPO 시도면 같은 명령으로 잇는다.
             if self._scratch is not None:
                 self._scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -521,18 +526,17 @@ class SubprocessExecutor:
             if training and child.killed is None and child.returncode == EXIT_REFUSED:
                 # 실행기가 본 뒤 자식이 보기 앞에 표시가 사라지거나 깨졌을 수 있다.
                 self._raise_untrained(guard.refusal(proposal), recorded=found is not None)
-            if found is None:
+            if found is None or found[1] == "unfinished":
+                if training and (child.returncode == EXIT_PAUSED or child.killed == "overrun"):
+                    # 닫힌 제안의 멈춘 기록을 이었으면 이 제안의 지문은 기록에 없다(found가 None). 그래도 멈춤이다.
+                    self._paused.add(tag)
+                    raise ProposalPaused("window_end")
                 if child.killed is None and child.returncode == 0:
                     same = find_same_success(folder, child.output)
                     if same is not None:
                         return allocation_result(folder, same)
-                if child.killed is not None:
-                    raise RuntimeError(f"killed:{child.killed}")
-                raise RuntimeError(f"exit:{child.returncode}")
-            if found[1] == "unfinished":
-                if training and (child.returncode == EXIT_PAUSED or child.killed == "overrun"):
-                    self._paused.add(tag)
-                    raise ProposalPaused("window_end")
+                if found is None or training:
+                    raise RuntimeError(f"killed:{child.killed}" if child.killed else f"exit:{child.returncode}")
                 raise ProposalLeftForPerson(f"allocation {found[0]} unfinished"
                                             + (f" killed:{child.killed}" if child.killed else ""))
         number, status = found

@@ -33,6 +33,7 @@ from roboframework.services.telegram_folder import (
 if TYPE_CHECKING:
     from roboframework.notify.telegram import ChatMessage, ConfirmationAnswer, TelegramError
     from roboframework.services.telegram_agents import AgentsDesk
+    from roboframework.services.telegram_agents_bot import AgentsReceiver
     from roboframework.services.telegram_feedback import FeedbackDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -234,6 +235,11 @@ class BotLoop:
         self._bot = bot
         # 에이전트 창구(14.7). None이면(끈 때) 이 기능 전과 같다.
         self._agents = agents
+        self._receiver: "AgentsReceiver | None" = None
+        if agents is not None:
+            from roboframework.services.telegram_agents_bot import AgentsReceiver
+
+            self._receiver = AgentsReceiver(bot, clock=clock)  # type: ignore[arg-type]
         # 글 받기(14.6). None이면(끈 때) 이 기능 전과 같다.
         self._desk = feedback
         # 글 받기: 상태 파일에 남기지 못한 resolve와 받기 위치(다음 고리에 받기 전에 다시 한다).
@@ -279,7 +285,7 @@ class BotLoop:
             return self._feedback_step()
         self.send_outbox()
         try:
-            events = self._bot.poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=BUTTON_TIMEOUT)
+            events = (self._receiver or self._bot).poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=BUTTON_TIMEOUT)
         except TelegramError as error:
             return self._poll_failed(error)
         reconnected = self._polled()
@@ -310,7 +316,7 @@ class BotLoop:
             _LOG.warning("the last batch is not finished; receiving again in %.0fs", wait)
             return wait
         try:
-            events = self._bot.poll(
+            events = (self._receiver or self._bot).poll(
                 POLL_TIMEOUT, save_offset=False, defer_answers=True, quick=True, send_timeout_seconds=BUTTON_TIMEOUT
             )
         except TelegramError as error:
@@ -534,13 +540,13 @@ class BotLoop:
 
         @doc: knowledge/semantic/design/Deploy.md#1473-보내기
         """
-        if self._agents is None or self._receiving_down or self._sending_blocked() or self._tries or self._unresolved:
+        if self._agents is None or self._receiver is None or self._receiving_down or self._sending_blocked() or self._tries or self._unresolved:
             return
         try:
             if next(iter(self._folder.outbox()), None) is not None:
                 return
             # 이 묶음의 긴급 정지와 승인은 모두 다뤘고 답도 보냈다. 알림을 띄웠으면 글은 다음 바퀴에 보낸다.
-            if self._bot.show_notice(timeout_seconds=BUTTON_TIMEOUT):  # type: ignore[attr-defined]
+            if self._receiver.show_notice():
                 return
             error = self._agents.send_one(self._bot)  # type: ignore[arg-type]
         except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 승인과 정지는 그대로 돈다(14.7).

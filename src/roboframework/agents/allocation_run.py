@@ -185,6 +185,27 @@ def allocation_result(folder: Path, number: int) -> dict[str, Any]:
     return {key: details[key] for key in ALLOCATION_RESULT_FIELDS}
 
 
+def resume_refusal(folder: Path, number: int, *, settings_file: Path, now: dt.datetime) -> str | None:
+    """멈춘 운용 시도 기록을 `allocate`가 더는 잇지 못하는 까닭. 기록의 연구 설정 ID가 지금 파일의 것과 다르면
+    `settings_changed`, 분기가 now의 것과 다르면 `quarter_changed`, 아니면(알 수 없을 때도) None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.backtest import ResearchSettings
+    from roboframework.experiments.journal import quarter_at
+
+    record = read_json(folder / f"{number:06d}" / "proposal.json", _RECORD_MAX_BYTES) or {}
+    try:
+        settings_id = ResearchSettings.from_json(settings_file.read_text(encoding="utf-8")).id
+    except (OSError, ValueError, TypeError, KeyError):
+        settings_id = None
+    if settings_id is not None and record.get("settings_id") not in (None, settings_id):
+        return "settings_changed"
+    if record.get("quarter") not in (None, quarter_at(now)):
+        return "quarter_changed"
+    return None
+
+
 def hold_retrain_lock(journal_dir: Path) -> int | None:
     """월 재학습의 잠금(`<기록 폴더>/../retrain/retrain.lock`)을 기다리지 않고 쥔다. 폴더가 없으면 만든다(파일도).
     쥐면 그 파일 기술자, 재학습이 쥐고 있거나 열 수 없으면 None(운용 시도를 시작하지 않음).

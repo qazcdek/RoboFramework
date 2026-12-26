@@ -27,7 +27,7 @@ from roboframework.notify.telegram import (
     TelegramNotSent,
 )
 from roboframework.services import telegram_agents
-from roboframework.services.cli import _agents_desk
+from roboframework.services.cli import EXIT_BAD_SETTINGS, _agents_desk, _run_telegram
 from roboframework.services.commands import CommandResult
 from roboframework.services.telegram_agents import (
     ACTION_TIMEOUT,
@@ -49,7 +49,13 @@ from roboframework.services.telegram_agents import (
     in_quiet_hours,
     post,
 )
-from roboframework.services.telegram_agents_bot import PRESS_NOTICE, REFUSED_NOTICE, AgentsTelegramBot
+from roboframework.services.telegram_agents_bot import (
+    BUTTON_PREFIXES,
+    EXTRA_COMMANDS,
+    PRESS_NOTICE,
+    REFUSED_NOTICE,
+    AgentsReceiver,
+)
 from roboframework.services.telegram_feedback import FeedbackDesk
 from roboframework.services.telegram_folder import TelegramFolder
 from roboframework.services.telegram_service import HELP_TEXT, BotLoop
@@ -59,6 +65,8 @@ NOON = datetime(2027, 1, 4, 3, 0, tzinfo=UTC)
 WEEK = "2026-W53"
 CARD = "c-0123456789abcdef"
 OURS = 1001
+# 켠 봇이 연결에 주는 것(cli와 같음).
+ON = {"button_prefixes": BUTTON_PREFIXES, "extra_commands": EXTRA_COMMANDS}
 
 
 class FakeBot:
@@ -74,6 +82,8 @@ class FakeBot:
         self.events: list[object] = []
         self.send_error: Exception | None = None
         self.now = 0.0
+        self.chat_id = OURS
+        self.caught_up = True
 
     def monotonic(self) -> float:
         return self.now
@@ -85,15 +95,14 @@ class FakeBot:
         self.sent.append(text)
         return ()
 
-    def send_buttons(self, text: str, rows, *, quick: bool = False, timeout_seconds: float | None = None) -> object:
+    def send_buttons(self, text: str, rows, *, plain: bool = False, link_preview: bool = True, quick: bool = False,
+                     timeout_seconds: float | None = None) -> object:
+        assert rows and plain and not link_preview  # 진짜 연결은 버튼이 없으면 받지 않는다
         self.options.append((quick, timeout_seconds))
         if self.send_error is not None:
             raise self.send_error
         self.buttons.append((text, [list(row) for row in rows]))
         return None
-
-    def show_notice(self, *, timeout_seconds: float) -> bool:
-        return False
 
     def poll(self, timeout: int = 25, *, quick: bool = False, send_timeout_seconds: float | None = None) -> tuple:
         events, self.events = tuple(self.events), []
@@ -625,15 +634,15 @@ def _http(batches: list[list[dict]]):
     return calls, http
 
 
-def _connection(tmp_path: Path, http) -> AgentsTelegramBot:
-    return AgentsTelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
-                             call_interval=timedelta(0), http=http, clock=lambda: NOON, max_rate_limit_retries=0)
+def _connection(tmp_path: Path, http) -> TelegramBot:
+    return TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
+                       call_interval=timedelta(0), http=http, clock=lambda: NOON, max_rate_limit_retries=0, **ON)
 
 
 def test_connection_hears_only_the_user_of_the_private_chat(tmp_path: Path) -> None:
     """`ag:` 버튼과 `/agents`, `/card`는 등록한 1:1 대화의 사용자 것만 사건이 된다. 그 밖은 원래 연결과 같다.
 
-    @doc: knowledge/semantic/design/Deploy.md#1474-연결에-덧붙인-것
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
     """
     calls, http = _http([[], [
         _text(1, "/agents stop"),
@@ -647,10 +656,10 @@ def test_connection_hears_only_the_user_of_the_private_chat(tmp_path: Path) -> N
         _text(9, "/agentsx stop"),
         _press(10, "ag:" + "x" * 70),
     ]])
-    bot = _connection(tmp_path, http)
-    bot.poll(0)
+    receiver = AgentsReceiver(_connection(tmp_path, http), clock=lambda: NOON)
+    receiver.poll(0)
 
-    events = bot.poll(0, quick=True, send_timeout_seconds=3.0)
+    events = receiver.poll(0, quick=True, send_timeout_seconds=3.0)
 
     sent_at = datetime.fromtimestamp(1798934400, UTC)
     assert events == (
@@ -666,7 +675,7 @@ def test_connection_hears_only_the_user_of_the_private_chat(tmp_path: Path) -> N
     )
     # 받는 동안에는 알림을 띄우지 않는다. 부르면 마지막 것 하나만 띄운다.
     assert [method for method, _ in calls] == ["getUpdates", "getUpdates"]
-    assert bot.show_notice(timeout_seconds=3.0) and not bot.show_notice(timeout_seconds=3.0)
+    assert receiver.show_notice() and not receiver.show_notice()
     notices = [(payload["callback_query_id"], payload["text"]) for method, payload in calls
                if method == "answerCallbackQuery"]
     assert notices == [("cb10", REFUSED_NOTICE)]
@@ -676,20 +685,21 @@ def test_connection_hears_only_the_user_of_the_private_chat(tmp_path: Path) -> N
 def test_connection_keeps_approvals_as_they_were(tmp_path: Path, deferred: bool) -> None:
     """승인 버튼은 원래 연결과 같은 사건과 상태가 된다(미루는 받기에서도). 같은 묶음의 `ag:` 버튼은 따로 온다.
 
-    @doc: knowledge/semantic/design/Deploy.md#1474-연결에-덧붙인-것
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
     """
     batch = [_press(1, f"ag:stop:{WEEK}"), _press(2, "a:20270104-1")]
     results = []
-    for kind in (TelegramBot, AgentsTelegramBot):
-        folder = tmp_path / kind.__name__
+    for on in (False, True):
+        folder = tmp_path / str(on)
         folder.mkdir()
         calls, http = _http([[], list(batch)])
-        bot = kind(token="123456:test-token-not-real", chat_id=OURS, state_path=folder / "state.json",
-                   call_interval=timedelta(0), http=http, clock=lambda: NOON)
-        bot.poll(0)
+        bot = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=folder / "state.json",
+                          call_interval=timedelta(0), http=http, clock=lambda: NOON, **(ON if on else {}))
+        receiver = AgentsReceiver(bot, clock=lambda: NOON) if on else bot
+        receiver.poll(0)
         bot.send_confirmation("20270104-1", "주문할까요", expires_at=NOON + timedelta(hours=1))
         options = {"save_offset": False, "defer_answers": True} if deferred else {}
-        events = bot.poll(0, quick=True, send_timeout_seconds=3.0, **options)
+        events = receiver.poll(0, quick=True, send_timeout_seconds=3.0, **options)
         answers = [event for event in events if isinstance(event, ConfirmationAnswer)]
         results.append((answers, [event for event in events if not isinstance(event, ConfirmationAnswer)],
                         json.loads((folder / "state.json").read_text(encoding="utf-8")),
@@ -734,9 +744,9 @@ def _halt_run(folder: Path, on: bool, batch: list[dict], notice_seconds: float):
     """한 묶음을 끈 봇이나 켠 봇(진짜 연결, 간격 1초)으로 돌려 매매 쪽 일의 때와 호출을 준다."""
     folder.mkdir()
     telegram = SlowTelegram([[], batch], notice_seconds)
-    kind = AgentsTelegramBot if on else TelegramBot
-    bot = kind(token="123456:test-token-not-real", chat_id=OURS, state_path=folder / "state.json", http=telegram.http,
-               clock=telegram.clock, monotonic=telegram.monotonic, sleep=telegram.sleep, max_rate_limit_retries=0)
+    bot = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=folder / "state.json",
+                      http=telegram.http, clock=telegram.clock, monotonic=telegram.monotonic, sleep=telegram.sleep,
+                      max_rate_limit_retries=0, **(ON if on else {}))
     halted: list[float] = []
 
     def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
@@ -764,7 +774,7 @@ def test_halt_and_approval_are_as_fast_as_with_the_desk_off(tmp_path: Path, noti
 
     버튼의 알림은 그 뒤에 하나만 띄운다. 호출 간격은 진짜 연결과 같은 1초다.
 
-    @doc: knowledge/semantic/design/Deploy.md#1474-연결에-덧붙인-것
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
     """
     batch = []
     for number in range(1, 11):
@@ -789,17 +799,17 @@ def test_halt_and_approval_are_as_fast_as_with_the_desk_off(tmp_path: Path, noti
 def test_late_notice_is_dropped(tmp_path: Path) -> None:
     """받은 지 오래된 버튼의 알림은 띄우지 않고 버린다.
 
-    @doc: knowledge/semantic/design/Deploy.md#1474-연결에-덧붙인-것
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
     """
     telegram = SlowTelegram([[], [_press(1, f"ag:stop:{WEEK}")]], 0.0)
-    bot = AgentsTelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
-                            http=telegram.http, clock=telegram.clock, monotonic=telegram.monotonic,
-                            sleep=telegram.sleep)
-    bot.poll(0)
-    bot.poll(0)
+    bot = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
+                      http=telegram.http, clock=telegram.clock, monotonic=telegram.monotonic, sleep=telegram.sleep, **ON)
+    receiver = AgentsReceiver(bot, clock=telegram.clock)
+    receiver.poll(0)
+    receiver.poll(0)
     telegram.now += 10.5
 
-    assert not bot.show_notice(timeout_seconds=3.0) and telegram.notice_times == []
+    assert not receiver.show_notice() and telegram.notice_times == []
 
 
 def test_buttons_and_commands_keep_their_order(tmp_path: Path, clock: list[datetime]) -> None:
@@ -847,8 +857,9 @@ def test_resume_pressed_at_an_unknown_time_is_not_heard(tmp_path: Path, clock: l
         [_press(202, f"ag:resume:{WEEK}")],
     ]
     _, http = _http(batches)
-    bot = AgentsTelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
-                            call_interval=timedelta(0), http=http, clock=lambda: now[0])
+    connection = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=tmp_path / "state.json",
+                             call_interval=timedelta(0), http=http, clock=lambda: now[0], **ON)
+    bot = AgentsReceiver(connection, clock=lambda: now[0])
     late = [[event.late for event in bot.poll(0)] for _ in range(2)]
     assert late == [[True, True], [False]]
     now[0] += timedelta(minutes=10, seconds=1)
@@ -883,15 +894,16 @@ def test_desk_and_feedback_work_in_one_loop(tmp_path: Path) -> None:
     for update in batch:
         if "message" in update:
             update["message"]["date"] = int(NOON.timestamp())
-    calls, http = _http([[], batch])
-    bot = AgentsTelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=folder.state_file,
-                            call_interval=timedelta(0), http=http, clock=lambda: NOON, max_rate_limit_retries=0)
+    calls, http = _http([[], [], batch])
+    bot = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=folder.state_file,
+                      call_interval=timedelta(0), http=http, clock=lambda: NOON, max_rate_limit_retries=0, **ON)
     bot.poll(0)
     feedback = FeedbackDesk(bot, folder, trading, chat_id=OURS, clock=lambda: NOON, monotonic=time.monotonic)
     feedback.start()
     bot.send_confirmation("20270104-1", "주문할까요", expires_at=NOON + timedelta(hours=1))
     commands, desk = FakeCommands(), AgentsDesk(folder.folder, FakeChild(), threading.Event(), clock=lambda: NOON)
     loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOON, feedback=feedback, agents=desk)
+    loop.step()  # 다 받은 때를 적는다
     before = len(calls)
 
     assert loop.step() == 0.0
@@ -900,7 +912,7 @@ def test_desk_and_feedback_work_in_one_loop(tmp_path: Path) -> None:
     assert [desk._jobs.get_nowait() for _ in range(desk._jobs.qsize())] == [
         ("button", "--data", f"ag:resume:{WEEK}"), ("command", "--name", "agents", "--", "stop")]
     assert folder.read_answer("20270104-1") is not None and loop._unresolved == []
-    assert bot._unsaved_offset is None  # 받기 위치까지 남겼다
+    assert json.loads(folder.state_file.read_text(encoding="utf-8"))["offset"] == 6  # 받기 위치까지 남겼다
     notices = [payload["callback_query_id"] for method, payload in calls[before:] if method == "answerCallbackQuery"]
     assert notices == ["cb3"]  # 고리 안에서는 승인의 알림만
 
@@ -910,23 +922,124 @@ def test_desk_and_feedback_work_in_one_loop(tmp_path: Path) -> None:
     assert calls[-1][0] == "answerCallbackQuery" and calls[-1][1]["callback_query_id"] == "cb1"
 
 
-def test_buttons_are_sent_as_plain_text(tmp_path: Path) -> None:
-    """버튼 글은 `parse_mode` 없이 글 그대로 한 통으로 보내고, 꾸밈 글자를 바꾸지 않는다. 빈 글은 보내지 않는다.
+def test_buttons_are_sent_as_plain_text(tmp_path: Path, clock: list[datetime]) -> None:
+    """주간 요약은 `parse_mode` 없이 글 그대로 한 통으로 보내고, 꾸밈 글자를 바꾸지 않는다. 빈 글은 보내지 않는다.
 
-    @doc: knowledge/semantic/design/Deploy.md#1474-연결에-덧붙인-것
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
     """
     calls, http = _http([])
     bot = _connection(tmp_path, http)
     text = "요약 *굵게* _기울임_ [링크](http://x) `코드`"
 
-    bot.send_buttons(text, [[("모두 멈춤", f"ag:stop:{WEEK}")]], quick=True, timeout_seconds=5.0)
+    desk, _, _ = _desk(tmp_path, clock)
+    rows = [[{"text": "모두 멈춤", "data": f"ag:stop:{WEEK}"}]]
+    post(tmp_path / "agents", {**_weekly(), "text": text, "buttons": rows})
+
+    assert desk.send_one(bot) is None
 
     assert calls == [("sendMessage", {
         "chat_id": OURS, "text": text, "link_preview_options": {"is_disabled": True},
         "reply_markup": {"inline_keyboard": [[{"text": "모두 멈춤", "callback_data": f"ag:stop:{WEEK}"}]]},
     })]
     with pytest.raises(ValueError):
-        bot.send_buttons(" ", [])
+        bot.send_buttons(" ", [[("모두 멈춤", f"ag:stop:{WEEK}")]], plain=True)
+
+
+def test_warning_without_buttons_is_sent_as_text(tmp_path: Path, clock: list[datetime]) -> None:
+    """버튼이 없는 글(보낸 기록이 깨졌다는 경고)은 `send_text`로 한 번 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1473-보내기
+    """
+    calls, http = _http([])
+    desk, _, _ = _desk(tmp_path, clock)
+    identifier = f"agents-weekly-{WEEK}-record-broken"
+    for _ in range(2):
+        post(tmp_path / "agents", {"kind": "weekly", "id": identifier, "text": "기록이 깨졌습니다", "buttons": []})
+
+    assert desk.send_one(_connection(tmp_path, http)) is None and desk.send_one(_connection(tmp_path, http)) is None
+
+    assert [(method, payload["text"], "reply_markup" in payload) for method, payload in calls] == [
+        ("sendMessage", "기록이 깨졌습니다", False)]
+    assert _names(tmp_path / "agents" / "failed") == []
+
+
+def test_stranger_command_gets_the_help_in_its_order(tmp_path: Path) -> None:
+    """다른 사람과 봇의 `/agents`는 창구에 가지 않고 모르는 명령의 답을 보낸 차례대로 받는다. `ag:`와 `message_id`가 없는
+    버튼도 창구에 간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
+    """
+    robot = _text(3, "/agents stop")
+    robot["message"]["from"]["is_bot"] = True
+    empty, bare = _press(5, "ag:"), _press(6, f"ag:stop:{WEEK}")
+    del bare["callback_query"]["message"]["message_id"]
+    calls, http = _http([[], [_text(1, "/card reject x", sender=3003), _text(2, "/auto maybe"), robot, empty, bare]])
+    desk = AgentsDesk(tmp_path, FakeChild(), threading.Event(), clock=lambda: NOON)
+    loop = BotLoop(_connection(tmp_path, http), TelegramFolder(tmp_path), FakeCommands(), threading.Event(),
+                   clock=lambda: NOON, agents=desk)
+    loop.step()
+
+    loop.step()
+
+    sent = [payload["text"][:3] for method, payload in calls if method == "sendMessage"]
+    assert len(sent) == 3 and sent[0] == sent[2] == "쓸 수" and sent[1] != sent[0]
+    assert [desk._jobs.get_nowait() for _ in range(desk._jobs.qsize())] == [
+        ("button", "--data", "ag:unknown"), ("button", "--data", f"ag:stop:{WEEK}")]
+
+
+def test_round_that_tried_a_notice_sends_no_text(tmp_path: Path, clock: list[datetime]) -> None:
+    """알림이 실패해도 그 바퀴에는 글을 보내지 않고 다음 바퀴에 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1473-보내기
+    """
+    calls, plain = _http([[], [_press(1, f"ag:stop:{WEEK}")]])
+
+    def http(request) -> HttpResponse:
+        response = plain(request)
+        if request.url.endswith("/answerCallbackQuery"):
+            return HttpResponse(status=400, body=b'{"ok": false, "error_code": 400, "description": "too old"}')
+        return response
+
+    desk = AgentsDesk(tmp_path, FakeChild(), threading.Event(), clock=lambda: NOON)
+    loop = BotLoop(_connection(tmp_path, http), TelegramFolder(tmp_path), FakeCommands(), threading.Event(),
+                   clock=lambda: NOON, agents=desk)
+    loop.step()
+    loop.step()
+    post(tmp_path / "agents", {"kind": "reply", "text": "답"})
+
+    loop.agents_round()
+    assert [method for method, _ in calls][2:] == ["answerCallbackQuery"]
+    loop.agents_round()
+    assert [method for method, _ in calls][3:] == ["sendMessage"]
+
+
+@pytest.mark.parametrize("value", ["", "off", "on"])
+def test_service_gives_the_connection_the_extra_names_only_when_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """`run telegram`은 창구를 켰을 때만 연결에 더 받을 앞말과 명령을 준다. 끄면 부르는 인자가 이 기능 전과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1474-연결의-공개-자리와-받기
+    """
+    given: list[dict] = []
+
+    def from_env(**options):
+        given.append(options)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(TelegramBot, "from_env", from_env)
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "telegram").mkdir()
+    environ = {"ROBOFRAMEWORK_TELEGRAM_DIR": str(tmp_path / "telegram"), AGENTS_ENV: value,
+               AGENTS_DIR_ENV: str(tmp_path / "agents")}
+
+    assert _run_telegram(None, environ, threading.Event()) == EXIT_BAD_SETTINGS  # type: ignore[arg-type]
+
+    (options,) = given
+    base = {"state_path", "environ", "lookup", "max_rate_limit_retries"}
+    assert set(options) == base | (set(ON) if value == "on" else set())
+    if value == "on":
+        assert options["button_prefixes"] == ("ag",) and options["extra_commands"] == ("agents", "card")
 
 
 def _child_env(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:

@@ -1773,7 +1773,7 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - 답하기: [answer_press](../../../src/roboframework/notify/telegram.py#TelegramBot.answer_press)`(press, text) -> bool`이 누른 버튼에 뜨는 글을 띄운다(200자에서 자름). `poll`은 스스로 답하지 않는다. 승인과 `/halt`를 늦추지 않도록 묶는다: (1) 정하지 않은 승인 응답이 있으면 `RuntimeError`다. (2) 한도 초과(429)에도 기다리지 않고 호출 하나는 전체 2.9초까지다. (3) `poll` 하나에 한 번만 보낸다. 성공했든 실패했든 다음 `poll`까지 더 보내지 않는다. 느리게 성공하는 답이 쌓여도 받기가 늦어지지 않게 하기 위해서다. 보내지 않았거나 실패하면 거짓이다(실패는 경고 로그에 종류만). 그래서 버튼을 많이 눌러도 다음 받기가 늦어지는 것은 많아야 호출 간격 1초와 2.9초를 더한 3.9초다(지금 창구와 같다). 답하지 못한 버튼의 대기 표시는 스스로 사라진다.
   - 버튼이 달린 글 보내기: [send_buttons](../../../src/roboframework/notify/telegram.py#TelegramBot.send_buttons)`(text, buttons, *, plain=False, link_preview=True, quick=False, timeout_seconds=None) -> tuple[SentMessage, ...]`은 글을 `send_text`처럼 그대로 보이게 보내고(길면 나눔) 마지막 글에 버튼을 단다. `buttons`는 줄마다 `(글, data)`의 목록이다. `data`는 켠 앞말로 시작하고(`ag:…`, 뒤가 비지 않음) UTF-8로 64바이트까지([InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton)), 버튼의 글은 비지 않아야 한다. 아니면 보내기 전에 `ValueError`다. 그래서 승인 버튼(`a:`, `r:`)을 이것으로 만들 수 없다. `plain=True`면 서식 없이(`parse_mode`를 보내지 않고 이스케이프하지 않음) 나누지 않고 한 통으로 보내며, 4,096자를 넘으면 보내기 전에 `ValueError`다. `link_preview=False`면 보내는 글마다 링크 미리 보기를 끈다(`link_preview_options`의 `is_disabled`). 버튼을 없애려면 `edit_message`를 쓴다.
   - 부르는 쪽의 차례: `poll` → 승인마다 `resolve`, 다른 명령 → `save_offset` → 더 받은 것의 처리와 답. 더 받은 것을 처리하다 난 예외가 봇의 고리를 멈추지 않게 감싸고, 오래 걸리는 일은 이 고리에서 하지 않는다. 다음 `poll`이 늦으면 그 사이의 `/halt`도 늦기 때문이며, 이것은 연결이 막을 수 없다. `save_offset` 뒤에 죽으면 그 누름은 잃는다. 잃으면 안 되는 일이면 `save_offset` 앞에서 자기 기록에 남긴다.
-  - 옮길 때 견줄 표다. 지금 창구의 코드(services의 `AgentsTelegramBot`)는 이 역할이 읽을 수 없어, 왼쪽은 [주 1회 텔레그램 요약](EngineAgents.md#157-주-1회-텔레그램-요약)이 봇에 바라는 일과 평가에서 드러난 지금 창구의 일이다. "서비스"는 연결이 하지 않으므로 옮길 때 서비스가 직접 해야 하는 일이다.
+  - 옮길 때 견줄 표다. 옮기기 앞의 창구의 코드는 이 역할이 읽을 수 없어, 왼쪽은 [주 1회 텔레그램 요약](EngineAgents.md#157-주-1회-텔레그램-요약)이 봇에 바라는 일과 평가에서 드러난 지금 창구의 일이다. "서비스"는 연결이 하지 않으므로 옮길 때 서비스가 직접 해야 하는 일이다.
 
     | 창구가 하는 일 | 공개 자리로 | 어떻게 |
     | --- | --- | --- |
@@ -1786,7 +1786,7 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
     | 버튼의 대기 표시를 끄고 짧은 답을 띄움 | 됨 | `answer_press`. 정하지 않은 승인이 남아 있으면 `RuntimeError`이므로 승인을 모두 `resolve`한 뒤에 부름 |
     | 뜨는 알림은 묶음에 하나이고, 누른 지 10초가 지나면 버림 | 하나는 됨, 10초는 서비스 | `answer_press`가 `poll` 하나에 한 번만 보냄. 어느 버튼에 답할지와 `pressed_at`(받은 시각)부터의 10초는 서비스가 봄 |
     | 알림을 띄운 바퀴에는 글을 보내지 않음 | 서비스 | `answer_press`를 부른 바퀴(거짓이어도)에는 `send_text`, `send_buttons`를 부르지 않고 다음 바퀴로 미룸 |
-    | 늦게 온 "다시 시작" 버튼을 가림 | 서비스 | `poll`이 돌아왔을 때 `caught_up`이 참이면 그 시각을 적어 둔다. 다음 묶음의 버튼은 **그 묶음 앞에** 적어 둔 시각이 없거나 10분을 넘었으면 늦은 것으로 본다. 이번 묶음의 시각을 먼저 적으면 묵은 "다시 시작"이 통한다 |
+    | 늦게 온 "다시 시작" 버튼을 가림 | 서비스 | `poll`을 시작한 시각을 재어, 돌아왔을 때 `caught_up`이 참이면 그 시각을 적어 둔다. 다음 묶음의 버튼은 **그 묶음 앞에** 적어 둔 시각이 없거나 10분을 넘었으면 늦은 것으로 본다. 이번 묶음의 시각을 먼저 적으면 묵은 "다시 시작"이 통한다 |
     | 버튼과 명령의 답을 글로 보냄 | 됨 | `send_text(quick=True, timeout_seconds=…)` |
     | 버튼이 달린 주간 요약을 꾸밈 없이 보냄 | 됨 | `send_buttons(…, plain=True, link_preview=False)`. `{"text", "data"}`를 `(text, data)`로 바꿈 |
     | 버튼이 없는 글(기록이 깨졌다는 경고 등)을 보냄 | 서비스 | `buttons`가 비면 `send_buttons`는 `ValueError`이므로 `send_text`로 보냄 |

@@ -16,8 +16,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from roboframework.backtest import DailyMarketData, FillModel, PastMarketData, PredictionTable, ResearchSettings
 from roboframework.backtest.feature_correlation import correlatable_features, measure_feature_correlations
 from roboframework.backtest.gate_measure import (
@@ -449,6 +447,8 @@ def backtest_overfitting(series: Mapping[int, Sequence[float]], *, blocks: int =
         raise ValueError(f"at least two attempts with the same days are needed, got {len(names)}")
     if len({len(series[name]) for name in names}) != 1:
         raise ValueError("every series must have the same number of days")
+    import numpy as np  # 무거운 패키지는 쓸 때 가져온다
+
     values = np.array([series[name] for name in names], dtype=float)
     size = values.shape[1] // blocks
     if size < 2:

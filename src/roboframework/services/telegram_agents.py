@@ -141,8 +141,10 @@ class ButtonSender(Protocol):
     def send_buttons(
         self,
         text: str,
-        rows: Sequence[Sequence[tuple[str, str]]],
+        buttons: Sequence[Sequence[tuple[str, str]]],
         *,
+        plain: bool = ...,
+        link_preview: bool = ...,
         quick: bool = ...,
         timeout_seconds: float | None = ...,
     ) -> object: ...
@@ -411,8 +413,11 @@ class AgentsDesk:
                 _LOG.error("cannot mark %s as being sent: %s; not sent", content["id"], type(error).__name__)
                 continue
             rows = [[(button["text"], button["data"]) for button in row] for row in content["buttons"]]
+            text = _cut(content["text"])
+            # 연결의 send_buttons는 버튼이 없으면 받지 않는다(기록이 깨졌다는 경고).
             error = self._send(path, lambda: bot.send_buttons(
-                _cut(content["text"]), rows, quick=True, timeout_seconds=SEND_TIMEOUT), mark)
+                text, rows, plain=True, link_preview=False, quick=True, timeout_seconds=SEND_TIMEOUT)
+                if rows else bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT), mark)
             if error is None:
                 try:
                     _write_private(mark, {"id": content["id"], "step": "sent", "at": now.isoformat()})
