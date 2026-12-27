@@ -1,5 +1,5 @@
 """서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`,
-`docker-cleanup`, `engine-api`, `gpu-check`, `agents`.
+`docker-cleanup`, `engine-api`, `gpu-check`, `agents`, `live-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -70,6 +70,10 @@ def main(
         return run_agents(
             args.action, job=args.job, dry_run=args.dry_run, as_json=args.json, environ=env
         )
+    if args.command == "live-check":
+        from roboframework.services.live_check import run_cli as run_live_check
+
+        return run_live_check(args.paper_env_file, args.live_env_file, env)
     return _healthcheck(env)
 
 
@@ -128,6 +132,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="install: show the files and commands only"
     )
     agents.add_argument("--json", action="store_true", help="write one JSON object")
+    live = commands.add_parser(
+        "live-check", help="compare the paper and live settings; exit 0 ok, 1 problem, 3 unknown, 4 not ready"
+    )
+    live.add_argument("--paper-env-file", help="env file of the paper account (default: .env in this folder)")
+    live.add_argument("--live-env-file", help="env file of the live account (default: this process's environment)")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )

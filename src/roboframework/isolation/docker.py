@@ -393,15 +393,18 @@ class _Run:
         실패해도 예외를 내지 않는다.
         """
         try:
-            removed_all = True
-            for container in (self.sandbox_id, self.holder_id):
-                if container is not None and not _remove(self.host, container):
+            removed_all, is_stuck = True, False
+            try:
+                for container in (self.sandbox_id, self.holder_id):
+                    if container is not None and not _remove(self.host, container):
+                        removed_all = False
+                if self.creating is not None and not _remove_unnamed(self.host, self.creating, self.creating_unsure):
                     removed_all = False
-            if self.creating is not None and not _remove_unnamed(self.host, self.creating, self.creating_unsure):
-                removed_all = False
+            except _DockerStuck:  # 부를 때마다 시간 한도만큼 막히므로 나머지도 부르지 않는다
+                removed_all, is_stuck = False, True
             for process in self.processes:  # 컨테이너가 지워졌으므로 docker CLI도 곧 끝난다
                 _stop(process)
-            if self.volume_made:
+            if self.volume_made and not is_stuck:
                 removed = _quiet(self.host, ["docker", "volume", "rm", "--force", self.volume])
                 if removed is None or removed.returncode != 0:
                     _LOG.warning("sandbox volume %s was not removed; leaving it for the reaper", self.volume)
@@ -587,14 +590,23 @@ def _create(host: CommandHost, args: list[str], run: _Run) -> str:
     return words[-1]
 
 
+class _DockerStuck(Exception):
+    """`docker rm`이 시간 한도로 끊겼다. 거두기를 그만두고 정리(4.4)에 맡긴다."""
+
+
 def _remove(host: CommandHost, container: str) -> bool:
-    """컨테이너를 지운다. 다른 지우기와 겹쳐 거절되면 잠깐 쉬고 다시 부른다(없는 것은 지워진 것이다)."""
+    """컨테이너를 지운다. 다른 지우기와 겹쳐 거절되면 잠깐 쉬고 다시 부른다(없는 것은 지워진 것이다).
+
+    시간 한도로 끊겼으면 docker가 멈춘 것이라 다시 부르지 않고 `_DockerStuck`을 낸다.
+    """
     for attempt in range(REMOVE_TRIES):
         if attempt:
             time.sleep(_REMOVE_PAUSE_SECONDS)
         removed = _quiet(host, ["docker", "rm", "--force", container])
         if removed is None:
             return False
+        if removed.returncode == _TIMED_OUT:
+            raise _DockerStuck
         if removed.returncode == 0:
             return True
     return False
@@ -607,6 +619,8 @@ def _remove_unnamed(host: CommandHost, name: str, unsure: bool) -> bool:
         removed = _quiet(host, ["docker", "rm", "--force", name])
         if removed is None:
             return True  # docker를 부르지 못한다. 만들지도 못했다
+        if removed.returncode == _TIMED_OUT:
+            raise _DockerStuck
         if removed.returncode != 0:
             return _remove(host, name)
         if removed.stdout.strip() or time.monotonic() >= until:  # 지웠을 때만 이름을 쓴다

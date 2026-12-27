@@ -82,8 +82,16 @@ def read_env_file(path: Path) -> dict[str, str]:
 
     @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
     """
+    return parse_env(path.read_text(encoding="utf-8"))
+
+
+def parse_env(text: str, wanted: Callable[[str], bool] | None = None) -> dict[str, str]:
+    """환경 변수 파일의 글을 읽는다. wanted를 주면 이름마다 먼저 물어, 거짓인 줄은 값을 읽지 않고 버린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1314-두-계좌의-설정-확인live-check
+    """
     values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in text.splitlines():
         line = raw.rstrip("\r").lstrip(" \t")
         if line.startswith("export ") or line.startswith("export\t"):
             line = line[len("export") :].lstrip(" \t")
@@ -91,6 +99,8 @@ def read_env_file(path: Path) -> dict[str, str]:
         if not sep or not name or not (name[0].isalpha() or name[0] == "_"):
             continue
         if not all(char.isalnum() or char == "_" for char in name):
+            continue
+        if wanted is not None and not wanted(name):
             continue
         if value[:1] in ("'", '"'):
             mark, rest = value[0], value[1:]

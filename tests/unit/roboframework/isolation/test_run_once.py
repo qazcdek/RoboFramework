@@ -674,6 +674,31 @@ def test_a_removal_in_progress_is_tried_again(tmp_path, host) -> None:
     assert "systemctl --user" in host.names_called() and _left(tmp_path) == []
 
 
+def test_a_removal_cut_off_by_the_time_limit_is_left_to_the_reaper(tmp_path, host) -> None:
+    """`docker rm`이 시간 한도로 끊기면 남은 컨테이너와 볼륨도 부르지 않고, 타이머와 실행 폴더를 남긴다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    host.fail["docker rm"] = CommandResult(124, "", "docker timed out after 120s")
+    assert _run(tmp_path, host).status == "done"
+    asked = [call[-1] for call in host.calls if call[:2] == ["docker", "rm"]]
+    assert asked == [SANDBOX_ID] and "docker volume rm" not in host.names_called()
+    assert "systemctl --user" not in host.names_called() and len(_left(tmp_path)) == 1
+
+
+def test_an_unnamed_removal_cut_off_by_the_time_limit_is_not_repeated(tmp_path, host) -> None:
+    """만들기와 이름으로 지우기가 모두 끊기면 한 번만 부르고, 실행 폴더를 남긴다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    cut = CommandResult(124, "", "docker timed out after 120s")
+    host.fail |= {"docker create": cut, "docker rm": cut}
+    with pytest.raises(SandboxUnavailable):
+        _run(tmp_path, host)
+    assert len([call for call in host.calls if call[:2] == ["docker", "rm"]]) == 1
+    assert len(_left(tmp_path)) == 1
+
+
 def test_a_timer_cut_off_by_the_time_limit_is_stopped(tmp_path, host) -> None:
     """타이머 걸기가 시간 한도로 끊겼으면 걸렸을 수 있으므로 거둘 때 멈춘다.
 

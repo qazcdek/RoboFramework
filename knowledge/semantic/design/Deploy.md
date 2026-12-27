@@ -313,6 +313,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나, 열쇠·저장소를 쓸 수 없거나, 실전 주문용 키의 자리가 틀리면 `2` |
 | `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
+| `live-check [--paper-env-file <파일>] [--live-env-file <파일>]` | 모의와 실전의 설정을 나란히 놓고 폴더, 저장 파일, 구성의 이름이 겹치지 않는지 본다. 아무것도 쓰거나 만들지 않는다(13.14절). | 통과 `0`, 문제 `1`, 인자가 틀림 `2`, 모름 `3`, 준비되지 않음 `4` |
 | `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `agents <install [--dry-run]\|status\|stop\|uninstall\|run <이름>\|quiet> [--json]` | 에이전트의 사용자 systemd timer를 설치하거나(미리 보기 포함) 보고, 멈추고, 지운다. `run`과 `quiet`는 단위가 부른다(18절). | 됨 `0`, systemctl이 없거나 실패 `1`, 환경이 틀림 `2`. `run`은 에이전트의 종료 코드 |
 | `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
@@ -350,6 +351,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
 | [test_compose_files](../../../tests/unit/roboframework/services/test_compose_files.py) | 3절: 이미지를 쓰는 모든 구성에 `pull_policy: never`가 있고(블록 꼴과 한 줄 꼴 모두), 구성·설치 스크립트·이 문서의 `docker run`과 `docker create`가 우리 이미지에 `--pull never`를 준다 |
+| [test_live_check](../../../tests/unit/roboframework/services/test_live_check.py) | 13.14 두 계좌의 설정 확인(지어낸 설정과 임시 폴더): 통과, 같은 폴더·안에 든 폴더·링크·하드 링크·다른 자리에 붙인 폴더, 빠짐·없음·상대 경로·느슨한 권한, 모름의 종료 코드, 준비되지 않음, 키의 값과 틀린 값이 출력에 없음, 아무것도 바꾸지 않음, 구성의 경로 변수를 모두 앎 |
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
@@ -1921,6 +1923,56 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 5. 맞으면 같은 구성으로 `up --no-build --detach --wait trading`을 부른다.
 
 되돌리기는 실전에 묶음을 넣기 앞에만 한다. 이 구성을 빼고 다시 띄우면 앞과 같다. 넣은 뒤에는 빼지 않는다. 굳히기를 멈추려면 굳히기 구성(13.13)과 함께 뺀다.
+
+### 13.14 두 계좌의 설정 확인(`live-check`)
+
+실전을 띄우기 앞에 모의와 실전의 설정을 나란히 놓고, 폴더와 저장 파일과 구성의 이름이 하나도 겹치지 않는지 본다([실전 절차 설계 4.2](EngineLive.md#42-틀린-계좌로-주문하는-길을-막는-검사), 8절의 5단계). 코드는 [live_check](../../../src/roboframework/services/live_check.py)다. 읽기만 하고 만들거나 고치지 않는다. docker도 네트워크도 부르지 않는다. 호스트에서 돌린다.
+
+```sh
+uv run python -m roboframework.services live-check --paper-env-file .env --live-env-file <실전의 환경 변수 파일>
+```
+
+**무엇을 읽나.**
+
+- **모의**: `--paper-env-file`, 없으면 변수 `ROBOFRAMEWORK_PAPER_ENV_FILE`([PAPER_ENV_FILE_ENV](../../../src/roboframework/services/live_check.py#PAPER_ENV_FILE_ENV)), 그것도 없으면 지금 폴더의 `.env`다. 셸의 환경 변수는 섞지 않는다. 실전의 환경에서 부르면 실전의 값이 모의의 것으로 읽히기 때문이다(기본 자리를 셈할 `HOME`과 `XDG_*`만 셸에서 읽음).
+- **실전**: `--live-env-file`, 없으면 지금 프로세스의 환경 변수다.
+- **셸과 다름**: 두 설정을 모두 파일로 주었을 때, 여기서 쓰는 이름이 셸에도 있고 파일의 값과 다르면(파일에 없는 것도) 모름이다. Compose는 파일보다 셸의 값을 먼저 쓰기 때문이다. 실전을 환경 변수로 줄 때는 견주지 않는다. 그때는 셸이 곧 실전의 설정이라 모의의 파일과 다른 것이 맞다. 모의 구성은 그 셸에서 띄우지 않는다.
+- **읽지 못한 줄**: 빈 줄과 `#` 줄 밖에 `이름=값` 꼴이 아닌 줄이 하나라도 있으면 줄 번호만 말하고 모름이다. Compose는 `이름: 값`, `이름 = 값`, 여러 줄에 걸친 따옴표 값도 읽어, 우리가 놓친 줄이 진짜 설정일 수 있다. 여기서 쓰는 이름의 값에 역슬래시가 있거나 `#`로 시작하는 것도 읽는 법이 갈리므로 같다.
+- **키의 값과 계좌번호는 읽지 않는다.** 환경 변수 파일에서는 이름을 먼저 보고, 아래에서 쓰는 이름의 줄만 값을 읽는다. 키 저장 파일은 이름과 자리와 권한만 보고 열지 않는다. 경로가 아닌 값은 잘못 붙여 넣은 키일 수 있으므로 화면에 옮기지 않고 변수 이름만 말한다. `/`로 시작해도 첫 폴더부터 없으면 경로로 보지 않는다. 한도 파일의 이름과, 우리 구성 파일에 없는 `COMPOSE_PROJECT_NAME`의 값도 옮기지 않는다. 파일 이름의 줄바꿈 같은 보이지 않는 글자는 `\n`처럼 바꿔 적어, 이름으로 출력의 줄을 꾸며 낼 수 없게 한다.
+
+**견주는 것.**
+
+| 자리 | 모의의 변수 | 실전의 변수 |
+| --- | --- | --- |
+| 계좌 폴더 | `ROBOFRAMEWORK_TRADING_DIR` | 같음(또는 `ROBOFRAMEWORK_LIVE_TRADING_DIR`) |
+| 한도와 긴급 정지의 폴더 | `ROBOFRAMEWORK_RISK_DIR`, `ROBOFRAMEWORK_RISK_SETTINGS`의 폴더 | 같음. 한도 파일도 있어야 한다 |
+| 목표 폴더 | `ROBOFRAMEWORK_TARGETS_DIR` | 같음 |
+| 보낼 함과 답의 폴더 | `ROBOFRAMEWORK_TELEGRAM_DIR` | 같음 |
+| 1층 모델의 폴더 | `ROBOFRAMEWORK_TARGETS_MODELS_DIR`(안 쓰면 비움) | 같음(꼭 적음) |
+| 가리키는 파일의 폴더 | `ROBOFRAMEWORK_POLICY_POINTER`(안 쓰면 비움) | `ROBOFRAMEWORK_LIVE_POLICY_POINTER`(또는 같음) |
+| 허가 폴더 | 없음 | `ROBOFRAMEWORK_LIVE_PERMIT_DIR` |
+| 실전 장부 | 없음 | `ROBOFRAMEWORK_LIVE_LEDGER_DIR` |
+| 키 저장 파일 | 4.1.2의 표의 파일 모두와 기존 저장소 | `ROBOFRAMEWORK_SECRETS_FILE`(또는 `ROBOFRAMEWORK_TRADING_SECRETS_FILE`). 이름이 `secrets-trading-live.json`이어야 한다. 비면 기존 저장소로 읽히므로 꼭 적는다 |
+| 구성의 이름 | `compose.trading.yaml`의 `name` | `compose.trading-live.yaml`의 `name`(7단계에서 만듦). 환경 변수 파일에 `COMPOSE_PROJECT_NAME`이 있으면 그것 |
+
+- **실전의 자리 하나하나**를 모의의 위 자리, 모의가 쓰는 다른 폴더(수집 데이터, 시도 기록, 에이전트, LLM, 피드백, 숙제 등), 실전의 다른 자리와 짝지어 본다. 한쪽 계좌의 자리가 다른 쪽이 "함께 쓰는 폴더"(수집 데이터 등) 안에 있어도 문제다. 함께 쓰는 폴더끼리는 같아도 된다. 열쇠 파일은 두 계좌가 함께 쓴다(4.1.2).
+- **문제인 것**: 같은 곳, 한쪽이 다른 쪽의 안, 링크를 따라가면 같은 곳, 이름만 다른 같은 파일(하드 링크), 같은 폴더를 다른 자리에 붙인 것(bind mount, `/proc/self/mountinfo`로 봄), 실전의 자리 자신이나 그 안에 링크, 하드 링크, 다른 곳을 붙인 자리가 있는 것, 모의의 폴더와 함께 쓰는 폴더 안에서 실전의 자리로 이어진 링크나 붙인 자리, 두 구성의 이름이 같거나 실전의 이름이 우리의 다른 구성과 같은 것.
+- **그 밖의 문제**: 실전의 것이 빠졌거나, 없거나, 상대 경로이거나, 종류가 다르거나, 주인이 다르거나, 권한이 느슨한 것(폴더와 한도 파일은 남이 쓸 수 있음, 키 저장 파일과 열쇠 파일은 남이 읽을 수 있음). 실전의 자리의 부모 폴더 가운데 남이 바꿀 수 있는 것(주인이 이 사용자나 root가 아니거나, 남이 쓸 수 있고 sticky가 아님). 부모를 바꾸면 폴더를 통째로 갈아 끼울 수 있기 때문이다. `ROBOFRAMEWORK_ACCOUNT`가 실전은 `live`, 모의는 비었거나 `paper`가 아닌 것. 이름이 `KIS_LIVE_ORDER_`로 시작하는 변수가 있는 것. 모의가 읽는 실전의 자리(13.13.1의 셋)가 실전의 설정과 다른 곳인 것. 두 환경 변수 파일이 같은 파일인 것.
+- **겹쳐도 되는 것 둘**: 실전 목표의 사본(`ROBOFRAMEWORK_LIVE_TARGETS_DIR`)은 실전 계좌 폴더의 `service/targets`여야 하고, 가리키는 파일의 폴더는 다시 학습 폴더(`ROBOFRAMEWORK_RETRAIN_DIR`)의 `live-account`([실전 절차 설계 4.1](EngineLive.md#41-정한-것), S77)여야 하고 그 안에 있어도 된다. 다시 학습 폴더의 `live`나 `work`, 다른 곳은 문제다. 두 설정 어디에도 다시 학습 폴더가 없으면 모름이다.
+- 모의 폴더의 느슨한 권한은 `알림`으로만 말하고 답을 바꾸지 않는다. 도는 모의 계좌의 폴더를 이 명령 때문에 고치게 하지 않는다.
+
+**모르는 것은 통과가 아니다.** 모의의 설정을 읽지 못함, 모의의 꼭 있어야 하는 자리(앞의 넷)를 모름, 적은 모의의 자리(앞의 여섯과 키 저장 파일)가 실제로 없거나 종류가 다름(잘못 적은 자리와 견준 것은 견준 것이 아님), 값에 `$`가 있어 자리를 알 수 없음(변수를 풀지 않음), 폴더를 읽을 권한이 없음, 한 폴더의 것이 100만 개를 넘어 다 보지 못함, 붙인 자리의 목록을 읽지 못함(Linux가 아님), 이 명령이 모르는 경로 변수(`ROBOFRAMEWORK_…_DIR`처럼 끝나는 새 이름), 실전 구성 파일이 아직 없음은 모두 `모름`이다. 그래서 **7단계에서 실전 구성을 만들기 앞에는 통과하지 않는다.**
+
+| 답 | 종료 코드 | 언제 |
+| --- | --- | --- |
+| 통과 | `0` | 문제도 모름도 없음 |
+| 문제 | `1` | 문제가 하나라도 있음(모름이 함께 있어도) |
+| 모름 | `3` | 문제는 없고 모르는 것이 있음 |
+| 준비되지 않음 | `4` | 실전의 설정을 아직 정하지 않음: `ROBOFRAMEWORK_ACCOUNT`가 `live`가 아니고 실전의 계좌 폴더와 허가 폴더의 변수(`ROBOFRAMEWORK_LIVE_TRADING_DIR`, `ROBOFRAMEWORK_LIVE_PERMIT_DIR`)도 없음. **지금이 이것이다** |
+
+**보지 못하는 것.** 붙임의 값(실전 구성이 이 폴더들을 어느 컨테이너에 어떻게 붙이는지), `docker compose -p`로 준 이름, 이미 떠 있는 컨테이너가 실제로 쓰는 폴더, 두 키가 다른 계좌의 것인지는 보지 않는다. 마지막 것은 주문 명령이 확인값으로 본다. 본 뒤에 폴더를 바꾸면 모른다. 띄우기 바로 앞에 다시 돌린다.
+
+**허가의 조건으로 부르기.** [live_check_problem](../../../src/roboframework/services/live_check.py#live_check_problem)`(environ: Mapping[str, str]) -> str | None`은 `environ`을 실전의 설정으로, `ROBOFRAMEWORK_PAPER_ENV_FILE`(절대 경로)을 모의의 설정으로 보고, 통과면 `None`, 아니면 까닭의 글을 돌려준다. 여기서는 지금 폴더의 `.env`를 찾지 않는다. 변수가 없으면 모름이다. 모두 보려면 [check_live_settings](../../../src/roboframework/services/live_check.py#check_live_settings)가 돌려주는 [LiveCheck](../../../src/roboframework/services/live_check.py#LiveCheck)를 본다.
 
 ## 14. 텔레그램 봇 서비스
 
