@@ -31,6 +31,7 @@ const BRIDGE = [
   "setKey",
   "deleteKey",
   "loadCurrentModels",
+  "loadModelCandidates",
   "listAttempts",
   "showAttempt",
   "engineStatus",
@@ -549,7 +550,7 @@ describe("진짜 Electron", () => {
     expect(await page.eval<boolean>("Object.values(window.roboframework).every((value) => typeof value === 'function')")).toBe(true);
     expect(await page.eval<string>("typeof window.require + ' ' + typeof window.process")).toBe("undefined undefined");
     const menus = await page.eval<string[]>("[...document.querySelectorAll('[data-test^=menu-]')].map((node) => node.dataset.test)");
-    expect(menus).toEqual(["menu-account", "menu-auth", "menu-keys", "menu-models", "menu-fills", "menu-agents", "menu-cleanup", "menu-setup"]);
+    expect(menus).toEqual(["menu-account", "menu-auth", "menu-keys", "menu-models", "menu-candidates", "menu-fills", "menu-agents", "menu-cleanup", "menu-setup"]);
     for (const menu of menus) {
       await click(page, menu);
       await until(() => page.eval<boolean>(`document.querySelector('[data-test="${menu}"]').getAttribute('aria-current') === 'page'`), 5000, menu);
@@ -561,6 +562,9 @@ describe("진짜 Electron", () => {
         await until(() => page.eval<boolean>(
           "document.querySelector('[data-test=scoreboard-contest-state]')?.textContent.includes('판정 대기')",
         ), 5000, "예시 성적표");
+      }
+      if (menu === "menu-candidates") {
+        await until(() => page.eval<boolean>("Boolean(document.querySelector('[data-test=candidates-next]'))"), 5000, "예시 모델 후보");
       }
     }
     expect(page.errors).toEqual([]);

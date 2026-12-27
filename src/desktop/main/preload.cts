@@ -1,4 +1,4 @@
-// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 셋, 시작 화면의 함수 넷, 자동 투자의 함수 둘, Docker 정리의 함수 넷, 에이전트의 함수 여덟, 체결 견줌의 함수 둘만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
+// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 넷, 시작 화면의 함수 넷, 자동 투자의 함수 둘, Docker 정리의 함수 넷, 에이전트의 함수 여덟, 체결 견줌의 함수 둘만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
 // 채널 이름은 contract.ts의 CHANNELS와 같아야 한다(테스트가 본다). 토큰은 여기 오지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
@@ -15,6 +15,7 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   setKey: (name: string, value: string) => electron.ipcRenderer.invoke("keys:set", name, value),
   deleteKey: (name: string) => electron.ipcRenderer.invoke("keys:delete", name),
   loadCurrentModels: () => electron.ipcRenderer.invoke("models:current"),
+  loadModelCandidates: () => electron.ipcRenderer.invoke("models:candidates"),
   listAttempts: (kind: string) => electron.ipcRenderer.invoke("models:list", kind),
   showAttempt: (kind: string, number: number) => electron.ipcRenderer.invoke("models:show", kind, number),
   // 시작 화면의 함수는 인자를 받지 않는다. 앱이 돌리는 명령을 화면이 바꾸지 못하게 하기 위해서다.

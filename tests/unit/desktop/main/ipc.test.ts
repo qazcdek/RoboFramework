@@ -110,7 +110,7 @@ describe("registerDashboardHandlers", () => {
 describe("preload", () => {
   const source = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
 
-  it("화면에 허용한 32개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 33개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}")`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
@@ -122,6 +122,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${KEY_CHANNELS.set}", name, value)`);
     expect(source).toContain(`invoke("${KEY_CHANNELS.delete}", name)`);
     expect(source).toContain(`invoke("${MODEL_CHANNELS.current}")`);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.candidates}")`);
     expect(source).toContain(`invoke("${MODEL_CHANNELS.list}", kind)`);
     expect(source).toContain(`invoke("${MODEL_CHANNELS.show}", kind, number)`);
     for (const channel of Object.values(LAUNCH_CHANNELS)) {
@@ -144,7 +145,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(32);
+    expect(source.match(/invoke\(/g)).toHaveLength(33);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
@@ -331,7 +332,7 @@ describe("registerModelHandlers", () => {
     return handlers;
   }
 
-  it("세 채널을 등록하고 앱 화면의 읽기만 넘긴다", async () => {
+  it("네 채널을 등록하고 앱 화면의 읽기만 넘긴다", async () => {
     const handlers = registerModels(createSampleSource());
     expect([...handlers.keys()].sort()).toEqual(Object.values(MODEL_CHANNELS).sort());
     const list = (await handlers.get(MODEL_CHANNELS.list)?.(APP, "prediction")) as { data: { kind: string } };
@@ -339,6 +340,8 @@ describe("registerModelHandlers", () => {
     const detail = (await handlers.get(MODEL_CHANNELS.show)?.(APP, "allocation", 3)) as { data: { number: number } };
     expect(detail.data.number).toBe(3);
     await expect(handlers.get(MODEL_CHANNELS.current)?.(OTHER)).rejects.toThrow("refused");
+    await expect(handlers.get(MODEL_CHANNELS.candidates)?.(OTHER)).rejects.toThrow("refused");
+    expect(await handlers.get(MODEL_CHANNELS.candidates)?.(APP)).toMatchObject({ data: { quarter: "2026Q4" }, failure: null });
   });
 
   it("틀린 종류나 번호는 보내지 않고 예외는 bad_response로 바꾼다", async () => {

@@ -26,6 +26,7 @@ import SetupPanel from "./SetupPanel.vue";
 import { STOP_CHECKING, stopReachLine } from "./setup";
 import KeysPanel from "./KeysPanel.vue";
 import ModelsPanel from "./ModelsPanel.vue";
+import ModelCandidatesPanel from "./ModelCandidatesPanel.vue";
 import {
   applyResult,
   cashWeight,
@@ -61,6 +62,7 @@ const auth = pickAuth(bridge);
 const keys = pickKeys(bridge);
 // 모델 관리(Desktop.md 4.8, 5.7).
 const models = pickModels(bridge);
+const loadModelCandidates = models?.loadModelCandidates?.bind(models) ?? null;
 // 모의 체결과 백테스트의 견줌(Desktop.md 4.14, 5.12). 읽기만 한다.
 const fillCompare = pickFillCompare(bridge);
 // Docker 정리(Desktop.md 4.11, 5.10).
@@ -75,18 +77,19 @@ const autoTrading = pickAutoTrading(bridge);
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
 // 메뉴(5.6): 계좌, 회원 계정, 키, 모델. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
-type Page = "account" | "auth" | "keys" | "models" | "fills" | "agents" | "cleanup" | "setup";
+type Page = "account" | "auth" | "keys" | "models" | "candidates" | "fills" | "agents" | "cleanup" | "setup";
 const pages: Array<{ id: Page; label: string }> = [
   { id: "account", label: "계좌" },
   ...(auth !== null ? [{ id: "auth" as const, label: "회원 계정" }] : []),
   ...(keys !== null ? [{ id: "keys" as const, label: "키" }] : []),
   ...(models !== null ? [{ id: "models" as const, label: "모델" }] : []),
+  ...(loadModelCandidates !== null ? [{ id: "candidates" as const, label: "모델 후보" }] : []),
   ...(fillCompare !== null ? [{ id: "fills" as const, label: "체결 견줌" }] : []),
   ...(agents !== null ? [{ id: "agents" as const, label: "전략 카드" }] : []),
   ...(cleanup !== null ? [{ id: "cleanup" as const, label: "Docker 정리" }] : []),
   ...(launcher !== null ? [{ id: "setup" as const, label: "시작" }] : []),
 ];
-// 주소의 `#auth`·`#keys`·`#models`·`#fills`·`#agents`·`#cleanup`으로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
+// 메뉴 이름을 주소의 # 뒤에 붙이면 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
 const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
 const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
 // 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다(요청 중의 결과와 돌릴 명령을 남기려고).
@@ -635,6 +638,7 @@ onUnmounted(() => {
 
     <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" :shown-failure="state.failure?.message ?? null" />
+    <ModelCandidatesPanel v-if="loadModelCandidates !== null && page === 'candidates'" :load="loadModelCandidates" />
     <FillComparePanel v-if="fillCompare !== null && page === 'fills'" :source="fillCompare" :shown-failure="state.failure?.message ?? null" />
     <AgentsPanel
       v-if="agents !== null && agentsOpened"
