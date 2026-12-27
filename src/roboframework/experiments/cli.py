@@ -28,6 +28,7 @@ from roboframework.backtest import (
     check_early_days,
     compare_predictions,
     require_stored_indexes,
+    stored_trading_days,
     split_holdout,
 )
 from roboframework.backtest.external import require_stored_external
@@ -211,6 +212,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
         require_external=functools.partial(require_stored_external, options.data_dir),
+        trading_days=functools.partial(stored_trading_days, options.data_dir, end=today),
         allocations=allocations,
         tool_columns_dir=getattr(options, "tool_columns_dir", None),
     )
@@ -1344,6 +1346,7 @@ def _homework(
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
         require_external=functools.partial(require_stored_external, options.data_dir),
+        trading_days=functools.partial(stored_trading_days, options.data_dir, end=today),
         tool_columns_dir=options.tool_columns_dir,
     )
     done = run_week(

@@ -893,7 +893,13 @@ check_engine_api() {
   detail=$(printf '%s\n' "$output" | sed -n 1p)
   action=$(printf '%s\n' "$output" | sed -n 's/^-> //p' | head -1)
   case $code in
-    0) put engine_api ok "$detail" "$action" ;;
+    0)
+      # 정지가 매매에 닿는지 끝까지 보지 못했으면 됐다고 하지 않는다(17.5).
+      case $detail in
+        *"끝까지 확인하지 못함"*) put engine_api warning "$detail" "$action" ;;
+        *) put engine_api ok "$detail" "$action" ;;
+      esac
+      ;;
     2 | 4 | 5) put engine_api action "$detail" "$action" ;;
     *) put engine_api warning "확인하지 못함 (종료 코드 $code)" \
       "'uv run python -m roboframework.services engine-api check'의 출력을 본다." ;;

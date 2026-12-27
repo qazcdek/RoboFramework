@@ -280,6 +280,7 @@ src/roboframework/backtest/
 | 바꿔 쓰다가 멈춘 수정주가 | 저장소의 `StorageError`를 그대로 낸다. |
 | 실험이 쓰는 지수의 종가가 기간에 하루도 없음 | `MissingIndexError`. 메시지가 지수 종가를 먼저 수집하라고 알려 준다. |
 
+- [stored_trading_days](../../../src/roboframework/backtest/stored_data.py#stored_trading_days)`(data_dir, *, end, start=2020-01-02) -> tuple[date, ...]`: 같은 기간의 `trading_days()`와 같은 날들이다. 원주가의 날만 읽고 시세는 읽지 않는다.
 - [require_stored_indexes](../../../src/roboframework/backtest/stored_data.py#require_stored_indexes)`(data_dir, names, *, end, start=2020-01-02) -> None`: 지수마다 기간 안의 **종목 원주가가 저장된 모든 날**에 종가가 있는지 본다(M3-T12). 빠진 날이 있으면 `MissingIndexError`이고 메시지에 빠진 날의 수와 첫날, 마지막 날을 적는다. 하루라도 있으면 통과하던 예전 검사로는 50일 공백 뒤 일부만 채워진 지수나 가운데가 빈 KOSPI200을 놓쳤다. 원주가의 날만 읽고(`stored_days`) 시세 전체는 읽지 않으므로 [실험 실행기](Experiments.md#51-실험-하나-돌리기)가 시도로 세기 전에 부른다. 기간에 원주가가 하루도 없으면 견줄 날이 없어 지수가 하루라도 있는지만 본다.
 
 - 수정주가가 없으면 그날 분할이 있었는지 알 수 없다. 배율을 1로 두면 분할이 큰 손실로 보이므로 그날은 사고팔지 못하게 한다. 다음에 두 가격이 다 있는 날을 마지막으로 둘 다 있던 날과 견주므로 그 사이의 분할도 놓치지 않는다. 수정주가 종가가 0이어도 없는 것으로 본다.
@@ -872,6 +873,7 @@ src/roboframework/backtest/
 - 첫날(`first_day`)은 열린 구간의 `window`번째 거래일이다. 통계량 창이 차는 첫날이다.
 - 마지막 날(`last_day`)은 비교 기간 첫날 앞에 정답까지의 날 A만큼 띄운 날이다. 비교 기간 첫날의 번호를 c라 하면 c − A − 1번째 거래일이다. 그날의 정답은 c − 1번째 거래일(`data_end`)에 끝난다. 학습과 검증 사이를 A만 띄우는 [워크포워드](#62-워크포워드)와 같다. 그 사이의 모든 거래일을 쓴다.
 - 날이 4A일보다 적으면 `ValueError`다. 쌍의 네 토막 사이를 A일씩 띄우기 때문이다. 열린 구간이 비교 기간보다 짧아도 `ValueError`다.
+- [find_alpha_period](../../../src/roboframework/backtest/alpha_screening.py#find_alpha_period)`(trading_days, *, as_of, alphas, target, settings) -> ScreeningPeriod`: `window`(후보, 기본 지표, 종목군의 창 가운데 가장 긴 것)와 A를 셈해 위의 것을 부른다. 아래 검사가 쓰는 기간이고, 실행기가 검사 앞에 같은 기간을 알 때도 쓴다. 비교용 알파의 창은 들지 않는다.
 - [ScreeningPeriod](../../../src/roboframework/backtest/alpha_screening.py#ScreeningPeriod): `split`, `comparison_start`, `first_day`, `last_day`, `data_end`
 
 **검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0, references=(), reference_features=(), tool_columns=None) -> ScreeningRun`

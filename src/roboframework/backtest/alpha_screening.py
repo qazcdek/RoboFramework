@@ -155,6 +155,30 @@ def find_screening_period(
     )
 
 
+def find_alpha_period(
+    trading_days: Sequence[date],
+    *,
+    as_of: date,
+    alphas: Sequence[PartChoice],
+    target: PartChoice,
+    settings: ResearchSettings,
+) -> ScreeningPeriod:
+    """알파들을 검사할 기간. run_screening이 쓰는 것과 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    target = target.normalized(PartKind.TARGET)
+    choices = [item.normalized(PartKind.FEATURE) for item in [*alphas, *BASE_FEATURES]]
+    window = max(
+        [find_part(PartKind.UNIVERSE, BASE_UNIVERSE.name).window(BASE_UNIVERSE.params)]
+        + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in choices]
+    )
+    answer_days = cast(Target, find_part(PartKind.TARGET, target.name)).answer_days(target.params)
+    return find_screening_period(
+        trading_days, as_of=as_of, answer_days=answer_days, window=window, settings=settings
+    )
+
+
 def run_screening(
     *,
     data: DailyMarketData,
@@ -202,12 +226,8 @@ def run_screening(
         for choice in (item.normalized(PartKind.FEATURE) for item in [*alphas, *BASE_FEATURES])
     }
     choices = list(unique.values())
-    window = max(
-        [find_part(PartKind.UNIVERSE, BASE_UNIVERSE.name).window(BASE_UNIVERSE.params)]
-        + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in choices]
-    )
-    period = find_screening_period(
-        data.trading_days(), as_of=as_of, answer_days=answer_days, window=window, settings=settings
+    period = find_alpha_period(
+        data.trading_days(), as_of=as_of, alphas=alphas, target=target, settings=settings
     )
     visible = PastMarketData(data, period.data_end)
     trading_days = list(visible.trading_days())

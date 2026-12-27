@@ -29,54 +29,40 @@
 
 ### M5-T2 → engine
 
-- 목표: 밤에 열을 만드는 길의 다듬기 셋, 이어서 7단계의 앞일.
-- 범위: `src/roboframework/agents/**`, 그 시험, EngineAgents.md
-- 완료 조건: (1) 사람이 부탁한 다시 검사의 차례를 문서와 코드에서 하나로 맞춘다. (2) 앞선 열 파일의 머리가 깨졌으면 조용히 빼지 않고 몸이 깨진 때처럼 멈춘다. (3) 늘 실패하는 열을 여러 제안이 쓸 때, 같은 열의 실패를 열마다 세어 세 번이면 그 열을 쓰는 제안을 모두 닫는다(제안 수의 세 배의 밤 동안 되풀이하지 않게). (4) 7단계 앞에 고칠 13.8과 16.1(EngineAgents.md 19.10의 7)을 한다. LLM이 코드를 쓰게 하는 일은 아직 하지 않는다.
-- 참고: EngineAgents.md 13.8, 16.1, 19.7, 19.8, 19.10
+- 목표: 에이전트가 만든 코드를 켜기 앞의 다듬기 넷. `### M7-T4 → engine`의 (가)를 마친 뒤에 한다.
+- 범위: `src/roboframework/agents/**`, 그 시험, EngineAgents.md 19.7, 19.8.1
+- 완료 조건: (1) 열 파일이 한도(1GiB)를 넘을 것이면 묻기 앞에 어림해 거르고, 그래도 넘으면 답이 있는 실패(`too_large`)로 적어 센다. 밤마다 끝없이 되풀이되지 않는다. (2) 가장 새것이 아닌 파일의 몸도 묻기 앞에 읽어, 깨졌으면 셈하지 않고 `broken_column`으로 멈춘다. (3) `tool_checks.jsonl`이 깨지면(가운데 줄, 폴더, 링크, 읽기 막힘) 툴의 검사만 멈추고 식의 제안은 돈다. 같은 밤에 `over_time`이 두 번 세어지지 않는다. (4) 19.7에 `broken_column`의 예외를, 19.8.1에 `tool_checks.jsonl`을 읽지 못할 때를 적는다. (5) 툴이 없는 밤은 앞과 바이트까지 같다.
+- 참고: EngineAgents.md 19.6~19.8, S69
 
-### M5-T2 → backtest
+### I99 → infra
 
-- 목표: 미리 계산한 열을 고르는 규칙의 다듬기.
-- 범위: `src/roboframework/experiments/column_files.py`, 그 시험, Experiments.md 5.9
-- 완료 조건: 검사 기간을 다 담은 열 파일을 먼저 고른다. 뒤쪽 며칠만 든 파일이 마지막 날이 늦다는 까닭으로 뽑히지 않는다. 다 담은 것이 없을 때의 지금 동작(경고)은 그대로다.
-- 평가: 간단
-- 참고: Experiments.md 5.9
-
-### M7-T5 → engine
-
-- 목표: 설치한 앱이 정지가 매매에 닿는지 묻는 `GET /v1/engine-check`를 만든다. `### M7-T4 → engine`의 (4)~(6)을 마친 뒤에 한다.
-- 범위: `src/roboframework/api/**`, 그 시험, EngineApi.md
-- 완료 조건: (1) 응답의 꼴과 `status`의 조건은 infra의 설계(Deploy.md 19.4, 읽을 수 없으면 아래 요약)를 따른다. (2) `same`은 `check`가 0, `state`가 `running`, `stop_reach`가 `yes`이고, `check`가 읽은 네 경로와 떠 있는 엔진 API의 네 경로가 같을 때만이다. 하나라도 모르면 `unknown`이다. (3) `different`는 `stop_reach`가 `no`이거나 떠 있는 엔진 API의 경로가 지금 `.env`와 다를 때(`stale_settings`)다. (4) 자식은 `engine-api check --json --env-file <ROBOFRAMEWORK_ENGINE_ENV_FILE>`이고, 자식에 `ROBOFRAMEWORK_*`를 하나도 넘기지 않는다. 제한은 60초, 도는 중에 또 물으면 같은 답을 함께 기다리며, 답을 담아 두지 않는다. 그 변수가 없으면 `unknown`(`not_started_by_run`)이다. (5) `api_version`은 1 그대로이고 다른 응답은 바뀌지 않는다. 키, 토큰, 계좌번호, `.env`의 다른 값은 싣지 않는다. (6) `check`의 새 칸 `findings`(`[{"code","reach"}]`)와 `stop_reach`는 infra가 만드는 중이다. 가짜 `check`로 시험하고, 칸이 없는 옛 `check`는 `unknown`(`check_failed`)이다. (7) I98: `tests/unit/roboframework/agents/test_retrain.py`의 `test_run_child_ends_the_whole_group_when_asked`는 `/proc`가 없는 Mac에서 실패한다. 다른 시험처럼 Linux에서만 돌게 하고 까닭을 적는다.
-- 참고: 응답의 칸: `status`(`same`, `different`, `unknown`), `reason`(없거나 `code`), `checked_at`, `container`, `settings`(`trading_dir`, `risk_settings`, `targets_dir`, `data_dir`), `findings`, `problems`, `warnings`. `reason`은 `different`면 `findings`에서 처음 나온 `no`의 `code`, `unknown`이면 `unknown`인 `code`나 `timeout`, `check_failed`, `not_started_by_run`이다. 목표 폴더만 다르면(`targets_differs`) `same`이 아니라 `unknown`이다. EngineApi.md 2.21, 2.24, 4. 2.24의 "작업 폴더는 저장소 루트"는 서비스로 뜨면 엔진 폴더이므로 고친다
-
-### M7-T5 → infra
-
-- 목표: 엔진 API와 매매 서비스가 정말 같은 정지 폴더를 보는지 가리는 코드(Deploy.md 17.5)를 만든다. 봇의 고칠 점(M7-T4)을 마친 뒤에 한다.
-- 범위: `src/roboframework/services/engine_api.py`, `cli.py`, `deploy/setup.sh`, 그 시험, Deploy.md 17, 19
-- 완료 조건: (1) 설계의 다듬기를 먼저 고친다: ㉠ `running`이 아니라 `State.Pid`가 0이 아닌 컨테이너(잠시 멈춘 것 포함)를 장치와 inode까지 견준다. ㉡ `/proc/<번호>/cgroup`에 그 컨테이너의 번호가 없으면 모름으로 둔다(다른 Docker 데몬). ㉢ `update`가 단위의 모양이 달라졌으면 다시 쓰고 되돌릴 때 함께 되돌린다. ㉣ 앞 판도 못 뜰 때 `--recover`에서 빠져나오는 길. ㉤ 저널의 줄 수. ㉥ 사람이 읽는 글에 `unverified`의 이름을 더한다. (2) 17.5의 조건을 `check`에 만든다. 앞서 `same`이 되던 여섯 경우가 모두 `same`이 아니다. 맞게 도는 지금의 구성은 앞과 같이 0이다. (3) `run`이 `.env`의 절대 경로를 `ROBOFRAMEWORK_ENGINE_ENV_FILE`로 넘긴다. (4) 지금의 개발용 앱이 읽는 칸은 없애거나 바꾸지 않는다. (5) 까는 도구(19.6의 3)는 아직 만들지 않는다. 진짜 컨테이너는 보기만 하고 바꾸지 않는다. (6) I98: `test_telegram_retrain.py`의 `test_a_folder_removed_under_the_mount_is_a_trouble`은 지운 폴더의 링크 수가 Linux와 다른 Mac에서 실패한다. 봇은 Linux 컨테이너에서만 돌므로, Linux에서만 돌게 하고 까닭을 적는다.
-- 참고: Deploy.md 17.2, 17.5, 19.2, 19.4, 19.6, S51
-
-### M7-T4 → infra
-
-- 목표: 실전 준비의 6단계(EngineLive.md 8절) 가운데 infra의 몫. 봇 하나가 두 계좌의 폴더를 나누어 보고, 매매 서비스가 계좌마다 제 글과 제 답만 쓴다. **실전 매매 서비스는 지금처럼 뜨지 않는다**(풀지 않는다).
-- 범위: `src/roboframework/services/**`, 그 시험, `deploy/**`(기본 꺼짐의 덧댐만), Deploy.md
-- 완료 조건: (1) 실전의 폴더를 정하지 않으면 봇, 매매 서비스, 구성의 동작과 만드는 파일이 앞과 바이트까지 같다. **28~30일의 첫 모의 매매가 이 길을 쓴다.** (2) 봇은 실전의 보낼 함과 답의 폴더를 따로 본다. 답은 요청 번호의 계좌(`account_of_request`)와 그 요청이 온 폴더가 같을 때만 그 폴더에 쓴다. 다르거나 모르면 어디에도 쓰지 않는다. 같은 날 두 계좌에 물어 엇갈리게 누르는 시험. (3) `/halt`는 두 계좌의 정지 파일을 모두 만들고, 한쪽이 안 되어도 다른 쪽은 만든다. 답은 `halt_answer`로 하고, 할 일의 명령이 그대로 나오는지 시험으로 본다. `/auto off`도 같다. `/resume`은 실전을 풀지 않는다. (4) 피드백을 켠 채로는 실전 서비스가 뜨지 않는다. 텔레그램에 적은 글은 실전의 주문을 바꾸지 못한다. (5) 모의 매매 서비스는 계좌 폴더에 `account.json`이 있으면 뜨지 않고, 그날 상태 파일에 계좌를 적는다. **계좌 칸이 없는 옛 상태 파일은 모의의 것으로 읽는다**(배포하는 날에 그날을 다시 시작하지 않게). (6) 긴급 정지 파일을 봇만 쓰는 지금의 규칙(S51)을 지킨다. (7) 봇이 실전 폴더를 읽거나 쓰지 못해도 모의의 일은 그대로 한다. 못 읽는다고 한 번 알린다. (8) 정해지지 않은 것 가운데 돈과 안전에 관한 것은 `올릴 결정`으로 보고한다.
-- 참고: EngineLive.md 4.1, 7.1, 7.2, 8, Connectors.md 8.7, S50, S51, S58, S65, S79. connectors가 `notify/live.py`의 글을 조금 다듬는 중이다(함수의 이름은 그대로). 진짜 텔레그램과 도는 서비스는 건드리지 않는다
-- 고칠 점: (가) 실전 폴더의 파일(`outbox`, `asked`, `auto_request.json` 따위)은 보통 파일만, 기다리지 않는 방식으로, 크기 한도를 두고 연다. FIFO 하나로 봇이 서서 모의의 `/halt`도 처리되지 않았다. 모의의 보낼 함과 받은 것에도 같은 막기를 넣되 보통 때의 동작은 바이트까지 같게 둔다. (나) 두 계좌의 **실제 `halt_file`**(링크를 푼 자리)끼리 견준다. 같으면 `/halt`는 실전을 멈추지 못했다고 답하고(모의는 멈춘다), `/resume 모의`는 지우지 않고 거절한다. (다) connectors의 새 `notify/live.py`(작업 폴더에 있다)에 맞춰 `test_telegram_live.py`를 모두 통과시키고, 겹치는 `_AUTO_NOTE`의 30초 줄을 뺀다. `live_approval`의 `warnings`는 아직 잇지 않는다. (라) 다듬기: 실전의 정지가 느려도 모의가 늦지 않게 짧은 시간 한도를 두거나 나란히 한다. 실전의 `outbox`가 모의의 것과 같은 곳이면 보내지 않고 알린다. (마) `halt_file`이 위험 관리 폴더 밖이면(절대 경로, `..`, 밖으로 가는 링크) 봇과 매매 서비스가 시작할 때 크게 알린다. **모의에서는 뜨지 않게 하지 않는다**(매매가 서지 않게). 실전은 뜨지 않는다. (바) 28일 저녁의 배포에 들어간다. (가)~(다)를 먼저 마친다. (사) `test_targets_service.py`의 `test_the_real_command_names_the_account[live]`는 낡았다. backtest의 실전 목표가 받아들여져, 가리키는 파일 없이 `account=live`만 준 목표는 거절된다. 거절을 보도록 고친다. **이것을 가장 먼저 고친다**(backtest의 커밋이 기다린다).
+- 목표: 어디에서 누르든(앱, 명령, 다른 앱) 긴급 정지가 켜지거나 풀리면 봇이 텔레그램으로 알린다. `### M7-T5 → infra`를 마친 뒤, `### M7-T4 → infra`보다 먼저 한다.
+- 범위: `src/roboframework/services/**`, 그 시험, Deploy.md 14
+- 완료 조건: (1) 엔진 API가 텔레그램을 부르지 않는다. 봇이 고리마다 자기가 보는 정지 파일(`halt_state`)을 보고, 꺼짐에서 켜짐으로, 켜짐에서 꺼짐으로 바뀌면 한 번 알린다. 이렇게 하면 앱의 정지가 봇과 매매가 보는 폴더에 정말 닿은 것도 확인된다. (2) 글에 어디서 눌렀는지(정지 파일의 `reason`이 `desktop`으로 시작하면 데스크톱 앱), 시각, 까닭을 쉬운 말로 적는다. 까닭은 사람이 쓴 글이므로 길이를 자르고 꾸밈 글자가 해석되지 않게 한다. (3) 텔레그램의 `/halt`와 `/resume`에 이미 답한 것은 겹쳐 알리지 않는다. (4) 봇이 켜질 때 이미 정지돼 있으면 앞에 알린 것과 같은지 보고, 새 정지면 알린다. 다시 켜질 때마다 같은 알림을 되풀이하지 않는다. (5) 볼 수 없으면(모름) 켜짐이나 꺼짐이라고 하지 않는다. 모름이 이어지면 한 번만 알린다. (6) 알림이 실패하거나 느려도 `/halt`, 승인, 정지는 늦어지지 않는다. 보내지 못한 알림은 봇의 보낼 함의 규칙대로 다시 보낸다. (7) 실전의 폴더를 정했으면 실전의 정지도 `[실전매매]`로 따로 알린다. 비우면 모의만이다. (8) 정지가 바뀌지 않는 날의 봇은 앞과 바이트까지 같다.
+- 참고: Deploy.md 14.3, 14.9, 14.10, EngineRisk.md 5.1, EngineApi.md 2.7, S51, S58
+- 고칠 점: 풀려 있는데 사용자는 아직 멈춘 줄 아는 길을 모두 막는다. (가) 보내기가 끊긴 동안 켜졌다 풀리면 "풀렸어요"가 먼저, "켜졌어요"가 마지막에 온다. 다시 이어진 뒤 마지막에 가는 글이 지금 상태와 맞게 한다(같은 계좌의 정지 알림은 차례를 지키거나, 지난 알림이면 지금 상태를 붙인다). (나) `/halt`나 `/resume`의 답을 보내지 못했는데 답한 것으로 적어 알림도 사라진다. 정말 보냈거나 보낼 함에 둔 뒤에만 적는다. 두 번 가는 것은 괜찮다. (다) `/halt`가 성공한 직후 풀리면 알리지 않는다. 명령이 성공했으면 파일이 이미 없어도 켜짐을 안다고 적는다. (라) `halt_seen.json`이 있는데 읽지 못하면 지금 상태를 한 번 알린다. 디스크가 차서 쓰지 못한 것은 한계로 14.11에 적는다. (마) 까닭의 계좌번호와 키 꼴을 `notify/live.py`와 같은 가리기로 가린다. (바) 앱의 정지와 `/resume`이 같은 바퀴에 오면 답에 앱의 정지가 있었다고 한 줄 더한다. (사) 한 바퀴 안에 켜졌다 풀리면 알림이 없는 것을 한계로 적는다. 모두 시험을 더하고, 정지가 바뀌지 않는 날은 앞과 바이트까지 같게 둔다. 이때 `telegram_live.py`의 `halt_text`에서 `None` 갈래를 지우고 connectors가 만든 `halt_answer(live_stopped=None)`를 부른다. (아) 실전에서 앞의 `/halt`가 아직 끝나지 않아 기다린 때는, 그것이 끝나도 그 결과를 이번 답으로 쓰지 않고 이번 정지를 새로 한 번 한다. 시간이 모자라면 "아직 확인하지 못했어요"다. 지금은 그 사이 실전의 정지가 풀렸으면 풀려 있는데 "모두 멈췄어요"라고 답한다. 뒤늦게 실패한 것도 한 번 알린다.
 
 ### M7-T4 → engine
 
-- 목표: 멈춤의 답을 바르게 하고, 실전 연결에 주문마다의 허가를 잇는다.
-- 범위: `src/roboframework/risk/**`, `src/roboframework/trading/**`, 그 시험, EngineRisk.md, EngineLive.md
-- 완료 조건: (1), (2), (3)은 받아들였다. (1) 정지 폴더를 볼 권한이 없으면 `risk halt`가 지금은 "이미 켜짐"과 종료 코드 0을 낸다. 텔레그램 `/halt`가 이 답을 그대로 믿는다. 정지 파일이 **정말 있는 것을 본 때만** 멈췄다고 답하고, 모르면 실패(0이 아님)로 답한다. 회차가 정지 파일을 모를 때 주문을 막는 지금의 안전한 쪽은 그대로 둔다. `resume`과 `status`의 답도 같은 잘못이 있는지 본다. (2) 보통 때의 명령, 답, 종료 코드, 파일은 앞과 같다. 봇, 매매 서비스, 엔진 API가 이 함수를 쓰는 곳을 모두 찾아 어긋나지 않는지 본다. **다음 배포(28일 저녁)에 넣으므로 (1)과 (2)를 먼저 마치고 따로 보고한다.** (3) `open_broker`가 `KisLiveBroker.from_env`에 `order_permit`(오늘 쓸 수 있는 허가의 단계. 기간, 확인값, 계좌의 짝을 요청마다 새로 본다. 아니면 `None`이나 예외)과 `order_journal_path`(모의와 다른 파일)를 넘긴다. 상수는 바꾸지 않는다. 상수를 참으로 바꾸는 것은 가짜 HTTP의 시험에서만 하고 되돌린다. EngineLive.md 3.4의 글을 맞춘다. (4) 엔진 API `GET /v1/safety`의 `halted`가 정지 파일을 볼 수 없을 때 참이 아니라 `null`(모름)이 되게 한다(`api/reading.py`의 `safety`, EngineApi.md 2.6). 지금은 정지 요청이 실패해도 화면이 "정지 중"으로 바뀌고 정지 단추가 사라진다. 응답의 꼴은 그대로다. 사용자와 앱 담당에게 알렸다. (5) `order_level`의 첫 날 검사를 지워도 시험이 통과한다. `from`이 내일인 허가 파일의 시험을 더한다. (6) 장부의 잠금을 다른 쪽이 쥐고 있으면 읽기가 끝없이 기다린다. 읽는 쪽에 한도를 두고 넘으면 "모름"으로 본다. 쓰는 쪽은 그대로다. (4)~(6)은 `### M5-T2 → engine`의 뒤에 한다.
-- 참고: EngineLive.md 3.4, 7.1, Connectors.md 5.6.6, EngineRisk.md 5, S51, S79
+- 목표: EngineLive.md 8절의 9단계 가운데 engine의 몫. 둘로 나누고 하나 끝날 때마다 따로 보고한다. (가) 스스로 잠그기와 `live clear`. (나) `live enter`, `rollback`, `leave`, `repair`.
+- 범위: `src/roboframework/trading/**`, `src/roboframework/risk/**`, 그 시험, EngineLive.md, EngineTrading.md, EngineRisk.md. 가리키는 파일은 backtest가 만든 `experiments/live_pointer_change.py`의 `write_live_pointer`(Experiments.md 5.6.6)로만 바꾼다. "실전에 넣기" 버튼과 다시 학습의 (나)는 이번에 하지 않는다.
+- 완료 조건: (1) (가) 7.3에 적힌 이상이 한 번이라도 나면 실전의 회차가 `stopped.json`을 쓰고, 사람이 `live clear --reason`을 하기 전에는 다음 날에도 주문하지 않는다. 잠근 것을 쓰지 못하거나 읽지 못하면 주문하지 않는다. `clear`는 정지(HALT), 스위치, 허가를 풀지 않는다. (2) (나) 7.2의 표와 6절의 차례(`planned` → 가리키는 파일 → `entered`)대로 하고, 바꾸기의 사이마다 끊었다 다시 치는 시험을 둔다. 실패한 명령이 장부와 파일을 어긋난 채 두면 모름이 되어 주문하지 않는다. (3) `enter`는 5.1의 1~3을 스스로 다시 보고, 07:00~18:00의 거절을 따른다. 자격을 잃은 묶음에서도 `leave`는 된다. (4) `LIVE_ORDERS_RELEASED`는 `False` 그대로이고 증권사의 주소를 하나도 부르지 않는다. (5) 모의의 회차와 명령은 앞과 바이트까지 같다. 28일 저녁에 배포할 코드다. (6) 명령은 실전 장부와 계좌 폴더가 정해지지 않았으면 아무것도 만들지 않고 거절한다.
+- 참고: EngineLive.md 3.2, 4.4, 5.1, 5.2, 6, 7.2, 7.3, 8, Experiments.md 5.6.6, S44, S76, S77, S79
 
-### M7-T4 → backtest
+### M7-T5 → infra
 
-- 목표: 실전만의 목표 명령의 뒤 단계 준비.
-- 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md 5.6.6
-- 완료 조건: (1) 가리키는 파일을 바꾸는 함수에 폴더의 잠금을 두어, 함께 바꿀 때 실패했다고 답한 쪽의 내용이 남지 않게 한다. 쓰기 바로 앞에 시각을 다시 본다(시계는 부르는 쪽이 주되 시험에서 바꿀 수 있게). (2) 실전의 `--targets-dir`에 다른 계좌의 목표가 있으면 아무것도 쓰지 않고 거절한다. 모의도 실전의 목표가 있는 폴더에서는 지금처럼 거절한다. (3) 장부를 정하지 않은 모의의 목표는 앞과 바이트까지 같다. 장부 읽기의 기다림에 한도를 두는 일은 engine이 한다.
-- 참고: Experiments.md 5.6.6, EngineLive.md 7.2, S79
+- 목표: 엔진 API를 따로 켜는 도구(Deploy.md 19.6의 3, 4)를 만든다. `### I99 → infra`와 `### M7-T4 → infra`를 마친 뒤에 한다.
+- 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md 17, 19
+- 완료 조건: (1) `engine-api install`, `update`(`--recover` 포함), `status`, `uninstall`이 19.2, 19.3의 글대로 된다. (2) 19.6의 3과 4에 적힌 시험을 모두 둔다. 진짜 systemd에 깔지 않는다(가짜 systemctl, 임시 폴더, 빈 포트). 진짜로 까는 것은 사용자에게 알린 뒤 리드가 한다. (3) 토큰과 키가 단위 파일, 로그, 출력에 나오지 않는다. (4) `setup.sh`가 "끝까지 확인하지 못함"을 손으로 적은 글이 아니라 `UNVERIFIED_TEXT`와 맞는지 시험이 상수로 견준다.
+- 참고: Deploy.md 17.5, 18.6, 19, S51
+
+### I98 → infra
+
+- 목표: Mac에서 실패하는 `test_live_check.py`의 시험 13개를 Linux에서만 돌게 한다. `### M7-T5 → infra`를 마친 뒤에 한다.
+- 범위: `tests/unit/roboframework/services/test_live_check.py`(필요하면 `services/live_check.py`)
+- 완료 조건: (1) 12개는 Mac에 `/proc/self/mountinfo`가 없어 마운트 확인이 모름이 되는 것이고, `test_file_names_cannot_forge_lines`는 macOS가 틀린 바이트의 파일 이름을 거절하는 것이다. 까닭을 적고 Linux가 아니면 건너뛴다. (2) Mac에서도 뜻이 있는 것(모름이면 막는다)은 `/proc`이 없는 것을 흉내 낸 시험으로 남긴다. (3) Linux에서 도는 시험의 수는 줄지 않는다.
+- 평가: 간단
+- 참고: PR #14의 본문
 
 ### M5-T4 → infra
 

@@ -222,7 +222,7 @@ class TradingServiceSettings:
 
         @doc: knowledge/semantic/design/Deploy.md#131-설정
         """
-        return cls(
+        settings = cls(
             trading_dir=existing_path(environ, TRADING_DIR_ENV, folder=True),
             targets_dir=existing_path(environ, TARGETS_DIR_ENV, folder=True),
             risk_settings=existing_path(environ, RISK_SETTINGS_ENV, folder=False),
@@ -234,15 +234,25 @@ class TradingServiceSettings:
             feedback=_feedback(environ),
             bundle_settle=(settles := _bundle_settle(environ)),
             bundle_records=_bundle_records(environ) if settles else None,
-            account=_account(environ),
+            account=chosen_account(environ),
         )
+        if settings.account == LIVE:
+            _refuse_live(settings, environ)
+        elif os.path.lexists(marker := AccountPaths(settings.trading_dir).account_file):
+            # 실전 계좌 폴더에만 있는 파일이다. 모의가 그 폴더에 그날의 상태를 적으면 실전의 그날을 건너뛸 수 있다.
+            raise ValueError(f"{TRADING_DIR_ENV} has {marker.name}, so it is the folder of a live account, not of {PAPER}")
+        return settings
 
 
-def _account(environ: Mapping[str, str]) -> str | None:
-    account = chosen_account(environ)
-    if account == LIVE:
-        raise ValueError(f"{ACCOUNT_ENV}={LIVE}: there is no broker for a live account yet, so trading does not start")
-    return account
+def _refuse_live(settings: "TradingServiceSettings", environ: Mapping[str, str]) -> None:
+    """실전 서비스는 아직 뜨지 않는다. 구현이 생겨 이 거절을 풀 때에도 `live_problems`의 검사는 남긴다(13.15)."""
+    from roboframework.services.trading_live import live_problems
+
+    problems = [
+        f"{ACCOUNT_ENV}={LIVE}: there is no broker for a live account yet, so trading does not start",
+        *live_problems(settings, environ),
+    ]
+    raise ValueError("; ".join(problems))
 
 
 def _feedback(environ: Mapping[str, str]) -> bool:
@@ -314,9 +324,16 @@ class TradingDayState:
     after_close: dict[str, Any] | None = None
     # 피드백의 버튼 메시지들(13.4, 13.11). 비었으면 파일에 적지 않는다.
     requests: tuple[dict[str, Any], ...] = field(default=())
+    # 계좌의 이름. 이름을 정한 서비스만 적고, None이면 파일에 적지 않으며 모의의 것이다(13.4).
+    account: str | None = None
 
     @property
     def request_id(self) -> str:
+        digest = (self.targets or {}).get("sha256")
+        if self.account == LIVE and isinstance(digest, str):
+            from roboframework.services.trading_live import live_request_id
+
+            return live_request_id(self.day, digest)
         return f"trade-{self.day.isoformat()}"
 
     @property
@@ -360,6 +377,8 @@ class TradingDayState:
             data["requests"] = [dict(item) for item in self.requests]
         else:
             del data["requests"]  # 끈 판과 바이트까지 같게(13.4)
+        if self.account is None:
+            del data["account"]  # 계좌의 이름을 정하지 않은 판과 바이트까지 같게(13.4)
         return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
     @classmethod
@@ -379,7 +398,11 @@ class TradingDayState:
         if not isinstance(notices, list) or not all(isinstance(item, str) for item in notices):
             raise ValueError("notices must be a list of names")
         day = date.fromisoformat(data["day"])
+        account = data.get("account")
+        if account not in (None, PAPER, LIVE) or ("account" in data and account is None):
+            raise ValueError("account is unknown")
         return cls(
+            account=account,
             day=day,
             targets=data.get("targets"),
             approval_needed=needed,
@@ -435,8 +458,9 @@ class TradingDays:
     @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
     """
 
-    def __init__(self, trading_dir: Path) -> None:
+    def __init__(self, trading_dir: Path, account: str | None = None) -> None:
         self._folder = Path(trading_dir) / "service" / "days"
+        self._account = account
 
     def path(self, day: date) -> Path:
         return self._folder / f"{day.isoformat()}.json"
@@ -447,7 +471,7 @@ class TradingDays:
         try:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return TradingDayState(day=day)
+            return TradingDayState(day=day, account=self._account)
         except (OSError, UnicodeDecodeError) as error:
             raise TradingStateError(f"cannot read {path}: {type(error).__name__}") from None
         try:
@@ -456,7 +480,10 @@ class TradingDays:
             raise TradingStateError(f"{path} is broken: {error}") from None
         if state.day != day:
             raise TradingStateError(f"{path} is for {state.day}")
-        return state
+        if (state.account or PAPER) != (self._account or PAPER):
+            raise TradingStateError(f"{path} is of the {state.account or PAPER} account, not {self._account or PAPER}")
+        # 이름을 정한 서비스가 옛 파일을 이어 쓰면 그때부터 이름을 적는다.
+        return state if self._account is None else replace(state, account=self._account)
 
     def write(self, state: TradingDayState, *, durable: bool = False) -> None:
         """상태 파일을 임시 파일에 써서 바꾼다. `durable`(피드백의 requests[], 13.11.2)이면 바꾸기 전에 fsync한다."""
@@ -542,12 +569,17 @@ class TradingLoop:
         clock: Callable[[], datetime] | None = None,
         background: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
+        if settings.account == LIVE:
+            from roboframework.services.trading_live import service_problems
+
+            if problems := service_problems(settings):
+                raise ValueError("; ".join(problems))
         self._settings = settings
         self._run_module = run_module
         self._stop = stop
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._calendar = MarketCalendar(settings.holidays_file)
-        self._days = TradingDays(settings.trading_dir)
+        self._days = TradingDays(settings.trading_dir, settings.account)
         self._asked = AskedTargets(settings.trading_dir)
         self._folder = TelegramFolder(settings.telegram_dir)
         # 상태 파일에 적을 수 없을 때 같은 알림을 되풀이하지 않으려고 기억한다.
@@ -784,7 +816,8 @@ class TradingLoop:
             state = replace(
                 state,
                 targets={"status": "done", "path": str(path), "copy": str(copy), "at": now, "sha256": digest},
-                approval_needed=approved < settings.approval_days,
+                # 실전은 날마다 묻는다(13.15).
+                approval_needed=self._is_live or approved < settings.approval_days,
             )
             self._days.write(state)
             _LOG.info("targets of %s are %s", day, path)
@@ -810,7 +843,7 @@ class TradingLoop:
         except AskedTargetsError as error:
             return self._asked_unreadable(state, error)
         path = str((state.targets or {}).get("copy", ""))
-        tag = account_tag(self._settings.trading_dir)
+        tag = self._tag()
         if tag == UNKNOWN_TAG:
             self._post(f"{UNKNOWN_TAG} {day} 계좌 종류를 알 수 없어 승인 요청을 보내지 않고 오늘은 주문하지 않는다.")
             state = replace(state, confirmation={"status": "failed", "detail": "unknown account mode"})
@@ -844,18 +877,23 @@ class TradingLoop:
             names = read_names(self._settings.data_dir, day)
             previous = read_previous_day(self._settings.trading_dir / JOURNAL_FILE_NAME, day)
             listing = order_list_messages(preview, names, tag=tag)
-            summary = summary_message(
-                preview,
-                names,
-                nth=nth,
-                total=self._settings.approval_days,
-                expires_at=expires_at,
-                method=method,
-                listed=len(listing),
-                tag=tag,
-                previous=previous,
-                tail=self._feedback.tail(state) if self._feedback is not None else (),
-            )
+            if self._is_live:
+                from roboframework.services.trading_live import approval_text
+
+                summary = approval_text(preview, names, day, expires_at)
+            else:
+                summary = summary_message(
+                    preview,
+                    names,
+                    nth=nth,
+                    total=self._settings.approval_days,
+                    expires_at=expires_at,
+                    method=method,
+                    listed=len(listing),
+                    tag=tag,
+                    previous=previous,
+                    tail=self._feedback.tail(state) if self._feedback is not None else (),
+                )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
             detail = str(error) if isinstance(error, PreviewError) else f"메시지를 만들 수 없음: {error!r}"
@@ -868,6 +906,8 @@ class TradingLoop:
         else:
             again = request_id != state.request_id
             try:
+                if self._is_live:
+                    again = self._write_live_request(state, request_id)
                 self._remember_asked(state, request_id)
             except (OSError, AskedTargetsError) as error:
                 head = "목표가 바뀌어 다시 물어야 하는데 " if again else ""
@@ -908,7 +948,7 @@ class TradingLoop:
             self._days.write(state)
             return state, False
         path = str((state.targets or {}).get("copy", ""))
-        tag = account_tag(self._settings.trading_dir)
+        tag = self._tag()
         problem = "계좌 종류를 알 수 없음" if tag == UNKNOWN_TAG else self._copy_problem(state)
         if problem is not None:
             return self._list_failed(state, problem), False
@@ -1053,6 +1093,8 @@ class TradingLoop:
         """
         base = state.request_id if state.needs_approval else state.list_id
         asked = self._asked.read(state.day)
+        if self._is_live:
+            return base  # 이름에 목표의 해시가 있어, 목표가 바뀌면 이름도 바뀐다(13.15).
         # 승인 요청은 원래 안 확인의 꼴이라 피드백을 켠 판과 봇이 그 요청의 답으로 읽는다. 목록은 단추가 없으므로
         # 피드백의 요청이 아닌 이름을 쓴다(피드백의 이름이면 답이 없는 날이 되어 S65대로 주문하지 못한다).
         prefix = f"{base}-c" if state.needs_approval else f"re{base}-"
@@ -1074,6 +1116,21 @@ class TradingLoop:
             or self._folder.list_sent(state.list_id)
             or (self._feedback is not None and bool(self._feedback.sent_ids(state.day)))
         )
+
+    def _write_live_request(self, state: TradingDayState, request_id: str) -> bool:
+        """주문 명령이 볼 요청 파일을 쓴다. 오늘 다른 목표를 이미 물었는지 돌려준다(13.15)."""
+        from roboframework.services.trading_live import write_request
+
+        earlier = any(item.request_id != request_id for item in self._asked.read(state.day))
+        write_request(
+            self._settings.trading_dir,
+            request_id,
+            day=state.day,
+            targets_sha256=str((state.targets or {}).get("sha256")),
+            asked_at=self._now(),
+            expires_at=self._expires_at,
+        )
+        return earlier
 
     def _remember_asked(self, state: TradingDayState, request_id: str) -> None:
         digest = (state.targets or {}).get("sha256")
@@ -1199,7 +1256,12 @@ class TradingLoop:
             self._days.write(state)
         if state.needs_approval and state.approval != "approved":
             why = "거절" if state.approval == "rejected" else "만료"
-            self._post(f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다.")
+            text = f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다."
+            if self._is_live:
+                from roboframework.services.trading_live import live_not_approved
+
+                text = live_not_approved(day, rejected=state.approval == "rejected")
+            self._post(text)
             self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
             return
         self._place_order(state)
@@ -1284,7 +1346,10 @@ class TradingLoop:
             _LOG.info("auto trading is off on %s; told on %s, not again", state.day, last)
             return state
         tail = f"\n{AUTO_OFF_LIST_DAY_TEXT}" if list_day else ""
-        self._post(f"[매매] {state.day} {AUTO_OFF_TEXT}{tail}")
+        text = AUTO_OFF_TEXT
+        if self._is_live:
+            from roboframework.services.trading_live import AUTO_OFF_LIVE_TEXT as text
+        self._post(f"[매매] {state.day} {text}{tail}")
         return replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
 
     def _auto_request(self) -> str | None:
@@ -1562,7 +1627,9 @@ class TradingLoop:
 
     def _post(self, text: str, **offer: str) -> bool:
         """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다. offer는 봇이 달 버튼의 이름이다(14.8.4)."""
-        if text.startswith(f"{LIVE_TAG} "):
+        if self._is_live:
+            text = self._live_text(text)
+        elif text.startswith(f"{LIVE_TAG} "):
             text = account_tag(self._settings.trading_dir) + text[len(LIVE_TAG) :]
         try:
             self._folder.post_text(text, **offer)
@@ -1572,6 +1639,24 @@ class TradingLoop:
         finally:
             _LOG.info("notice: %s", text.splitlines()[0])
         return True
+
+    @property
+    def _is_live(self) -> bool:
+        return self._settings.account == LIVE
+
+    def _tag(self) -> str:
+        """메시지의 머리말. 실전으로 정한 서비스는 주문 기록이 아직 없어도 실전이다(13.15)."""
+        if self._is_live:
+            from roboframework.services.trading_live import LIVE_HEAD
+
+            return LIVE_HEAD
+        return account_tag(self._settings.trading_dir)
+
+    def _live_text(self, text: str) -> str:
+        """실전 서비스의 글은 모두 실전의 글머리로 시작한다(13.15)."""
+        from roboframework.services.trading_live import LIVE_HEAD
+
+        return text if text.startswith(LIVE_HEAD) else f"{LIVE_HEAD} {text.removeprefix(f'{LIVE_TAG} ')}"
 
     def _tell_once(self, day: date, key: str, text: str) -> None:
         if (day, key) in self._told:

@@ -417,6 +417,8 @@ class TargetsBook:
         path = self.path(day)
         if not path.exists():
             return None
+        if not path.is_file():
+            raise ValueError(f"{path} is not a regular file")
         content = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(content, dict) or (
             content.get("format"),
@@ -424,6 +426,10 @@ class TargetsBook:
         ) != (_FORMAT, _FORMAT_VERSION):
             raise ValueError(f"{path} is not a daily targets file")
         return content
+
+    def _files(self) -> list[Path]:
+        """날짜 이름의 목표 파일. 이른 날부터다. 보통 파일이 아니면 뺀다. 파이프를 열면 멈추기 때문이다."""
+        return sorted(path for path in self._directory.glob("????-??-??.json") if path.is_file())
 
     def write(self, day: date, document: Mapping[str, object]) -> None:
         """다 쓴 뒤 바꿔 넣는다. 이미 있으면 ValueError."""
@@ -529,6 +535,7 @@ def make_daily_targets(
     roll_start = roll_start or DEFAULT_ROLL_START
     if full_history is not None and number is None:
         raise ValueError("the full history needs the number of the accepted attempt")
+    _require_own_folder(book, day, account or _UNNAMED)
     saved = book.read(day)
     if saved is not None:
         missing = [name for name in ("attempt", "settings_id", "close_day", "chosen_by") if name not in saved]
@@ -536,11 +543,6 @@ def make_daily_targets(
             raise ValueError(
                 f"the targets of {day} do not say how they were made (no {', '.join(missing)}); "
                 f"move {book.path(day)} away to make them again"
-            )
-        if (owner := saved.get("account", _UNNAMED)) != (account or _UNNAMED):
-            raise ValueError(
-                f"the targets of {day} are for the account {owner}, not {account or _UNNAMED}; "
-                f"each account needs its own targets folder"
             )
         if live is not None and saved.get("pointer") != live.to_document():
             raise ValueError(
@@ -613,7 +615,7 @@ def make_daily_targets(
     if full_history is not None:
         lengths = _open_lengths(full_history, chosen, settings, book)
         if ledger is not None and not lengths.record.is_reverted:
-            reverted_by = _reverted_by(ledger, book, day, chosen.attempt.experiment_id, account or _UNNAMED)
+            reverted_by = _reverted_by(ledger, book, day, chosen.attempt.experiment_id)
             lengths = replace(lengths, reverted_by=reverted_by)
     if pointed is not None:
         assert allocations is not None
@@ -681,6 +683,22 @@ def make_daily_targets(
     document = _document(day, chosen, settings, outcome, _created(clock)) | named
     book.write(day, document)
     return document
+
+
+def _require_own_folder(book: TargetsBook, day: date, account: str) -> None:
+    """목표 폴더에 다른 계좌의 목표가 하루라도 있으면 ValueError. 읽을 수 없는 파일은 실전만 거절한다."""
+    for path in sorted(book._files(), key=lambda path: path != book.path(day)):
+        try:
+            owner = json.loads(path.read_text(encoding="utf-8")).get("account", _UNNAMED)
+        except (AttributeError, OSError, RecursionError, ValueError) as error:
+            if account == _LIVE:
+                raise ValueError(f"cannot tell which account the targets in {path} are for: {error!r}; move it away") from None
+            continue
+        if owner != account:
+            raise ValueError(
+                f"the targets of {path.stem} are for the account {owner}, not {account}; "
+                f"each account needs its own targets folder"
+            )
 
 
 def _require_made_with(pointed: PointedPolicy, made: Mapping[str, object], day: date, book: TargetsBook) -> None:
@@ -764,16 +782,16 @@ def _read_ledger(folder: str | os.PathLike[str]) -> _Ledger:
     return _Ledger() if line is None else _Ledger(experiment_id=line.experiment_id, first_day=line.first_day)
 
 
-def _reverted_by(ledger: _Ledger, book: TargetsBook, day: date, experiment_id: str, account: str) -> str | None:
+def _reverted_by(ledger: _Ledger, book: TargetsBook, day: date, experiment_id: str) -> str | None:
     """장부의 줄이나 이 1층으로 낸 앞 목표가 시험한 길이를 쓰게 하면 그 이름. 긴 길이로 돌아가는 길은 없다."""
     if ledger.experiment_id == experiment_id and ledger.first_day is not None and ledger.first_day <= day:
         return "ledger"
-    for path in sorted(book.directory.glob("????-??-??.json"), reverse=True):
+    for path in reversed(book._files()):
         if path.stem >= day.isoformat():
             continue
         try:
             before = json.loads(path.read_text(encoding="utf-8"))
-            if (before["experiment_id"], before.get("account", _UNNAMED)) != (experiment_id, account):
+            if before["experiment_id"] != experiment_id:
                 continue
             used = before["full_history"]["used"]
         except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError):

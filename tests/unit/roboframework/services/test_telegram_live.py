@@ -1,0 +1,989 @@
+"""실전의 창구(Deploy.md 14.9)와 실전 매매 서비스의 글과 답(13.15)의 단위 테스트. 진짜 연결에 가짜 HTTP를 잇고 폴더는 임시 폴더다.
+
+@doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from roboframework.market import Market
+from roboframework.marketdata.http import HttpResponse
+from roboframework.notify.live import LIVE_HEAD, account_of_request
+from roboframework.notify.telegram import TelegramBot
+from roboframework.risk.cli import main as risk_main
+from roboframework.services import telegram_live, telegram_service
+from roboframework.services.commands import CommandResult
+from roboframework.services.targets import result_path
+from roboframework.services.telegram_folder import AnswerFileError, TelegramFolder, read_small_text
+from roboframework.services.telegram_live import LiveDesk
+from roboframework.services.telegram_service import BotLoop
+from roboframework.services.trading import TradingDays, TradingLoop, TradingServiceSettings, TradingStateError
+from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermit, PermitLevel
+
+KST = Market.KR.timezone
+DAY = date(2027, 1, 4)
+NOW = datetime(2027, 1, 4, 8, 0, tzinfo=KST)
+OPEN = datetime(2027, 1, 4, 9, 0, tzinfo=KST)
+CHAT = 777
+PAPER_ID, LIVE_ID = f"trade-{DAY}", f"live-trade-{DAY}-0a1b2c3d"
+ROOT = Path(__file__).parents[4]
+is_root = pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한을 보지 않는다")
+
+
+class World:
+    """두 계좌의 폴더를 보는 봇 하나. 보낸 것은 calls에, 받을 것은 batches에 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+
+    def __init__(self, root: Path, *, live: bool = True, feedback: bool = False) -> None:
+        self.root = root
+        for name in ("telegram", "risk", "trading", "live-telegram", "live-halt"):
+            (root / name).mkdir()
+        (root / "risk" / "risk.toml").write_text('max_order_value = "1000000"\n')
+        self.paper, self.live = TelegramFolder(root / "telegram"), TelegramFolder(root / "live-telegram")
+        self.environ = {
+            "ROBOFRAMEWORK_RISK_SETTINGS": str(root / "risk" / "risk.toml"),
+            "ROBOFRAMEWORK_LIVE_TELEGRAM_DIR": str(root / "live-telegram"),
+            "ROBOFRAMEWORK_LIVE_HALT_DIR": str(root / "live-halt"),
+        }
+        self.calls: list[tuple[str, dict]] = []
+        self.batches: list[list[dict]] = []
+        self.commands: list[tuple[str, ...]] = []
+        self.now = NOW
+        self.seconds = 0.0
+        self.update = 5
+        self.paper.state_file.write_text('{"offset": 5, "confirmations": {}}')
+        self.start(live=live, feedback=feedback)
+
+    def start(self, *, live: bool = True, feedback: bool = False) -> None:
+        """봇을 (다시) 켠다."""
+        self.bot = TelegramBot(
+            token="123456:test-token-not-real", chat_id=CHAT, state_path=self.paper.state_file, call_interval=timedelta(0),
+            http=self._http, clock=lambda: self.now, sleep=lambda seconds: None, max_rate_limit_retries=0,
+        )  # fmt: skip
+        desk = None
+        if feedback:
+            from roboframework.services.telegram_feedback import FeedbackDesk
+
+            desk = FeedbackDesk(
+                self.bot, self.paper, self.root / "trading", chat_id=CHAT, clock=lambda: self.now, monotonic=lambda: self.seconds
+            )
+            desk.start()
+        self.loop = BotLoop(
+            self.bot, self.paper, self.run, threading.Event(), clock=lambda: self.now, monotonic=lambda: self.seconds,
+            feedback=desk, live=LiveDesk.from_env(self.environ, self.paper) if live else None,
+        )  # fmt: skip
+
+    def _http(self, request: Any) -> HttpResponse:
+        method = request.url.rsplit("/", 1)[1]
+        self.calls.append((method, json.loads(request.body) if request.body else {}))
+        result: object = True
+        if method == "getUpdates":
+            result = self.batches.pop(0) if self.batches else []
+        elif method == "sendMessage":
+            result = {"message_id": 10 + len(self.sent()), "chat": {"id": CHAT}, "date": 0}
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    def run(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        """위험 관리 명령은 진짜로, 그 밖은 적기만 한다."""
+        self.commands.append((module, *args))
+        if module == "roboframework.risk":
+            return CommandResult(risk_main(args, environ=self.environ, now=self.now), f"{args[0]} ran\n", "")
+        return CommandResult(0, "ok\n", "")
+
+    def sent(self) -> list[dict]:
+        return [body for method, body in self.calls if method == "sendMessage"]
+
+    def texts(self) -> list[str]:
+        """보낸 글에서 MarkdownV2의 역슬래시를 뗀 것."""
+        return [re.sub(r"\\([^\\])", r"\1", body["text"]) for body in self.sent()]
+
+    def buttons(self) -> list[tuple[str, str]]:
+        """보낸 승인 버튼의 (글, 값)."""
+        rows = [body["reply_markup"]["inline_keyboard"][0][0] for body in self.sent() if "reply_markup" in body]
+        return [(cell["text"], cell["callback_data"]) for cell in rows]
+
+    def press(self, *pressed: str) -> None:
+        """버튼들을 한 묶음으로 누르고 한 바퀴 돈다."""
+        self._receive([
+            {"callback_query": {"id": f"cb{number}", "data": data, "message": {"message_id": 11, "chat": self._chat()}}}
+            for number, data in enumerate(pressed)
+        ])  # fmt: skip
+
+    def say(self, text: str) -> str:
+        """글이나 명령 하나를 보내고 마지막 답을 돌려준다."""
+        self._receive([{"message": {"message_id": 50 + self.update, "date": int(self.now.timestamp()), "chat": self._chat(),
+                                    "from": {"id": CHAT}, "text": text}}])  # fmt: skip
+        return self.texts()[-1]
+
+    def _chat(self) -> dict:
+        return {"id": CHAT, "type": "private"}
+
+    def _receive(self, updates: list[dict]) -> None:
+        batch = []
+        for update in updates:
+            batch.append({"update_id": self.update, **update})
+            self.update += 1
+        self.batches = [batch]
+        self.loop.step()
+
+    def ask_both(self) -> None:
+        self.paper.post_confirmation(PAPER_ID, "[모의매매] 오늘 주문을 승인할까요?", expires_at=OPEN)
+        self.live.post_confirmation(LIVE_ID, f"{LIVE_HEAD} 실제 돈으로 하는 주문이에요. 승인할까요?", expires_at=OPEN)
+        self.loop.step()
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _decision(folder: TelegramFolder, name: str) -> str | None:
+    answer = folder.read_answer(name)
+    return None if answer is None else answer.decision
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+@pytest.mark.parametrize("first", ["paper", "live"])
+def test_answers_of_two_accounts_do_not_cross(tmp_path: Path, feedback: bool, first: str) -> None:
+    """같은 날 두 계좌에 묻고 엇갈리게 누른다. 답은 저마다의 폴더에만 있고 버튼의 글도 다르다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path, feedback=feedback)
+    world.ask_both()
+    assert world.buttons() == [("승인", f"a:{PAPER_ID}"), ("실전 승인", f"a:{LIVE_ID}")]
+    pressed = [f"r:{PAPER_ID}", f"a:{LIVE_ID}"]
+    world.press(*(pressed if first == "paper" else pressed[::-1]))
+    assert (_decision(world.live, LIVE_ID), _decision(world.live, PAPER_ID)) == ("approved", None)
+    assert (_decision(world.paper, PAPER_ID), _decision(world.paper, LIVE_ID)) == ("rejected", None)
+    world.press(f"r:{LIVE_ID}", f"a:{PAPER_ID}")  # 처음 답만 남는다
+    assert (_decision(world.live, LIVE_ID), _decision(world.paper, PAPER_ID)) == ("approved", "rejected")
+    assert [path.name for path in (world.live.folder / "answers").iterdir()] == [f"{LIVE_ID}.json"]
+    assert [path.name for path in (world.paper.folder / "answers").iterdir()] == [f"{PAPER_ID}.json"]
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+@pytest.mark.parametrize(
+    "name", ["live-trade-2027-01-04-ffffffff", "live-trade-2027-01-04", "live-trade-2027-13-04-0a1b2c3d", "other-1"]
+)
+def test_unknown_answers_are_written_nowhere(tmp_path: Path, name: str, feedback: bool) -> None:
+    """실전 폴더가 묻지 않은 요청, 꼴이 틀린 요청의 답은 어디에도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path, feedback=feedback)
+    world.ask_both()
+    world.press(f"a:{name}")
+    assert not list(tmp_path.glob("*/answers/*"))
+    assert "답을 적지 않았어요" in world.texts()[-1]
+
+
+def test_a_request_must_come_from_its_own_folder(tmp_path: Path) -> None:
+    """모의의 보낼 함에 든 실전 이름, 실전의 보낼 함에 든 모의 이름은 보내지 않고, 눌러도 답이 남지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.paper.post_confirmation(LIVE_ID, f"{LIVE_HEAD} 승인할까요?", expires_at=OPEN)
+    world.live.post_confirmation(PAPER_ID, "[모의매매] 승인할까요?", expires_at=OPEN)
+    world.live.post_order_list(f"list-{DAY}", ["목록"], expires_at=OPEN)
+    world.loop.step()
+    assert world.sent() == []
+    assert len(list(tmp_path.glob("telegram/failed/*"))) == 1 and len(list(tmp_path.glob("live-telegram/failed/*"))) == 2
+    world.press(f"a:{LIVE_ID}")
+    assert not list(tmp_path.glob("*/answers/*"))
+
+
+def test_answers_survive_a_restart_and_expiry(tmp_path: Path) -> None:
+    """봇을 다시 켜도 실전의 답을 받는다. 만료 뒤의 답은 만료로 남아 승인이 아니다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.ask_both()
+    world.start()
+    world.now = OPEN + timedelta(seconds=1)
+    world.press(f"a:{LIVE_ID}")
+    answer = world.live.read_answer(LIVE_ID)
+    assert answer is not None and answer.expired
+
+
+def test_live_texts_always_say_live(tmp_path: Path) -> None:
+    """실전의 보낼 함의 글은 나눈 조각까지 실전의 글머리로 시작하고, 모의의 글은 그대로다. 두 함에 같은 이름의 파일이 있어도 된다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    paper = world.paper.post_text("[모의매매] 모의의 글")
+    live = world.live.post_text("머리 없는 글")
+    os.replace(live, live.with_name(paper.name))
+    world.live.post_text(f"{LIVE_HEAD} 긴 글\n" + "가나다라\n" * 1500)
+    world.loop.step()
+    texts = world.texts()
+    assert texts[0].startswith("[모의매매] 모의의 글") and len(texts) >= 4
+    assert all(text.startswith(LIVE_HEAD) and text.count(LIVE_HEAD) == 1 for text in texts[1:])
+    assert not list(tmp_path.glob("*/outbox/*"))
+
+
+def test_halt_stops_both_accounts_and_resume_never_frees_live(tmp_path: Path) -> None:
+    """`/halt`는 두 정지 파일을 만든다. `/resume`은 계좌를 물으며, 어떤 말로도 실전을 풀지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    paper, live = tmp_path / "risk" / "HALT", tmp_path / "live-halt" / "HALT"
+    assert "모두 멈췄어요" in world.say("/halt 무서워서")
+    assert paper.exists() and "무서워서" in live.read_text()
+    before = live.read_bytes()
+    assert "모두 멈췄어요" in world.say("/halt")  # 이미 켜져 있어도 멈춘 것이다
+    for text in ("/resume", "/resume 실전", "/resume live", "/resume 실전 모의", "/resume 모의 실전", "/resume 전부"):
+        world.say(text)
+        assert paper.exists() and live.read_bytes() == before, text
+    assert "긴급 정지: 켜짐" in world.say("/status")
+    world.say("/resume 모의")
+    assert not paper.exists() and live.read_bytes() == before
+
+
+@pytest.mark.parametrize("broken", ["live", "paper", "both"])
+def test_halt_makes_the_other_file_and_shows_the_commands(tmp_path: Path, broken: str) -> None:
+    """한쪽 정지 파일을 만들지 못해도 다른 쪽은 만들고, 못 멈춘 쪽의 명령이 글에 그대로 나온다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    if broken != "paper":
+        (tmp_path / "live-halt").rmdir()
+    if broken != "live":
+        (tmp_path / "risk" / "risk.toml").write_text("깨진 = [")
+    text = world.say("/halt")
+    assert (tmp_path / "live-halt" / "HALT").exists() == (broken == "paper")
+    assert (tmp_path / "risk" / "HALT").exists() == (broken == "live")
+    lines = text.splitlines()
+    assert "멈추지 못했어요!" in lines[0]
+    assert ("docker stop roboframework-trading-live-trading-1" in lines) == (broken != "paper")
+    assert ("docker stop roboframework-trading-trading-1" in lines) == (broken != "live")
+    assert "(가림)" not in text and str(tmp_path) not in text
+
+
+@is_root
+def test_an_unseen_halt_file_is_not_a_halt(tmp_path: Path) -> None:
+    """정지 폴더를 볼 수 없으면 `halt`는 "이미 켜짐"이라 하지만, 봇은 멈췄다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    (tmp_path / "live-halt").chmod(0)
+    try:
+        text = world.say("/halt")
+        assert "실제 돈을 멈추지 못했어요!" in text and (tmp_path / "risk" / "HALT").exists()
+        assert "긴급 정지: 모름" in world.say("/status")
+    finally:
+        (tmp_path / "live-halt").chmod(0o700)
+
+
+def test_halt_survives_errors_of_either_side(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """한쪽이 예외를 내도 다른 쪽을 멈추고 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    monkeypatch.setattr(world.loop, "_run_module", lambda *given: (_ for _ in ()).throw(OSError("no process")))
+    assert "[모의매매]를 멈추지 못했어요!" in world.say("/halt")
+    assert (tmp_path / "live-halt" / "HALT").exists()
+    monkeypatch.undo()
+    monkeypatch.setattr(telegram_live, "halt", lambda *given, **named: (_ for _ in ()).throw(RuntimeError("bug")))
+    assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
+    assert (tmp_path / "risk" / "HALT").exists()
+
+
+def _pipe(path: Path) -> None:
+    path.parent.mkdir(exist_ok=True)
+    os.mkfifo(path)
+
+
+def _huge(path: Path) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"kind": "text", "text": "x", "pad": "가" * 1024 * 1024}))
+
+
+def _link_to_pipe(path: Path) -> None:
+    _pipe(path.parent.parent / "pipe")
+    path.parent.mkdir(exist_ok=True)
+    path.symlink_to(path.parent.parent / "pipe")
+
+
+@pytest.mark.parametrize("make", [_pipe, _huge, _link_to_pipe])
+@pytest.mark.parametrize("side", ["telegram", "live-telegram"])
+def test_a_file_that_never_ends_does_not_hold_the_bot(tmp_path: Path, side: str, make: Callable[[Path], None]) -> None:
+    """파이프나 너무 큰 파일이 어느 폴더의 어디에 있어도 봇은 서지 않고 `/halt`와 승인을 다룬다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    world = World(tmp_path)
+    world.ask_both()
+    folder = tmp_path / side
+    (folder / "asked" / f"{LIVE_ID}.json").unlink(missing_ok=True)
+    make(folder / "outbox" / "0-1-1.json")
+    for path in (folder / "auto_request.json", folder / "asked" / f"{LIVE_ID}.json"):
+        _pipe(path)
+
+    def work() -> None:
+        assert "모두 멈췄어요" in world.say("/halt")
+        world.say("/auto")
+        world.press(f"a:{LIVE_ID}", f"a:{PAPER_ID}")
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive()
+    assert (tmp_path / "risk" / "HALT").exists() and _decision(world.paper, PAPER_ID) == "approved"
+    assert [path.name for path in (folder / "failed").iterdir()] == ["0-1-1.json"]
+    assert _decision(world.live, LIVE_ID) == (None if side == "live-telegram" else "approved")
+
+
+def test_many_live_files_are_read_a_part_at_a_time(tmp_path: Path) -> None:
+    """실전의 파일이 쌓여도 한 바퀴에 읽는 수가 정해져 있고, 다음 바퀴에 이어서 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    for number in range(130):
+        world.live.post_text(f"{LIVE_HEAD} {number}")
+    world.loop.step()
+    assert len(world.texts()) == 100
+    world.loop.step()
+    assert len(world.texts()) == 130
+
+
+def test_a_slow_live_halt_does_not_hold_paper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """실전의 정지가 끝나지 않아도 모의는 바로 멈추고, 답은 실전을 멈추지 못했다고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, let_go = World(tmp_path), threading.Event()
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    monkeypatch.setattr(LiveDesk, "halt", lambda self, reason, now: let_go.wait(30))
+    try:
+        started = time.monotonic()
+        assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
+        assert (tmp_path / "risk" / "HALT").exists() and time.monotonic() - started < 15
+    finally:
+        let_go.set()
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+def test_a_deep_live_answer_does_not_stop_the_bot(tmp_path: Path, feedback: bool) -> None:
+    """너무 깊은 답 파일이 먼저 있어도 봇은 서지 않고, 적었다고 하지 않으며, 모의의 답은 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path, feedback=feedback)
+    world.ask_both()
+    path = tmp_path / "live-telegram" / "answers" / f"{LIVE_ID}.json"
+    path.parent.mkdir()
+    path.write_text("[" * 200_000)
+    world.press(f"a:{LIVE_ID}", f"a:{PAPER_ID}")
+    assert "답을 적지 않았어요" in world.texts()[-1] and _decision(world.paper, PAPER_ID) == "approved"
+    assert path.read_text() == "[" * 200_000
+    with pytest.raises(AnswerFileError):
+        world.live.read_answer_checked(LIVE_ID)
+    with pytest.raises(RecursionError):
+        world.live.read_answer(LIVE_ID)
+
+
+def test_only_small_regular_files_are_read(tmp_path: Path) -> None:
+    """쓰는 쪽이 열려 있는 파이프, 폴더, 한도보다 1바이트 큰 파일은 OSError이고 한도까지의 파일은 읽는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    pipe, exact, large = tmp_path / "pipe", tmp_path / "exact", tmp_path / "large"
+    os.mkfifo(pipe)
+    exact.write_text("a" * 1024 * 1024)
+    large.write_text("a" * (1024 * 1024 + 1))
+    writer = os.open(pipe, os.O_RDWR)
+    try:
+        os.write(writer, b"{}")
+        for path in (pipe, tmp_path, large):
+            with pytest.raises(OSError):
+                read_small_text(path)
+    finally:
+        os.close(writer)
+    assert len(read_small_text(exact)) == 1024 * 1024
+
+
+@pytest.mark.parametrize("how", ["absolute", "live_link", "paper_link", "folder_link"])
+def test_one_halt_file_for_both_is_not_a_live_halt(tmp_path: Path, how: str) -> None:
+    """두 정지 파일이 같은 파일이면 모의는 멈추되 실전을 멈췄다고 하지 않고, `/resume 모의`는 지우지 않는다. 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1410-정지-파일의-자리
+    """
+    world = World(tmp_path)
+    paper, live, settings = tmp_path / "risk" / "HALT", tmp_path / "live-halt" / "HALT", tmp_path / "risk" / "risk.toml"
+    if how == "absolute":
+        settings.write_text(f'halt_file = "{live}"')
+    elif how == "live_link":
+        live.symlink_to(paper)
+    elif how == "paper_link":
+        paper.symlink_to(live)
+    else:
+        (tmp_path / "risk" / "stop").symlink_to(tmp_path / "live-halt")
+        settings.write_text('halt_file = "stop/HALT"')
+    world.loop.step()
+    world.loop.step()
+    assert sum("같은 파일" in text for text in world.texts()) == 1
+    if how in ("live_link", "paper_link"):
+        paper.touch()  # 이미 걸린 정지. 이어진 채로 남는다
+    text = world.say("/halt")
+    assert "실제 돈을 멈추지 못했어요!" in text and "docker stop roboframework-trading-trading-1" not in text
+    before = live.stat().st_ino
+    assert "풀지 않았어요" in world.say("/resume 모의")
+    assert live.stat().st_ino == before
+    assert ("roboframework.risk", "resume") not in world.commands
+
+
+@pytest.mark.parametrize("name", ["outbox", "answers"])
+def test_linked_folders_of_two_accounts_are_not_used(tmp_path: Path, name: str) -> None:
+    """실전의 `outbox`나 `answers`가 모의의 것과 이어져 있으면 실전의 것으로 보내지 않고 알린다. 모의는 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    (tmp_path / "telegram" / name).mkdir()
+    (tmp_path / "live-telegram" / name).symlink_to(tmp_path / "telegram" / name)
+    world.paper.post_text("모의의 글")
+    world.loop.step()
+    world.loop.step()
+    texts = world.texts()
+    assert sum("모의의 것과 같은 곳" in text for text in texts) == 1
+    assert sum(text.startswith("모의의 글") for text in texts) == 1 and not any(f"{LIVE_HEAD} 모의의" in text for text in texts)
+
+
+def test_auto_off_goes_to_both_and_on_only_to_paper(tmp_path: Path) -> None:
+    """`/auto off`는 두 폴더에, 계좌를 적으면 그쪽에만 넘긴다. 켜기는 실전에 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+
+    def taken() -> tuple[object, object]:
+        found = []
+        for folder in (world.paper, world.live):
+            request = folder.take_auto_request()
+            found.append(None if request is None else (request.enabled, request.reason))
+            folder.finish_auto_request()
+        return found[0], found[1]
+
+    text = world.say("/auto off 쉬자")
+    assert "끄라고 맡겼어요" in text and text.count("30초") == text.count("/halt") == 1 and "껐어요" not in text
+    assert "처리를 기다리는 요청: 끄기" in world.say("/auto")
+    assert taken() == ((False, "쉬자"), (False, "쉬자"))
+    world.say("/auto off 모의 이유")
+    assert taken() == ((False, "이유"), None)
+    text = world.say("/auto off 실전")
+    assert "실제 돈의 자동 투자를 끄라고 맡겼어요" in text and "/halt" in text
+    assert taken() == (None, (False, None))
+    world.say("/auto on")
+    assert taken() == ((True, None), None)
+    assert "텔레그램에서 켤 수 없어요" in world.say("/auto on 실전")
+    assert taken() == (None, None)
+    (tmp_path / "live-telegram").rename(tmp_path / "gone")
+    for order in ("/auto off", "/auto off 실전"):
+        text = world.say(order)
+        assert "실제 돈의 자동 투자를 끄라고 맡기지 못했어요!" in text
+        assert "docker stop roboframework-trading-live-trading-1" in text.splitlines()
+    assert world.paper.peek_auto_request() is not None
+
+
+def test_a_missing_live_folder_is_told_once_and_paper_goes_on(tmp_path: Path) -> None:
+    """실전 폴더가 사라져도 모의의 보내기, 답, 정지는 그대로다. 한 번 알리고, 풀렸다 다시 막히면 또 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.ask_both()
+    (tmp_path / "live-telegram").rename(tmp_path / "gone")
+    for _ in range(3):
+        world.loop.step()
+    problems = [text for text in world.texts() if "쓸 수 없어요" in text]
+    assert len(problems) == 1 and problems[0].startswith(LIVE_HEAD)
+    world.press(f"a:{LIVE_ID}", f"a:{PAPER_ID}")
+    assert _decision(world.paper, PAPER_ID) == "approved" and not (tmp_path / "live-telegram").exists()
+    assert "답을 적지 않았어요" in world.texts()[-1]
+    (tmp_path / "gone").rename(tmp_path / "live-telegram")
+    world.loop.step()
+    (tmp_path / "live-telegram").rename(tmp_path / "gone")
+    world.loop.step()
+    assert sum("쓸 수 없어요" in text for text in world.texts()) == 2
+
+
+@is_root
+@pytest.mark.parametrize("closed", ["live-telegram", "live-telegram/outbox", "live-telegram/answers"])
+@pytest.mark.parametrize("mode", [0o000, 0o500])
+def test_an_unusable_live_folder_sends_nothing_of_live(tmp_path: Path, closed: str, mode: int) -> None:
+    """읽거나 쓸 수 없는 실전 폴더의 것은 보내지 않는다(답을 적을 수 없으므로). 모의의 것은 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    (tmp_path / "live-telegram" / "answers").mkdir()
+    world.live.post_text(f"{LIVE_HEAD} 글")
+    world.paper.post_text("모의의 글")
+    (tmp_path / closed).chmod(mode)
+    try:
+        for _ in range(3):
+            world.loop.step()
+        assert [text for text in world.texts() if "쓸 수 없어요" not in text][0].startswith("모의의 글")
+        assert len(world.texts()) == 2
+    finally:
+        (tmp_path / closed).chmod(0o700)
+    world.loop.step()
+    assert world.texts()[-1].startswith(f"{LIVE_HEAD} 글")
+
+
+@is_root
+def test_broken_live_files_do_not_stop_the_bot(tmp_path: Path) -> None:
+    """실전의 보낼 함에 너무 깊은 파일이 있거나 폴더의 위를 볼 수 없어도 모의의 승인은 이어진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.live.post_text("글").write_text("[" * 200_000)
+    hidden = tmp_path / "hidden"
+    (hidden / "halt").mkdir(parents=True)
+    world.environ["ROBOFRAMEWORK_LIVE_HALT_DIR"] = str(hidden / "halt")
+    world.start()
+    hidden.chmod(0)
+    try:
+        world.paper.post_confirmation(PAPER_ID, "[모의매매] 승인할까요?", expires_at=OPEN)
+        world.loop.step()
+        world.press(f"a:{PAPER_ID}")
+        assert _decision(world.paper, PAPER_ID) == "approved"
+    finally:
+        hidden.chmod(0o700)
+
+
+def test_a_sent_file_that_cannot_be_removed_is_not_sent_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """실전의 보낸 파일을 지우지 못해도 바퀴마다 다시 보내지 않고 봇도 죽지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.live.post_text(f"{LIVE_HEAD} 글")
+    monkeypatch.setattr(TelegramFolder, "remove", lambda self, item: (_ for _ in ()).throw(OSError("read-only")))
+    for _ in range(3):
+        world.loop.step()
+    assert len(world.texts()) == 1
+
+
+def test_a_request_that_cannot_be_marked_is_not_asked(tmp_path: Path) -> None:
+    """물었다고 적지 못하면 실전의 확인 요청을 보내지 않고, 뒤의 글과 모의의 일은 이어진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    (tmp_path / "live-telegram" / "asked").mkdir()
+    real = LiveDesk.mark_asked
+    LiveDesk.mark_asked = lambda self, name, at: (_ for _ in ()).throw(OSError("full"))  # type: ignore[method-assign]
+    try:
+        world.ask_both()
+        world.live.post_text(f"{LIVE_HEAD} 뒤의 글")
+        world.loop.step()
+        assert world.buttons() == [("승인", f"a:{PAPER_ID}")] and world.texts()[-1].startswith(f"{LIVE_HEAD} 뒤의 글")
+    finally:
+        LiveDesk.mark_asked = real  # type: ignore[method-assign]
+    world.seconds += 10
+    world.loop.step()
+    assert world.buttons()[-1] == ("실전 승인", f"a:{LIVE_ID}")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ROBOFRAMEWORK_LIVE_HALT_DIR": ""},
+        {"ROBOFRAMEWORK_LIVE_TELEGRAM_DIR": ""},
+        {"ROBOFRAMEWORK_LIVE_HALT_DIR": "relative"},
+        {"ROBOFRAMEWORK_LIVE_TELEGRAM_DIR": "telegram"},
+        {"ROBOFRAMEWORK_LIVE_HALT_DIR": "risk"},
+    ],
+)
+def test_wrong_live_settings_do_not_stop_the_bot(tmp_path: Path, change: dict[str, str]) -> None:
+    """실전의 설정이 틀리거나 모의와 같은 곳이어도 봇은 뜨고 한 번 알리며, 모의는 그대로다. 실전을 멈췄다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    world.environ |= {name: str(tmp_path / value) if value in ("telegram", "risk") else value for name, value in change.items()}
+    world.start()
+    world.paper.post_confirmation(PAPER_ID, "[모의매매] 승인할까요?", expires_at=OPEN)
+    world.loop.step()
+    world.loop.step()
+    assert sum("쓸 수 없어요" in text for text in world.texts()) == 1
+    world.press(f"a:{PAPER_ID}")
+    assert _decision(world.paper, PAPER_ID) == "approved"
+    is_halt = "ROBOFRAMEWORK_LIVE_HALT_DIR" in change
+    assert ("실제 돈을 멈추지 못했어요!" in world.say("/halt")) == is_halt
+    assert (tmp_path / "risk" / "HALT").exists()
+
+
+def test_texts_reach_only_the_paper_account(tmp_path: Path) -> None:
+    """글 받기를 켠 봇에 적은 글은 모의의 폴더에만 남는다. 실전 폴더의 바이트는 하나도 바뀌지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path, feedback=True)
+    world.ask_both()
+    before = _files(tmp_path / "live-telegram") | _files(tmp_path / "live-halt")
+    for text in ("실전 전부 팔아줘", "실전 승인"):
+        world.say(text)
+    assert _files(tmp_path / "live-telegram") | _files(tmp_path / "live-halt") == before
+    assert _decision(world.live, LIVE_ID) is None
+
+
+def test_without_live_settings_the_bot_is_as_before(tmp_path: Path) -> None:
+    """실전의 변수가 없으면 창구도 없고 그 모듈을 가져오지 않는다. 명령의 답은 앞의 글 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path, live=False)
+    for empty in ({}, {"ROBOFRAMEWORK_LIVE_TELEGRAM_DIR": " ", "ROBOFRAMEWORK_LIVE_HALT_DIR": ""}):
+        assert LiveDesk.from_env(empty, world.paper) is None
+    world.paper.post_confirmation(PAPER_ID, "승인할까요?", expires_at=OPEN)
+    world.loop.step()
+    assert world.buttons() == [("승인", f"a:{PAPER_ID}")]
+    assert world.say("/halt 까닭") == "[긴급 정지]\nhalt ran"
+    assert world.say("/resume") == "[긴급 정지 끄기]\nresume ran"
+    assert world.commands == [
+        ("roboframework.risk", "halt", "--reason", "telegram: 까닭"), ("roboframework.risk", "resume"),
+    ]  # fmt: skip
+    assert world.say("/auto off 실전").startswith("[자동 투자] 요청을 매매 서비스에 넘겼다.")
+    request = world.paper.peek_auto_request()
+    assert request is not None and request.reason == "실전"
+    world.press(f"a:{LIVE_ID}", f"a:{PAPER_ID}")
+    assert [path.name for path in tmp_path.glob("*/answers/*")] == [f"{PAPER_ID}.json"]
+    assert not list((tmp_path / "live-telegram").iterdir()) and not list((tmp_path / "live-halt").iterdir())
+    code = (
+        "import sys\nimport roboframework.services.cli, roboframework.services.telegram_service, roboframework.services.trading\n"
+        "assert not {'roboframework.services.telegram_live', 'roboframework.services.trading_live'} & set(sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+def test_the_bot_command_reads_the_live_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`run telegram`이 두 변수로 창구를 만들어 고리에 준다. 변수가 없으면 주지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    from roboframework.services import telegram_service
+    from roboframework.services.cli import main
+
+    given: list[object] = []
+
+    class Loop(telegram_service.BotLoop):
+        def __init__(self, *args: Any, **named: Any) -> None:
+            given.append(named["live"])
+            super().__init__(*args, **named)
+
+    monkeypatch.setattr(telegram_service, "BotLoop", Loop)
+    (tmp_path / "telegram").mkdir()
+    stop = threading.Event()
+    stop.set()
+    environ = {
+        "ROBOFRAMEWORK_TELEGRAM_DIR": str(tmp_path / "telegram"), "TELEGRAM_BOT_TOKEN": "123456:test-token-not-real",
+        "TELEGRAM_CHAT_ID": str(CHAT), "ROBOFRAMEWORK_HEARTBEAT_FILE": str(tmp_path / "heartbeat"),
+        "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(tmp_path / "none.key"), "ROBOFRAMEWORK_SECRETS_FILE": str(tmp_path / "none.json"),
+    }  # fmt: skip
+    assert main(["run", "telegram"], environ=environ, stop=stop) == 0
+    assert main(["run", "telegram"], environ={**environ, "ROBOFRAMEWORK_LIVE_HALT_DIR": "/x"}, stop=stop) == 0
+    assert given[0] is None and isinstance(given[1], LiveDesk)
+
+
+def test_the_overlay_gives_only_two_folders_to_the_bot() -> None:
+    """덧붙임 구성은 봇에만 둘을 붙인다. 계좌 폴더, 한도, 허가, 키는 없다. 다른 구성은 이 변수를 모른다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    files = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "deploy").glob("*.yaml")}
+    name = "compose.trading.live-telegram.yaml"
+    wanted = {"ROBOFRAMEWORK_LIVE_TELEGRAM_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR"}
+    assert [file for file, text in files.items() if any(word in text for word in wanted)] == [name]
+    text = files[name]
+    assert [line for line in text.splitlines() if line.startswith("  ") and not line.startswith("   ")] == ["  telegram:"]
+    assert text.count("type: bind") == text.count("create_host_path: false") == 2 and "read_only" not in text
+    assert set(re.findall(r"ROBOFRAMEWORK_[A-Z_]+", text)) == wanted
+
+
+# ---- 실전 매매 서비스(13.15). 설정이 막아 뜨지 않으므로 고리를 바로 만든다.
+
+
+class Trading:
+    """실전으로 정한 매매 고리 하나와 가짜 주문 명령.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+
+    def __init__(self, root: Path, account: str | None = "live") -> None:
+        for name in ("account", "targets", "messages"):
+            (root / name).mkdir()
+        (root / "holidays.json").write_text(json.dumps({"2027": []}))
+        (root / "risk.toml").write_text("")
+        self.settings = TradingServiceSettings(
+            trading_dir=root / "account", targets_dir=root / "targets", risk_settings=root / "risk.toml",
+            telegram_dir=root / "messages", holidays_file=root / "holidays.json", approval_days=0, account=account,
+        )  # fmt: skip
+        self.now = NOW
+        self.rounds: list[tuple[str, ...]] = []
+        self.code = 0
+        self.folder = TelegramFolder(root / "messages")
+        self.restart()
+
+    def restart(self) -> None:
+        self.loop = TradingLoop(self.settings, self.run, threading.Event(), clock=lambda: self.now, background=lambda work: work())
+
+    def targets(self, text: str) -> str:
+        """그날의 목표를 두고 실전 요청의 이름을 돌려준다."""
+        content = json.dumps({"account": "live", "text": text})
+        (self.settings.targets_dir / f"{DAY}.json").write_text(content)
+        path = result_path(self.settings.targets_dir, DAY)
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"day": str(DAY), "status": "done", "file": f"{DAY}.json", "account": "live"}))
+        return f"live-trade-{DAY}-{hashlib.sha256(content.encode()).hexdigest()[:8]}"
+
+    def run(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        """시험 회차는 미리 보기를 쓰고, 진짜 회차는 부른 것만 적는다."""
+        if "--dry-run" in args and self.code == 0:
+            order = {"side": "buy", "quantity": "3", "price": "72000", "amount": "216000", "held_before": "0",
+                     "target_weight": "0.02"}  # fmt: skip
+            Path(args[args.index("--preview-out") + 1]).write_text(json.dumps({
+                "format": "roboframework.order-preview", "format_version": 1, "day": str(DAY), "price_day": "2027-01-01",
+                "attempt": 33, "equity": "10000000", "cash_before": "10000000", "cash_after": "9000000", "target_cash": "0.1",
+                "orders": [order | {"symbol": "005930", "approved": True, "reasons": []},
+                           order | {"symbol": "000660", "approved": False, "reasons": ["order_value"]}],
+                "unfilled": [], "issues": [],
+            }))  # fmt: skip
+        elif "--dry-run" not in args:
+            self.rounds.append(tuple(args))
+        return CommandResult(self.code, "", "")
+
+    def at(self, moment: datetime) -> None:
+        self.now = moment
+        self.loop.tick()
+
+    def outbox(self) -> list[dict]:
+        return [item.content or {} for item in self.folder.outbox()]
+
+
+def _guard(trading: Trading) -> LiveGuard:
+    from decimal import Decimal
+
+    permit = LivePermit(level=PermitLevel.ASK, max_account_value=Decimal(10**7), first=DAY, until=DAY)
+    inputs = LiveInputs(permit=lambda: permit, wrong_account=lambda: None)
+    settings = trading.settings
+    return LiveGuard(
+        paths=AccountPaths(settings.trading_dir), inputs=inputs, holidays=settings.holidays_file, telegram=settings.telegram_dir
+    )
+
+
+@pytest.mark.parametrize(("press", "orders"), [("a", 1), ("r", 0), (None, 0)])
+def test_the_live_loop_asks_and_reads_its_own_answer(tmp_path: Path, press: str | None, orders: int) -> None:
+    """실전 고리가 묻고, 진짜 봇이 보내고 답을 쓰고, 주문 명령의 검사까지 같은 이름과 파일로 이어진다. 승인한 날 수와 상관없이 묻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading, bot_root = Trading(tmp_path), tmp_path / "bot"
+    bot_root.mkdir()
+    world = World(bot_root)
+    world.environ["ROBOFRAMEWORK_LIVE_TELEGRAM_DIR"] = str(trading.settings.telegram_dir)
+    world.start()
+    name = trading.targets("첫째")
+    trading.at(NOW - timedelta(minutes=30))
+    trading.at(NOW)
+    listing, ask = trading.outbox()
+    assert listing["text"].startswith(LIVE_HEAD) and "000660" in listing["text"]
+    assert ask["request_id"] == name and account_of_request(name) == "live"
+    assert ask["text"].startswith(f"{LIVE_HEAD} 실제 돈으로 하는") and "005930 3주" in ask["text"] and "000660" not in ask["text"]
+    assert "글로" not in ask["text"]
+    world.loop.step()
+    assert world.buttons() == [("실전 승인", f"a:{name}")]
+    world.now = NOW + timedelta(minutes=5)
+    if press is not None:
+        world.press(f"{press}:{name}")
+    trading.at(OPEN + timedelta(minutes=1))
+    assert len(trading.rounds) == orders
+    digest = hashlib.sha256((trading.settings.targets_dir / f"{DAY}.json").read_bytes()).hexdigest()
+    refusal = _guard(trading).refusal(now=trading.now, targets_sha256=digest, cash_only=False, dry_run=False)
+    assert (refusal is None) == bool(orders)
+    texts = [item["text"] for item in trading.outbox()]
+    assert texts and all(text.startswith(LIVE_HEAD) for text in texts)
+    state = json.loads((trading.settings.trading_dir / "service" / "days" / f"{DAY}.json").read_text())
+    assert state["account"] == "live"
+
+
+def test_a_paper_answer_or_an_old_answer_is_not_a_live_approval(tmp_path: Path) -> None:
+    """모의의 이름의 승인과, 바뀌기 앞의 목표에 한 승인으로는 실전을 주문하지 않는다. 바뀐 목표는 새 이름으로 묻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.telegram_folder import StoredAnswer
+
+    trading = Trading(tmp_path)
+    old = trading.targets("첫째")
+    trading.at(NOW)
+    for name in (PAPER_ID, old):
+        trading.folder.write_answer(StoredAnswer(request_id=name, decision="approved", expired=False, answered_at=NOW))
+    (trading.settings.trading_dir / "service" / "days" / f"{DAY}.json").unlink()
+    new = trading.targets("둘째")
+    trading.restart()
+    trading.at(NOW + timedelta(minutes=10))
+    assert new != old and trading.outbox()[-1]["request_id"] == new
+    assert any("목표가 바뀌었다" in item["text"] for item in trading.outbox())
+    trading.at(OPEN + timedelta(minutes=1))
+    assert trading.rounds == [] and "주문하지 않아요" in trading.outbox()[-1]["text"]
+
+
+def test_the_live_loop_asks_nothing_when_it_cannot_write_the_request(tmp_path: Path) -> None:
+    """요청 파일을 쓰지 못하면 묻지 않고 그날을 끝낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    (trading.settings.trading_dir / "service").mkdir()
+    (trading.settings.trading_dir / "service" / "requests").write_text("폴더가 아님")
+    trading.at(NOW)
+    trading.at(OPEN + timedelta(minutes=1))
+    assert not [item for item in trading.outbox() if item["kind"] == "confirmation"] and trading.rounds == []
+
+
+def test_the_live_auto_off_text_does_not_offer_telegram(tmp_path: Path) -> None:
+    """꺼진 실전의 알림은 텔레그램에서 켜라고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    trading.code = 4
+    trading.at(NOW)
+    text = trading.outbox()[-1]["text"]
+    assert text.startswith(LIVE_HEAD) and "컴퓨터의 명령으로만" in text and "/auto on" not in text
+
+
+@pytest.mark.parametrize("day", [1, 3, 4, 0, None])
+def test_changed_days_are_told_only_for_three_days(day: int | None) -> None:
+    """묶음이 바뀐 뒤의 날은 1~3만 글에 넘긴다. 넷째 날에도 승인 글은 만들어진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from types import SimpleNamespace
+
+    from roboframework.services.trading_live import approval_text
+
+    text = approval_text(SimpleNamespace(orders=()), {}, DAY, OPEN, changed_day=day)  # type: ignore[arg-type]
+    assert ("번째 거래일" in text) == (day in (1, 3))
+
+
+def _environ(root: Path, trading: Trading) -> dict[str, str]:
+    settings = trading.settings
+    return {
+        "ROBOFRAMEWORK_TRADING_DIR": str(settings.trading_dir), "ROBOFRAMEWORK_TARGETS_DIR": str(settings.targets_dir),
+        "ROBOFRAMEWORK_RISK_SETTINGS": str(settings.risk_settings), "ROBOFRAMEWORK_TELEGRAM_DIR": str(settings.telegram_dir),
+        "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(settings.holidays_file), "ROBOFRAMEWORK_LIVE_HALT_DIR": str(root),
+    }  # fmt: skip
+
+
+def test_live_does_not_start_and_says_every_reason(tmp_path: Path) -> None:
+    """실전은 언제나 뜨지 않는다. 피드백 따위를 켰거나 봇의 정지 파일을 보지 않으면 그 까닭도 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    environ = _environ(tmp_path, trading) | {"ROBOFRAMEWORK_ACCOUNT": "live"}
+
+    def why(**more: str) -> str:
+        with pytest.raises(ValueError, match="no broker for a live account") as raised:
+            TradingServiceSettings.from_env(environ | more)
+        return str(raised.value)
+
+    assert ";" not in why()  # 정지 파일이 맞으면 남는 까닭은 구현이 없다는 것뿐이다
+    assert "ROBOFRAMEWORK_TELEGRAM_FEEDBACK is on" in why(ROBOFRAMEWORK_TELEGRAM_FEEDBACK="on")
+    assert "ROBOFRAMEWORK_SYNC_ALIAS" in why(ROBOFRAMEWORK_SYNC_ALIAS="a")
+    assert "not HALT of" in why(ROBOFRAMEWORK_LIVE_HALT_DIR=str(tmp_path / "other"))
+    assert "is not set" in why(ROBOFRAMEWORK_LIVE_HALT_DIR="")
+    trading.settings.risk_settings.write_text(f'halt_file = "{tmp_path.parent}/HALT"')
+    assert "outside the folder" in why(ROBOFRAMEWORK_LIVE_HALT_DIR=str(tmp_path.parent))
+    trading.settings.risk_settings.write_text("깨진 = [")
+    assert "halt file is unknown" in why()
+    for change in ({"feedback": True}, {"sync_alias": "a"}, {"bundle_settle": True}):
+        with pytest.raises(ValueError, match="ROBOFRAMEWORK_"):
+            TradingLoop(replace(trading.settings, **change), trading.run, threading.Event())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("account", ["", "paper"])
+@pytest.mark.parametrize("make", [Path.touch, lambda path: path.symlink_to("/nonexistent")])
+def test_paper_does_not_start_in_a_live_folder(tmp_path: Path, account: str, make: Callable[[Path], None]) -> None:
+    """계좌 폴더에 `account.json`이 있으면(깨진 링크라도) 모의는 뜨지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#131-설정
+    """
+    trading = Trading(tmp_path)
+    environ = _environ(tmp_path, trading) | {"ROBOFRAMEWORK_ACCOUNT": account}
+    assert TradingServiceSettings.from_env(environ).account == (account or None)
+    make(trading.settings.trading_dir / "account.json")
+    with pytest.raises(ValueError, match="account.json"):
+        TradingServiceSettings.from_env(environ)
+
+
+def test_day_files_belong_to_one_account(tmp_path: Path) -> None:
+    """이름을 정한 서비스만 계좌를 적는다. 칸이 없는 파일은 모의의 것이고, 다른 계좌의 파일은 덮어쓰지 않고 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+    unnamed, paper, live = (TradingDays(tmp_path, account) for account in (None, "paper", "live"))
+    old = replace(unnamed.read(DAY), approval="approved")
+    unnamed.write(old)
+    path = unnamed.path(DAY)
+    assert "account" not in json.loads(path.read_text())
+    assert paper.read(DAY).approval == "approved" and unnamed.approved_before(DAY + timedelta(days=1)) == 1
+    with pytest.raises(TradingStateError, match="of the paper account"):
+        live.read(DAY)
+    assert live.approved_before(DAY + timedelta(days=1)) == 0
+    paper.write(paper.read(DAY))
+    assert json.loads(path.read_text())["account"] == "paper" and unnamed.read(DAY).account == "paper"
+    live.write(replace(live.read(DAY + timedelta(days=1)), approval="approved"))
+    with pytest.raises(TradingStateError, match="of the live account"):
+        unnamed.read(DAY + timedelta(days=1))
+    for wrong in (None, "real", 1, ["live"]):
+        path.write_text(json.dumps({"day": str(DAY), "account": wrong}))
+        with pytest.raises(TradingStateError):
+            unnamed.read(DAY)
+
+
+def test_the_live_loop_stops_on_a_paper_day_file(tmp_path: Path) -> None:
+    """모의가 `done`이라 적은 파일을 실전이 제 것으로 읽어 그날을 조용히 건너뛰지 않는다. 알리고 덮어쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    days = TradingDays(trading.settings.trading_dir)
+    days.write(replace(days.read(DAY), order={"status": "done", "exit_code": 0}))
+    before = days.path(DAY).read_bytes()
+    trading.at(NOW)
+    trading.at(OPEN + timedelta(minutes=1))
+    assert days.path(DAY).read_bytes() == before and trading.rounds == []
+    (text,) = [item["text"] for item in trading.outbox()]
+    assert text.startswith(LIVE_HEAD) and "상태 파일이 깨져" in text

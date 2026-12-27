@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from roboframework.market import Currency, Instrument
 from roboframework.risk import RiskSettingsError, load_settings
-from roboframework.risk.emergency import is_halted, read_halt_note
+from roboframework.risk.emergency import halt_state, read_halt_note
 from roboframework.trading.journal import JOURNAL_FILE_NAME, JournalError, view_records
 from roboframework.trading.prices import StalePricesError, read_market
 from roboframework.trading.records import decode_instrument, decode_snapshot
@@ -477,7 +477,8 @@ def safety(settings_path: Path | None, records: list[dict[str, Any]] | None, now
         "max_daily_order_count": limits.max_daily_order_count,
         "max_price_deviation": plain(limits.max_price_deviation),
     }
-    response["halted"] = is_halted(settings.halt_file)
+    # 볼 수 없으면 None(모름)이다. 정지 요청이 실패했는데 정지 중이라고 답하지 않는다.
+    response["halted"] = halt_state(settings.halt_file)
     response["halt"] = halt_info(settings.halt_file) if response["halted"] else None
     if records is None:
         return {**response, "status": "broken", "problem": journal_problem}

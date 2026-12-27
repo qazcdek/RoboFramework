@@ -216,7 +216,8 @@
 ```
 
 - `as_of`: 응답을 만든 시각(정지 파일은 그 순간에 읽는다).
-- `halted`: 참이면 엔진이 새 주문을 내지 않는다. 거짓이면 정지가 걸려 있지 않다. `null`이면 모른다(아래 `settings_ok`). `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
+- `halted`: 참이면 엔진이 새 주문을 내지 않는다. 거짓이면 정지가 걸려 있지 않다. `null`이면 모른다(아래 `settings_ok`와 다음 줄). `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
+- **정지 파일을 볼 수 없으면**(폴더를 볼 권한이 없음 등) `halted`와 `halt`가 `null`이다([halt_state](EngineRisk.md#51-파일)). 이때 매매 회차는 안전한 쪽으로 주문을 막지만, 그것은 사람이 건 정지가 아니다. 참으로 답하면 정지 요청이 실패했는데도(2.7의 `stop_not_applied`) 화면이 "정지 중"이라 하고 정지 단추를 치운다. 설정과 기록은 읽히므로 `settings_ok`, `limits`, `used`, `status`, `problem`은 정지 파일이 보일 때와 같다.
 - `settings_ok`: 위험 관리 설정이 읽히는지. 거짓이면 `"status": "broken"`이고 `halt`·`limits`·`used`는 `null`, `problem`에 까닭이 있다. `halted`는 경우에 따라 다르다.
   - 설정 파일이 있지만 망가짐: 매매 회차도 같은 파일을 읽어 모든 주문을 거부하므로 `halted`가 참이다(2.7의 `stop_failed_settings_broken`과 같은 사정).
   - API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없음: API는 매매 쪽의 설정을 모르므로 `halted`가 `null`(정지 여부 모름)이다. 화면은 `null`을 "정지 여부 모름"으로 보인다. 이때 2.7은 `stop_not_applied`다.
@@ -685,7 +686,7 @@
 - 지우는 것은 도구가 고르는 것뿐이다: RoboFramework 라벨이 있고 이름이 없고 어느 컨테이너도(멈춘 것 포함) 쓰지 않는 이미지, 설정에서 켰을 때만 오래된 빌드 캐시([16.1](Deploy.md#161-지우는-것과-지우지-않는-것)). 매매 컨테이너가 도는 중이어도 그 이미지는 쓰는 중이라 지우지 않는다. 엔진 API는 docker를 직접 부르지 않는다.
 - 이미 이 API가 시작한 정리가 돌면 409 `cleanup_busy`(글에 시작한 때). 한 번에 하나만 돈다.
 - 정리가 꺼져 있으면 409 `cleanup_disabled`다. 도구의 `run`은 꺼져 있으면 아무것도 지우지 않기 때문이다(먼저 2.23으로 켠다). 설정이 깨졌으면 409 `cleanup_settings_broken`.
-- 자식에게 넘기는 환경 변수는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`(systemctl `--user`), `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`, `ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS`, `ROBOFRAMEWORK_DOCKER_CLEANUP_LOG`뿐이다. 키와 토큰은 넘기지 않는다. 명령의 작업 폴더는 API의 작업 폴더(저장소 루트)이고, `enable`은 그 폴더와 API의 파이썬을 단위 파일에 적는다(16.3).
+- 자식에게 넘기는 환경 변수는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`(systemctl `--user`), `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`, `ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS`, `ROBOFRAMEWORK_DOCKER_CLEANUP_LOG`뿐이다. 키와 토큰은 넘기지 않는다. 명령의 작업 폴더는 API의 작업 폴더다. 저장소에서 띄웠으면 저장소 루트이고, 서비스로 떴으면 엔진 폴더다([컨테이너 배치 설계 19.2](Deploy.md#192-단위-파일)). `enable`은 그 폴더와 API의 파이썬을 단위 파일에 적는다(16.3).
 - API가 꺼져도 도는 정리 자식은 끝까지 돌고 기록을 남긴다(지우다 멈추게 하지 않는다).
 
 ### 2.25 Docker 정리 오류
@@ -895,6 +896,45 @@
 | 503 | `shutting_down` | API가 꺼지는 중 |
 | 504 | `fill_compare_timeout` | 30초 안에 끝나지 않음 |
 
+### 2.30 GET /v1/engine-check
+
+화면의 긴급 정지(2.7)가 매매 컨테이너에 닿는지다([컨테이너 배치 설계 19.4](Deploy.md#194-폴더가-같은지-앱이-묻는-길)). [EngineCheckRoutes](../../../src/roboframework/api/engine_check.py#EngineCheckRoutes)가 단다. 확인하지 못한 것도 오류가 아니라 200의 `unknown`이다.
+
+```json
+{
+  "status": "same",
+  "reason": null,
+  "checked_at": "2027-01-10T04:30:02+00:00",
+  "container": "running",
+  "settings": {"trading_dir": "/home/me/rf/trading", "risk_settings": "/home/me/rf/risk/risk.toml",
+               "targets_dir": "/home/me/rf/targets", "data_dir": "/home/me/rf/data"},
+  "findings": [],
+  "problems": [],
+  "warnings": []
+}
+```
+
+견주는 일은 자식 `python -m roboframework.services engine-api check --json --env-file <환경 변수 파일>`([17.5](Deploy.md#175-정지가-매매에-닿는지-끝까지-보기))이 한다. 이 API는 docker를 부르지 않고, 자식의 답과 자기가 쓰는 경로로 `status`만 정한다. 위에서 먼저 맞는 줄이다.
+
+| `status` | 때 | `reason` |
+| --- | --- | --- |
+| `different` | `check`의 `stop_reach`가 `no`이거나, 이 API가 쓰는 네 경로가 `check`가 지금의 환경 변수 파일에서 읽은 것과 다름 | `findings`에서 처음 나온 `no`의 `code`. 경로가 다른 것은 `stale_settings`이고 `findings`의 끝에 더한다 |
+| `unknown` | 모르는 것이 있음 | `findings`에서 처음 나온 `unknown`의 `code`. 목표 폴더만 다르면 `targets_differs` |
+| `same` | `check`의 종료 코드가 `0`, `state`가 `running`, `stop_reach`가 `yes`, `container`가 `running`이나 `stopped`, `problems`가 비어 있음, `risk_settings`가 `null`이 아님, 네 경로가 모두 같음 | `null` |
+| `unknown` | 그 밖 모두 | `not_started_by_run`: `engine-api run`으로 뜨지 않아 환경 변수 파일을 모름. `timeout`: 60초를 넘김. `check_failed`: `2`로 끝남, 답이 없거나 모양이 다름(`stop_reach`가 없는 옛 `check`), 끄는 중, `check`가 이 API를 떠 있다고 보지 않음(다른 토큰 파일) |
+
+- **경로는 실제 경로(링크를 푼 것)로 견준다.** 한쪽만 비어 있어도 다른 것이다. 위험 관리 폴더 없이 뜬 API는 뒤에 환경 변수 파일을 채워도 정지를 걸 수 없는데, `check`만 보면 맞다고 나온다.
+- `stop_reach`와 `findings`가 서로 맞지 않는 답은 믿지 않고 `check_failed`다. `stop_reach`는 `yes`인데 위험 관리 설정이 없거나, 견준 컨테이너가 없거나, `problems`가 있는 답도 같다. `check`에 버그가 생겨도 같다고 하지 않는 마지막 막이다. 응답에서 뺀 `problems`(아래)도 있는 것으로 친다.
+- `checked_at`은 확인을 **시작한** 때다. 도는 중에 또 물으면 자식을 새로 띄우지 않고 같은 답을 함께 기다리므로, 정지를 보낸 뒤에 물었는데 정지 앞에 시작한 확인의 답이 올 수 있다. `checked_at`이 정지보다 앞서면 화면이 한 번 더 묻는다. 끝난 답은 담아 두지 않는다. 묻던 쪽이 끊겨도 확인은 이어진다.
+- `container`, `settings`, `findings`는 `check`의 것이다. `not_started_by_run`, `timeout`, `check_failed`에서 읽지 못했으면 `null`, `null`, `[]`다.
+- **환경 변수 파일의 다른 값은 싣지 않는다.** `problems`와 `warnings`는 `check`의 글 가운데 정지와 상관있는 여섯 변수(계좌, 목표, 데이터 폴더, 위험 관리의 셋)만 말하는 것이다. 다른 변수의 이름이 든 글은 그 값이 섞여 있을 수 있어 뺀다(모델 관리 화면의 경고 등).
+  - `check`가 `2`로 끝난 까닭이 뺀 글이면, 값 없이 고칠 변수의 이름만 우리 글로 `problems`에 싣는다. 글이 `<이름> must be an absolute path, got `으로 시작하고 그 이름이 `check`가 경로로 읽는 변수(위의 여섯과 `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION`)일 때만이다. 그 밖의 글은 이름을 확실히 가려낼 수 없어 싣지 않는다.
+- 자식에 넘기는 환경 변수는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`뿐이다. `ROBOFRAMEWORK_*`는 하나도 넘기지 않는다. 넘기면 이 API의 옛 값이 환경 변수 파일의 빈칸을 메워 같다고 나올 수 있다.
+- 60초를 넘기거나 API가 꺼지면 자식을 그 아래 docker까지 묶음째 끝낸다.
+- 정지(2.7)는 이 확인을 기다리지 않는다. 확인이 도는 동안에도 다른 경로는 막히지 않는다. 화면은 이 경로만 요청 제한을 60초보다 길게 잡는다.
+- 새 경로가 는 것뿐이라 `api_version`은 1 그대로다. 옛 엔진 API는 404이고, 화면은 그것을 "확인하지 못함"으로 보인다.
+- 모의투자의 매매 컨테이너만 본다. 실전의 정지가 닿는다는 뜻이 아니다.
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
@@ -947,7 +987,7 @@
 
 ## 4. 켜기
 
-[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None, docker_cleanup=None, agents=None) -> FastAPI`가 앱을 만들고(`docker_cleanup`은 테스트가 가짜 도구 명령을 넣는 자리, 2.21, `agents`는 미리 만든 `AgentRoutes`, 2.26)(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
+[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None, docker_cleanup=None, agents=None, fill_compare=None, engine_check=None) -> FastAPI`가 앱을 만들고(`engine_check`는 테스트가 가짜 `check`를 넣는 자리, 2.30)(`docker_cleanup`은 테스트가 가짜 도구 명령을 넣는 자리, 2.21, `agents`는 미리 만든 `AgentRoutes`, 2.26)(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
 
 ```sh
 uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]
@@ -967,6 +1007,7 @@ uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--
 | `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL` | 없으면 2.17의 기본값 | 운용 시도 기록 폴더, 홀드아웃 장부 폴더, 매매 서비스에 설정한 운용 시도 번호 |
 | `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR` | 없으면 2.17.1의 그 칸이 모름(`null`) | 연구 설정 파일, 1층과 2층의 확인 장부 폴더. 2.17.1만 읽는다 |
 | `ROBOFRAMEWORK_AGENTS_DIR` | 없으면 2.26이 `not_configured` | 에이전트 폴더(EngineAgents.md 2.3) |
+| `ROBOFRAMEWORK_ENGINE_ENV_FILE` | 없으면 2.30이 `unknown`(`not_started_by_run`) | 띄울 때 쓴 환경 변수 파일의 절대 경로. `engine-api run`이 넘긴다([컨테이너 배치 설계 19.4](Deploy.md#194-폴더가-같은지-앱이-묻는-길)). 사람이 정하지 않는다 |
 | `ROBOFRAMEWORK_SUPABASE_SESSION` | 없으면 계좌 폴더의 `supabase_session.json` | 세션 파일(매매 서비스와 같은 규칙, [AccountPaths.session_file](EngineTrading.md#8-계좌-폴더)) |
 
 - **매매 컨테이너와 같은 것을 가리킨다.** 계좌 폴더, 위험 관리 설정, 목표 폴더는 매매 서비스([컨테이너 배치 설계](Deploy.md))가 쓰는 바로 그 폴더와 파일이어야 한다(컨테이너 안의 경로가 아니라 같은 곳을 가리키는 이 컴퓨터의 경로). 다르면 화면이 엉뚱한 계좌와 목표를 보여 주고, 무엇보다 긴급 정지(2.7)가 매매 서비스가 보지 않는 정지 파일을 만들어 **정지가 걸리지 않는다**. 정지 파일은 설정 파일의 `halt_file`(없으면 설정 파일 옆 `HALT`, [위험 관리 설계 5절](EngineRisk.md#5-긴급-정지))이므로 같은 설정 파일을 써야 같은 정지 파일이 된다.
@@ -1001,6 +1042,7 @@ src/roboframework/api/
 ├── agents_worker.py # 에이전트 폴더를 읽고 결정·STOP을 쓰는 자식 프로세스(2.26)
 ├── fill_compare.py # 체결 견줌 경로(2.28~2.29)
 ├── fill_compare_worker.py # 주문 기록과 일봉을 읽어 견주는 자식 프로세스(2.28)
+├── engine_check.py # 정지가 매매에 닿는지 묻는 경로(2.30)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -1029,4 +1071,5 @@ src/roboframework/api/
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
 | [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 성적표가 기록 없음·꺼짐·켜짐·깨짐을 가르고 아무것도 쓰지 않음(칸마다와 비용의 상태는 [agents/test_scoreboard_view](../../../tests/unit/roboframework/agents/test_scoreboard_view.py)), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
 | [api/test_fill_compare](../../../tests/unit/roboframework/api/test_fill_compare.py) | [2.28 체결 견줌](#228-체결-견줌): 하루 문서와 줄의 `name`, 기본 날짜(회차가 있는 가장 늦은 날, 회차가 없으면 오늘의 `no_run`)와 기본 달, 한 달의 요약과 회차 없는 달, `no_run`·`no_bars`·`no_fills`가 서로 다른 200의 문서, 깨진 기록 500 `fill_compare_unreadable`, 일봉을 읽지 못함 500 `daily_bars_unreadable`, 종목 이름, 틀린 날짜·달 400, 데이터 폴더 없음 503, 토큰 없음 401, 오래 걸리는 견줌이 긴급 정지와 계좌 경로를 막지 않음, 시간 넘김 504, 답 없는 자식 500, 주문 기록이 바이트까지 그대로 |
+| [api/test_engine_check](../../../tests/unit/roboframework/api/test_engine_check.py) | [2.30 정지가 닿는지](#230-get-v1engine-check): 가짜 `check`로 `same`의 조건을 하나씩 어긋나게 함, 네 경로의 `stale_settings`(한쪽만 빔, 링크는 같음), 모름의 까닭마다, 옛 `check`와 깨진 답, 시간 넘김과 끄기가 손자까지 끝냄, 함께 기다림과 담아 두지 않음, 도는 동안 정지가 바로 답함, 넘기는 환경 변수와 인자, 다른 변수의 글이 빠짐, 토큰 없음 401 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

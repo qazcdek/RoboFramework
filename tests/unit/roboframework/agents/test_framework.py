@@ -313,6 +313,73 @@ def test_backlog_ends_run_and_next_run_sees_paused(paths: AgentPaths) -> None:
     _runner(paths).run(task)
     assert task.paused_seen == [False, True]
     assert task.handled == []
+    assert _result(paths, "convert", 2)["paused"] is True
+
+
+def _result(paths: AgentPaths, agent: str, run: int) -> dict:
+    return json.loads((paths.runs_dir(agent) / f"{run:06d}" / "result.json").read_text(encoding="utf-8"))
+
+
+def _resuming(**options) -> FakeTask:
+    items = [WorkItem("old-1", "f"), WorkItem("held-1", "f", None, True), WorkItem("held-2", "f", None, True)]
+    task = FakeTask("convert", FakeClient(), items, caller="agent.convert.formula", **options)
+    task.resumes = True
+    return task
+
+
+def test_only_resumed_items_run_while_paused(paths: AgentPaths) -> None:
+    """밀리면 잇는 할 일만 하고 backlog로 끝난다. 풀리면 나머지를 한다. 잇는 것이 없어도 backlog다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = _resuming(backlog=True)
+    result = _runner(paths).run(task)
+    assert (result.reason, task.handled) == (EndReason.BACKLOG, ["held-1", "held-2"])
+    again = _resuming(backlog=True)
+    assert _runner(paths).run(again).reason is EndReason.BACKLOG and again.handled == []
+    free = _resuming()
+    assert _runner(paths).run(free).reason is EndReason.IDLE and free.handled == ["old-1"]
+    assert free.paused_seen == [True] and _result(paths, "convert", 3)["paused"] is False
+
+
+def test_agents_that_do_not_resume_are_not_asked_for_items(paths: AgentPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """잇는 할 일을 쓰지 않는 에이전트는 밀렸을 때 할 일을 고르지 않는다. 그 칸이 든 할 일을 내도 같다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("collect", FakeClient(), [WorkItem("held", "f", None, True)], backlog=True)
+    monkeypatch.setattr(task, "items", lambda context: pytest.fail("asked"))
+    assert _runner(paths).run(task).reason is EndReason.BACKLOG
+
+
+def test_the_pause_outlives_other_endings(paths: AgentPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """잇다가 `STOP`으로 끝나거나 밀림을 보다 실패해도 다음 실행은 멈춘 것으로 본다. 칸이 없는 옛 기록은 끝난 까닭으로 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    stopping = _resuming(backlog=True, on_handle=lambda item: paths.stop_file.touch())
+    assert _runner(paths).run(stopping).reason is EndReason.STOPPED and stopping.handled == ["held-1"]
+    assert _result(paths, "convert", 1)["paused"] is True
+    paths.stop_file.unlink()
+    failing = _resuming()
+
+    def fail(context: RunContext, *, paused: bool) -> bool:
+        raise OSError("disk")
+
+    monkeypatch.setattr(failing, "backlog", fail)
+    with pytest.raises(OSError):
+        _runner(paths).run(failing)
+    assert _result(paths, "convert", 2)["reason"] == "error"
+    seen = _resuming()
+    _runner(paths).run(seen)
+    assert seen.paused_seen == [True]
+    for reason, expected in (("backlog", True), ("idle", False)):
+        number = len(list(paths.runs_dir("convert").glob("[0-9]*")))
+        path = paths.runs_dir("convert") / f"{number:06d}" / "result.json"
+        path.write_text(json.dumps({"reason": reason}), encoding="utf-8")
+        old = _resuming()
+        _runner(paths).run(old)
+        assert old.paused_seen == [expected]
 
 
 def test_run_limits(paths: AgentPaths, tmp_path: Path) -> None:

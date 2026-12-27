@@ -46,6 +46,7 @@ from .alpha_screening import (
     ScreeningPeriod,
     ScreeningRun,
     alpha_columns,
+    find_alpha_period,
     find_screening_period,
     required_external_inputs,
     required_indexes,
@@ -165,6 +166,7 @@ from .stored_data import (
     StoredDailyMarketData,
     check_early_days,
     require_stored_indexes,
+    stored_trading_days,
 )
 from .strategy_comparison import (
     POLICY,
@@ -308,6 +310,7 @@ __all__ = [
     "estimate_share_factor",
     "excess_correlation",
     "excess_returns",
+    "find_alpha_period",
     "find_screening_period",
     "fingerprint_returns",
     "instrument_key",
@@ -340,6 +343,7 @@ __all__ = [
     "run_walk_forward",
     "should_stop",
     "split_holdout",
+    "stored_trading_days",
     "strategy_feature_choices",
     "train_allocation",
     "train_final_model",

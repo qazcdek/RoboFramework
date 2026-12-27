@@ -26,6 +26,7 @@ from roboframework.backtest import (
     make_live_targets,
     run_screening,
     run_walk_forward,
+    stored_trading_days,
     train_final_model,
 )
 from roboframework.backtest.alpha_screening import alpha_columns
@@ -398,8 +399,25 @@ def test_the_pool_reads_the_newest_file_of_the_same_calculation(
     (folder / f"{'0' * 64}.jsonl").write_text("not a column", encoding="utf-8")
     (folder / "notes.jsonl").write_text("{}", encoding="utf-8")
     hashes = {choice.params["sha256"] for choice in (old, other)}
+    # 검사 기간을 담지 않은 파일은 마지막 날이 늦어도 뽑히지 않는다.
+    column = read_tool_columns(folder, (old,))[str(old.params["sha256"])]
+    rows = [
+        ToolColumnDay(day=day, fingerprint="7" * 64, values=_values(column, column.days[-1])) for day in (column.days[-1], TODAY)
+    ]
+    short_file = write_tool_column(folder, column.info, rows, expected_days=[row.day for row in rows])
     kept = screen(5)
     assert kept.result is not None and used(kept.number) == hashes
+    # 거래일은 받은 함수에서 얻는다. 기간을 정할 수 없으면 담았는지를 보지 않는다.
+    late = make(short, trading_days=lambda: ()).screen(request(10), reason="t", proposed_by="t")
+    assert used(late.number) == {short_file, other.params["sha256"]}
+    given_days = functools.partial(stored_trading_days, data_dir, end=TODAY)
+    same = make(short, trading_days=given_days).screen(request(11), reason="t", proposed_by="t")
+    assert used(same.number) == hashes
+    # 검사 기간 앞의 날은 없어도 된다.
+    days = [*column.days[5:], TODAY]
+    rows = [ToolColumnDay(day=day, fingerprint="8" * 64, values=_values(column, min(day, column.days[-1]))) for day in days]
+    enough = write_tool_column(folder, column.info, rows, expected_days=days)
+    assert used(screen(12).number) == {enough, other.params["sha256"]}
     newer = replaced(lambda _, values: values)
     found = screen(6)
     assert used(found.number) == {newer, other.params["sha256"]}
@@ -452,23 +470,36 @@ def test_which_file_is_the_newest(tmp_path: Path) -> None:
         os.utime(tmp_path / f"{sha256}.jsonl", (written, written))
         return info.choice(sha256)
 
-    def newest(old: PartChoice, *alphas: PartChoice) -> object:
+    def newest(old: PartChoice, *alphas: PartChoice, period: tuple[int, int] = (1, 0)) -> object:
         definitions = given_references((old,), 5)
-        (found,) = newest_columns(tmp_path, alphas, definitions)
+        (found,) = newest_columns(
+            tmp_path, alphas, definitions, lambda: [date(2024, 1, day) for day in range(period[0], period[1] + 1)]
+        )
         assert {key: found[key] for key in found if key != "features"} == {
             key: definitions[0][key] for key in found if key != "features"
         }
         return found["features"][0]["params"]["sha256"]  # type: ignore[index]
 
+    def not_asked() -> list[date]:
+        raise AssertionError("the days are asked with nothing to compare")
+
     old = store(5, 10)
+    # 견줄 파일이 없으면 기간을 셈하지 않는다.
+    alone = given_references((old,), 5)
+    assert newest_columns(tmp_path, (), alone, not_asked) == alone
     other_key = store(5, 20, tool="2")
     # 더 이른 날까지이거나 날이 적은 파일은 나중에 써도 새 파일이 아니다.
-    store(1, 9)
+    long = store(1, 9)
     store(6, 10)
     assert newest(old) == old.params["sha256"]
     # 같은 날까지 다시 계산한 것은 새 파일이다.
     again = store(5, 10, corrected=(8,), d8={one: 7.0, two: None})
     assert newest(old) == again.params["sha256"]
+    # 기간을 담은 것이 먼저다. 여럿이면 새 것이고, 하나도 없으면 담았는지를 보지 않는다.
+    tail = store(9, 11)
+    for period, chosen in (((5, 10), again), ((6, 9), again), ((9, 10), tail), ((2, 8), long), ((1, 10), tail)):
+        assert newest(old, period=period) == chosen.params["sha256"], period
+    assert newest(old, tail, period=(5, 10)) == tail.params["sha256"]
     # 후보의 파일이 먼저다. 더 새 것이 있어도 그렇다.
     later = [store(3, 12, corrected=(12,)), store(3, 12), store(5, 12), store(7, 11)]
     # 이름의 차례가 아니라 쓴 때로 고르는지 보게, 이름이 앞선 쪽을 나중에 쓴 것으로 둔다.
@@ -493,7 +524,7 @@ def test_which_file_is_the_newest(tmp_path: Path) -> None:
     assert newest(old) == last.params["sha256"]
     # 읽는 정의가 없으면 폴더를 보지 않는다. 옛 파일이 없으면 새 파일이 있어도 멈춘다.
     plain = given_references((VALUE,), 5)
-    assert newest_columns(tmp_path / "gone", (), plain) == plain
+    assert newest_columns(tmp_path / "gone", (), plain, not_asked) == plain
     path = tmp_path / f"{last.params['sha256']}.jsonl"
     path.write_bytes(path.read_bytes().replace(b"0.0", b"1.0", 1))
     with pytest.raises(ToolColumnError, match="does not match its hash"):

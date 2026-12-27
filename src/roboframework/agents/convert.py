@@ -420,6 +420,8 @@ class ConvertTask:
     """
 
     agent = "convert"
+    # 밀려도 집은 카드는 잇는다.
+    resumes = True
     prompt_sha256 = PROMPT_SHA256
     schema_sha256 = SCHEMA_SHA256
 
@@ -435,7 +437,7 @@ class ConvertTask:
         self._screened: set[str] = set()
 
     def backlog(self, context: RunContext, *, paused: bool) -> bool:
-        """검사를 기다리는 툴이 밀렸으면 새 카드를 집지 않는다(60/30, 3.4.2)."""
+        """검사를 기다리는 툴이 밀렸으면 새 카드를 집지 않고 집은 카드만 잇는다(60/30, 3.4.2)."""
         return convert_paused(waiting_tools(context.paths, context.clock()), context.settings, paused=paused)
 
     def items(self, context: RunContext) -> Sequence[WorkItem]:
@@ -445,8 +447,8 @@ class ConvertTask:
         left = [card for card in scan.cards if scan.status_of(card) is CardStatus.TAKEN]
         ready = sorted(takeable_cards(scan), key=lambda card: (card.since, card.card_id))
         # 할 일 ID에 카드의 지문을 붙인다: 사람이 다시 연 카드(내용이 바뀜)를 끝난 할 일로 거르지 않게.
-        return [WorkItem(f"{card.card_id}:{_fingerprint(card)[:12]}", _fingerprint(card), _source(card))
-                for card in [*left, *ready]]
+        return [WorkItem(f"{card.card_id}:{_fingerprint(card)[:12]}", _fingerprint(card), _source(card), resumes)
+                for cards, resumes in ((left, True), (ready, False)) for card in cards]
 
     def handle(self, work: WorkItem, context: RunContext) -> ItemResult:
         """카드 하나: 집고(이미 집었으면 이어서), 같은 툴의 제안이 있으면 그것으로 끝내고, LLM에 묻고 검사하고,

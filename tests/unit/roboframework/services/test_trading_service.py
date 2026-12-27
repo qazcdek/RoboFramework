@@ -1121,7 +1121,7 @@ def test_the_switch_is_read_and_written_for_the_account(tmp_path: Path) -> None:
             said[account, enabled] = world.texts()[-1]
     for account in (None, "paper"):
         assert said[account, True] == "[자동 투자] 이미 켜져 있다." and said[account, False] == "[자동 투자] 껐다."
-    assert said["live", True].startswith("[자동 투자] 바꾸지 못했다:") and said["live", False] == "[자동 투자] 이미 꺼져 있다."
+    assert said["live", True].startswith("[실전매매] [자동 투자] 바꾸지 못했다:") and said["live", False] == "[실전매매] [자동 투자] 이미 꺼져 있다."
 
 
 def test_a_named_paper_day_is_the_same_as_before(tmp_path: Path) -> None:

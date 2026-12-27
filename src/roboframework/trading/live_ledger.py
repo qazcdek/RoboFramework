@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import time as clock
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -28,6 +29,10 @@ from roboframework.trading.bundle_month import Bundle, TradingDayCalendar
 LEDGER_FILE_NAME = "bundles.jsonl"
 # @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
 HEAD_FILE_NAME = "bundles.head.json"
+# 읽는 쪽이 남이 쥔 잠금을 기다리는 한도. 넘으면 모름이다.
+# @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+READ_LOCK_SECONDS = 5.0
+_LOCK_POLL_SECONDS = 0.05
 
 _START = "0" * 64  # 첫 줄의 앞줄 해시
 _CASH = {"cash": True}
@@ -143,7 +148,8 @@ def pointer_digest(document: Mapping[str, Any]) -> str:
 
 
 def read_ledger(folder: Path) -> LiveLedger:
-    """장부를 읽는다. 없거나, 깨졌거나, 쓰다 끊겼거나, 머리 파일과 맞지 않으면 LiveLedgerError다.
+    """장부를 읽는다. 없거나, 깨졌거나, 쓰다 끊겼거나, 머리 파일과 맞지 않거나, 남이 READ_LOCK_SECONDS를 넘게
+    잠그고 있으면 LiveLedgerError다.
 
     @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
     """
@@ -444,11 +450,25 @@ def _locked(folder: Path, flags: int, lock: int) -> Iterator[FileIO]:
         raise LiveLedgerError(f"{LEDGER_FILE_NAME} cannot be opened: {type(error).__name__}") from None
     with stream:
         try:
-            fcntl.flock(stream, lock)
+            if lock == fcntl.LOCK_SH:
+                _wait_to_read(stream)
+            else:
+                fcntl.flock(stream, lock)
             stream.seek(0)
         except OSError as error:
             raise LiveLedgerError(f"{LEDGER_FILE_NAME} cannot be locked: {type(error).__name__}") from None
         yield stream
+
+
+def _wait_to_read(stream: FileIO) -> None:
+    until = clock.monotonic() + READ_LOCK_SECONDS
+    while True:
+        try:
+            return fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if clock.monotonic() >= until:
+                raise
+        clock.sleep(_LOCK_POLL_SECONDS)
 
 
 def _days(month: object) -> list[date]:

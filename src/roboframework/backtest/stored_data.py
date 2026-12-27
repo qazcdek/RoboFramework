@@ -599,6 +599,16 @@ def _read_named_index(
     return MappingProxyType(dict(closes))
 
 
+def stored_trading_days(
+    data_dir: str | os.PathLike[str], *, end: date, start: date = _FIRST_DAY
+) -> tuple[date, ...]:
+    """원주가가 저장된 날. 시세를 읽지 않고 StoredDailyMarketData.trading_days와 같은 날을 준다.
+
+    @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
+    """
+    return tuple(sorted(RawDailyBarStore(data_dir).stored_days(_MARKET, start, end)))
+
+
 def require_stored_indexes(
     data_dir: str | os.PathLike[str],
     names: Iterable[str],

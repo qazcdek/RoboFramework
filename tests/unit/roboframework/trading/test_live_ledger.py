@@ -4,9 +4,12 @@
 @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
 """
 
+import fcntl
 import hashlib
 import json
 import stat
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -299,6 +302,44 @@ def test_a_write_cut_short_is_unknown_until_repaired(tmp_path: Path, monkeypatch
         after(tmp_path)
     found = ll.read_ledger(tmp_path)
     assert found.current is not None and found.tested_length is not None and found.tested_length.number == 4
+
+
+def test_reading_gives_up_on_a_held_lock(ledger: Path, monkeypatch) -> None:
+    """쓰는 쪽이 잠근 채 멈추면 읽기는 한도까지만 기다리고 모름이다. 한도 안에 풀리면 읽는다. 읽는 쪽끼리는 막지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+    """
+    assert ll.READ_LOCK_SECONDS == 5
+    monkeypatch.setattr(ll, "READ_LOCK_SECONDS", 0.3)
+    with open(ledger / ll.LEDGER_FILE_NAME, "rb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        began = time.monotonic()
+        assert "cannot be locked" in _unknown(ledger)
+        assert 0.3 <= time.monotonic() - began < 5
+        monkeypatch.setattr(ll, "READ_LOCK_SECONDS", 30)
+        release = threading.Timer(0.2, fcntl.flock, (other, fcntl.LOCK_UN))
+        release.start()
+        assert ll.read_ledger(ledger) == ll.LiveLedger()
+        release.join()
+        fcntl.flock(other, fcntl.LOCK_SH)
+        monkeypatch.setattr(ll, "READ_LOCK_SECONDS", 0)
+        assert ll.read_ledger(ledger) == ll.LiveLedger()
+
+
+def test_writing_waits_for_the_lock(ledger: Path, monkeypatch) -> None:
+    """쓰는 쪽은 읽는 쪽의 한도와 상관없이 풀릴 때까지 기다린다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+    """
+    monkeypatch.setattr(ll, "READ_LOCK_SECONDS", 0)
+    with open(ledger / ll.LEDGER_FILE_NAME, "rb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        release = threading.Timer(0.3, fcntl.flock, (other, fcntl.LOCK_UN))
+        release.start()
+        _enter(ledger, date(2027, 2, 1))
+        release.join()
+    current = ll.read_ledger(ledger).current
+    assert current is not None and current.first_day == date(2027, 2, 1)
 
 
 def test_a_ledger_is_opened_once(ledger: Path) -> None:

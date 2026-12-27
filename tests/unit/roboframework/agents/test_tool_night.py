@@ -135,8 +135,8 @@ class Night:
         result = self.checks.get(argv[3], "passed")
         if result == "unavailable":
             return ChildResult(EXIT_UNAVAILABLE)
-        if result == "crash":
-            return ChildResult(1)
+        if result in ("crash", "refused"):
+            return ChildResult(1 if result == "crash" else 2)
         self.judge(argv[3], result)
         status = tool_status(self.paths, argv[3], version(IMAGE))
         return ChildResult(0, output=json.dumps({"tool": argv[3], "status": status, "result": result, "reason": None}))
@@ -145,11 +145,14 @@ class Night:
         status = self.columns.get(argv[3], "made")
         if status == "unavailable":
             return ChildResult(EXIT_UNAVAILABLE)
-        if status in ("overrun", "crash"):
-            return ChildResult(None if status == "overrun" else 1, "overrun" if status == "overrun" else None)
+        if status in ("overrun", "memory"):
+            return ChildResult(None, status)
+        if status in ("crash", "refused", "killed"):
+            return ChildResult({"crash": 1, "refused": 2, "killed": -9}[status])
         answer: dict[str, Any] = {"tool": argv[3], "example": int(argv[4]), "status": status, "reason": None, "start": 9}
-        if status == "failed":
-            return ChildResult(1, output=json.dumps({**answer, "reason": "timeout"}))
+        if status in ("failed", "broken"):
+            reason = "timeout" if status == "failed" else f"broken_column:{'b' * 64}"
+            return ChildResult(1, output=json.dumps({**answer, "status": "failed", "reason": reason}))
         if status == "made":
             answer["part"] = resolved(argv[3], int(argv[4]))
         return ChildResult(0, output=json.dumps(answer))
@@ -529,9 +532,9 @@ def test_an_unstable_column_closes_the_proposal(night: Night) -> None:
     assert (night.mark(number) or {})["reason"] == "tool_not_registered" and night.card(used) is CardStatus.FAILED
 
 
-@pytest.mark.parametrize("how", ["failed", "overrun", "crash"])
+@pytest.mark.parametrize("how", ["failed", "overrun", "memory"])
 def test_a_failed_column_is_tried_on_three_nights(night: Night, how: str) -> None:
-    """열을 만들지 못한 것은 다시 할 수 있는 실패다. 한 밤에 한 번이고 세 번째에 닫는다. 툴은 그대로이고 뒤의 제안은 돈다.
+    """열을 만들지 못한 것은 다시 할 수 있는 실패다. 한 밤에 한 번이고, 세 번째에 그 열을 쓰는 제안을 모두 닫는다. 툴은 그대로이고 뒤의 제안은 돈다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
     """
@@ -546,15 +549,242 @@ def test_a_failed_column_is_tried_on_three_nights(night: Night, how: str) -> Non
     assert mark is not None and (mark["state"], mark["attempts"], mark["reason"]) == ("started", 1, "ToolColumnFailed")
     # 같은 열을 쓰는 다른 제안의 실패로는 세지 않는다.
     assert night.mark(twin) is None
-    reason = {"failed": "timeout", "overrun": "killed:overrun", "crash": "exit:1"}[how]
+    reason = {"failed": "timeout", "overrun": "killed:overrun", "memory": "killed:memory"}[how]
     assert night.result(report)["tools"]["columns"][0]["reason"] == reason
-    for day, state in ((1, "started"), (2, "failed")):
+    night.now = NIGHT + dt.timedelta(days=1)
+    night.run()
+    assert night.log == [("column", used, "0")] and night.mark(twin) is None
+    assert (night.mark(number) or {})["attempts"] == 2
+    night.now = NIGHT + dt.timedelta(days=2)
+    last = night.screening()
+    night.run()
+    assert night.log == [("column", used, "0"), ("screen",)] and (night.mark(last) or {})["state"] == "done"
+    for proposal in (number, twin):
+        mark = night.mark(proposal)
+        assert mark is not None and (mark["state"], mark["reason"]) == ("refused", "column_failed")
+    assert tool_status(night.paths, used, version(IMAGE)) is ToolStatus.REGISTERED
+    assert night.card(used) is CardStatus.FAILED
+
+
+MONDAY = NIGHT + dt.timedelta(days=5)
+
+
+def _fail_twice(night: Night) -> str:
+    used = night.tool(state=CardStatus.IN_EXPERIMENT, result="passed")
+    night.columns[used] = "failed"
+    night.screening(used, kind=ProposalKind.EXPERIMENT)
+    for day in range(2):
         night.now = NIGHT + dt.timedelta(days=day)
         night.run()
-        assert night.log == [("column", used, "0")]
-        mark = night.mark(number)
-        assert mark is not None and (mark["state"], mark["attempts"]) == (state, day + 1)
-    assert tool_status(night.paths, used, version(IMAGE)) is ToolStatus.REGISTERED
+    return used
+
+
+def test_a_column_that_failed_three_times_closes_later_proposals_too(night: Night) -> None:
+    """닫힌 열은 뒤에 낸 제안도 자식 없이 닫는다. 다른 설정값과 다른 종목군의 열은 따로 세고, 30일이 지나거나 계산 판이 바뀌면 다시 해 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = _fail_twice(night)
+    night.now = MONDAY
+    night.run()
+
+    def later(**changes: Any) -> dict[str, Any]:
+        number = night.screening(used, kind=ProposalKind.EXPERIMENT, **changes)
+        night.run()
+        return night.mark(number) or {}
+
+    night.now = MONDAY + dt.timedelta(days=1)
+    assert later()["reason"] == "column_failed" and night.log == []
+    night.columns[used] = "made"
+    assert later(features=[{"name": "code_tool", "params": {"tool": used, "example": 1}}])["state"] == "done"
+    assert later(universe={"name": "top_trading_value", "params": {"size": 50, "days": 20}})["state"] == "done"
+    night.now = NIGHT + dt.timedelta(days=30)  # 첫 실패(NIGHT의 3분 뒤)가 아직 30일이 되지 않았다
+    assert later()["reason"] == "column_failed" and night.log == []
+    night.now = MONDAY + dt.timedelta(days=29)  # 앞의 두 실패만 30일이 지났다
+    assert later()["state"] == "done" and night.log == [("column", used, "0"), ("run",)]
+
+
+def test_failures_are_counted_by_the_calculation(night: Night, monkeypatch: pytest.MonkeyPatch) -> None:
+    """이미지가 바뀌면 새 열이라 실패를 처음부터 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = _fail_twice(night)
+    night.now += dt.timedelta(days=1)
+    night.run()
+    image = "sha256:" + "c" * 64
+    monkeypatch.setattr(tool_night, "image_id", lambda: image)
+    night.judge(used, "passed", image)
+    night.columns[used] = "made"
+    number = night.screening(used, kind=ProposalKind.EXPERIMENT)
+    night.run()
+    assert (night.mark(number) or {})["state"] == "done"
+
+
+def test_a_made_column_forgets_its_failures(night: Night) -> None:
+    """만들어지면 앞의 실패를 잊는다. 실패가 없던 열은 아무것도 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = _fail_twice(night)
+    night.columns[used] = "made"
+    night.now += dt.timedelta(days=1)
+    night.run()
+    path = night.paths.runs_dir("execute") / "column_failures.jsonl"
+    assert [json.loads(line)["reason"] for line in path.read_text().splitlines()] == ["timeout", "timeout", None]
+    night.screening(used, kind=ProposalKind.EXPERIMENT, note=1)
+    night.run()
+    assert night.log == [("column", used, "0"), ("run",)] and len(path.read_text().splitlines()) == 3
+    night.columns[used] = "failed"
+    number = night.screening(used, kind=ProposalKind.EXPERIMENT, note=2)
+    for day in range(2):
+        night.now = MONDAY + dt.timedelta(days=day)
+        night.run()
+        assert (night.mark(number) or {})["state"] == "started"
+
+
+def _window(day: int) -> list[dt.datetime]:
+    """한 창에서 예약이 실행기를 부르는 네 때."""
+    first = (NIGHT + dt.timedelta(days=day)).replace(hour=21, minute=5)
+    return [first + dt.timedelta(hours=hour) for hour in range(4)]
+
+
+@pytest.mark.parametrize("how", ["failed", "overrun"])
+def test_one_window_is_one_failure_however_often_the_executor_runs(night: Night, how: str) -> None:
+    """한 창에 네 번 불려도 실패한 열은 한 번 만들고 한 번만 센다. 창이 바뀌면 다시 만들고, 셋째 창에서 모두 닫는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.columns[used] = how
+    number, twin = night.screening(used), night.screening(used)
+    for count, day in enumerate((0, 1), start=1):
+        for turn, moment in enumerate(_window(day)):
+            night.now = moment
+            report = night.run()
+            assert night.log == ([("column", used, "0")] if turn == 0 else [])
+            mark = night.mark(number) or {}
+            assert (mark["state"], mark["attempts"]) == ("started", count) and night.mark(twin) is None
+            if turn:
+                assert {item.reason for item in report.outcomes} == {"tool_failed_tonight"}
+    night.now = _window(2)[0]
+    night.run()
+    assert [(night.mark(item) or {})["reason"] for item in (number, twin)] == ["column_failed"] * 2
+
+
+def test_a_column_that_works_in_the_next_window_goes_on(night: Night) -> None:
+    """바쁜 밤 하나는 제안을 닫지 않는다. 다음 창에 만들어지면 두 제안이 모두 돈다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.columns[used] = "failed"
+    numbers = [night.screening(used), night.screening(used)]
+    for moment in _window(0):
+        night.now = moment
+        night.run()
+    night.columns[used] = "made"
+    night.now = _window(1)[0]
+    night.run()
+    assert [(night.mark(number) or {})["state"] for number in numbers] == ["done", "done"]
+
+
+@pytest.mark.parametrize("how", ["crash", "killed"])
+def test_an_end_without_an_answer_is_not_a_failure_of_the_column(night: Night, how: str) -> None:
+    """답 없이 끝난 자식(시세를 못 엶, 디스크가 참, 우리 코드의 잘못)은 몇 밤이 지나도 세지 않고 표시도 바꾸지 않는다. 한 창에 한 번이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.columns[used] = how
+    numbers = [night.screening(used), night.screening(used)]
+    for day in (0, 1, 2, 5):
+        for turn, moment in enumerate(_window(day)[:2]):
+            night.now = moment
+            report = night.run()
+            assert night.log == ([("column", used, "0")] if turn == 0 else [])
+            assert [night.mark(number) for number in numbers] == [None, None]
+            assert [item.reason for item in report.outcomes] == ["tool_failed_tonight"] * 2
+    night.columns[used] = "made"
+    night.now = _window(6)[0]
+    night.run()
+    assert [(night.mark(number) or {})["state"] for number in numbers] == ["done", "done"]
+
+
+def test_a_refused_start_is_tried_again_in_the_same_window(night: Night) -> None:
+    """자식이 시작을 거절한 것(`STOP` 따위)은 남기지 않아, 같은 창의 다음 실행이 검사도 열도 다시 해 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    new = night.tool()
+    used = night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.checks[new] = night.columns[used] = "refused"
+    number = night.screening(used)
+    night.run()
+    assert night.log == [("check", new), ("column", used, "0")] and night.mark(number) is None
+    night.checks[new], night.columns[used] = "passed", "made"
+    night.run()
+    assert night.log == [("check", new), ("column", used, "0"), ("screen",)]
+
+
+@pytest.mark.parametrize("how", ["over_time", "crash"])
+def test_a_tool_is_checked_once_in_a_window(night: Night, how: str) -> None:
+    """한 창에 네 번 불려도 검사는 한 번이다. 새 툴도, 제안이 쓰는 툴도 같다. 다음 창에 다시 한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    new, used = night.tool(), night.tool(state=CardStatus.CONVERTED)
+    night.checks[new] = night.checks[used] = how
+    number = night.screening(used)
+    for day in (0, 1):
+        for turn, moment in enumerate(_window(day)):
+            night.now = moment
+            report = night.run()
+            assert night.log == ([("check", new), ("check", used)] if turn == 0 else [])
+            assert night.mark(number) is None
+            assert [item.reason for item in report.outcomes] == ["tool_needs_check"]
+
+
+def test_a_broken_list_of_failures_makes_no_column(night: Night) -> None:
+    """실패를 적은 파일을 읽을 수 없으면 창마다 한 번을 지킬 수 없어 열을 만들지 않는다. 쓰다 끊긴 끝줄은 버리고 잇는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = _fail_twice(night)
+    path = night.paths.runs_dir("execute") / "column_failures.jsonl"
+    whole = path.read_bytes()
+    number = night.screening(used)
+    night.now = MONDAY
+    path.write_bytes(b"{oops\n" + whole)
+    report = night.run()
+    assert night.log == [] and night.mark(number) is None
+    assert night.result(report)["tools"]["unreadable"] == "column_failures.jsonl"
+    path.write_bytes(whole + b'{"tool": "')
+    night.run()
+    assert night.log == [("column", used, "0")] and (night.mark(number) or {})["reason"] == "column_failed"
+
+
+def test_a_broken_file_closes_nothing(night: Night) -> None:
+    """앞선 열 파일이 깨진 것은 세지 않는다. 몇 밤이 지나도 제안은 표시 없이 남고, 파일을 고치면 이어진다. 식의 제안은 돈다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.columns[used] = "broken"
+    numbers = [night.screening(used), night.screening(used)]
+    for day in range(4):
+        night.now = NIGHT + dt.timedelta(days=day)
+        night.screening()
+        report = night.run()
+        assert night.log == [("column", used, "0"), ("screen",)]
+        assert [night.mark(number) for number in numbers] == [None, None]
+        skipped = [item for item in report.outcomes if item.state == "skipped"]
+        assert [(item.number, item.reason) for item in skipped] == [(number, "broken_column") for number in numbers]
+        assert night.result(report)["tools"]["columns"][0]["reason"] == f"broken_column:{'b' * 64}"
+    night.columns[used] = "made"
+    night.now = MONDAY
+    night.run()
+    assert [(night.mark(number) or {})["state"] for number in numbers] == ["done", "done"]
 
 
 def test_a_recorded_attempt_is_closed_without_a_column(night: Night) -> None:
@@ -693,10 +923,14 @@ def test_a_person_can_ask_for_one_more_check(
     night.checks[fallen] = "over_time"
     night.run()
     assert night.log == [("check", fallen)]
-    # 판정이 없었으니 다음 밤에 잇는다.
+    # 판정이 없었으니 다음 밤에 잇는다. 같은 밤에 또 부탁해도 그 밤에는 하지 않는다.
     night.checks[fallen] = "rejected"
     night.run()
+    assert night.log == []
+    night.now = NIGHT + dt.timedelta(days=1)
+    night.run()
     assert night.log == [("check", fallen)]
+    night.now = NIGHT + dt.timedelta(days=2)
     night.run()
     assert night.log == [] and tool_status(night.paths, fallen, version(IMAGE)) is ToolStatus.REJECTED
     assert agents_main(["tools", "recheck", fallen], environ=environ) == 0
@@ -707,6 +941,24 @@ def test_a_person_can_ask_for_one_more_check(
     assert agents_main(["tools", "recheck", fallen], environ=environ) == 2
     assert agents_main(["tools", "recheck", "0" * 64], environ=environ) == 3
     assert agents_main(["tools", "recheck", "../x"], environ=environ) == 2
+
+
+def test_asked_tools_come_after_the_proposals_and_before_the_old_ones(night: Night) -> None:
+    """사람이 부탁한 툴은 집은 카드의 것이어도 제안 뒤이고, 남은 새 툴 다음, 판이 바뀐 옛 툴 앞이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    old = night.tool(state=CardStatus.SCREENED, result="passed", image="sha256:" + "b" * 64)
+    taken = night.tool(result="rejected")
+    closed = night.tool(state=CardStatus.FAILED, result="rejected")
+    news = [night.tool() for _ in range(2)]
+    for tool in (taken, closed):
+        request_recheck(night.paths, tool, at=NIGHT)
+    night.cost["check"] = 30 * MINUTE
+    night.screening()
+    night.run()
+    assert night.log == [("check", news[0]), ("screen",), ("check", news[1]), ("check", taken), ("check", closed),
+                         ("check", old)]
 
 
 def test_only_a_rejected_tool_can_be_asked_for(night: Night) -> None:

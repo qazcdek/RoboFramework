@@ -1,4 +1,4 @@
-"""에이전트의 코드가 계산한 열의 파일 가운데 같은 계산(열쇠)의 가장 새 것을 찾는다.
+"""에이전트의 코드가 계산한 열의 파일 가운데 같은 계산(열쇠)의 것에서 검사 기간을 담은 가장 새 것을 찾는다.
 
 @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
 """
@@ -6,7 +6,7 @@
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from os import PathLike
 from pathlib import Path
@@ -22,11 +22,14 @@ _HEADER_LIMIT = 64 * 1024
 
 
 def newest_columns(
-    folder: str | PathLike[str], alphas: Sequence[PartChoice], references: Sequence[Mapping[str, object]]
+    folder: str | PathLike[str],
+    alphas: Sequence[PartChoice],
+    references: Sequence[Mapping[str, object]],
+    find_days: Callable[[], Sequence[date]],
 ) -> tuple[Mapping[str, object], ...]:
     """비교용 알파의 정의가 읽는 열을 같은 열쇠의 가장 새 파일로 바꾼다. 후보(alphas)가 읽는 열이면 후보의 파일이다.
 
-    지문이 같은 날의 값이 비트까지 같지 않으면 ToolColumnError. 열을 읽는 정의가 없으면 받은 그대로이고 폴더를 보지 않는다.
+    검사 기간의 거래일(find_days, 견줄 파일이 있을 때만 부름)을 모두 담은 파일이 먼저다. 지문이 같은 날의 값이 비트까지 같지 않으면 ToolColumnError. 열을 읽는 정의가 없으면 받은 그대로이고 폴더를 보지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
     """
@@ -37,12 +40,18 @@ def newest_columns(
     files = _files_by_key(Path(folder))
     # 열쇠마다 가장 새 파일을 한 번만 찾는다. 같은 열쇠의 옛 파일이 풀에 둘일 수 있다.
     chosen: dict[str, str] = {}
+    period: frozenset[date] | None = None
     for choice in used:
         old, key = str(choice.params["sha256"]), str(choice.params["key"])
         if old in chosen:
             continue
         before = read_tool_columns(folder, [choice])[old]
-        found = own.get(key) or _newest(Path(folder), before, files.get(key, ()))
+        found = own.get(key)
+        if found is None:
+            others = [sha256 for sha256 in files.get(key, ()) if sha256 != old]
+            if others and period is None:
+                period = frozenset(find_days())
+            found = _newest(Path(folder), before, others, period or frozenset())
         if found != old:
             _require_same(before, read_tool_column(folder, found), choice)
         chosen[old] = found
@@ -76,17 +85,16 @@ def _files_by_key(folder: Path) -> dict[str, list[str]]:
     return found
 
 
-def _newest(folder: Path, before: ToolColumn, files: Sequence[str]) -> str:
-    """before까지 견주어 마지막 날, 날의 수, 쓴 때가 가장 늦은 파일."""
+def _newest(folder: Path, before: ToolColumn, others: Sequence[str], period: frozenset[date]) -> str:
+    """before까지 견주어 period를 다 담은 것, 마지막 날, 날의 수, 쓴 때의 차례로 고른 파일."""
 
-    def rank(column: ToolColumn) -> tuple[date, int, int, str]:
+    def rank(column: ToolColumn) -> tuple[bool, date, int, int, str]:
         written = os.stat(folder / f"{column.sha256}.jsonl").st_mtime_ns
-        return column.days[-1], len(column.days), written, column.sha256
+        return period.issubset(column.days), column.days[-1], len(column.days), written, column.sha256
 
     best = rank(before)
-    for sha256 in files:
-        if sha256 != before.sha256:
-            best = max(best, rank(read_tool_column(folder, sha256)))
+    for sha256 in others:
+        best = max(best, rank(read_tool_column(folder, sha256)))
     return best[-1]
 
 

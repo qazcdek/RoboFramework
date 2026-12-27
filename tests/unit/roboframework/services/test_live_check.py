@@ -41,6 +41,7 @@ class World:
         self.live["ROBOFRAMEWORK_LIVE_POLICY_POINTER"] = self.folder("retrain/live-account")
         self.live["ROBOFRAMEWORK_LIVE_PERMIT_DIR"] = self.folder("live/permit")
         self.live["ROBOFRAMEWORK_LIVE_LEDGER_DIR"] = self.folder("live/ledger")
+        self.live["ROBOFRAMEWORK_LIVE_HALT_DIR"] = self.folder("live/halt")
         self.live["ROBOFRAMEWORK_SECRETS_FILE"] = self.file("home/.local/share/roboframework/secrets-trading-live.json")
         for name in ("home/.local/share/roboframework/secrets-trading.json", "home/.config/roboframework/secrets.key"):
             self.file(name)
@@ -122,7 +123,7 @@ def test_separate_accounts_pass(world: World) -> None:
     [
         "ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_RISK_DIR", "ROBOFRAMEWORK_TARGETS_DIR", "ROBOFRAMEWORK_TELEGRAM_DIR",
         "ROBOFRAMEWORK_TARGETS_MODELS_DIR", "ROBOFRAMEWORK_LIVE_POLICY_POINTER", "ROBOFRAMEWORK_LIVE_PERMIT_DIR",
-        "ROBOFRAMEWORK_LIVE_LEDGER_DIR",
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR",
     ],
 )  # fmt: skip
 def test_every_live_folder_is_compared(world: World, name: str) -> None:

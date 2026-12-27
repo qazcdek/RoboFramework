@@ -60,6 +60,8 @@ LIVE_TEXTS = {
     "halt_live_failed": halt_answer(paper_stopped=True, live_stopped=False),
     "halt_paper_failed": halt_answer(paper_stopped=False, live_stopped=True),
     "halt_both_failed": halt_answer(paper_stopped=False, live_stopped=False),
+    "halt_live_unknown": halt_answer(paper_stopped=True, live_stopped=None),
+    "halt_live_unknown_paper_failed": halt_answer(paper_stopped=False, live_stopped=None),
     "resume": resume_which_account(),
     "auto": auto_off_answer(paper_off=True, live_off=True),
     "auto_live_failed": auto_off_answer(paper_off=True, live_off=False),
@@ -196,8 +198,29 @@ def test_first_line_names_the_account_that_did_not_stop(answer: Any) -> None:
     assert "[모의매매]" in first and "[실전매매]" in first
     assert "못했어요" not in answer(**{paper: True, live: True})
     # 모르는 값은 멈추지 못한 것이고, 할 일이 틀려도 답은 나온다.
-    for unknown in (None, 1, "yes"):
+    # /halt의 None만 모름이고 따로 답한다.
+    for unknown in (0, 1, "yes", *([None] if answer is auto_off_answer else [])):
         assert answer(**{paper: True, live: unknown}, steps=None) == answer(**{paper: True, live: False})
+
+
+def test_an_unconfirmed_live_halt_is_neither_stopped_nor_failed() -> None:
+    """실전의 정지를 확인하지 못했으면 멈췄다고도 멈추지 못했다고도 하지 않고 할 일을 적는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    assert halt_answer(paper_stopped=True, live_stopped=None, steps="docker stop trader") == (
+        "[실전매매] 실제 돈을 멈췄는지 아직 확인하지 못했어요! 주문이 나갈 수 있어요. [모의매매]는 멈췄어요.\n"
+        "실전의 정지는 계속 해 보고 있고, 켜진 것이 보이면 따로 알려요.\n"
+        "기다리지 말고 컴퓨터에서 바로 할 일:\ndocker stop trader"
+    )
+    assert "멈추지 못했어요" not in LIVE_TEXTS["halt_live_unknown"]
+    # 모의를 멈추지 못한 것은 모의의 일로만 적는다.
+    failed = LIVE_TEXTS["halt_live_unknown_paper_failed"]
+    assert failed.count("멈추지 못했어요") == 1 and "[모의매매]는 멈추지 못했어요!" in failed.splitlines()[0]
+    # 할 일이 비거나 틀려도 답은 나온다.
+    for steps in ("", None):
+        text = halt_answer(paper_stopped=True, live_stopped=None, steps=steps)  # type: ignore[arg-type]
+        assert text.endswith("컴퓨터에서 직접 멈추고 확인하세요.")
 
 
 def _named(name: str) -> LiveOrder:

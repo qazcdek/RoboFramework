@@ -6,6 +6,7 @@
 import fcntl
 import io
 import json
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,6 +26,8 @@ from roboframework.services.engine_api import (
 )
 
 RISK_ENV = "ROBOFRAMEWORK_RISK_SETTINGS=/risk/risk.toml"
+TRADING_ENV = "ROBOFRAMEWORK_TRADING_DIR=/trading"
+PID = 4242
 
 
 class FakeDocker:
@@ -37,6 +40,10 @@ class FakeDocker:
         self.calls: list[list[str]] = []
         self.mounts: list[dict[str, str]] | None = None
         self.risk_line = RISK_ENV
+        self.trading_line = TRADING_ENV
+        self.tmpfs: dict[str, str] | None = None
+        # inspect를 부를 때마다 앞에서부터 하나씩 쓰는 켜진 때. 마지막 것은 남는다.
+        self.starts = ["t0"]
         self.missing = False
         self.list_error = ""
         self.state = "running"
@@ -56,7 +63,12 @@ class FakeDocker:
             return subprocess.CompletedProcess(args, 0, "".join(f"{i}\n" for i in ids), "")
         if args[:2] == ["container", "inspect"]:
             state, mounts = self.others.get(args[-1], (self.state, self.mounts))
-            text = f"{state}\n{json.dumps(mounts)}\n{self.risk_line}\n"
+            started = self.starts.pop(0) if len(self.starts) > 1 else self.starts[0]
+            mounts = [{"Type": "bind", **mount} for mount in mounts or []]
+            pid = PID if state in ("running", "paused") else 0
+            lines = [state, json.dumps(mounts), json.dumps(self.tmpfs), str(pid), started]
+            lines += [json.dumps(line) for line in (self.trading_line, self.risk_line) if line]
+            text = "\n".join(lines) + "\n"
             return subprocess.CompletedProcess(args, 0, text, "")
         raise AssertionError(args)
 
@@ -82,7 +94,17 @@ class World:
             "SUPABASE_URL": "https://example.supabase.co",
         }
         self.write()
+        (self.folders["risk"] / "risk.toml").write_text("")
         self.docker = FakeDocker()
+        self.python = "/venv/bin/python"
+        # 도는 컨테이너가 보는 파일 시스템. 폴더 링크로 흉내 낸다.
+        self.proc = root / "proc"
+        self.inside = self.proc / str(PID) / "root"
+        self.inside.mkdir(parents=True)
+        self.cgroup = self.proc / str(PID) / "cgroup"
+        self.cgroup.write_text("0::/system.slice/docker-abc.scope\n")
+        for name, folder in self.folders.items():
+            (self.inside / name).symlink_to(folder)
         self.shell: dict[str, str] = {"HOME": str(root / "home"), "PATH": "/usr/bin"}
         self.started: list[tuple[list[str], dict[str, str]]] = []
         self.running = False
@@ -109,7 +131,8 @@ class World:
             execute=lambda argv, env: self.started.append((argv, env)),
             is_running=lambda token: self.running,
             is_port_free=lambda port: self.port_free,
-            python="/venv/bin/python",
+            python=self.python,
+            proc=self.proc,
             out=out,
         )
         return code, (json.loads(out.getvalue()) if as_json else out.getvalue())
@@ -428,7 +451,7 @@ def test_every_trading_container_is_compared(world: World, tmp_path: Path) -> No
     code, body = world.run("check")
     assert code == EXIT_MISMATCH
     inspected = [call[-1] for call in world.docker.calls if call[:2] == ["container", "inspect"]]
-    assert inspected == ["abc", "def"]
+    assert list(dict.fromkeys(inspected)) == ["abc", "def"]
 
 
 def test_mismatch_comes_before_already_running(world: World, tmp_path: Path) -> None:
@@ -567,3 +590,286 @@ def test_service_secret_file_paths_are_passed(world: World, tmp_path: Path) -> N
     assert env["ROBOFRAMEWORK_REALTIME_SECRETS_FILE"] == str(tmp_path / "secrets-realtime.json")
     assert "ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE" not in env
     assert any("ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE" in warning for warning in body["warnings"])
+
+
+# ---- 17.5: 정지가 매매에 닿는지 끝까지 보기 ----
+
+
+def _codes(body: dict) -> dict[str, str | None]:
+    return {finding["code"]: finding["reach"] for finding in body["findings"]}
+
+
+def _halt(world: World, written: str) -> None:
+    (world.folders["risk"] / "risk.toml").write_text(f'halt_file = "{written}"\n')
+
+
+def _without(world: World, target: str) -> None:
+    world.docker.mounts = [mount for mount in world.docker.mounts or [] if mount["Destination"] != target]
+
+
+def _replaced(world: World) -> None:
+    risk = world.folders["risk"]
+    (world.inside / "risk").unlink()
+    risk.rename(world.root / "moved")
+    (world.inside / "risk").symlink_to(world.root / "moved")
+    risk.mkdir()
+    (risk / "risk.toml").write_text("")
+
+
+def _shadowed(world: World) -> None:
+    _halt(world, "sub/HALT")
+    (world.folders["risk"] / "sub").mkdir()
+    assert world.docker.mounts is not None
+    world.docker.mounts.append({"Source": str(world.folders["data"]), "Destination": "/risk/sub"})
+
+
+def _shadowed_by_tmpfs(world: World) -> None:
+    _halt(world, "sub/HALT")
+    (world.folders["risk"] / "sub").mkdir()
+    world.docker.tmpfs = {"/risk/sub": ""}
+
+
+def _settings_covered(world: World) -> None:
+    assert world.docker.mounts is not None
+    world.docker.mounts.append({"Source": str(world.folders["data"]), "Destination": "/risk/risk.toml"})
+
+
+def _volume(world: World) -> None:
+    for mount in world.docker.mounts or []:
+        if mount["Destination"] == "/risk":
+            mount["Type"] = "volume"
+
+
+def _linked_halt(world: World) -> None:
+    (world.folders["risk"] / "HALT").symlink_to(world.root / "elsewhere")
+
+
+def _linked_settings(world: World) -> None:
+    settings = world.folders["risk"] / "risk.toml"
+    settings.rename(world.folders["risk"] / "real.toml")
+    settings.symlink_to("real.toml")
+
+
+def _covered_inside(world: World) -> None:
+    """inspect에는 나오지 않고 안에서만 다른 것이 보인다."""
+    (world.inside / "risk").unlink()
+    (world.inside / "risk").mkdir()
+    (world.inside / "risk" / "risk.toml").symlink_to(world.folders["risk"] / "risk.toml")
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (lambda world: _without(world, "/risk"), "risk_mount_missing"),
+        (lambda world: _without(world, "/trading"), "trading_mount_missing"),
+        (lambda world: setattr(world.docker, "risk_line", "ROBOFRAMEWORK_RISK_SETTINGS=/other/risk.toml"),
+         "risk_settings_differs"),
+        (lambda world: _halt(world, "/srv/HALT"), "halt_outside_risk"),
+        (lambda world: _halt(world, "../HALT"), "halt_outside_risk"),
+        (_shadowed, "halt_shadowed"),
+        (_replaced, "folder_replaced"),
+        (_shadowed_by_tmpfs, "halt_shadowed"),
+        (_settings_covered, "risk_settings_differs"),
+        (_volume, "risk_mount_missing"),
+        (_linked_halt, "halt_symlink"),
+        (_linked_settings, "halt_symlink"),
+        (_covered_inside, "folder_replaced"),
+        (lambda world: setattr(world.docker, "risk_line", ""), "risk_settings_differs"),
+        (lambda world: setattr(world.docker, "trading_line", "ROBOFRAMEWORK_TRADING_DIR=/data"), "trading_differs"),
+    ],
+)
+def test_a_stop_that_cannot_reach_trading_is_a_mismatch(world: World, change, code: str) -> None:
+    """붙인 폴더의 경로가 같아 보여도 정지 파일이 매매에 닿지 않으면 띄우지 않고 5다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    change(world)
+    exit_code, body = world.run("run")
+    assert exit_code == EXIT_MISMATCH and body["state"] == "mismatch" and world.started == []
+    assert body["stop_reach"] == "no" and _codes(body).get(code) == "no"
+    assert body["problems"] and not any("{where}" in text for text in body["problems"])
+
+
+@pytest.mark.parametrize("state", ["running", "paused", "exited"])
+@pytest.mark.parametrize("halt", [None, "HALT", "sub/HALT"])
+def test_a_right_setup_reaches_trading(world: World, state: str, halt: str | None) -> None:
+    """바른 구성은 정지 파일이 있든 없든 앞과 같이 0이고 stop_reach가 yes다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    if halt is not None:
+        _halt(world, halt)
+        (world.folders["risk"] / halt).parent.mkdir(exist_ok=True)
+        (world.folders["risk"] / halt).write_text("")
+    world.docker.state = state
+    code, body = world.run("check")
+    assert code == EXIT_OK and body["problems"] == []
+    assert body["stop_reach"] == "yes" and body["findings"] == []
+    assert body["container"] == ("running" if state == "running" else "stopped")
+
+
+def test_a_paused_container_is_seen_to_the_inode(world: World) -> None:
+    """잠시 멈춘 컨테이너는 풀리면 붙은 그대로 이어서 돈다. 프로세스가 없는 것은 다시 붙으므로 경로까지만 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    _replaced(world)
+    world.docker.state = "paused"
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and _codes(body) == {"folder_replaced": "no"}
+    world.docker.state = "exited"
+    code, body = world.run("check")
+    assert code == EXIT_OK and body["stop_reach"] == "yes"
+
+
+def _other_daemon(world: World) -> None:
+    world.cgroup.write_text("0::/user.slice/someone-else.scope\n")
+    _covered_inside(world)  # 남의 프로세스이므로 다른 것이 보여도 다르다고 하지 않는다
+
+
+def _no_proc(world: World) -> None:
+    world.cgroup.unlink()
+
+
+def _process_gone(world: World) -> None:
+    for link in world.inside.iterdir():
+        link.unlink()
+    world.inside.rmdir()
+
+
+def _broken_settings(world: World) -> None:
+    (world.folders["risk"] / "risk.toml").write_text("not toml")
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (_other_daemon, "mounts_unreadable"),
+        (_no_proc, "mounts_unreadable"),
+        (_process_gone, "mounts_unreadable"),
+        (lambda world: setattr(world.docker, "starts", [f"t{n}" for n in range(30)]), "mounts_unreadable"),
+        (_broken_settings, "risk_settings_unreadable"),
+    ],
+)
+def test_what_cannot_be_seen_is_unknown(world: World, change, code: str) -> None:
+    """끝까지 볼 수 없으면 띄우되 경고하고, 같다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    change(world)
+    exit_code, body = world.run("check")
+    assert exit_code == EXIT_OK and body["state"] == "ready" and body["container"] == "unverified"
+    assert body["stop_reach"] == "unknown" and _codes(body) == {code: "unknown"}
+    assert body["warnings"] and not any("{where}" in text for text in body["warnings"])
+    world.running = True
+    for state in ("떠 있음", ""):
+        _, text = world.run("check", as_json=False)
+        assert isinstance(text, str) and text.startswith(state)
+        assert "끝까지 확인하지 못함" in text.splitlines()[0]
+        world.running = False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한 없음을 볼 수 없다")
+def test_no_permission_to_look_is_unknown(world: World) -> None:
+    """컨테이너의 사용자가 다르면 그 파일 시스템을 볼 수 없다. 다르다고도 같다고도 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    world.inside.chmod(0)
+    try:
+        code, body = world.run("check")
+    finally:
+        world.inside.chmod(0o700)
+    assert code == EXIT_OK and _codes(body) == {"mounts_unreadable": "unknown"}
+    _halt(world, "sub/deep/HALT")
+    (world.folders["risk"] / "sub").mkdir(mode=0)
+    try:
+        code, body = world.run("check")
+    finally:
+        (world.folders["risk"] / "sub").chmod(0o700)
+    assert code == EXIT_OK and _codes(body) == {"risk_settings_unreadable": "unknown"}
+
+
+def test_a_container_restarted_once_is_looked_at_again(world: World) -> None:
+    """보는 사이에 한 번 다시 떴으면 처음부터 다시 보아 같다고 할 수 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    world.docker.starts = ["t0", "t1"]
+    code, body = world.run("check")
+    assert code == EXIT_OK and body["stop_reach"] == "yes" and body["container"] == "running"
+
+
+def test_one_of_two_containers_that_does_not_reach_is_no(world: World) -> None:
+    """컨테이너 둘 가운데 하나만 어긋나도 닿지 않는 것이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    world.mount_same()
+    others = [mount for mount in world.docker.mounts or [] if mount["Destination"] != "/risk"]
+    world.docker.others["def"] = ("exited", others)
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and _codes(body) == {"risk_mount_missing": "no"}
+
+
+def test_reasons_other_than_reach_have_their_codes(world: World, tmp_path: Path) -> None:
+    """목표 폴더만 다르면 reach가 null이고, 견줄 것이 없거나 견주지 못한 것은 unknown이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+    """
+    code, body = world.run("check")
+    assert code == EXIT_OK and body["stop_reach"] == "unknown" and _codes(body) == {"no_container": "unknown"}
+    _halt(world, "../HALT")
+    code, body = world.run("check")
+    assert code == EXIT_OK and any("halt_file" in warning for warning in body["warnings"])
+    _halt(world, "HALT")
+    world.mount_same()
+    world.values["ROBOFRAMEWORK_TARGETS_DIR"] = str(tmp_path)
+    world.write()
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and body["stop_reach"] == "yes" and _codes(body) == {"targets_differs": None}
+    world.docker.list_error = "permission denied\n"
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and _codes(body) == {"docker_unreachable": "unknown"}
+    world.docker.list_error = ""
+    world.shell["ROBOFRAMEWORK_DATA_DIR"] = "/elsewhere"
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and body["stop_reach"] == "unknown" and _codes(body)["shell_conflict"] == "unknown"
+
+
+def test_the_env_file_path_is_passed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """어느 .env로 떴는지 절대 경로로 넘긴다. 셸에서 물려받은 값은 덮고, 파일이 없으면 지운다.
+
+    @doc: knowledge/semantic/design/Deploy.md#194-폴더가-같은지-앱이-묻는-길
+    """
+    name = "ROBOFRAMEWORK_ENGINE_ENV_FILE"
+    absolute = world.env_file
+    world.shell[name] = "/old/.env"
+    monkeypatch.chdir(world.root)
+    world.env_file = Path(".env")
+    assert world.run("run")[0] == EXIT_OK
+    assert world.started[-1][1][name] == str(absolute)
+    world.env_file = None  # type: ignore[assignment]
+    world.shell |= {key: text for key, text in world.values.items() if key.endswith("_DIR")}
+    assert world.run("run")[0] == EXIT_OK
+    assert name not in world.started[-1][1]
+
+
+def test_only_the_current_link_is_resolved(world: World) -> None:
+    """current만 푼 파이썬으로 띄운다. 파이썬 자신의 링크까지 풀면 가상 환경을 잃는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#192-단위-파일
+    """
+    binary = world.root / "engine" / "a" / "bin"
+    binary.mkdir(parents=True)
+    (binary / "python").symlink_to("/usr/bin/python3")
+    (world.root / "engine" / "current").symlink_to("a")
+    world.python = str(world.root / "engine" / "current" / "bin" / "python")
+    assert world.run("run")[0] == EXIT_OK
+    assert world.started[-1][0][0] == str(binary / "python")

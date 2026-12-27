@@ -32,6 +32,7 @@ from roboframework.agents.convert import (
     REPAIR_CALLER,
     SYSTEM_TEXT,
     convert_once,
+    convert_proposals,
     follow_up,
     screening_file,
     tool_id_for,
@@ -712,3 +713,56 @@ def test_screening_records_with_paired_keys_do_not_stop_the_executor(paths: Agen
     fake = FakeExperiments(places)
     report = _execute(paths, places, fake)
     assert report.run == 1 and [call[0][3] for call in fake.calls] == ["screen"]
+
+
+def test_taken_cards_go_on_while_the_tools_wait(paths: AgentPaths) -> None:
+    """검사를 기다리는 툴이 밀리면 집은 카드만 잇고 새 카드는 집지 않는다. 다시 집는 것은 30 아래에서다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
+    """
+    store = CardStore(paths)
+    held = "c-" + "e" * 16
+    store.create(_card(held))
+    assert store.take(held, at=NIGHT, by="convert", approval_needed=False)
+    settings = AgentSettings(tools_stop=1, tools_resume=1)
+    queue = ProposalQueue(paths)
+    waiting = [queue.submit("convert", Proposal(
+        kind=ProposalKind.SCREENING, file=screening_file(FORMULA, days), reason="기다림", proposed_by="agent.convert",
+        submitted_at=NIGHT)) for days in (5, 6)]
+    llm = ScriptLLM([_answer()])
+    _, run = convert_once(llm, ZeroSpend(), paths, settings, now=_clock(NIGHT))
+    assert run.reason == "backlog" and run.counts == {"done": 1} and len(llm.sent) == 1
+    assert store.read(held).status is CardStatus.CONVERTED and store.read(CARD).status is CardStatus.READY
+    for number, _, _ in convert_proposals(paths):
+        if number not in waiting[:1]:
+            queue.write_mark("convert", number, "done", at=NIGHT, kind="screening")
+    silent = ScriptLLM([])
+    _, run = convert_once(silent, ZeroSpend(), paths, settings, now=_clock(NIGHT))  # 하나 남음: 아직 1 아래가 아니다
+    assert run.reason == "backlog" and silent.sent == []
+    queue.write_mark("convert", waiting[0], "done", at=NIGHT, kind="screening")
+    _, run = convert_once(ScriptLLM([_answer("close / delay(close, 9)")]), ZeroSpend(), paths, settings, now=_clock(NIGHT))
+    assert run.reason == "idle" and store.read(CARD).status is CardStatus.CONVERTED
+
+
+def test_a_card_with_a_proposal_only_changes_its_state(paths: AgentPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """제안을 쓴 뒤 죽으면 툴이 그 사이에 없어졌어도 제안을 먼저 보고 `converted`로만 바꾼다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#161-고르는-차례
+    """
+    change = CardStore.change
+
+    def crash(self, card_id, to, **options):
+        if to is CardStatus.CONVERTED:
+            raise OSError("disk full")
+        return change(self, card_id, to, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CardStore, "change", crash)
+        with pytest.raises(OSError, match="disk full"):
+            convert_once(ScriptLLM([_answer()]), ZeroSpend(), paths, AgentSettings(), now=_clock(NIGHT))
+    for path in paths.tools_dir.glob("*/tool.json"):
+        path.unlink()
+    silent = ScriptLLM([])
+    convert_once(silent, ZeroSpend(), paths, AgentSettings(), now=_clock(NIGHT))
+    assert silent.sent == [] and CardStore(paths).read(CARD).status is CardStatus.CONVERTED
+    assert len(ProposalQueue(paths).pending()) == 1 and not list(paths.tools_dir.glob("*/tool.json"))

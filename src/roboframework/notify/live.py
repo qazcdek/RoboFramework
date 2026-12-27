@@ -212,13 +212,24 @@ def live_not_approved(day: date, *, rejected: bool) -> str:
     return f"{LIVE_HEAD} 실제 돈: {why} {_day(day)}에는 주문하지 않아요. 가진 주식은 그대로 있어요."
 
 
-def halt_answer(*, paper_stopped: bool, live_stopped: bool, steps: str = "") -> str:
+def halt_answer(*, paper_stopped: bool, live_stopped: bool | None, steps: str = "") -> str:
     """두 계좌를 함께 멈춘 /halt의 답. 멈추지 못한 쪽을 첫 줄에 적고, steps(컴퓨터에서 할 일)를 붙인다.
+
+    live_stopped가 None이면 실전의 정지를 아직 확인하지 못한 것이다. 멈췄다고도 멈추지 못했다고도 하지 않는다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
-    # 참이 아닌 것은 모두 멈추지 못한 것이다.
+    # 실전의 None(모름) 말고는, 참이 아닌 것은 모두 멈추지 못한 것이다.
     paper, live = paper_stopped is True, live_stopped is True
+    if live_stopped is None:
+        mine = f"{PAPER_HEAD}는 멈췄어요." if paper else f"{PAPER_HEAD}는 멈추지 못했어요!"
+        return "\n".join(
+            [
+                f"{LIVE_HEAD} 실제 돈을 멈췄는지 아직 확인하지 못했어요! 주문이 나갈 수 있어요. {mine}",
+                "실전의 정지는 계속 해 보고 있고, 켜진 것이 보이면 따로 알려요.",
+                *_steps(steps, title="기다리지 말고 컴퓨터에서 바로 할 일:"),
+            ]
+        )
     if paper and live:
         return (
             f"{LIVE_HEAD} 실제 돈과 {PAPER_HEAD}의 새 주문을 모두 멈췄어요.\n"
@@ -387,9 +398,9 @@ def _fits(lines: Sequence[str]) -> str:
     return text
 
 
-def _steps(steps: str) -> list[str]:
+def _steps(steps: str, *, title: str = "컴퓨터에서 바로 할 일:") -> list[str]:
     text = _ACCOUNT.sub(_keep_dates, steps).strip()[:_STEPS_LIMIT] if isinstance(steps, str) else ""
-    return ["컴퓨터에서 바로 할 일:", text or "컴퓨터에서 직접 멈추고 확인하세요."]
+    return [title, text or "컴퓨터에서 직접 멈추고 확인하세요."]
 
 
 def _name(text: str) -> str:
