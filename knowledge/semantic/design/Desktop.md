@@ -514,7 +514,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 **(1) 지금 매매에 쓰는 모델**(맨 위, [currentView](../../../src/desktop/renderer/models.ts#currentView), [CurrentView](../../../src/desktop/renderer/models.ts#CurrentView)). 예측 모델(`예측 <번호>번 · <모델>`)과 고른 까닭, 운용 모델(`운용 <번호>번 · <규칙>`)과 까닭, 그 목표 파일의 날. 엔진의 `why`, `reason`, `benchmark.why`는 영어라 그대로 보이지 않는다.
 
-- 고른 까닭([chosenWhy](../../../src/desktop/renderer/models.ts#chosenWhy))은 `chosen_by`와 `ranking_quarter`로 만든다: `ranking`이면 "2026Q4 분기 순위 1위", `user`면 "사용자가 고름".
+- 고른 까닭([chosenWhy](../../../src/desktop/renderer/models.ts#chosenWhy))은 `chosen_by`와 `ranking_quarter`로 만든다: `ranking`이면 "2026Q4 분기 순위 1위", `user`면 "사용자가 고름", `policy`면 "다시 배운 정책에 맞춰 고정된 예측 모델"을 보인다.
 - 처음 보는 엔진의 영어 글(목표 파일의 까닭, 홀드아웃의 `benchmark.why`)은 그대로 두되 앞에 "엔진의 글:"을 붙인다([engineText](../../../src/desktop/renderer/models.ts#engineText)). `benchmark.why`가 글이 아니면 "까닭 모름"이다.
 - 목표 파일의 까닭([targetsReason](../../../src/desktop/renderer/models.ts#targetsReason)): "the targets folder is not known" → "목표 폴더를 모른다(엔진에 목표 폴더 설정이 없다).", "no targets file in <폴더>" → "목표 파일이 아직 없다(<폴더>).", "cannot read <파일>: <오류>" → "목표 파일을 읽지 못했다(<파일>): <오류>"(경로에 빈칸이 있어도 `.json`까지를 파일로 본다). 모르는 글은 그대로 둔다.
 - 운용 모델의 상태([AllocationState](../../../src/desktop/renderer/models.ts#AllocationState)) 넷:
@@ -525,6 +525,9 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `used` | 목표 파일에 `allocation`이 있다 | "운용 N번 · <규칙>", 까닭 "매매 서비스 설정의 운용 시도". 설정한 번호(`configured_allocation`)가 `null`이면 그 아래 "매매 서비스에 설정한 운용 시도 번호를 모른다(엔진에 ROBOFRAMEWORK_ALLOCATION_TRIAL이 없다). 설정과 목표 파일이 같은지 견주지 못했다." |
 | `configured_only` | 목표 파일에 `allocation`이 없고 설정한 번호가 있다 | "설정에만 있음(…)", 주황 띠 "매매 서비스 설정의 운용 시도(N번)가 목표 파일에 없다. 설정을 바꾼 뒤 새 목표 파일이 아직 없거나, 엔진이 운용 시도 기록 폴더를 몰라 읽지 못했다. 다음 매매는 목표 파일의 것을 쓴다." |
 | `unused` | 목표 파일에 `allocation`이 없고 설정한 번호도 없다 | "쓰지 않음(목표 파일에 운용이 없다. …)" |
+
+- [다시 배운 정책](Experiments.md#564-가리키는-파일의-1층과-정책)은 `allocation.source`가 `deployed`인 경우다. 운용 모델의 까닭을 “다시 배운 정책”으로 보이고, `allocation.deployed`의 `month`(배운 달), `training_end`(배운 자료의 끝), `changed_at`(바꾼 때, 한국 시각)을 함께 표시한다. 각 값이 없으면 “모름”이다. `fold`가 `null`이어도 정상이다.
+- 이 경우 `allocation_mismatch`가 참이면 “다시 배운 정책과 운용 시도 번호가 함께 설정됨”을 보인다. 번호를 함께 설정하지 않은 경우 별도 설정 없음 경고를 표시하지 않는다. `source`가 없는 운용 시도는 기존 글을 쓴다.
 
 - 둘 다 있는데 번호가 다르고 `allocation_mismatch`가 참이면 주황 띠로 "매매 서비스 설정의 운용 시도(N번)와 목표 파일의 운용 시도(M번)가 다르다. 설정을 바꾼 뒤 새 목표 파일이 아직 없다. 다음 매매는 목표 파일의 것을 쓴다."를 보인다. 예측이 없으면 "모름", 기록이 깨졌으면 "기록이 깨짐"이다.
 

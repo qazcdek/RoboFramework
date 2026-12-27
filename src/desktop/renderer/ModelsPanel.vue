@@ -153,6 +153,9 @@ onUnmounted(disconnect);
           <dt>운용 모델</dt>
           <dd data-test="models-current-allocation">
             {{ now.allocation }}<span v-if="now.allocationWhy" class="small muted"> — {{ now.allocationWhy }}</span>
+            <span v-if="now.allocationDeployment" class="models-current__deployment small muted" data-test="models-current-deployment">
+              배운 달 {{ now.allocationDeployment.month }} · 배운 자료의 끝 {{ now.allocationDeployment.trainingEnd }} · 바꾼 때 {{ now.allocationDeployment.changedAt }}
+            </span>
             <span v-for="line in now.allocationEarly" :key="line" class="models-early" data-test="models-current-allocation-early">{{ line }}</span>
           </dd>
         </dl>
@@ -294,6 +297,10 @@ onUnmounted(disconnect);
 }
 .models-current__grid dd {
   margin: 0;
+}
+.models-current__deployment {
+  display: block;
+  margin-top: 3px;
 }
 .models-mismatch {
   background: #fff4e5;

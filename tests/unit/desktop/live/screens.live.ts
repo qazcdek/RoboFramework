@@ -43,7 +43,7 @@ function journal(mode: "paper" | "live"): string {
   const lines = [
     { type: "adopted", at: AT, snapshot: snapshot("1000000", []), baseline_equity: "1000000" },
     { type: "run_started", at: AT, run: "r1", day: TODAY },
-    { type: "account_state", at: AT, run: "r1", state: { day_start_equity: "1000000", last_prices: [{ instrument: SAMSUNG, value: "71000" }] } },
+    { type: "account_state", at: AT, run: "r1", state: { equity: "1000000", day_start_equity: "1000000", last_prices: [{ instrument: SAMSUNG, value: "71000" }] } },
     { type: "decision", at: AT, run: "r1", request: blocked, approved: false, rejections: [{ reason: "order_value", detail: "over the limit" }] },
     { type: "decision", at: AT, run: "r1", request: bought, approved: true, rejections: [] },
     { type: "submitting", at: AT, run: "r1", request: bought, value: "700000" },

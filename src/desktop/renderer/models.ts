@@ -2,6 +2,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
 
 import type { AttemptDetail, AttemptItem, CurrentModels, HoldoutInfo, Num, ReturnFigure, UtilityFigure } from "../main/contract";
+import { formatKst } from "./dashboard";
 
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
 export const SELECTION_WARNING = "여러 번 시도한 뒤 고른 성적이라 실제보다 좋게 나올 수 있다.";
@@ -639,6 +640,7 @@ export interface CurrentView {
   predictionWhy: string | null;
   allocation: string;
   allocationWhy: string | null;
+  allocationDeployment: { month: string; trainingEnd: string; changedAt: string } | null;
   allocationState: AllocationState;
   // 지금 쓰는 예측·운용 시도의 옛 자료 경고(earlyDataLines). 없으면 빈 목록.
   predictionEarly: string[];
@@ -658,6 +660,9 @@ export function chosenWhy(chosenBy: string | null | undefined, rankingQuarter: s
   }
   if (chosenBy === "user") {
     return "사용자가 고름";
+  }
+  if (chosenBy === "policy") {
+    return "다시 배운 정책에 맞춰 고정된 예측 모델";
   }
   return chosenBy ? `고른 까닭: ${chosenBy}` : null;
 }
@@ -687,7 +692,10 @@ export function targetsReason(reason: string | null | undefined): string | null 
 export function currentView(current: CurrentModels): CurrentView {
   const prediction = current.prediction;
   const allocation = current.allocation;
-  const hasFile = Boolean(current.targets_day) || prediction !== null && prediction !== undefined;
+  const isDeployed = allocation?.source === "deployed";
+  const deployment = isDeployed ? allocation.deployed : null;
+  const changedAt = typeof deployment?.changed_at === "string" ? formatKst(deployment.changed_at) : "—";
+  const hasFile = isDeployed || Boolean(current.targets_day) || prediction !== null && prediction !== undefined;
   const predictionText =
     prediction === null || prediction === undefined
       ? "모름"
@@ -709,21 +717,30 @@ export function currentView(current: CurrentModels): CurrentView {
     allocationState = "unused";
     allocationText = "쓰지 않음(목표 파일에 운용이 없다. 엔진이 운용 시도 기록 폴더를 모르면 있어도 읽지 않는다)";
   }
-  const mismatch =
-    current.allocation_mismatch === true
-      ? allocationState === "configured_only"
-        ? `매매 서비스 설정의 운용 시도(${configured}번)가 목표 파일에 없다. 설정을 바꾼 뒤 새 목표 파일이 아직 없거나, 엔진이 운용 시도 기록 폴더를 몰라 읽지 못했다. 다음 매매는 목표 파일의 것을 쓴다.`
-        : `매매 서비스 설정의 운용 시도(${configured ?? "없음"}번)와 목표 파일의 운용 시도(${String(allocationNumber ?? "없음")}번)가 다르다. 설정을 바꾼 뒤 새 목표 파일이 아직 없다. 다음 매매는 목표 파일의 것을 쓴다.`
-      : null;
+  let mismatch: string | null = null;
+  if (current.allocation_mismatch === true) {
+    if (isDeployed) {
+      mismatch = "다시 배운 정책과 운용 시도 번호가 함께 설정됨";
+    } else if (allocationState === "configured_only") {
+      mismatch = `매매 서비스 설정의 운용 시도(${configured}번)가 목표 파일에 없다. 설정을 바꾼 뒤 새 목표 파일이 아직 없거나, 엔진이 운용 시도 기록 폴더를 몰라 읽지 못했다. 다음 매매는 목표 파일의 것을 쓴다.`;
+    } else {
+      mismatch = `매매 서비스 설정의 운용 시도(${configured ?? "없음"}번)와 목표 파일의 운용 시도(${String(allocationNumber ?? "없음")}번)가 다르다. 설정을 바꾼 뒤 새 목표 파일이 아직 없다. 다음 매매는 목표 파일의 것을 쓴다.`;
+    }
+  }
   const configuredNote =
-    allocationState === "used" && configured === null
+    allocationState === "used" && !isDeployed && configured === null
       ? "매매 서비스에 설정한 운용 시도 번호를 모른다(엔진에 ROBOFRAMEWORK_ALLOCATION_TRIAL이 없다). 설정과 목표 파일이 같은지 견주지 못했다."
       : null;
   return {
     prediction: predictionText,
     predictionWhy: prediction ? chosenWhy(prediction.chosen_by, prediction.ranking_quarter) : null,
     allocation: allocationText,
-    allocationWhy: allocationState === "used" ? "매매 서비스 설정의 운용 시도" : null,
+    allocationWhy: isDeployed ? "다시 배운 정책" : allocationState === "used" ? "매매 서비스 설정의 운용 시도" : null,
+    allocationDeployment: isDeployed ? {
+      month: typeof deployment?.month === "string" ? deployment.month.trim() || "모름" : "모름",
+      trainingEnd: typeof deployment?.training_end === "string" ? deployment.training_end.trim() || "모름" : "모름",
+      changedAt: changedAt === "—" ? "모름" : changedAt,
+    } : null,
     allocationState,
     predictionEarly: earlyDataLines(prediction?.attempt),
     allocationEarly: earlyDataLines(allocation?.attempt),

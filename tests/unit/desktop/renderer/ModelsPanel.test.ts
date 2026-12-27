@@ -23,6 +23,7 @@ describe("ModelsPanel", () => {
     expect(wrapper.get("[data-test=models-current-prediction]").text()).toContain("예측 33번");
     expect(wrapper.get("[data-test=models-current-prediction]").text()).toContain("2026Q4 분기 순위 1위");
     expect(wrapper.get("[data-test=models-current-allocation]").text()).toContain("운용 3번");
+    expect(wrapper.find("[data-test=models-current-deployment]").exists()).toBe(false);
     expect(wrapper.find("[data-test=models-mismatch]").exists()).toBe(false);
     expect(wrapper.get("[data-test=models-warning]").text()).toBe("여러 번 시도한 뒤 고른 성적이라 실제보다 좋게 나올 수 있다.");
     expect(wrapper.get("[data-test=models-count]").text()).toContain("깨진 기록 1개");
@@ -122,6 +123,27 @@ describe("ModelsPanel", () => {
     source.loadCurrentModels = async () => ({ data: { ...base.data, configured_allocation: 2, allocation_mismatch: true }, failure: null });
     const wrapper = await panel(source);
     expect(wrapper.get("[data-test=models-mismatch]").text()).toContain("설정의 운용 시도(2번)와 목표 파일의 운용 시도(3번)가 다르다");
+  });
+
+  it("다시 배운 정책을 보여 주며 배포 자료가 없으면 각 값을 모름으로 표시한다", async () => {
+    const source = createSampleSource();
+    source.loadCurrentModels = async () => ({
+      data: {
+        targets_day: "2027-01-04",
+        prediction: { number: 33, chosen_by: "policy" },
+        allocation: { trial: 3, fold: null, source: "deployed" },
+        configured_allocation: 3,
+        allocation_mismatch: true,
+      },
+      failure: null,
+    });
+    const wrapper = await panel(source);
+    expect(wrapper.get("[data-test=models-current-prediction]").text()).toContain("다시 배운 정책에 맞춰 고정된 예측 모델");
+    expect(wrapper.get("[data-test=models-current-allocation]").text()).toContain("운용 3번 — 다시 배운 정책");
+    expect(wrapper.get("[data-test=models-current-deployment]").text()).toBe("배운 달 모름 · 배운 자료의 끝 모름 · 바꾼 때 모름");
+    expect(wrapper.get("[data-test=models-mismatch]").text()).toBe("다시 배운 정책과 운용 시도 번호가 함께 설정됨");
+    expect(wrapper.find("[data-test=models-configured-note]").exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("실험 기록 폴더 설정이 없으면 까닭을 한 번만 보인다", async () => {

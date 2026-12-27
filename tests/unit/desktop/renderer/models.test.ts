@@ -281,6 +281,7 @@ describe("currentView", () => {
     expect(view.allocation).toBe("운용 3번");
     expect(view.allocationState).toBe("used");
     expect(view.allocationWhy).toBe("매매 서비스 설정의 운용 시도");
+    expect(view.allocationDeployment).toBeNull();
     expect(view.mismatch).toContain("설정의 운용 시도(4번)와 목표 파일의 운용 시도(3번)가 다르다");
     expect(view.day).toBe("2026-12-28 목표 파일(종가 2026-12-24)");
     expect(view.configuredNote).toBeNull();
@@ -290,6 +291,34 @@ describe("currentView", () => {
     expect(chosenWhy("user", null)).toBe("사용자가 고름");
     expect(chosenWhy("ranking", null)).toBe("분기 순위 1위");
     expect(chosenWhy(null, null)).toBeNull();
+  });
+
+  it("다시 배운 정책의 예측 선택과 배운 달·자료 끝·교체 시각을 표시한다", () => {
+    const view = currentView({
+      targets_day: "2027-01-04",
+      prediction: { number: 33, chosen_by: "policy" },
+      allocation: {
+        source: "deployed", trial: 3, fold: null,
+        deployed: { month: "2026-12", training_end: "2026-12-30", changed_at: "2026-12-31T15:05:00+00:00" },
+      },
+    });
+    expect(view.predictionWhy).toBe("다시 배운 정책에 맞춰 고정된 예측 모델");
+    expect(view.allocationState).toBe("used");
+    expect(view.allocationWhy).toBe("다시 배운 정책");
+    expect(view.allocationDeployment).toEqual({ month: "2026-12", trainingEnd: "2026-12-30", changedAt: "1월 1일 00:05" });
+    expect(view.configuredNote).toBeNull();
+    expect(view.mismatch).toBeNull();
+  });
+
+  it("다시 배운 정책은 같은 운용 시도 번호가 설정돼도 두 설정이 함께 있다고 알린다", () => {
+    const view = currentView({
+      targets_day: "2027-01-04",
+      allocation: { source: "deployed", trial: 3, fold: null, deployed: { month: "2026-12" } },
+      configured_allocation: 3,
+      allocation_mismatch: true,
+    });
+    expect(view.mismatch).toBe("다시 배운 정책과 운용 시도 번호가 함께 설정됨");
+    expect(view.allocationDeployment).toEqual({ month: "2026-12", trainingEnd: "모름", changedAt: "모름" });
   });
 
   it("목표 파일이 없으면 운용도 모름이고 까닭을 우리말로", () => {
