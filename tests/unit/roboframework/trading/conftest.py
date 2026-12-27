@@ -57,7 +57,7 @@ class FakeBroker(BrokerClient):
         self.fill_summaries: list[OrderFillSummary] = []
         self.fail_fills = False
         self.day_orders: list[DayOrder] = []
-        self.fail_day_orders = False
+        self.fail_day_orders: bool | Exception = False
 
     @property
     def mode(self) -> AccountMode:
@@ -84,6 +84,8 @@ class FakeBroker(BrokerClient):
         return list(self.fill_summaries)
 
     def _get_day_orders(self, day) -> Iterable[DayOrder]:
+        if isinstance(self.fail_day_orders, Exception):
+            raise self.fail_day_orders
         if self.fail_day_orders:
             raise BrokerError("day orders down")
         return list(self.day_orders)

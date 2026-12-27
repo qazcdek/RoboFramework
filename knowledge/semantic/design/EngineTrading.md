@@ -206,7 +206,7 @@ src/roboframework/trading/
 | `JOURNAL_ERROR` | 기록이 망가졌다 |
 | `NOT_ADOPTED` | 계좌를 받아들인 적이 없다 |
 | `INTERRUPTED` | 끝나지 않은 회차가 있다 |
-| `BROKER_ERROR` | 첫 계좌 조회가 실패했다 |
+| `BROKER_ERROR` | 첫 계좌 조회가 실패했다. 실전에서는 증권사의 오늘 주문을 읽다 난 오류도 종류와 상관없이 이것이다(8.2) |
 | `LIVE_ACCOUNT` | 모의로 정했는데 연결된 계좌가 실전이다 |
 | `WRONG_ACCOUNT` | 목표 파일, 증권사 연결, 주문 기록 가운데 하나가 [정한 계좌](#81-정한-계좌)의 것이 아니다. 증권사를 부르기 전에 멈추고 회차 줄도 쓰지 않는다 |
 | `RECONCILE_STOPPED` | 맞춰 보기에서 문제가 나왔다 |
@@ -359,7 +359,7 @@ src/roboframework/trading/
 
 - `adopt`, `run`, `fills`는 맨 먼저 [LiveGuard.permit_refusal](../../../src/roboframework/trading/live_guard.py#LiveGuard.permit_refusal)`(day)`을 본다. 허가가 없으면 증권사 연결을 만들지 않고, 결과 파일도 쓰지 않고 1로 끝난다. **지금은 허가를 만들 수 없어 셋이 늘 여기서 멈춘다.**
 - 그다음 연결을 만들 때 확인값이 다르면 `run`은 `WRONG_ACCOUNT`의 결과 파일을 남기고, 나머지 둘은 까닭을 말하고 1로 끝난다. 목표의 묶음은 목표 파일을 읽은 바로 뒤에 본다. 읽은 뒤 파일이 바뀌었으면(해시가 다르면) 모름이다. 여기까지는 증권사를 부르지 않고 그날의 한 번도 쓰지 않는다.
-- **증권사의 오늘 주문.** 회차가 계좌를 조회하고 맞춰 본 바로 뒤에 `BrokerClient.get_day_orders`([외부 연결 설계 5.2](Connectors.md#52-brokerclient))로 그날의 주문을 모두 읽는다. 주문 기록의 그날 `placed` 줄과 주문 번호, 종목, 방향, 수량이 모두 같은 것만 아는 주문이다([unknown_day_orders](../../../src/roboframework/trading/fills.py#unknown_day_orders)). 모르는 주문이 한 건이라도 있으면 `RECONCILE_STOPPED`이고, 다 읽지 못하면 `BROKER_ERROR`다. 앱에서 낸 정정과 취소도 새 번호의 주문이라 모르는 주문이다. 시험 회차도 같다. 둘 다 회차를 시작한 뒤이므로 그날의 한 번을 쓴다. 모의는 이 조회를 하지 않는다.
+- **증권사의 오늘 주문.** 회차가 계좌를 조회하고 맞춰 본 바로 뒤에 `BrokerClient.get_day_orders`([외부 연결 설계 5.2](Connectors.md#52-brokerclient))로 그날의 주문을 모두 읽는다. 주문 기록의 그날 `placed` 줄과 주문 번호, 종목, 방향, 수량이 모두 같은 것만 아는 주문이다([unknown_day_orders](../../../src/roboframework/trading/fills.py#unknown_day_orders)). 모르는 주문이 한 건이라도 있으면 `RECONCILE_STOPPED`이고, 다 읽지 못하거나 읽다가 어떤 오류든 나면 `BROKER_ERROR`다. 앱에서 낸 정정과 취소도 새 번호의 주문이라 모르는 주문이다. 시험 회차도 같다. 둘 다 회차를 시작한 뒤이므로 그날의 한 번을 쓴다. 모의는 이 조회를 하지 않는다.
 
 아직 보지 않는 것: 스스로 잠그기(9단계).
 

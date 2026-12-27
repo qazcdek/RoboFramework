@@ -448,7 +448,8 @@ class OrderRunner:
         """증권사의 오늘 주문 가운데 기록에 없는 것이 있거나 다 읽지 못하면 멈춘다."""
         try:
             orders = self._broker.get_day_orders(day)
-        except BrokerError as error:
+        except Exception as error:
+            # 답이 예상 밖의 모양이라 난 오류도 모르는 것이다. 그대로 내면 결과 파일이 남지 않는다.
             raise _Stop(RunStatus.BROKER_ERROR, f"orders of the day are unknown: {type(error).__name__}") from None
         try:
             unknown = unknown_day_orders(self._journal.records(), orders, day)

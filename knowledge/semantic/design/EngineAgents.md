@@ -569,7 +569,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 [files](../../../src/roboframework/agents/files.py)는 피드백 파일과 같은 규칙을 따로 둔다(피드백 모듈을 가져오지 않기 위해).
 
-- [read_json](../../../src/roboframework/agents/files.py#read_json)`(path, max_bytes)`: 없으면 `None`. 심볼릭 링크, 보통 파일이 아님, 한도 초과, UTF-8이 아님, JSON이 아님(같은 키가 겹침, `NaN`)이면 [AgentFileError](../../../src/roboframework/agents/errors.py#AgentFileError).
+- [read_json](../../../src/roboframework/agents/files.py#read_json)`(path, max_bytes)`: 없으면 `None`. 심볼릭 링크, 보통 파일이 아님, 한도 초과, UTF-8이 아님, JSON이 아님(같은 키가 겹침, `NaN`)이면 [AgentFileError](../../../src/roboframework/agents/errors.py#AgentFileError). 바이트가 함께 필요하면(해시) [read_bytes](../../../src/roboframework/agents/files.py#read_bytes)로 읽고 [parse_json](../../../src/roboframework/agents/files.py#parse_json)으로 푼다. 규칙은 같다.
 - [write_json](../../../src/roboframework/agents/files.py#write_json): 임시 파일(600)에 쓰고 fsync, 이름 바꾸기, 폴더 fsync. [create_json](../../../src/roboframework/agents/files.py#create_json): 다 쓴 임시 파일을 `link`로 붙여 **없을 때만** 만든다(두 프로세스가 같은 이름을 만들어도 하나만 이기고, 반쯤 쓴 파일이 보이지 않는다). [remove_temporaries](../../../src/roboframework/agents/files.py#remove_temporaries)는 죽으며 남은 임시 파일을 지운다.
 - [append_line](../../../src/roboframework/agents/files.py#append_line)과 [read_lines](../../../src/roboframework/agents/files.py#read_lines): 실행 기록의 JSON 한 줄씩(한 줄 64 KiB까지, 줄마다 fsync). 줄바꿈 없이 끝난 마지막 줄은 쓰다가 죽은 것이라 버리고, 그 밖의 깨진 줄은 오류다. 보통 파일이 아니면(FIFO 따위) 기다리지 않고 오류다. 다시 덧붙이기 앞에는 [trim_unfinished_line](../../../src/roboframework/agents/files.py#trim_unfinished_line)이 그 줄을 잘라 낸다.
 - [file_lock](../../../src/roboframework/agents/files.py#file_lock): `flock`. 프로세스가 죽으면 운영체제가 푼다.
@@ -1825,7 +1825,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 ## 19. 코드 툴의 격리 검사와 계산(8단계의 설계, M5-T2)
 
-에이전트가 쓴 통계량 부품(`part.py`)을 격리 안에서 돌려 보고, 그 값을 **밖에서** 판정하는 길이다. 아직 설계다. 이 절에 이름만 적은 파일과 함수는 만들 것이고 지금은 없다.
+에이전트가 쓴 통계량 부품(`part.py`)을 격리 안에서 돌려 보고, 그 값을 **밖에서** 판정하는 길이다. 만든 것은 19.10의 1~3단계(소스 검사와 가짜 자료, 이미지의 ID, 검사 명령)이고, 진짜 컨테이너로 하는 시험(4단계)부터는 아직이다. 링크 없이 이름만 적은 것은 만들 것이다.
 
 요점은 넷이다.
 
@@ -1865,27 +1865,32 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 **넣는 파일.** 실행마다 새로 만든 `/code`(읽기 전용)에 다음만 둔다. 이미지(`SANDBOX_IMAGE`)는 바꾸지 않으므로 선택 C는 그대로다.
 
 - `part.py`: 검사할 부품 하나.
-- `tool_runner.py`: 우리 안쪽 도우미. 글자를 읽어 `StockHistory`를 만들고 부품의 `compute`를 불러 숫자를 돌려준다. **판정하는 글이 하나도 없다.**
-- `roboframework/__init__.py`, `roboframework/market.py`, `roboframework/features/`의 파일 19개. `roboframework.features`를 가져올 때 딸려 오는 것 전부이고, 모두 21개, 174KB이며 **표준 라이브러리만** 쓴다(가져와서 셈). 그 가운데 정답을 계산하는 `future.py`는 딸려 오지 않으므로 넣지 않는다. `models`, `experiments`, `trading`, `broker`, `marketdata`, `secrets`도 넣지 않는다. 시세, 설정, 키, 실험의 결과가 든 파일은 없다. 다만 `formula_text.py`에 공매도 입력을 막은 까닭의 글이 있고, 거기에 공매도가 금지된 기간(2020-03-16~2025-03-30)과 그것이 열린 구간의 대부분이라는 말이 든다. 금지 기간은 공개된 사실이고 시세나 결과가 아니며, 부품은 날짜를 받지 않아 쓸 데가 없으므로 그대로 둔다. 날짜나 결과가 든 글이 더 들어오면 알아채도록, 시험이 이 21개 파일에 적힌 연도의 자리를 정한 목록과 견준다.
+- `tool_runner.py`: 우리 안쪽 도우미([answer](../../../src/roboframework/agents/tool_runner.py#answer)). 글자를 읽어 `StockHistory`를 만들고 부품의 `compute`를 불러 숫자를 돌려준다. **판정하는 글이 하나도 없다.** `part.py`에서 만들어진, 셋(19.3) 가운데 하나를 채운 클래스를 찾아 인자 없이 만든다. 하나가 아니면 오류로 끝난다. `part.py`는 물음을 받은 때에만 가져오므로, 호스트에서 이 모듈을 가져와도 부품은 돌지 않는다.
+- `roboframework/__init__.py`, `roboframework/market.py`, `roboframework/features/`의 파일 20개. `roboframework.features`를 가져올 때 딸려 오는 것 전부이고, 모두 22개, 약 230KB이며 **표준 라이브러리만** 쓴다(가져와서 셈). 열 파일을 읽는 `tool_columns.py`(5단계)도 딸려 오지만 안에는 읽을 열 파일이 없다. 그 가운데 정답을 계산하는 `future.py`는 딸려 오지 않으므로 넣지 않는다. `models`, `experiments`, `trading`, `broker`, `marketdata`, `secrets`도 넣지 않는다. 시세, 설정, 키, 실험의 결과가 든 파일은 없다. 다만 `formula_text.py`에 공매도 입력을 막은 까닭의 글이 있고, 거기에 공매도가 금지된 기간(2020-03-16~2025-03-30)과 그것이 열린 구간의 대부분이라는 말이 든다. 금지 기간은 공개된 사실이고 시세나 결과가 아니며, 부품은 날짜를 받지 않아 쓸 데가 없으므로 그대로 둔다. 날짜나 결과가 든 글이 더 들어오면 알아채도록, 시험이 이 파일들에 적힌 연도의 자리를 정한 목록과 견준다.
 
-목록은 폴더째가 아니라 **파일 이름으로** 코드에 적는다. 새 파일이 저절로 따라 들어가지 않게 하기 위해서다. 시험이 이 목록과 실제로 딸려 오는 모듈이 같은지 본다.
+목록은 폴더째가 아니라 **파일 이름으로** 코드에 적는다([ENGINE_FILES](../../../src/roboframework/agents/tool_code.py#ENGINE_FILES)). 새 파일이 저절로 따라 들어가지 않게 하기 위해서다. 시험이 이 목록과 실제로 딸려 오는 모듈이 같은지 본다. 파일의 바이트는 [read_runner_code](../../../src/roboframework/agents/tool_code.py#read_runner_code)가 한 번만 읽고, 그 바이트로 판(19.8)을 내고 [write_code](../../../src/roboframework/agents/tool_code.py#write_code)가 그것을 그대로 쓴다. 검사하는 사이에 파일을 고쳐도 판과 넣은 것이 어긋나지 않는다.
 
 이 파일들을 부품이 읽거나 메모리에서 바꿀 수는 있다. 얻는 것은 없다. 비밀이 아니고, 바꿔도 **자기가 내는 숫자**만 달라지며, 그 숫자를 밖에서 다른 컨테이너의 숫자와 견준다.
 
-**주고받는 말.** `open_session`의 줄로 한다. 파일을 꺼낼 일이 없어 출력 볼륨도 붙지 않는다. 하루치나 가짜 자료 한 벌은 많아야 몇 MB라 JSON 줄로 넉넉하고, 큰 표의 `.npy`는 학습을 다룰 때(19.9) 쓴다. 안에서 새 프로세스를 띄우는 검사도 하지 않는다. "새로 시작해도 같은 값"은 새 컨테이너로 본다. numpy는 이미지에 있지만 부품이 가져올 수 있는 목록에는 넣지 않는다.
+**주고받는 말.** `open_session`의 줄로 한다. 줄을 만들고 답의 모양을 보는 것은 [describe_question](../../../src/roboframework/agents/tool_judge.py#describe_question), [check_description](../../../src/roboframework/agents/tool_judge.py#check_description), [read_values](../../../src/roboframework/agents/tool_judge.py#read_values)다. 파일을 꺼낼 일이 없어 출력 볼륨도 붙지 않는다. 하루치나 가짜 자료 한 벌은 많아야 몇 MB라 JSON 줄로 넉넉하고, 큰 표의 `.npy`는 학습을 다룰 때(19.9) 쓴다. 안에서 새 프로세스를 띄우는 검사도 하지 않는다. "새로 시작해도 같은 값"은 새 컨테이너로 본다. numpy는 이미지에 있지만 부품이 가져올 수 있는 목록에는 넣지 않는다.
 
 | 물음 | 답 | 호스트가 보는 것 |
 | --- | --- | --- |
-| `{"type": "describe", "params": …}` | 종류, 창, 흐름의 길이, 밝힌 바깥 입력과 지수 | `tool.json`에 **미리 적힌 값과 같은지**. 다르면 거절. 뒤에서는 늘 `tool.json`의 값만 쓴다 |
-| `{"type": "values", "params": …, "stocks": […], "position": …, "order": […]}` | `{"values": […]}`. 수, `null`, 수의 묶음뿐 | 칸이 이것 하나인지, 개수, 흐름의 길이, 수마다 배정밀도의 유한한 값이 되는지. `true`·`false`와, `10**400`처럼 JSON 정수로는 맞지만 배정밀도에 담기지 않는 수는 `bad_answer` |
+| `{"type": "describe", "params": …}` | `kind`, `window`, `length`, `external_inputs`, `indexes` 다섯 칸 | `tool.json`에 **미리 적힌 값과 같은지**. 다르면 거절. 뒤에서는 늘 `tool.json`의 값만 쓴다 |
+| `{"type": "values", "params": …, "window": …, "stocks": […], "position": …, "order": […]}` | `{"values": […]}`. 수, `null`, 수의 묶음뿐 | 칸이 이것 하나인지, 개수, 흐름의 길이, 수마다 배정밀도의 유한한 값이 되는지. `true`·`false`와, `10**400`처럼 JSON 정수로는 맞지만 배정밀도에 담기지 않는 수는 `bad_answer` |
 
+- `stocks`는 종목마다 `closes`, `volumes`(날마다의 수나 `null`), `splits`(배율이 1이 아닌 날의 `[자리, 분자, 분모]`), `external`(밝힌 입력의 이름마다 날의 값)이다. 시가, 고가, 저가는 보내지 않는다. 그것을 읽는 식(`parse_formula`)을 부품이 가져올 수 없어 쓸 데가 없다.
+- `window`는 `tool.json`의 창이다. 부품이 부를 때마다 다른 창을 말해도 이 창을 넘어 보지 못한다. `position`은 묻는 날의 자리다.
+- `order`는 물을 종목의 자리와 그 차례이고, **그날 거래가 있는 종목만** 든다. 답은 `order`의 차례다. 종목군에 하나인 통계량이면 답이 하나이고, `order`는 부품이 받는 종목의 차례가 된다. 넣을 수 있는 종목(`is_ready`)이 없으면 `null`이다.
+- **컨테이너마다 첫 물음은 `describe`다.** 어느 컨테이너인지 이것으로 알 수 없게 일곱이 모두 같다.
+- 부품이 수가 아닌 것(무한대, `NaN`, `true`, 글, 너무 큰 정수)을 내면 안쪽 도우미가 그 자리에 빈 묶음 `[]`을 넣는다. 호스트는 빈 묶음과, 길이가 다른 흐름과, 종류에 맞지 않는 모양을 `bad_value`로 본다. 도우미를 거치지 않고 틀린 수를 낸 답만 `bad_answer`다.
 - 정한 칸 밖의 칸(`passed` 같은 것)이 하나라도 있으면 `bad_answer`로 거절한다.
 - 열의 이름은 부품이 짓지 않는다. 호스트가 툴 ID에서 만든다(`tool_<앞 16자>`). 그래서 부품의 글이 다른 파일이나 LLM으로 가지 않는다.
 - 날짜와 종목 코드는 **보내지 않는다.** 날은 창 안의 자리로만, 종목은 자리로만 보낸다. 안쪽 도우미는 정해 둔 가짜 날짜를 붙인다. LLM은 지난 역사를 알므로 "2020년 3월이면"이나 "이 종목이면"으로 외운 답을 쉽게 적지 못하게 하려는 것이다. 다만 이것으로 날짜가 다 가려지지는 않는다. 하루에 한 줄씩 물으므로 **몇 번째 물음인지**(줄의 `id`와 부품이 스스로 센 수)로 며칠째인지 안다. 그 길은 19.7의 두 번 셈하기가 막는다.
 
 ### 19.3 무엇을 묻고 어떻게 견주나
 
-`tool.json`의 `examples`(설정값 1~3벌)마다 아래를 묻는다. **한 줄이 새 컨테이너 하나**다. 어느 줄인지는 안에 적어 보내지 않고, 한 컨테이너의 부품은 다른 컨테이너가 무엇을 받았는지 볼 수 없다. **줄의 칸은 일곱이 같지만 내용까지 같아 보이지는 않는다.** 묻는 차례, 날 수, 종목 수, 뒤의 날이 있는지, 분할이 있는지가 달라, 부품은 1~3, 4, 5, 6, 7을 어느 만큼 가려볼 수 있다. 4는 1과 가려보기 어렵게 만들었다(아래). 가려보고 얌전히 구는 부품은 19.4의 끝에 남는 위험으로 적었다.
+물음을 만들고 견주는 것은 [check_example](../../../src/roboframework/agents/tool_judge.py#check_example)이다(하루의 물음은 [Question](../../../src/roboframework/agents/tool_judge.py#Question)). `tool.json`의 `examples`(설정값 1~3벌)마다 아래를 묻는다. **한 줄이 새 컨테이너 하나**다. 어느 줄인지는 안에 적어 보내지 않고, 한 컨테이너의 부품은 다른 컨테이너가 무엇을 받았는지 볼 수 없다. **줄의 칸은 일곱이 같지만 내용까지 같아 보이지는 않는다.** 묻는 차례, 날 수, 종목 수, 뒤의 날이 있는지, 분할이 있는지가 달라, 부품은 1~3, 4, 5, 6, 7을 어느 만큼 가려볼 수 있다. 4는 1과 가려보기 어렵게 만들었다(아래). 가려보고 얌전히 구는 부품은 19.4의 끝에 남는 위험으로 적었다.
 
 | | 넣는 것 | 밖에서 견주는 것 | 걸리면 |
 | --- | --- | --- | --- |
@@ -1897,12 +1902,15 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | 6 | 창 안에서 2:1 분할이 난 자료 | 1과 상대 오차 10⁻⁹ 안 | `split` |
 | 7 | 종목의 차례를 뒤집고 그날 뒤에 상장하는 종목 셋을 더한 자료 | 종목마다 1과 상대 오차 10⁻⁹ 안 | `stock_order` |
 
+- 가짜 자료는 종목 12개, 날은 창에 15일을 더한 것이다. 바깥 입력이 첫 7일에 비므로 창보다 7일 넘게 길어야 한다([통계량 설계 8.4](Features.md#84-자동-검사)). 1~3은 창이 찬 첫날부터 끝까지 16일을 모두 묻는다.
+- 처음 걸린 곳에서 멈춘다. 남은 컨테이너는 띄우지 않는다.
+- 2와 3은 날과 종목의 차례를 함께 바꾼다. 종목군에 하나인 통계량은 날의 차례만 바꾼다. 종목의 차례가 바뀌면 더하는 차례가 달라져 끝자리가 다를 수 있기 때문이고, 그 견줌은 7이 한다.
 - 규칙과 오차는 [통계량 설계 8.4](Features.md#84-자동-검사)와 같다. 4는 가운데 하루만 본다. 한 컨테이너에서 여러 날을 보면 뒤가 저마다 다른 자료를 받아, 부품이 어느 것이 바뀌었는지 알 수 있기 때문이다. 5~7은 날 셋(창이 찬 첫날, 가운데, 끝에서 둘째)에서 본다.
 - 4가 앞의 검사와 다른 점: 지금은 뒤의 값을 3배로 만든다. 그러면 부품이 "바뀐 자료"인 줄 알아볼 수 있다. 여기서는 같은 방법으로 새로 뽑아 값만으로는 알아보기 어렵다. 1과 다른 것은 묻는 날의 수(하루)다. 그것도 가리려고 1도 첫 물음은 가운데 날로 하고, 4는 첫 물음만 견준다. 부품은 첫 물음에 답할 때 어느 컨테이너인지 모른다.
-- **씨앗은 검사마다 호스트가 무작위로 뽑아 검사 기록에 적는다.** 저장소에 적힌 씨앗을 쓰면 부품이 그 자료의 답을 외울 수 있다. 같은 파일은 같은 판에서 한 번만 판정하므로, 될 때까지 씨앗을 바꿔 뽑는 일은 없다.
-- 바깥 입력은 `tool.json`에 밝힌 것만 보낸다. 밝히지 않은 것을 물으면 안에 없으므로 오류가 난다. 부품이 그 오류를 삼켜도 읽은 것이 없으니 해가 없다. 막은 입력은 호스트가 `tool.json`에서 먼저 거절한다.
-- **시장 전체의 요약(`history.market`)과 `rank`가 든 식은 처음에는 주지 않는다.** 종목 모두를 날마다 넘겨야 해서 시간이 크게 는다. 쓰는 부품은 1번에서 `crashed`로 떨어진다. 종목군 안의 견줌은 종목군의 종목을 모두 받는 통계량(`UniverseFeature`)으로 할 수 있다.
-- 다루는 종류는 `StockFeature`, `SequenceFeature`, `UniverseFeature` 셋이다. 나머지는 19.9.
+- **씨앗은 검사마다, 설정값마다 호스트가 무작위로 뽑아 검사 기록에 적는다**([Seeds](../../../src/roboframework/agents/tool_judge.py#Seeds)). 저장소에 적힌 씨앗을 쓰면 부품이 그 자료의 답을 외울 수 있다. 같은 파일은 같은 판에서 한 번만 판정하므로, 될 때까지 씨앗을 바꿔 뽑는 일은 없다.
+- 바깥 입력은 `tool.json`에 밝힌 것만 보낸다. 밝히지 않은 것을 물으면 안에 없으므로 오류가 난다. 부품이 그 오류를 삼켜도 읽은 것이 없으니 해가 없다. 막은 입력과 모르는 이름은 호스트가 `tool.json`에서 먼저 거절한다(`input_not_allowed`).
+- **시장 전체의 요약(`history.market`)과 `rank`가 든 식은 처음에는 주지 않는다.** 종목 모두를 날마다 넘겨야 해서 시간이 크게 는다. 쓰는 부품은 1번에서 `crashed`로 떨어진다. 지수의 종가도 이 요약으로만 읽으므로, `tool.json`의 `indexes`가 비지 않았으면 `input_not_allowed`다. 종목군 안의 견줌은 종목군의 종목을 모두 받는 통계량(`UniverseFeature`)으로 할 수 있다.
+- 다루는 종류는 `StockFeature`, `SequenceFeature` 둘이다. **종목군 전체에 값이 하나인 `UniverseFeature`는 아직 받지 않는다**(`kind_not_supported`, 리드의 결정). 그 값은 실험이 고른 종목 모두로 계산하는데, 그 종목들은 같은 실험의 다른 통계량이 비는지에 따라 달라져 툴만 보고 미리 계산할 수 없다([통계량 설계 13.2](Features.md#132-읽는-부품과-설정-파일)). 묻고 견주는 코드는 이 종류도 다루게 두었고, 길이 생기면 거절만 뺀다. 나머지는 19.9.
 
 ### 19.4 나쁜 부품마다 어디서 걸리나
 
@@ -1927,16 +1935,18 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 - **검사에는 실제 자료가 하나도 들지 않는다.** 가짜 가격, 거래량, 분할 배율, 밝힌 바깥 입력의 가짜 값뿐이다. 만드는 함수는 씨앗과 날 수만 받고 파일을 읽지 않는다.
 - 그래서 홀드아웃과 확인 구간, 계좌, 앞의 실험 결과가 들어갈 길이 없다. "골라서 뺀다"가 아니라 **읽지 않는다.** 검사하는 프로세스의 환경에는 데이터, 시도 기록, 확인 장부의 자리가 없다.
-- 검사는 제안 실행기가 계산 창 안에서 부르는 **따로 된 자식 프로세스**(`python -m roboframework.agents.tool_check <툴 ID>`)가 한다. 환경은 기본 변수(`BASE_ENV`), 에이전트 폴더, systemd 사용자 단위에 드는 둘(`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`)뿐이다. **LLM 키도 없다.** 2.2의 금지한 변수가 있으면 시작하지 않는다.
+- 검사는 제안 실행기가 계산 창 안에서 부르는 **따로 된 자식 프로세스**(`python -m roboframework.agents.tool_check <툴 ID>`)가 한다. 환경은 기본 변수(`BASE_ENV`), 에이전트 폴더, systemd 사용자 단위에 드는 둘(`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`)뿐이다([tool_check_environment](../../../src/roboframework/agents/env.py#tool_check_environment), [TOOL_CHECK_ENV](../../../src/roboframework/agents/env.py#TOOL_CHECK_ENV)). **LLM 키도 없다.** 2.2의 금지한 변수가 있으면 시작하지 않는다.
 - 격리의 작업 폴더는 [기본 자리](Isolation.md#34-작업-폴더와-출력-폴더의-권한)를 쓴다.
 
 ### 19.6 실패와 다시 하기
 
-부품 탓과 기계 탓을 가른다. 기계 탓을 부품의 거절로 적으면 멀쩡한 부품이 사라지고, 부품 탓을 기계 탓으로 보면 같은 것을 끝없이 다시 한다.
+부품 탓([PartRejected](../../../src/roboframework/agents/tool_judge.py#PartRejected))과 기계 탓을 가른다. 기계 탓을 부품의 거절로 적으면 멀쩡한 부품이 사라지고, 부품 탓을 기계 탓으로 보면 같은 것을 끝없이 다시 한다.
 
 | 종류 | 까닭의 이름 | 적는 것 | 다시 하나 |
 | --- | --- | --- | --- |
 | 소스 | `source_too_big`, `source_syntax`, `module_not_allowed`, `name_not_allowed`, `private_attribute`, `too_many_constants`, `not_one_part` | `rejected` | 같은 파일은 안 함 |
+| 밝힌 입력 | `input_not_allowed` | `rejected` | 안 함 |
+| 아직 받지 않는 종류 | `kind_not_supported` | `rejected` | 안 함 |
 | 밝힌 것과 다름 | `describe_mismatch` | `rejected` | 안 함 |
 | 값의 규칙 | 19.3의 표 | `rejected` | 안 함 |
 | 답의 모양 | `bad_answer`(`SandboxProtocolError`), `too_much_output`(`SandboxOutputTooLarge`) | `rejected` | 안 함 |
@@ -1944,10 +1954,12 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | 기계 | `SandboxUnavailable`(docker가 없음, 이미지가 없음, 메모리 자리가 모자람) | 적지 않음. 툴은 `needs_check` 그대로 | 그 밤에는 격리가 드는 일을 건너뛰고(19.8.1) 다음 창이 다시 함. 할 일의 실패로 세지 않음 |
 | 우리 코드의 잘못 | `SandboxRefused` | 적지 않음. 할 일의 `unexpected`(2.5) | 2.5의 셈을 따름 |
 
+- 소스의 까닭은 `check_part_source`가 준 이름을 그대로 쓴다. `not_one_part`만 엔진이 본다([source_problem](../../../src/roboframework/agents/tool_check.py#source_problem)): 파일 어디에든 `StockFeature`, `SequenceFeature`, `UniverseFeature`를 (거쳐서라도) 이어받은 클래스가 하나이고 맨 위에 있어야 한다. 다른 종류의 부품(`FittedFeature`, `UniverseRule`, `Target`, `Architecture`)이 있어도 이 까닭이다.
+- 다시 하기는 컨테이너마다 한 번이다. 다시 한 것이 다른 까닭으로 떨어지면 그 까닭을 적는다.
 - 거절된 부품은 **다음 저녁의 변환**이 LLM에게 **한 번만** 고치게 한다(차례와 보내는 것은 19.8.1). 까닭으로 보내는 것은 이름마다 **코드에 적어 둔 고정한 글**뿐이다. 안에서 나온 오류 글과 숫자는 보내지 않는다. 그 글에 지시가 들었을 수 있기 때문이다(5절). 고친 코드는 새 파일이므로 새 툴이다.
 - 표준 오류의 끝 4KB는 사람이 보라고 검사 기록에 남기되, "믿지 않는 글"이라는 이름의 칸에 둔다. API와 텔레그램에는 내지 않는다.
 
-**한도(처음 값).** 검사: 답 60초, 컨테이너마다 300초, 메모리 1,024MB, CPU 1, 프로세스 64, `/tmp` 64MB, 표준 오류 64KB, GPU 없음. 한 번에 하나씩 돌린다. **툴 하나의 검사 전체는 다시 하기까지 더해 10분**까지다. 컨테이너마다의 한도만 두면 설정값 세 벌에 두 시간 가까이 걸릴 수 있다. 전체 한도에 처음 닿으면 결과가 `over_time`인 기록을 남기고 그 밤에는 다시 하지 않는다. 다음 창에서 한 번 더 하고, 같은 검사 판에서 또 닿으면 `rejected`(까닭 `timeout`)로 적는다.
+**한도(처음 값).** 검사([CHECK_LIMITS](../../../src/roboframework/agents/tool_check.py#CHECK_LIMITS), [TOTAL_SECONDS](../../../src/roboframework/agents/tool_check.py#TOTAL_SECONDS)): 답 60초, 컨테이너마다 300초, 메모리 1,024MB, CPU 1, 프로세스 64, `/tmp` 64MB, 표준 오류 64KB, GPU 없음. 한 번에 하나씩 돌린다. **툴 하나의 검사 전체는 다시 하기까지 더해 10분**까지다. 컨테이너마다의 한도만 두면 설정값 세 벌에 두 시간 가까이 걸릴 수 있다. 컨테이너의 한도는 남은 시간보다 길게 주지 않는다. 전체 한도에 처음 닿으면 결과가 `over_time`인 기록을 남기고 그 밤에는 다시 하지 않는다. 다음 창에서 한 번 더 하고, 같은 검사 판에서 또 닿으면 `rejected`(까닭 `timeout`)로 적는다.
 
 **검사는 모두 사용자가 준 계산 시간(S69: 개장일 밤 4시간, 휴장일 12시간) 안에서 한다.** 새 툴의 첫 검사, 고친 것의 검사, 판이 바뀐 뒤의 다시 검사, 열 만들기(19.7)가 다 든다. 저녁의 변환은 파일만 쓰고 컨테이너를 띄우지 않는다. 16.6의 끝날 어림에 종류 `tool_check` 10분을 더해, 툴 하나를 일 하나로 쳐 창 안에 들 때만 시작한다. 숙제와 다시 학습에 비키는 규칙과 `STOP`도 다른 일과 같다.
 
@@ -1957,8 +1969,8 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 합격한 뒤에도 호스트에서 `import`하지 않는다. 믿는 코드가 격리 안의 부품에 하루치씩 물어 **열 하나를 파일로** 만들고, 알파 검사와 실험은 그 숫자만 읽는다.
 
-1. 호스트가 허락된 구간의 날마다 종목군을 고른다. 종목군 선택은 지금의 믿는 부품이 한다.
-2. 이른 날부터 하루에 한 줄, 그날 종목군의 종목마다 **그날에서 끝나는 창만** 보낸다. 답을 받아야 다음 날을 보낸다. 뒤의 날은 아직 보내지 않았으므로 안에 없다.
+1. 호스트가 허락된 구간의 날마다 물을 종목을 고른다. 고르는 것은 지금의 믿는 종목군 부품이고, 점수가 높은 차례로 **종목군 크기의 두 배까지**의 후보다([통계량 설계 13.1](Features.md#131-열-파일)의 `universe_candidates`. 200종목이면 400). 실험은 값이 비는 종목을 건너뛰고 다음 종목을 넣으므로 200개만 물으면 모자란다. **두 배로도 모자라면 그 실험은 실패한다**(리드의 결정). 묻지 않은 종목을 빈값으로 보고 건너뛰지 않는다.
+2. 이른 날부터 하루에 한 줄, 1에서 고른 종목마다 **그날에서 끝나는 창만** 보낸다. 답을 받아야 다음 날을 보낸다. 뒤의 날은 아직 보내지 않았으므로 안에 없다.
 3. 종목의 자리는 날마다 섞는다. 섞는 차례는 툴 ID와 그날의 날짜로 정해(날짜는 호스트만 앎), 다시 계산해도 같다.
 4. 답을 19.2대로 검사해 적는다. 날이나 종목이 하나라도 빠지면 그 열을 쓰지 않는다.
 5. **두 번 셈하기.** 새 컨테이너에서 **모든 날을 한 번 더** 묻되 시작하는 날을 달리한다. 호스트가 무작위로 고른 날(첫날이 아닌)에서 시작해 끝까지 묻고, 이어 첫날부터 그 앞날까지 묻는다. 같은 날의 두 답이 글자까지 같아야 한다. 하나라도 다르면 `unstable`이다. 시작한 자리는 기록에 남기고 안에는 알리지 않는다.
@@ -1983,8 +1995,8 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **자리**: `<ROBOFRAMEWORK_JOURNAL_DIR>/../tool_columns/`를 제안한다(backtest가 정함). 에이전트 폴더에 두지 않는다. 만드는 쪽은 제안 실행기이고, 계산 창과 숙제의 잠금 안에서 만든다(16.6).
 - **한도와 끝날 어림**: 두 번 셈하기까지 더해 열 하나에 **30분**이다(세션마다 벽시계 15분). 16.6의 끝날 어림에 종류 `column` 30분을 더하고, 열 하나를 일 하나로 쳐 30분이 창 안에 들 때만 시작한다. 제안은 쓰는 열이 다 있을 때 제 어림(검사 15분, 실험 25분)으로 시작한다. 만든 열은 남으므로, 열이 많은 제안은 다음 창에서 이어 만든다. 실제로는 열 하나가 몇 분이라 넉넉한 어림이 막는 것은 창의 끝뿐이다. 시간을 넘기거나 죽으면 그 제안의 다시 할 수 있는 실패(13.5, 세 번까지)이고 툴의 상태는 바꾸지 않는다.
 - **잠긴 구간**: 제안 실행기는 열린 구간의 날만 보낸다. 홀드아웃과 확인은 사람이 부르는 그 명령이 **새 세션**으로 따로 계산하고, 그 열은 `tool_columns/`에 두지 않으며 정답을 보내지 않는다([격리 실행 설계 5절](Isolation.md#5-미래-자료-막기와-잠긴-구간)). 그 길을 만들기 전에는 코드 툴이 든 모델을 확인에 올리면 거절한다.
-- **시간의 어림.** 종목 200개의 하루치를 만들고 읽고 계산하는 데 창 41일이면 약 30ms, 147일이면 약 95ms다(호스트에서 재었고, 하루 한 줄이 각각 0.45MB와 1.6MB. 파이프를 오가는 시간은 뺌). 곧 한 번에 1,000거래일당 약 30초에서 1분 반이고, 두 번 셈하므로 **약 1분에서 3분**이다. 한 번 만들면 다시 쓰므로 실험마다 드는 값이 아니다. 부품의 계산이 무거우면 는다. 메모리는 2,048MB로 시작한다.
-- 흐름을 내는 부품은 종목 수와 길이의 곱을 60,000까지로 둔다. 답 한 줄의 한도(2MB)를 넘지 않게 하기 위해서다.
+- **시간의 어림.** (아래는 종목 200개로 잰 것이다. 두 배를 물으면 시간과 줄의 크기도 두 배쯤이고, 6단계에서 다시 잰다.) 종목 200개의 하루치를 만들고 읽고 계산하는 데 창 41일이면 약 30ms, 147일이면 약 95ms다(호스트에서 재었고, 하루 한 줄이 각각 0.45MB와 1.6MB. 파이프를 오가는 시간은 뺌). 곧 한 번에 1,000거래일당 약 30초에서 1분 반이고, 두 번 셈하므로 **약 1분에서 3분**이다. 한 번 만들면 다시 쓰므로 실험마다 드는 값이 아니다. 부품의 계산이 무거우면 는다. 메모리는 2,048MB로 시작한다.
+- 흐름을 내는 부품은 종목 수와 길이의 곱을 60,000까지로 둔다. 400종목에 물으면 길이 150이다. 답 한 줄의 한도(2MB)를 넘지 않게 하기 위해서다.
 
 **매매의 목표에는 쓰지 않는다.** 아침에 목표를 만드는 서비스는 컨테이너 안에서 도는데, 격리 도구는 호스트에서만 부를 수 있다([격리 실행 설계 1절](Isolation.md#1-범위와-원칙)). 또 매매에 쓰려면 사람이 코드를 검토해야 한다(3.3). 그래서 코드 툴이 든 모델은 목표 명령이 거절한다.
 
@@ -1997,19 +2009,22 @@ tools/<툴 ID>/
 └── checks/<여섯 자리 번호>.json   # 검사마다 하나. 고치지도 지우지도 않음
 ```
 
-- `tool.json`의 칸은 3.3의 것에 `length`, `external_inputs`, `indexes`, `horizon_days`, `direction`과 16.4의 `card_ids`, `created_by`, `created_at`을 더한다.
-- 읽을 때마다 `part.py`의 SHA-256이 폴더 이름과 같은지 본다. 다르면 `broken`이고 쓰지 않는다.
-- 기록은 두 갈래다(`kind`). `check`는 19.3의 검사이고 결과는 `passed`, `rejected`, `over_time` 가운데 하나다. `column`은 열을 만들다 답이 어긋난 때(19.7)만 남기고 결과는 `unstable`이며, 열의 열쇠와 어긋난 첫 날의 지문을 적는다. 둘 다 제안 실행기가 실행 잠금을 쥔 채 쓴다.
-- `check` 기록의 칸: 검사 판과 계산 판, `tool.json`의 SHA-256, 씨앗, 결과, 까닭의 이름, 컨테이너마다의 걸린 시간과 다시 한 것, 시각, 믿지 않는 표준 오류의 끝.
+- `tool.json`의 칸: `format`(식 툴과 같음), `format_version` 1, `tool_id`, `kind` `code`, `name`, `feature_kind`(`stock`, `sequence`, `universe`), `examples`, `description`, `horizon_days`, `direction`, `card_ids`, `created_by`, `created_at`, `repair_of`, `repaired`(19.8.1).
+- `examples`는 1~3벌이고, 벌마다 `params`, `window`, `length`(흐름이 아니면 `null`), `external_inputs`(이름순), `indexes`다. 창과 길이는 설정값에 따라 달라지므로 툴이 아니라 벌에 적는다. 창은 1,000, 길이는 150까지다(400종목에 물어도 19.7의 60,000을 넘지 않는 길이). **검사한 이 설정값으로만 쓸 수 있다.** 다른 설정값은 검사한 적이 없다. 그래서 설정값의 모양은 따로 적지 않는다.
+- 읽는 것은 [load_code_tool](../../../src/roboframework/agents/tool_files.py#load_code_tool)이고 [CodeTool](../../../src/roboframework/agents/tool_files.py#CodeTool)(벌마다 [ToolExample](../../../src/roboframework/agents/tool_files.py#ToolExample))을 준다. 읽을 때마다 `part.py`의 SHA-256이 폴더 이름과 같은지 본다. 다르거나, 칸의 모양이 틀리거나, 폴더나 파일이 심볼릭 링크면 `broken`이고 쓰지 않는다.
+- 기록은 두 갈래다(`kind`). `check`는 19.3의 검사이고 결과는 `passed`, `rejected`, `over_time` 가운데 하나다([CheckResult](../../../src/roboframework/agents/tool_files.py#CheckResult)). `column`은 열을 만들다 답이 어긋난 때(19.7)만 남기고 결과는 `unstable`이며, 열의 열쇠와 어긋난 첫 날의 지문을 적는다. 둘 다 제안 실행기가 실행 잠금을 쥔 채 쓴다. 쓰는 함수는 [write_record](../../../src/roboframework/agents/tool_files.py#write_record), 읽는 함수는 [read_records](../../../src/roboframework/agents/tool_files.py#read_records)다. 번호가 1부터 이어지지 않거나 읽을 수 없는 기록이 있으면 툴은 `broken`이다. 사람이 직접 불러도 검사가 겹치지 않게 `tool_check`는 자기 잠금(`locks/tool_check.lock`)도 쥔다.
+- `check` 기록의 칸: 검사 판과 계산 판(`check_version`, `compute_version`)과 그것을 만든 것(`version_parts`), `tool_sha256`(`tool.json`의 SHA-256), `seeds`, `result`, `reason`, `containers`(설정값의 차례, 19.3의 번호, 걸린 시간, 죽은 까닭), `started_at`, `finished_at`, `untrusted_stderr`(믿지 않는 표준 오류의 끝). 마지막 `check` 기록의 `tool_sha256`이 지금 파일과 다르면 `broken`이다. 처음 한 번만 쓰는 파일이 바뀐 것이기 때문이다.
 
-**판은 둘이다.**
+**판은 둘이다**([ToolVersions](../../../src/roboframework/agents/tool_code.py#ToolVersions), [make_versions](../../../src/roboframework/agents/tool_code.py#make_versions), CPU의 이름은 [cpu_name](../../../src/roboframework/agents/tool_code.py#cpu_name)).
 
 | 판 | 든 것 | 바뀌면 |
 | --- | --- | --- |
-| 계산 판 | 이미지의 ID(이름표가 아니라 내용의 해시), 계산 파일 21개와 `tool_runner.py`의 SHA-256, 기계의 CPU 이름(수학 함수의 끝자리가 달라질 수 있어, 컴퓨터를 옮긴 것을 부품 탓으로 보지 않게) | 값이 달라질 수 있다. 다시 검사하고 열도 다시 만든다 |
-| 검사 판 | 계산 판, 가짜 자료와 판정의 손으로 올리는 정수 | 다시 검사한다. 열은 그대로 쓴다 |
+| 계산 판 | 이미지의 ID(이름표가 아니라 내용의 해시), 계산 파일 모두와 `tool_runner.py`의 SHA-256, 기계의 CPU 이름(수학 함수의 끝자리가 달라질 수 있어, 컴퓨터를 옮긴 것을 부품 탓으로 보지 않게) | 값이 달라질 수 있다. 다시 검사하고 열도 다시 만든다 |
+| 검사 판 | 계산 판, 가짜 자료와 판정의 손으로 올리는 정수([CHECK_REVISION](../../../src/roboframework/agents/tool_code.py#CHECK_REVISION)) | 다시 검사한다. 열은 그대로 쓴다 |
 
-**상태는 적어 두지 않고 기록에서 계산한다.** 그래야 판이 바뀐 순간 옛 합격이 저절로 힘을 잃는다.
+가짜 자료의 코드는 models의 것이라 바뀌어도 이 정수가 저절로 오르지 않는다. 그래서 시험이 고정한 씨앗의 가짜 자료를 해시로 묶어, 자료가 바뀌면 정수를 올리라고 실패한다.
+
+**상태는 적어 두지 않고 기록에서 계산한다**([tool_status](../../../src/roboframework/agents/tool_files.py#tool_status), [ToolStatus](../../../src/roboframework/agents/tool_files.py#ToolStatus)). 그래야 판이 바뀐 순간 옛 합격이 저절로 힘을 잃는다.
 
 | 상태 | 언제 | 쓸 수 있나 |
 | --- | --- | --- |
@@ -2112,17 +2127,26 @@ tools/<툴 ID>/
 | --- | --- | --- | --- |
 | 1 | `part_checks`에서 둘을 꺼내 공개 함수로: 글을 받아 보는 소스 검사(파일을 가져오지 않음)와 씨앗을 받는 가짜 자료 만들기. 19.1의 네 구멍과 19.4의 길이 한도를 넣는다. 지금의 `check_part`도 같은 함수를 씀. 떨어진 까닭을 글이 아니라 19.6의 **이름**으로도 알 수 있게 함 | models | 네 구멍이 막힘. 우리 기본 부품은 모두 그대로 통과. 같은 씨앗이면 같은 자료. 깊게 겹친 괄호와 큰 파일에서 죽지 않음. 4,000자리 수 하나, 긴 바이트, 이름 1,500개에 숨긴 표가 길이 한도에 걸림 |
 | 2 | 이미지의 ID를 돌려주는 함수와, 이름표 대신 그 ID로 띄우기 | infra | 이름표를 다른 이미지에 옮겨도 정한 ID로만 돎 |
-| 3 | `tool_runner.py`, 넣는 파일의 목록, `/code` 꾸리기, 밖의 판정, 상태의 계산, 검사 명령(`tool_check`) | engine | 아래 |
+| 3(만듦) | `tool_runner.py`, 넣는 파일의 목록, `/code` 꾸리기, 밖의 판정, 상태의 계산, 검사 명령(`tool_check`) | engine | 아래 |
 | 4 | 진짜 컨테이너로 하는 시험. 부품 하나의 시간을 잼 | engine(시험의 부품), infra(`tests/integration`) | 아래의 나쁜 부품을 진짜 이미지로 |
 | 5 | 열 파일의 모양(쓰고 읽는 함수), 그것을 읽는 부품 모양과 설정 파일의 칸, 알파 검사와 실험이 그것을 받기 | models, backtest | **격리도 6단계도 없이** 한다. 시험이 지어낸 시세로 우리 기본 부품의 값을 호스트에서 계산해 열 파일로 쓰고, 그것을 읽은 검사와 실험의 결과가 본래 부품과 같음. 빠진 날, 깨진 파일, 다른 해시는 거절 |
 | 6 | 열 만들기, 두 번 셈하기, 잇기를 제안 실행기에 잇기. 밤의 툴 검사와 그 차례, 시작 앞의 툴 상태 보기, `tool_check`와 `column`의 끝날 어림, `tools recheck`. 목표와 확인 명령의 거절 | engine, backtest | 아래 |
-| 7 | 변환이 코드를 쓰게 하기(부르는 이름, 스키마, 몫, 작성 규칙의 글, 한 번 고치기). 실행기의 `resumes`와 `paused`. 13.8과 16.1을 먼저 고침 | engine, connectors | 가짜 LLM으로. 안의 오류 글이 LLM에게 가지 않음. 변환은 컨테이너를 띄우지 않음. 나머지는 아래 |
+| 7 | 변환이 코드를 쓰게 하기(부르는 이름, 스키마, 몫, 작성 규칙의 글, 한 번 고치기). 실행기의 `resumes`와 `paused`. 13.8과 16.1을 먼저 고침. 그때 함께 적을 것: `resumes`를 쓰지 않는 에이전트는 밀렸을 때 `items()`를 부르지 않음, 제안을 쓴 뒤 죽고 툴의 상태가 바뀌었을 때 무엇을 먼저 볼지, `paused`는 어느 에이전트의 결과에나 적음 | engine, connectors | 가짜 LLM으로. 안의 오류 글이 LLM에게 가지 않음. 변환은 컨테이너를 띄우지 않음. 나머지는 아래 |
 
 1과 2는 함께 할 수 있다. 3은 1과 2 뒤다. **에이전트가 쓴 코드를 처음 실행하는 것은 7이다.** 4까지는 우리가 지어낸 부품만 돌린다.
 
 1~4가 끝나기 앞에도 5는 할 수 있다. 6은 3, 4, 5 뒤다.
 
-**3단계의 시험**은 docker 없이 한다. 가짜 세션이 같은 `tool_runner.py`를 호스트의 자식 프로세스로 돌린다(부품은 시험이 지어낸 것뿐).
+**검사 명령**([main](../../../src/roboframework/agents/tool_check.py#main))은 [check_tool](../../../src/roboframework/agents/tool_check.py#check_tool)을 부르고 JSON 한 줄(`tool`, `status`, `result`, `reason`, [CheckOutcome](../../../src/roboframework/agents/tool_check.py#CheckOutcome))을 찍는다. 컨테이너는 [Session](../../../src/roboframework/agents/tool_check.py#Session) 모양이면 되어 시험이 가짜로 바꾼다. 안에서 나온 글은 찍지 않는다. 상태가 `needs_check`가 아니면 돌리지 않고 상태만 알린다.
+
+| 종료 코드 | 뜻 |
+| --- | --- |
+| 0 | 판정했거나(합격, 거절, `over_time`), 검사할 것이 없음 |
+| 2 | 시작하지 않음: 금지한 변수, 틀린 폴더, `STOP`, 다른 검사가 도는 중 |
+| 75([EXIT_UNAVAILABLE](../../../src/roboframework/agents/tool_check.py#EXIT_UNAVAILABLE)) | 기계 탓(`SandboxUnavailable`). 기록하지 않음 |
+| 그 밖 | 우리 코드의 잘못. 기록하지 않음 |
+
+**3단계의 시험**([agents/test_tool_check](../../../tests/unit/roboframework/agents/test_tool_check.py))은 docker 없이 한다. 가짜 세션이 같은 `tool_runner.py`를 호스트의 자식 프로세스로 돌린다(부품은 시험이 지어낸 것뿐).
 
 - 넣는 파일의 목록이 `roboframework.features`를 새 프로세스에서 가져올 때 딸려 오는 모듈과 같고, 서드파티와 `future`가 없다.
 - 우리 기본 통계량 몇을 `part.py`로 베낀 것이 지금의 `check_part`와 같은 판정을 받는다.
