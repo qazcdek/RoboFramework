@@ -79,6 +79,34 @@ describe("App", () => {
     wrapper.unmount();
   });
 
+  it("설치 앱에서 정지에 실패한 뒤 엔진 정지가 확인되면 문구를 바꾸고 텔레그램을 안내한다", async () => {
+    const halted = sampleDashboard();
+    halted.safety.halted = true;
+    const failure = "정지되지 않았다. 주문이 계속 나갈 수 있다.";
+    const bridge = bridgeOf([result(), result(), result({ data: halted })], {
+      outcome: "not_stopped", stopped: false, alreadyHalted: false, haltedAt: null, credentialsId: 1,
+      message: failure,
+    });
+    const installed = installedFixture({ folders: async () => "different" });
+    const wrapper = mount(App, { props: { bridge, installed, refreshMs: 0 } });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=stop-result]").text()).toBe(failure);
+
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=halted-note]").text()).toContain("긴급 정지 중");
+    expect(wrapper.get("[data-test=stop-result]").text()).toBe("엔진은 정지 상태입니다.");
+    expect(wrapper.get("[data-test=installed-stop-reach]").text()).toBe(
+      "매매 서비스와 다른 폴더를 씁니다. 매매 서비스에 닿았는지는 확인하지 못했습니다. 매매를 멈춰야 하면 텔레그램에서 /halt를 보내세요.",
+    );
+    expect(wrapper.get("[data-test=stop]").text()).not.toContain("정지되지 않았을 수 있음");
+    wrapper.unmount();
+  });
+
   it("설치 앱은 준비 명령을 숨기고, 호환되지 않아도 긴급 정지는 보낸다", async () => {
     let state: InstalledStatus["health"]["state"] = "mismatch";
     const bridge = bridgeOf([result()], { outcome: "maybe", stopped: false, alreadyHalted: false, haltedAt: null, message: null });
