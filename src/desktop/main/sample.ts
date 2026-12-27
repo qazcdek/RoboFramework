@@ -15,6 +15,7 @@ import type {
   KeySource,
   KeysResult,
   ModelSource,
+  ModelCandidatesSource,
   LauncherSource,
   AccountResponse,
   DashboardData,
@@ -37,6 +38,7 @@ import { sampleDockerCleanup } from "./sampleCleanup.js";
 import { sampleFillCompare } from "./sampleFillCompare.js";
 import { sampleLauncher } from "./sampleLauncher.js";
 import { sampleModels } from "./sampleModels.js";
+import { sampleCandidates } from "./sampleCandidates.js";
 
 const AS_OF = "2026-12-28T00:05:12+00:00";
 
@@ -291,10 +293,12 @@ export function createSampleSource(
   fillScene: string | null = null,
   keyScene: string | null = null,
   scoreboardScene: string | null = null,
+  candidatesScene: string | null = null,
 ): DashboardSource &
   AuthSource &
   KeySource &
   ModelSource &
+  ModelCandidatesSource &
   LauncherSource &
   AutoTradingSource &
   DockerCleanupSource &
@@ -315,6 +319,7 @@ export function createSampleSource(
     ...auth,
     ...keys,
     ...sampleModels(),
+    ...sampleCandidates(candidatesScene),
     ...sampleLauncher(engineScene, now),
     ...sampleAutoTrading(autoScene, now),
     ...sampleDockerCleanup(cleanupScene, now),

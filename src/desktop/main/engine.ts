@@ -5,6 +5,7 @@ import { readFile as readFileAsync } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 
 import { parseAgentScoreboard } from "./agentScoreboard.js";
+import { parseModelCandidates } from "./modelCandidates.js";
 import type {
   AgentCardItem,
   AgentCardList,
@@ -31,6 +32,7 @@ import type {
   KeysResult,
   KeySource,
   ModelKind,
+  ModelCandidatesSource,
   ModelResult,
   ModelSource,
   AttemptDetail,
@@ -146,7 +148,7 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & ModelCandidatesSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource {
   const fetchImpl = deps.fetch ?? fetch;
   const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
@@ -315,7 +317,7 @@ export function createEngineSource(
   }
 
   // 모델 관리의 읽기. 200이면 실험 목록의 JSON 그대로, 아니면 엔진의 code나 연결 실패의 종류.
-  async function modelCall<T>(path: string): Promise<ModelResult<T>> {
+  async function modelCall<T>(path: string, parse?: (value: unknown) => T | null): Promise<ModelResult<T>> {
     let status: number;
     let body: unknown;
     try {
@@ -323,6 +325,10 @@ export function createEngineSource(
     } catch (error) {
       const failure = toFailure(error);
       return { data: null, failure: { code: failure.kind, message: failure.message } };
+    }
+    if (status === 200 && parse !== undefined) {
+      const data = parse(body);
+      return data === null ? { data, failure: { code: "bad_response", message: MESSAGES.bad_response } } : { data, failure: null };
     }
     if (status === 200 && isRecord(body)) {
       return { data: body as unknown as T, failure: null };
@@ -472,6 +478,10 @@ export function createEngineSource(
 
     loadCurrentModels(): Promise<ModelResult<CurrentModels>> {
       return modelCall<CurrentModels>("/v1/models/current");
+    },
+
+    loadModelCandidates() {
+      return modelCall("/v1/models/candidates", parseModelCandidates);
     },
 
     listAttempts(kind: ModelKind): Promise<ModelResult<AttemptList>> {

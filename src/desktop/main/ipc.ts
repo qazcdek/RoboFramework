@@ -288,6 +288,11 @@ export function registerModelHandlers(ipcMain: Pick<IpcMain, "handle">, source: 
     return safely(() => source.loadCurrentModels());
   });
 
+  ipcMain.handle(MODEL_CHANNELS.candidates, async (event) => {
+    guard(event);
+    return safely(() => source.loadModelCandidates?.() ?? Promise.resolve(modelRefused("not_found", "모델 후보를 읽을 수 없다.")));
+  });
+
   ipcMain.handle(MODEL_CHANNELS.list, async (event, kind: unknown) => {
     guard(event);
     if (!modelKind(kind)) {

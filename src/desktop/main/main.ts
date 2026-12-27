@@ -15,7 +15,11 @@ const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const launcher = options.sample ? null : createLauncher({ repoRoot, env: process.env });
 // 계좌 화면, 회원 계정, 키 관리, 모델 관리, 체결 견줌, 자동 투자, Docker 정리, 전략 카드, 시작 화면은 같은 쪽(엔진이나 예시 자료)이 맡는다.
 const sample = options.sample
-  ? createSampleSource(undefined, null, null, null, null, null, null, process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_SCOREBOARD ?? null)
+  ? createSampleSource(
+    undefined, null, null, null, null, null, null,
+    process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_SCOREBOARD,
+    process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_CANDIDATES,
+  )
   : null;
 const engine =
   launcher === null ? null : watchDashboard(createEngineSource(process.env, { tokenFile: () => launcher.tokenFile() }), launcher);
