@@ -286,6 +286,7 @@ src/roboframework/trading/
 | `lock_file` | `lock` | [잠금](#31-위치와-잠금) |
 | `token_file` | `kis_token.json` | `KisPaperBroker`의 `token_path`(모의투자 접근 토큰). 시세 쪽 실전 토큰과 다른 파일이다. |
 | `broker_orders_file` | `kis_orders.json` | `KisPaperBroker`의 `order_journal_path` |
+| `live_orders_file` | `live_orders.json` | `KisLiveBroker`의 `order_journal_path`. 실전 계좌의 폴더에만 생긴다([실전 절차 설계 3.4](EngineLive.md#34-허가와-실전-연결의-코드)) |
 | `results_dir` | `results/` | 회차마다 결과 파일 `<회차 ID>.json`([9.6](#96-회차-결과-파일)) |
 | `last_result_file` | `last_result.json` | 마지막 회차의 결과 |
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
@@ -916,7 +917,7 @@ src/roboframework/trading/
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
 | [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py) | [실전 장부](EngineLive.md#61-장부의-코드): 줄마다 끊기, 자르기(끝의 `length`도), 한 바이트 바꾸기, 해시를 다시 셈한 바꾸기, 머리 파일이 없거나 옛것, 쓰다 끊긴 것과 맞추기, 가득 찬 디스크, 정수가 아닌 번호, 앞날의 묶음에서 물러나기, 달마다의 답의 표, 적지 않는 줄, 가리키는 파일의 견줌, 묶음의 한 달에 이어 굳힘, 실전 목표의 사본 고르기, 실전 쪽 정책의 폴더, 변수를 빠뜨림 |
 | [trading/test_live_permit](../../../tests/unit/roboframework/trading/test_live_permit.py) | [허가와 account.json](EngineLive.md#34-허가와-실전-연결의-코드): 칸을 하나씩 틀리게, 기간의 길이, 번호, 링크와 하드 링크, 주인과 권한, 큰 파일, 확인값, `live permit`이 지금은 어느 단계도 만들지 않음, 조건을 모두 채웠을 때의 만들기와 한 단계씩 건너뛰기, 이미지에서 번호 읽기(가짜 docker), `live revoke` |
-| [trading/test_open_broker](../../../tests/unit/roboframework/trading/test_open_broker.py) | [실전 연결을 만드는 하나](EngineLive.md#34-허가와-실전-연결의-코드): 허가가 없으면 키도 읽지 않음, 확인값이 다름, 실전 모듈을 가져오거나 `allow_live`를 참으로 주는 곳이 하나뿐(소스를 훑음), 진짜 파일로 이은 첫 받아들이기와 시험 회차, 장부와 다른 묶음, 기록에 없는 오늘 주문, 다 읽지 못한 오늘 주문 |
+| [trading/test_open_broker](../../../tests/unit/roboframework/trading/test_open_broker.py) | [실전 연결을 만드는 하나](EngineLive.md#34-허가와-실전-연결의-코드): 허가가 없으면 키도 읽지 않음, 확인값이 다름, 실전 모듈을 가져오거나 `allow_live`를 참으로 주는 곳이 하나뿐(소스를 훑음), 진짜 파일로 이은 첫 받아들이기와 시험 회차, 장부와 다른 묶음, 기록에 없는 오늘 주문, 다 읽지 못한 오늘 주문, 진짜 실전 구현과 가짜 HTTP로 이은 주문마다의 허가(단계, 연결 뒤와 토큰을 받는 사이의 바뀜)와 주문 기록, 상수가 거짓이면 요청 0건 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |

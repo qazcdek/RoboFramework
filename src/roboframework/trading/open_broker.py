@@ -54,4 +54,6 @@ def open_broker(
         lookup=keys.values.get,
         instrument_for=market.instrument_for,
         allow_live=True,
+        order_permit=access.order_level,
+        order_journal_path=paths.live_orders_file,
     )

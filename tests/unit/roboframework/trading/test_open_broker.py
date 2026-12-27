@@ -5,16 +5,22 @@
 
 import ast
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
 from roboframework.broker import AccountMode, BrokerError, DayOrder, Order, OrderRequest, OrderSide, OrderStatus, OrderType
+from roboframework.broker.kis_live import LIVE_ORDER_CALLS, KisLiveBroker, LiveOrderRefusedError
+from roboframework.broker.kis_orders import DuplicateOrderError
 from roboframework.experiments import PortfolioChoice
 from roboframework.market import AssetClass, Instrument, Market
+from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.secrets import LIVE_ORDER_NAMES, SecretPaths, SecretStore, load_key
 from roboframework.trading import OrderJournal, live_ledger
 from roboframework.trading.bundle_sources import read_target_bundle
@@ -31,6 +37,10 @@ MADE = datetime(2026, 12, 23, 0, 0, tzinfo=UTC)
 ALPHA = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
 BETA = Instrument(market=Market.KR, symbol="000002", asset_class=AssetClass.STOCK)
 SOURCES = Path(__file__).parents[4] / "src"
+ANSWERS = Path(__file__).parents[1] / "broker" / "fixtures"
+CONSTANT = "roboframework.trading.live_release.LIVE_ORDERS_RELEASED"
+FROM_ENV = KisLiveBroker.from_env  # live fixture가 바꾸기 앞의 것
+CANCEL_PATH = next(path for _, tr_id, path in LIVE_ORDER_CALLS if tr_id.endswith("0013U"))
 
 
 def _allocation(trial: int = 7) -> dict[str, object]:
@@ -128,6 +138,7 @@ def test_the_first_look_and_a_dry_run(live) -> None:
     assert live.go("run", "--targets", live.day) == 1  # read 허가는 주문하지 못한다
     assert live.last()["status"] == "live_refused"
     assert live.broker.placed == [] and all(made["allow_live"] is True for made in live.made)
+    assert all(made["order_journal_path"] == live.paths.live_orders_file for made in live.made)
     assert [live.made[0]["lookup"](name) for name in LIVE_ORDER_NAMES] == ["made-up-key", "made-up-secret", NUMBER]
 
 
@@ -407,6 +418,219 @@ def test_broken_keys_do_not_show_values(live, capsys) -> None:
     shown = capsys.readouterr().err
     assert BrokerError.__name__ in shown and LIVE_ORDER_NAMES[1] in shown
     assert "12-34" not in shown and "made-up" not in shown and live.made == []
+
+
+# ---- 주문마다의 허가 ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def ordering(live, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """진짜 실전 구현을 open_broker로 만들고 HTTP만 가짜로 잇는다. 상수는 이 시험 안에서만 푼다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    monkeypatch.setattr(CONSTANT, True)
+    today = SimpleNamespace(now=datetime(2026, 12, 24, 0, 30, tzinfo=UTC))
+    requests: list[HttpRequest] = []
+    before: list[Callable[[], None]] = []
+
+    def http(request: HttpRequest) -> HttpResponse:
+        requests.append(request)
+        while before:
+            before.pop()()
+        path = urlsplit(request.url).path
+        if path == "/oauth2/tokenP":
+            answer = {"access_token": "TOKEN-1", "access_token_token_expired": "2027-12-25 15:00:00"}
+            return HttpResponse(status=200, body=json.dumps(answer).encode())
+        name = {CANCEL_PATH: "order_cancel.json"}.get(path, "order_cash.json")
+        text = (ANSWERS / (name if request.method == "POST" else "daily_orders.json")).read_text(encoding="utf-8")
+        return HttpResponse(status=200, body=text.replace("SOR", "KRX").encode())
+
+    def make(**options: object) -> KisLiveBroker:
+        return FROM_ENV(**options, http=http, clock=lambda: today.now, monotonic=lambda: 0.0, sleep=lambda seconds: None)
+
+    monkeypatch.setattr("roboframework.broker.kis_live.KisLiveBroker.from_env", make)
+    record_account(live.paths.account_file, account_check(NUMBER, live.key))
+
+    def connect(*, is_adopting: bool = False) -> KisLiveBroker:
+        access = LiveAccess(live.paths, live.env, lambda: today.now, is_adopting=is_adopting)
+        return open_broker(live.paths, MarketView(last_day=date(2026, 12, 23)), live.env, access)
+
+    def sent() -> list[str]:
+        return [r.headers["tr_id"][-5:] for r in requests if r.method == "POST" and "tr_id" in r.headers]
+
+    return SimpleNamespace(live=live, today=today, requests=requests, before=before, connect=connect, sent=sent)
+
+
+def _ask(side: OrderSide, name: str = "x") -> OrderRequest:
+    return OrderRequest(
+        instrument=ALPHA, side=side, quantity=Decimal(1), order_type=OrderType.MARKET, client_order_id=name
+    )
+
+
+@pytest.mark.parametrize("level", PermitLevel)
+def test_the_level_of_the_permit_reaches_every_order(ordering, level: PermitLevel) -> None:
+    """허가의 단계가 실전 구현에 닿는다: read는 하나도, sell은 매수만 못 보낸다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    ordering.live.permit(level)
+    broker = ordering.connect()
+    actions = {
+        "0012U": lambda: broker.place_order(_ask(OrderSide.BUY, "b")),
+        "0011U": lambda: broker.place_order(_ask(OrderSide.SELL, "s")),
+        "0013U": lambda: broker.cancel_order("0001569157"),
+    }
+    allowed = {"read": [], "sell": ["0011U", "0013U"]}.get(level.value, list(actions))
+    for code, action in actions.items():
+        if code in allowed:
+            action()
+        else:
+            with pytest.raises(LiveOrderRefusedError):
+                action()
+    assert ordering.sent() == allowed
+
+
+def _revoke(world: SimpleNamespace) -> None:
+    (world.live.folders["permit"] / "live-permit.json").unlink()
+
+
+def _expire(world: SimpleNamespace) -> None:
+    world.today.now = datetime(2027, 1, 20, 15, 0, tzinfo=UTC)  # 서울은 끝 날의 다음 날 0시
+
+
+def _permit_of_another(world: SimpleNamespace) -> None:
+    world.live.permit(PermitLevel.RUN, "11112222")
+
+
+def _account_of_another(world: SimpleNamespace) -> None:
+    world.live.paths.account_file.unlink()
+    record_account(world.live.paths.account_file, account_check("11112222", world.live.key))
+
+
+def _all_of_another(world: SimpleNamespace) -> None:
+    # 허가와 account.json이 서로 맞아도 연결을 만든 키의 것이 아니다.
+    _permit_of_another(world)
+    _account_of_another(world)
+
+
+def _no_account(world: SimpleNamespace) -> None:
+    world.live.paths.account_file.unlink()
+
+
+def _broken_account(world: SimpleNamespace) -> None:
+    world.live.paths.account_file.write_text("{", encoding="utf-8")
+
+
+def _only_read(world: SimpleNamespace) -> None:
+    world.live.permit(PermitLevel.READ)
+
+
+CHANGES = [
+    _revoke, _expire, _permit_of_another, _account_of_another, _all_of_another, _no_account, _broken_account, _only_read,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_after_the_connection_stops_the_next_order(ordering, change: Callable[[SimpleNamespace], None]) -> None:
+    """연결을 만든 뒤 허가나 짝이 바뀌면 다음 주문과 취소가 나가지 않는다. 되돌리면 다시 나간다(답을 기억하지 않음).
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    live, start = ordering.live, ordering.today.now
+    live.permit(PermitLevel.RUN)
+    broker = ordering.connect()
+    broker.place_order(_ask(OrderSide.BUY, "first"))
+    count = len(ordering.requests)
+
+    change(ordering)
+    for action in (
+        lambda: broker.place_order(_ask(OrderSide.BUY, "second")),
+        lambda: broker.place_order(_ask(OrderSide.SELL, "second")),
+        lambda: broker.cancel_order("0001569157"),
+    ):
+        with pytest.raises(LiveOrderRefusedError) as refused:
+            action()
+        assert "11112222" not in str(refused.value) and "98765432" not in str(refused.value)
+    assert len(ordering.requests) == count
+
+    ordering.today.now = start
+    live.permit(PermitLevel.RUN)
+    live.paths.account_file.unlink(missing_ok=True)
+    record_account(live.paths.account_file, account_check(NUMBER, live.key))
+    broker.place_order(_ask(OrderSide.BUY, "second"))
+    assert ordering.sent() == ["0012U", "0012U"]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_while_the_token_is_made_stops_that_order(ordering, change: Callable[[SimpleNamespace], None]) -> None:
+    """첫 검사를 지난 뒤 토큰을 받는 사이에 바뀌어도 그 주문은 나가지 않고, 기록에도 남지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    ordering.live.permit(PermitLevel.RUN)
+    broker = ordering.connect()
+    ordering.before.append(lambda: change(ordering))
+    with pytest.raises(LiveOrderRefusedError):
+        broker.place_order(_ask(OrderSide.BUY))
+    assert len(ordering.requests) == 1 and ordering.sent() == []
+    assert not ordering.live.paths.live_orders_file.exists()
+
+
+def test_the_last_day_of_the_permit_still_orders(ordering) -> None:
+    """날은 서울의 날이고 끝 날까지 된다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    ordering.live.permit(PermitLevel.RUN)
+    ordering.today.now = datetime(2027, 1, 20, 14, 59, tzinfo=UTC)
+    ordering.connect().place_order(_ask(OrderSide.BUY))
+    assert ordering.sent() == ["0012U"]
+
+
+def test_orders_are_recorded_in_the_file_of_the_live_account(ordering) -> None:
+    """주문 기록은 모의와 다른 이름의 파일이고, 새로 만든 연결도 읽어 같은 주문을 두 번 보내지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    paths = ordering.live.paths
+    ordering.live.permit(PermitLevel.RUN)
+    ordering.connect().place_order(_ask(OrderSide.BUY))
+    with pytest.raises(DuplicateOrderError):
+        ordering.connect().place_order(_ask(OrderSide.BUY))
+    assert ordering.sent() == ["0012U"]
+    assert paths.live_orders_file.exists() and not paths.broker_orders_file.exists()
+    assert paths.live_orders_file.name != paths.broker_orders_file.name
+
+
+def test_nothing_orders_while_adopting_or_before_the_connection(ordering) -> None:
+    """받아들이기의 연결은 허가가 있어도 주문하지 못한다. 키를 보기 앞에는 단계가 없다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    ordering.live.permit(PermitLevel.RUN)
+    with pytest.raises(LiveOrderRefusedError):
+        ordering.connect(is_adopting=True).place_order(_ask(OrderSide.BUY))
+    assert LiveAccess(ordering.live.paths, ordering.live.env, lambda: ordering.today.now).order_level() is None
+    assert ordering.requests == []
+
+
+def test_the_constant_alone_stops_a_permitted_order(ordering, monkeypatch: pytest.MonkeyPatch) -> None:
+    """모든 것이 맞아도 상수가 거짓이면 요청이 0건이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    monkeypatch.setattr(CONSTANT, LIVE_ORDERS_RELEASED)
+    ordering.live.permit(PermitLevel.RUN)
+    broker = ordering.connect()
+    for action in (
+        lambda: broker.place_order(_ask(OrderSide.BUY)),
+        lambda: broker.place_order(_ask(OrderSide.SELL)),
+        lambda: broker.cancel_order("0001569157"),
+    ):
+        with pytest.raises(LiveOrderRefusedError, match="not released"):
+            action()
+    assert ordering.requests == [] and not ordering.live.paths.live_orders_file.exists()
 
 
 # ---- 소스 훑기 ---------------------------------------------------------------------------

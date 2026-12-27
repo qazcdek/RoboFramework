@@ -188,11 +188,14 @@
 2. 키 셋을 한 번의 파일 읽기로 얻는다([read_live_order_keys](../../../src/roboframework/secrets/live_order.py#read_live_order_keys)). 하나라도 없으면 멈춘다.
 3. 키에서 셈한 확인값이 허가와 `account.json`의 것과 같다(4.2의 2). 아니면 `WRONG_ACCOUNT`다. 그 뒤 주문마다 허가를 새로 읽을 때도 이 확인값과 견준다.
 4. 실전 구현(`broker/kis_live.py`)을 가져와 `allow_live`를 참으로 주어 만든다. 저장소에서 이 둘을 하는 곳은 여기 하나이고, [시험](../../../tests/unit/roboframework/trading/test_open_broker.py)이 소스를 훑어 본다. 인자로 주기, 변수나 칸에 참을 담기, 인자의 처음 값을 참으로 두기를 잡는다. 이것은 실수를 잡는 것이고 **일부러 피하는 꼴은 못 잡는다**: 이름 없이 차례로 넘긴 참, 다른 이름의 묶음을 `**`로 넘기기, 이어 붙인 글자, `allow_live` 속성을 덮어쓴 하위 클래스. 그것은 사람의 검토가 본다. 만드는 것만으로는 증권사를 부르지 않는다.
+5. 만들 때 주문의 자물쇠([외부 연결 설계 5.6.6](Connectors.md#566-주문의-자물쇠))가 볼 둘을 함께 넘긴다. 둘을 넘겨도 상수가 거짓이면 주문과 취소의 요청은 0건이다.
+   - `order_permit`은 [LiveAccess.order_level](../../../src/roboframework/trading/live_access.py#LiveAccess.order_level)이다. 실전 구현이 주문과 취소의 요청마다 두 번 부르고, 부를 때마다 허가 파일과 `account.json`을 새로 읽는다. 오늘이 기간 안이고, 허가와 `account.json`과 연결을 만든 키의 확인값 셋이 모두 같을 때만 허가의 단계를 준다. 아니면 `None`이고, 허가 파일이 없거나 어긋나면 `LivePermitError`다. 어느 쪽이든 그 요청은 나가지 않는다. 받아들이기(`adopt`)는 주문하지 않으므로 늘 `None`이다. 한 번 읽은 허가로 단계, 기간, 확인값을 모두 본다(읽는 사이에 파일이 바뀌어 섞이지 않게).
+   - `order_journal_path`는 [AccountPaths.live_orders_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_orders_file)(`live_orders.json`)이다. 모의의 것과 폴더뿐 아니라 이름도 달라, 폴더를 잘못 정해도 두 계좌의 주문 번호가 한 파일에 섞이지 않는다.
 
 **남는 것과 8단계가 한 일.**
 
 - `live permit`이 허가를 만들지 못하게 막아도, 허가 파일은 보통 파일이다. 열쇠 파일과 계좌번호를 가진 사람이 확인값을 셈해 규칙에 맞는 파일을 **손으로 쓰면 조회까지는 된다**. 사용자의 계정과 키를 이미 가진 사람의 일이라 이 코드로는 막지 않는다. 주문은 되지 않는다. 막는 것은 상수다.
-- 그래서 8단계는 주문 구현과 **`LIVE_ORDERS_RELEASED`를 보는 코드와 그 시험을 같은 커밋에** 넣었다. 상수가 거짓이면 허가가 어떤 단계이든, 손으로 쓴 것이든 주문과 취소의 요청이 0건이다. `open_broker`는 아직 주문마다의 허가(`order_permit`)와 주문 기록(`order_journal_path`)을 넘기지 않아, 상수가 참이어도 주문은 거절된다. 잇는 것은 engine의 몫이고 연습(11단계) 앞에 한다.
+- 그래서 8단계는 주문 구현과 **`LIVE_ORDERS_RELEASED`를 보는 코드와 그 시험을 같은 커밋에** 넣었다. 상수가 거짓이면 허가가 어떤 단계이든, 손으로 쓴 것이든 주문과 취소의 요청이 0건이다. `open_broker`가 주문마다의 허가와 주문 기록을 넘기므로(위의 5) **이제 상수가 주문을 막는 마지막 코드다.** 상수가 참이고 쓸 수 있는 허가가 있으면 주문이 나간다.
 
 **목표의 묶음(4.2의 3).** `LiveAccess`가 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`의 장부와 `ROBOFRAMEWORK_LIVE_POLICY_POINTER` 폴더의 `current.json`을 읽는다. 장부의 지금 줄이 오늘부터 쓰이는 것이고, 가리키는 파일이 그 줄의 것이고, 목표 파일의 묶음([read_target_bundle](../../../src/roboframework/trading/bundle_sources.py#read_target_bundle))이 장부의 묶음과 같아야 한다. 묶음의 칸을 몰라 같은지 정할 수 없는 것도 다른 것이다. 장부가 현금이면 목표에 종목이 하나도 없어야 한다. 현금을 가리키는 파일과 목표에 더 적을 칸은 7단계에서 정한다. `run` 허가가 세는 첫 거래일도 이 줄의 `from`이다.
 

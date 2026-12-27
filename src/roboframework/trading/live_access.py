@@ -16,7 +16,7 @@ from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.bundle_month import same_bundle
 from roboframework.trading.fills import WrongAccountError
 from roboframework.trading.journal import JournalError, OrderJournal
-from roboframework.trading.live_guard import LiveInputs, LivePermit, LivePermitError
+from roboframework.trading.live_guard import LiveInputs, LivePermit, LivePermitError, PermitLevel
 from roboframework.trading.live_ledger import LiveChange, LiveLedgerError, read_ledger
 from roboframework.trading.live_permit import permit_folder, read_account, read_permit, record_account
 
@@ -75,6 +75,23 @@ class LiveAccess:
         @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
         """
         return self._now().astimezone(_SEOUL).date()
+
+    def order_level(self) -> PermitLevel | None:
+        """지금 주문에 쓸 수 있는 허가의 단계. 오늘이 기간 밖이거나 계좌의 짝이 맞지 않으면 None이다.
+
+        실전 구현이 요청마다 부른다. 부를 때마다 파일을 새로 읽고, 허가를 읽지 못하면 LivePermitError다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+        """
+        if self._is_adopting:
+            return None
+        now = self._now()
+        file = read_permit(permit_folder(self._environ), now=now)
+        if not file.permit.first <= now.astimezone(_SEOUL).date() <= file.permit.until:
+            return None
+        if self._opened != file.account_check or read_account(self._paths.account_file) != file.account_check:
+            return None
+        return file.permit.level
 
     def open_with(self, check: str) -> None:
         """이 확인값의 키로 연결을 만들어도 되는지 보고 기억한다. 다른 계좌의 것이면 WrongAccountError다.

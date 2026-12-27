@@ -80,6 +80,14 @@ class AccountPaths:
         return self.folder / "kis_orders.json"
 
     @property
+    def live_orders_file(self) -> Path:
+        """실전 구현의 주문 기록. 모의의 것과 이름도 다르다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+        """
+        return self.folder / "live_orders.json"
+
+    @property
     def results_dir(self) -> Path:
         return self.folder / "results"
 
