@@ -587,3 +587,59 @@ def test_a_lock_that_cannot_be_removed_stays(live, monkeypatch) -> None:
     _refused_the_next_day(live)
 
 
+
+
+@pytest.mark.parametrize("command", ["run", "fills"])
+def test_a_wrong_account_waits_for_the_journal(live, monkeypatch, command: str) -> None:
+    """회차 앞의 틀린 계좌는 다른 프로세스가 주문 기록의 잠금을 놓은 뒤에 적는다. 끝내 놓지 않으면 그대로라도 적는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+    """
+    monkeypatch.setattr("roboframework.trading.cli.LiveGuard.permit_refusal", lambda self, day: None)
+    monkeypatch.setattr("roboframework.trading.cli.open_broker", _other_keys)
+    other = LiveStop(live.paths)
+    held = OrderJournal(live.paths.folder).lock()
+    held.__enter__()
+    assert other.arm("other", OPEN)
+    waited: list[bool] = []
+
+    def pause(_: float) -> None:
+        # 기다리는 동안에는 적지 않는다. 그 사이에 다른 회차가 탈 없이 끝나 자기 표를 지운다.
+        waited.append(live.locked()["run_id"] == "other")
+        other.disarm("other")
+        held.__exit__(None, None, None)
+
+    monkeypatch.setattr("roboframework.trading.live_stop.time.sleep", pause)
+    words = ("run", "--targets", live.file) if command == "run" else ("fills",)
+    assert live.run(*words, now=OPEN, own_broker=False) == 1 and waited == [True]
+    assert live.locked()["status"] == ("wrong_account" if command == "run" else "fills")
+    live.paths.live_stop_file.unlink()
+    monkeypatch.setattr("roboframework.trading.live_stop.LOCK_WAIT_SECONDS", 0.0)
+    with OrderJournal(live.paths.folder).lock():
+        other.lock_waiting("x", "wrong_account", "다른 열쇠", OPEN)
+    assert live.locked()["message"] == "다른 열쇠"
+
+
+def test_a_run_that_ended_orders_no_more(live) -> None:
+    """어떻게 끝나든, 남은 표를 자기 것으로 보고 주문을 잇지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+    """
+    stops: list[LiveStop] = []
+    real = LiveStop.arm
+
+    def arm(self: LiveStop, *args: object, **options: object) -> bool:
+        stops.append(self)
+        return real(self, *args, **options)
+
+    def die(request: object) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(LiveStop, "arm", arm)
+        patch.setattr(LiveStop, "lock", lambda *_: (_ for _ in ()).throw(LivePermitError("the disk is full")))
+        live.broker.on_place = die
+        with pytest.raises(KeyboardInterrupt):
+            live.go()
+    # 까닭을 적지 못해 자기 표가 그대로 남았다.
+    assert live.locked()["status"] == "running" and stops[0].order_refusal() is not None

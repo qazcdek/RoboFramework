@@ -396,6 +396,13 @@ def test_lines_that_do_not_fit_are_refused(ledger: Path) -> None:
     refused("already begun", lambda: _plan(ledger, date(2027, 2, 8), None, at=early))
     cash = _plan(ledger, date(2027, 2, 12), None)
     refused("finished forward", lambda: ll.cancel_change(ledger, cash.number, reason="x", at=_evening(date(2027, 2, 12))))
+    # 끝맺지 않은 현금은 새 현금만 대신한다.
+    refused("not finished", lambda: _plan(ledger, date(2027, 2, 13), ONE))
+    again = _plan(ledger, date(2027, 2, 13), None)
+    assert ll.read_ledger(ledger).pending == again
+    refused("no such", lambda: ll.enter_change(ledger, cash.number, at=_evening(date(2027, 2, 13))))
+    ll.enter_change(ledger, again.number, at=_evening(date(2027, 2, 13)))
+    assert ll.read_ledger(ledger).current == again
 
 
 D = date

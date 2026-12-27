@@ -7,6 +7,7 @@
 
 import json
 import os
+import time
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -14,9 +15,14 @@ from typing import Any
 from roboframework.broker import AccountMode
 from roboframework.market import require_aware
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.journal import JournalLockedError, OrderJournal
 from roboframework.trading.live_guard import LivePermitError
 from roboframework.trading.live_permit import read_own_file, sync_folder, write_own_file
 
+# 회차 앞의 이상을 적으려고 다른 회차가 쥔 주문 기록의 잠금을 기다리는 한도.
+# @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+LOCK_WAIT_SECONDS = 30.0
+_POLL_SECONDS = 0.1
 # 끝나지 않았거나 도는 중인 일이 미리 적는 상태.
 _RUNNING = "running"
 _FORMAT = {"format": "roboframework.live-stop", "format_version": 1, "account": AccountMode.LIVE.value}
@@ -74,12 +80,18 @@ class LiveStop:
         self._ordering = run_id if is_ordering else None
         return True
 
+    def end_ordering(self) -> None:
+        """주문하는 회차가 끝났다. 남은 표가 있어도 이 객체는 더 주문하지 못한다. 파일은 바꾸지 않는다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+        """
+        self._ordering = None
+
     def disarm(self, run_id: str) -> None:
         """탈 없이 끝난 일이 미리 건 잠금을 푼다. 이상의 잠금과 다른 일이 건 것은 남는다.
 
         @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
         """
-        self._ordering = None
         names = self._running()
         if run_id not in names:
             return
@@ -103,6 +115,25 @@ class LiveStop:
             if others := [name for name in names if name != run_id]:
                 message = f"(unfinished: {' '.join(others)[:_MAX_TEXT // 2]}) {message}"
             self._write(run_id, status, message, at, is_replacing=True)
+
+    def lock_waiting(self, run_id: str, status: str, message: str, at: datetime) -> None:
+        """주문 기록의 잠금을 쥐지 않은 쪽이 부르는 lock. 잠금을 얻어 적고, LOCK_WAIT_SECONDS 안에 얻지 못하면 그냥 적는다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+        """
+        if not os.path.lexists(self._paths.account_file):
+            return self.lock(run_id, status, message, at)  # 실전의 폴더가 아니면 잠금 파일도 만들지 않는다
+        journal, until = OrderJournal(self._paths.folder), time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                with journal.lock():
+                    return self.lock(run_id, status, message, at)
+            except JournalLockedError:
+                if time.monotonic() >= until:
+                    return self.lock(run_id, status, message, at)
+            except OSError:
+                return self.lock(run_id, status, message, at)
+            time.sleep(_POLL_SECONDS)
 
     def clear(self, reason: str, at: datetime) -> None:
         """잠근 것과 푼 까닭을 `live_clears.jsonl`에 남긴 뒤 푼다. 남기지 못하면 풀지 않는다.

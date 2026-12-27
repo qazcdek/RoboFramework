@@ -352,6 +352,8 @@ class OrderRunner:
             with contextlib.suppress(LivePermitError):  # 적지 못해도 미리 건 잠금이 남아 있다
                 stop.lock(run_id, RunStatus.CRASHED.value, type(error).__name__, self._now())
             raise
+        finally:
+            stop.end_ordering()
         reason = result.stopped or (f"{result.status.value}: {result.message}" if result.status in _LOCKING else None)
         try:
             if reason is not None:

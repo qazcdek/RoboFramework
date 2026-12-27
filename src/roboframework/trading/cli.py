@@ -91,7 +91,7 @@ def main(
         if args.command == "run" and args.adjust is not None and args.adjust_sha256 is None and not args.dry_run:
             raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
         if args.command == "live":
-            return live_commands.run(args, env, now())
+            return live_commands.run(args, env, now)
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
@@ -430,7 +430,7 @@ def _lock_wrong(result: RunResult, live: LiveGuard | None, at: datetime) -> RunR
         return result
     reason = f"{result.status.value}: {result.message}"
     try:
-        live.stop.lock(f"{at.astimezone(_SEOUL).date()}-daily", result.status.value, result.message, at)
+        live.stop.lock_waiting(f"{at.astimezone(_SEOUL).date()}-daily", result.status.value, result.message, at)
     except LivePermitError as error:
         reason = f"{reason} (NOT locked: {error})"
     return replace(result, stopped=reason)
@@ -651,7 +651,7 @@ def _fills(
         broker = broker_factory(paths, market)
     except WrongAccountError as error:
         if live is not None:
-            live.stop.lock(f"fills-{day}", "fills", str(error), now())
+            live.stop.lock_waiting(f"fills-{day}", "fills", str(error), now())
         raise
     report = record_fills(
         OrderJournal(paths.folder),

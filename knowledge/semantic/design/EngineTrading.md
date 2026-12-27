@@ -33,7 +33,8 @@ src/roboframework/trading/
 ├── live_release.py # 주문을 푸는 상수와 주문 코드의 번호([실전 절차 3.4](EngineLive.md#34-허가와-실전-연결의-코드))
 ├── live_permit.py # 허가 파일과 account.json(같은 절)
 ├── live_access.py # 허가, 계좌의 짝, 장부를 파일에서 읽어 live_guard에 답하기(같은 절)
-├── live_commands.py # live permit, live revoke, live clear(같은 절)
+├── live_commands.py # live의 명령들(같은 절)
+├── live_change.py # 실전의 묶음을 바꾸기([실전 절차 7.5](EngineLive.md#75-묶음을-바꾸는-명령))
 ├── live_stop.py   # 실전이 스스로 잠그기([실전 절차 7.3](EngineLive.md#73-이상이-났을-때))
 ├── open_broker.py # 증권사 연결을 만드는 하나(같은 절)
 ├── terminal.py    # 터미널에서만 사람에게 묻기
@@ -432,7 +433,7 @@ src/roboframework/trading/
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
 | `auto on\|off\|status [--reason TEXT]` | [자동 투자 스위치](#63-자동-투자-스위치)를 켜고 끄고 본다. 상태(`on`·`off`), 바꾼 시각과 곳, 까닭, 문제(망가진 파일)를 출력한다. `on`은 실전 계좌면 거부하고 1, 쓰지 못하면 1, 틀린 까닭(200자 넘음, 제어 문자)은 2다. 긴급 정지는 바꾸지 않는다. `status`는 망가진 파일이면 꺼짐과 문제를 출력하고 0이다. |
 | `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액([5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 회차가 없으면 `None`)과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없거나 정지 파일을 볼 수 없으면 `unknown`), 자동 투자 스위치(`on`·`off`, 망가진 파일이면 까닭)를 출력한다. 실전으로 정했으면 스스로 잠근 까닭(`live stop:`, 없으면 `no`)도 보인다. 증권사를 부르지 않는다. |
-| `live clear --reason TEXT` | 실전이 스스로 잠근 것을 푼다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 터미널에서만 된다. `live permit`과 `live revoke`는 [같은 문서의 3.4](EngineLive.md#34-허가와-실전-연결의-코드)에 있다. |
+| `live clear --reason TEXT` | 실전이 스스로 잠근 것을 푼다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 터미널에서만 된다. `live permit`과 `live revoke`는 [같은 문서의 3.4](EngineLive.md#34-허가와-실전-연결의-코드)에, `live open`, `enter`, `rollback`, `leave`, `repair`는 [7.5](EngineLive.md#75-묶음을-바꾸는-명령)에 있다. |
 
 ### 9.5 종료 코드
 
@@ -924,6 +925,7 @@ src/roboframework/trading/
 | [trading/test_live_permit](../../../tests/unit/roboframework/trading/test_live_permit.py) | [허가와 account.json](EngineLive.md#34-허가와-실전-연결의-코드): 칸을 하나씩 틀리게, 기간의 길이, 번호, 링크와 하드 링크, 주인과 권한, 큰 파일, 확인값, `live permit`이 지금은 어느 단계도 만들지 않음, 조건을 모두 채웠을 때의 만들기와 한 단계씩 건너뛰기, 이미지에서 번호 읽기(가짜 docker), `live revoke` |
 | [trading/test_open_broker](../../../tests/unit/roboframework/trading/test_open_broker.py) | [실전 연결을 만드는 하나](EngineLive.md#34-허가와-실전-연결의-코드): 허가가 없으면 키도 읽지 않음, 확인값이 다름, 실전 모듈을 가져오거나 `allow_live`를 참으로 주는 곳이 하나뿐(소스를 훑음), 진짜 파일로 이은 첫 받아들이기와 시험 회차, 장부와 다른 묶음, 기록에 없는 오늘 주문, 다 읽지 못한 오늘 주문, 진짜 실전 구현과 가짜 HTTP로 이은 주문마다의 허가(단계, 연결 뒤와 토큰을 받는 사이의 바뀜)와 주문 기록, 상수가 거짓이면 요청 0건 |
 | [trading/test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py) | [스스로 잠그기](EngineLive.md#73-이상이-났을-때): 이상마다 잠기고 다음 날도 부르지 않음, 주문하다 죽음, 잠그지 못하거나 풀지 못함, 읽을 수 없는 파일, 잠그지 않는 멈춤, 시험 회차, 체결 적기의 문제와 다시 하기, `live clear`가 다른 것을 풀지 않음과 거절, 모의에는 듣지 않음 |
+| [trading/test_live_change](../../../tests/unit/roboframework/trading/test_live_change.py) | [묶음을 바꾸는 명령](EngineLive.md#75-묶음을-바꾸는-명령): 바꾸기의 사이마다 끊고 다시 치기, 파일을 바꾸지 못함, 낮의 거절과 물러나기의 요청, 날이 지난 현금, `enter`의 조건을 하나씩 틀리게, 되돌리기, 설정이 빠지면 아무것도 만들지 않음, 틀린 끝 네 자리, 허가 없이 끝난 물러나기 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
