@@ -46,10 +46,10 @@ function installedFixture(overrides: Partial<InstalledBridge> = {}): InstalledBr
   };
 }
 
-function installedStatus(id: number, state: InstalledStatus["health"]["state"] = "compatible"): InstalledStatus {
+function installedStatus(id: number | null, state: InstalledStatus["health"]["state"] = "compatible", credentialsId = id): InstalledStatus {
   return {
     endpoint: "http://127.0.0.1:8731", hasTokenFile: true, appVersion: "0.1.0",
-    health: { state, apiVersion: 1, engineVersion: "0.1.0", connectionId: id, credentialsId: id, tokenReadableByOthers: false },
+    health: { state, apiVersion: 1, engineVersion: "0.1.0", connectionId: id, credentialsId, tokenReadableByOthers: false },
   };
 }
 
@@ -101,6 +101,71 @@ describe("App", () => {
     wrapper.unmount();
   });
 
+  it.each(["토큰 교체 뒤 새로 고침 없이 정지", "재연결 직후 정지", "정지 뒤 조회가 끊겼다가 복구", "파일 선택 중 정지하고 선택 취소"])(
+    "%s에도 다른 폴더와 텔레그램 안내가 정지 결과 옆에 남는다",
+    async (scenario) => {
+      const cutoff = 1799555402000000;
+      let id = 1;
+      let credentialsId = 1;
+      let offline = false;
+      let dashboardFailed = false;
+      let closeDialog: (value: "cancelled") => void = () => undefined;
+      const folders = vi.fn(async (_id: number, _after?: number | null) => "different" as const);
+      const data = sampleDashboard();
+      data.safety.halted = null;
+      const bridge = {
+        loadDashboard: async () => dashboardFailed
+          ? result({ data: null, failure: { kind: "unreachable", message: "fixture" } })
+          : result({ data }),
+        stopTrading: async () => ({
+          outcome: "stopped" as const, stopped: true, alreadyHalted: false, haltedAt: null, message: null,
+          credentialsId, folderCheckNotBefore: cutoff,
+        }),
+      };
+      const installed = installedFixture({
+        status: async () => offline ? installedStatus(null, "unreachable") : installedStatus(id, "compatible", credentialsId),
+        folders,
+        chooseTokenFile: async () => new Promise<"cancelled">((resolve) => { closeDialog = resolve; }),
+      });
+      const wrapper = mount(App, { props: { bridge, installed, refreshMs: 0 } });
+      const refresh = async () => { await wrapper.get("[data-test=refresh]").trigger("click"); await flushPromises(); };
+      await flushPromises();
+      if (scenario === "토큰 교체 뒤 새로 고침 없이 정지") {
+        id = 2;
+        credentialsId = 2;
+      } else if (scenario === "재연결 직후 정지") {
+        offline = true;
+        await refresh();
+        offline = false;
+        id = 2;
+      } else if (scenario === "파일 선택 중 정지하고 선택 취소") {
+        await wrapper.findAll("button").find((button) => button.text() === "토큰 파일 선택")!.trigger("click");
+      }
+      await wrapper.get("[data-test=stop-button]").trigger("click");
+      await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+      await flushPromises();
+      if (scenario === "정지 뒤 조회가 끊겼다가 복구") {
+        dashboardFailed = true;
+        await refresh();
+        expect(wrapper.get("[data-test=installed-stop-reach]").text()).toContain("/halt");
+        id = 2;
+        dashboardFailed = false;
+        await refresh();
+      } else if (scenario === "파일 선택 중 정지하고 선택 취소") {
+        expect(wrapper.get("[data-test=installed-stop-reach]").text()).toContain("/halt");
+        closeDialog("cancelled");
+        await flushPromises();
+      }
+      expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지했다");
+      expect(wrapper.get("[data-test=stop-result]").text()).not.toContain("이전 연결");
+      const warning = wrapper.get("[data-test=installed-stop-reach]").text();
+      expect(warning).toContain("다른 폴더");
+      expect(warning).toContain("/halt");
+      expect(folders).toHaveBeenLastCalledWith(id, cutoff);
+      wrapper.unmount();
+    },
+  );
+
   it("정지 전 확인이 늦게 와도 새 정지의 폴더 확인에 쓰지 않는다", async () => {
     let finishOld: (state: EngineFolders) => void = () => undefined;
     let finishNew: (state: EngineFolders) => void = () => undefined;
@@ -114,7 +179,7 @@ describe("App", () => {
     const before = sampleDashboard();
     before.safety.halted = null;
     const bridge = bridgeOf([result({ data: before }), result({ data })], {
-      outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null, connectionId: 1, folderCheckNotBefore: cutoff,
+      outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null, credentialsId: 1, folderCheckNotBefore: cutoff,
     });
     const wrapper = mount(App, { props: { bridge, installed: installedFixture({ folders }), refreshMs: 0 } });
     await flushPromises();
@@ -131,14 +196,17 @@ describe("App", () => {
     wrapper.unmount();
   });
 
-  it("연결 저장 오류를 별도로 보이고 토큰 선택 중 정지 응답은 이전 연결로 표시한다", async () => {
+  it("연결 저장 오류를 별도로 보이고 접속 정보가 바뀌면 이전 정지 옆에 텔레그램을 안내한다", async () => {
     let id = 1;
     let closeDialog: (value: "saved" | "cancelled" | "failed") => void = () => undefined;
     const chooseTokenFile = vi.fn(async () => new Promise<"saved" | "cancelled" | "failed">((resolve) => { closeDialog = resolve; }));
     const bridge = bridgeOf([result()], {
-      outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null, connectionId: 1,
+      outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null, credentialsId: 1,
     });
-    const installed = installedFixture({ status: async () => installedStatus(id), saveEndpoint: async () => false, chooseTokenFile });
+    const installed = installedFixture({
+      status: async () => installedStatus(id), saveEndpoint: async () => false, chooseTokenFile,
+      folders: async () => "same",
+    });
     const wrapper = mount(App, { props: { bridge, installed, refreshMs: 0 } });
     const tokenButton = () => wrapper.findAll("button").find((button) => button.text() === "토큰 파일 선택")!;
     await flushPromises();
@@ -160,7 +228,11 @@ describe("App", () => {
     closeDialog("saved");
     await flushPromises();
     expect(wrapper.get("[data-test=stop-result]").text()).toContain("이전 연결");
-    expect(wrapper.find("[data-test=installed-stop-reach]").exists()).toBe(false);
+    const warning = wrapper.get("[data-test=installed-stop-reach]").text();
+    expect(warning).toContain("이 정지가 매매 서비스에 닿았는지 확인하지 못했습니다");
+    expect(warning).toContain("/halt");
+    expect(warning).not.toContain("같은 폴더를 씁니다");
+    expect(wrapper.get("[data-test=installed-folders]").text()).toContain("같은 폴더를 씁니다");
     wrapper.unmount();
   });
 

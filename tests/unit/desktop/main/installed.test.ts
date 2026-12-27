@@ -120,11 +120,57 @@ describe("installed engine", () => {
       }
     });
     const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture" });
-    const id = (await engine.loadInstalledHealth()).connectionId!;
+    const health = await engine.loadInstalledHealth();
+    const id = health.connectionId!;
     const stop = await engine.stopTrading("");
-    expect(stop.connectionId).toBe(id);
+    expect(stop.credentialsId).toBe(health.credentialsId);
     expect(await engine.loadEngineFolders(id, stop.folderCheckNotBefore)).toBe(expected);
     expect(checks).toBe(count);
+  });
+
+  it("identifies a stop by the token it actually sends without a health session", async () => {
+    let settings = config;
+    let contents = "old-fixture";
+    const fetch = vi.fn(async (input: URL | RequestInfo) =>
+      String(input).endsWith("/v1/health") ? Response.json(healthy) : Response.json(stopReply));
+    const engine = createEngineSource({}, { installedSettings: () => settings, fetch, readFile: async () => contents });
+    const firstStop = await engine.stopTrading("");
+    expect(firstStop.credentialsId).toBeGreaterThan(0);
+    expect(fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/v1/safety/stop"]);
+    const first = await engine.loadInstalledHealth();
+    expect(first.credentialsId).toBe(firstStop.credentialsId);
+
+    settings = { ...settings };
+    const renewed = await engine.loadInstalledHealth();
+    expect(renewed.connectionId).toBeGreaterThan(first.connectionId!);
+    expect(renewed.credentialsId).toBe(first.credentialsId);
+
+    contents = "new-fixture";
+    const secondStop = await engine.stopTrading("");
+    expect(secondStop.credentialsId).toBeGreaterThan(first.credentialsId!);
+    expect((await engine.loadInstalledHealth()).credentialsId).toBe(secondStop.credentialsId);
+  });
+
+  it("keeps the credentials of a stop sent before a settings change", async () => {
+    let settings = config;
+    let finish: (response: Response) => void = () => undefined;
+    let signalSent: () => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const sent = new Promise<void>((resolve) => { signalSent = resolve; });
+    const fetch = vi.fn(async (input: URL | RequestInfo) => {
+      if (String(input).endsWith("/v1/health")) return Response.json(healthy);
+      signalSent();
+      return pending;
+    });
+    const engine = createEngineSource({}, { installedSettings: () => settings, fetch, readFile: async () => "fixture" });
+    const first = await engine.loadInstalledHealth();
+    const stop = engine.stopTrading("");
+    await sent;
+    settings = { ...settings, endpoint: "http://127.0.0.1:8740" };
+    const next = await engine.loadInstalledHealth();
+    finish(Response.json(stopReply));
+    expect(await stop).toMatchObject({ outcome: "stopped", credentialsId: first.credentialsId });
+    expect(next.credentialsId).toBeGreaterThan(first.credentialsId!);
   });
 
   it("uses the server Date for an already active stop rather than the app clock or the old stop file", async () => {

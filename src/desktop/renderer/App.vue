@@ -127,7 +127,6 @@ const confirming = ref(false);
 const reason = ref("");
 const stopping = ref(false);
 const stopResult = ref<StopResult | null>(null);
-const stopFromPrevious = ref(false);
 const settingsEpoch = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 const engine = ref<EngineStatus | null>(null);
@@ -151,8 +150,17 @@ const installedHealth = computed(() => ({
 const folders = ref<EngineFolders | "checking">("unknown");
 let folderSeq = 0;
 let folderStarted = false;
-let postStopPending = false;
 let lastConnectionId: number | null = null;
+const lastCredentialsId = ref<number | null>(null);
+const stopFromPrevious = computed(() => {
+  const id = stopResult.value?.credentialsId;
+  return id != null && lastCredentialsId.value !== null && id < lastCredentialsId.value;
+});
+const currentStop = computed(() => {
+  const id = stopResult.value?.credentialsId;
+  return id != null && id === installedStatus.value?.health.credentialsId && !stopFromPrevious.value;
+});
+const installedStopFolders = computed(() => currentStop.value && !installedLocked.value ? folders.value : "unknown");
 const release = ref<ReleaseStatus | null>(null);
 const checkingRelease = ref(false);
 const safetyCurrent = ref(false);
@@ -181,11 +189,12 @@ function resetFolders(): void {
   folders.value = "unknown";
 }
 
-async function loadFolders(notBefore?: number | null): Promise<void> {
+async function loadFolders(): Promise<void> {
   const connectionId = installedStatus.value?.health.connectionId;
   if (installed === null || installedLocked.value || connectionId == null) {
     return;
   }
+  const notBefore = currentStop.value ? stopResult.value?.folderCheckNotBefore ?? null : undefined;
   const seq = ++folderSeq;
   folderStarted = true;
   folders.value = "checking";
@@ -206,8 +215,6 @@ async function changeInstalled(action: () => Promise<unknown>, failed: string): 
   loadSeq += 1;
   resetFolders();
   state.value = initialState();
-  stopResult.value = null;
-  stopFromPrevious.value = false;
   disconnect();
   let error = "";
   try {
@@ -381,13 +388,16 @@ async function load(refreshAuto = true): Promise<void> {
       return;
     }
     installedStatus.value = status;
+    const credentialsId = status?.health.credentialsId;
+    if (credentialsId != null && (lastCredentialsId.value === null || credentialsId > lastCredentialsId.value)) {
+      lastCredentialsId.value = credentialsId;
+    }
     const id = status?.health.connectionId ?? null;
     if (id !== null && id !== lastConnectionId) {
       lastConnectionId = id;
       resetFolders();
       state.value = initialState();
       disconnect();
-      if (stopResult.value && stopResult.value.connectionId !== id) stopFromPrevious.value = true;
     }
     if (installedLocked.value) {
       state.value = { ...initialState(), loading: false };
@@ -396,7 +406,7 @@ async function load(refreshAuto = true): Promise<void> {
       return;
     }
     installedError.value = "";
-    if (!folderStarted && !postStopPending) {
+    if (!folderStarted && !stopping.value) {
       void loadFolders();
     }
   }
@@ -439,7 +449,7 @@ async function load(refreshAuto = true): Promise<void> {
     }
   }
   safetyCurrent.value = !engineUnavailable.value && engineConnected.value && version === connectionVersion && state.value.failure === null;
-  if (result.failure !== null || stopResult.value === null || stopFromPrevious.value) {
+  if (result.failure !== null || stopResult.value === null || (installed !== null && !currentStop.value)) {
     return;
   }
   // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.
@@ -465,12 +475,8 @@ async function confirmStop(): Promise<void> {
   }
   stopping.value = true;
   stopReach.value = null;
-  const epoch = settingsEpoch.value;
-  const settingsInProgress = installedBusy.value;
   if (installed !== null) {
-    postStopPending = true;
     resetFolders();
-    folders.value = "checking";
   }
   let response: StopResult;
   try {
@@ -487,24 +493,8 @@ async function confirmStop(): Promise<void> {
     stopping.value = false;
     confirming.value = false;
   }
-  stopFromPrevious.value = installed !== null && (settingsInProgress || settingsEpoch.value !== epoch ||
-    (response.connectionId != null && lastConnectionId !== null && response.connectionId !== lastConnectionId));
   stopResult.value = response;
-  if (installed === null) {
-    await Promise.all([load(), recheckAfterStop()]);
-    return;
-  }
-  await load();
-  postStopPending = false;
-  if (stopFromPrevious.value || settingsEpoch.value !== epoch) {
-    if (!folderStarted) void loadFolders();
-    return;
-  }
-  if (installedLocked.value) {
-    folders.value = "unknown";
-    return;
-  }
-  await loadFolders(response.folderCheckNotBefore ?? null);
+  await Promise.all([load(), installed === null ? recheckAfterStop() : undefined]);
 }
 
 function cancelStop(): void {
@@ -586,10 +576,12 @@ onUnmounted(() => {
         <p v-if="installed !== null && stopResult?.outcome !== undefined && stopResult.outcome !== 'stopped'" class="stop-reach stop-reach--danger">
           정지되지 않았을 수 있음. 텔레그램에서 <code>/halt</code>를 보내세요.
         </p>
-        <p v-if="installed !== null && stopResult && !stopFromPrevious" class="stop-reach" data-test="installed-stop-reach">
-          <template v-if="folders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
-          <template v-else-if="folders === 'checking'">매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다.</template>
-          <template v-else>{{ folders === 'different' ? '매매 서비스와 다른 폴더를 씁니다.' : '매매 서비스와 같은 폴더를 쓰는지 확인하지 못했습니다.' }} 매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.</template>
+        <p v-if="installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
+          <template v-if="installedStopFolders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
+          <template v-else>
+            {{ installedStopFolders === 'different' ? '매매 서비스와 다른 폴더를 씁니다.' : installedStopFolders === 'checking' ? '매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다.' : '이 정지가 매매 서비스에 닿았는지 확인하지 못했습니다.' }}
+            매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.
+          </template>
         </p>
         <p v-if="stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
       </section>

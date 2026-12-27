@@ -218,6 +218,7 @@ export function createEngineSource(
   const engineCheckTimeoutMs = deps.engineCheckTimeoutMs ?? 65000;
   const tokenTimeoutMs = deps.tokenTimeoutMs ?? 2000;
   let connectionId = 0;
+  let nextCredentialsId = 0;
   let credentials: { settings: InstalledSettings; token: string; id: number } | null = null;
   let session: { id: number; settings: InstalledSettings; token: string; health: Promise<InstalledHealth>; confirmed: boolean } | null = null;
 
@@ -317,18 +318,23 @@ export function createEngineSource(
     return { state, apiVersion: null, engineVersion: null, connectionId: null, credentialsId: null, tokenReadableByOthers: false };
   }
 
+  function identifyCredentials(settings: InstalledSettings, secret: string): number {
+    if (credentials === null || credentials.settings.endpoint !== settings.endpoint || credentials.settings.tokenFile !== settings.tokenFile || credentials.token !== secret) {
+      credentials = { settings, token: secret, id: ++nextCredentialsId };
+    }
+    return credentials.id;
+  }
+
   function checkHealth(target: URL, settings: InstalledSettings, secret: string): NonNullable<typeof session> {
     if (session?.settings === settings && session.token === secret) {
       return session;
     }
     const id = ++connectionId;
-    if (credentials?.settings !== settings || credentials.token !== secret) {
-      credentials = { settings, token: secret, id };
-    }
-    const credentialsId = credentials.id;
+    const credentialsId = identifyCredentials(settings, secret);
+    const failed = (error: unknown): InstalledHealth => ({ ...healthFailure(error), credentialsId });
     const health = request("/v1/health", target, secret, {}, timeoutMs, fetchImpl).then(({ status, body }): InstalledHealth => {
       if (status !== 200 || !isRecord(body) || body.status !== "ok" || typeof body.api_version !== "number" || !Number.isSafeInteger(body.api_version)) {
-        return healthFailure(null);
+        return failed(null);
       }
       return {
         state: body.api_version === SUPPORTED_API_VERSION ? "compatible" : "mismatch",
@@ -338,7 +344,7 @@ export function createEngineSource(
         credentialsId,
         tokenReadableByOthers: false,
       };
-    }, healthFailure);
+    }, failed);
     const current = { id, settings, token: secret, health, confirmed: false };
     session = current;
     // A failed probe is shared by pending callers, then the next refresh may retry.
@@ -351,7 +357,13 @@ export function createEngineSource(
     return current;
   }
 
-  async function call(path: string, init: RequestInit = {}, limitMs = timeoutMs, impl: typeof fetch = fetchImpl) {
+  async function call(
+    path: string,
+    init: RequestInit = {},
+    limitMs = timeoutMs,
+    impl: typeof fetch = fetchImpl,
+    stopRequest?: { credentialsId: number | null },
+  ) {
     const settings = installedSettings?.();
     const target = settings === undefined ? base : parseBase(settings.endpoint);
     if (target === null) {
@@ -379,13 +391,17 @@ export function createEngineSource(
       if (installedSettings?.() !== settings || (current !== null && current !== session)) {
         throw new Failure("unreachable", DROPPED, false);
       }
+      if (settings !== undefined && stopRequest !== undefined) {
+        stopRequest.credentialsId = identifyCredentials(settings, secret);
+        if (session !== null && (session.settings !== settings || session.token !== secret)) session = null;
+      }
       const requestConnectionId = session !== null && session.settings === settings && session.token === secret ? session.id : null;
       sent = true;
       const result = await request(path, target, secret, init, limitMs, impl);
       const autoOn = settings !== undefined && path === "/v1/auto-trading" && init.method === "PUT" &&
         result.status === 200 && autoTradingState(result.body)?.enabled === true;
       const validAutoOn = autoOn && await token(settings).then((read) => read.secret === secret, () => false);
-      if (installedSettings?.() !== settings || (autoOn ? !validAutoOn : current !== null && current !== session)) {
+      if (!isStop && (installedSettings?.() !== settings || (autoOn ? !validAutoOn : current !== null && current !== session))) {
         throw new Failure("unreachable", DROPPED, true);
       }
       return { ...result, connectionId: requestConnectionId };
@@ -869,22 +885,25 @@ export function createEngineSource(
       let status: number;
       let body: unknown;
       let date: string | null;
-      let stoppedConnection: number | null;
+      const stopRequest: { credentialsId: number | null } = { credentialsId: null };
       try {
-        ({ status, body, date, connectionId: stoppedConnection } = await call("/v1/safety/stop", {
+        ({ status, body, date } = await call("/v1/safety/stop", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: trimmed === "" ? undefined : JSON.stringify({ reason: trimmed }),
-        }));
+        }, timeoutMs, fetchImpl, stopRequest));
       } catch (error) {
         const failure = toFailure(error);
         // 보내기 전에 실패했거나 엔진이 토큰을 거절했으면 정지되지 않은 것이 확실하다.
         const certain = !(error instanceof Failure) ? false : !error.sent || error.kind === "unauthorized";
-        return stopFailure(certain ? "not_stopped" : "maybe", failure.message);
+        return {
+          ...stopFailure(certain ? "not_stopped" : "maybe", failure.message),
+          ...(installedSettings === undefined ? {} : stopRequest),
+        };
       }
       const installedFields = installedSettings === undefined ? {} : {
         folderCheckNotBefore: pastDateSecond(date),
-        connectionId: stoppedConnection,
+        ...stopRequest,
       };
       if (status === 200 && isRecord(body) && body.stopped === true) {
         const stop = body as unknown as StopResponse;
