@@ -77,12 +77,19 @@ export interface ScoreboardContest {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#4121-성적표-읽기
+export type ScoreboardCost = { arm: string; version: number } & (
+  | { state: "none" | "broken"; spent_krw: null; checked: null; dropped: null; drop_rate: null; unknown_calls: null }
+  | { state: "ok"; spent_krw: number; checked: number; dropped: number; drop_rate: number | null; unknown_calls: number }
+);
+
+// @doc: knowledge/semantic/design/Desktop.md#4121-성적표-읽기
 export interface AgentScoreboard {
   now: string;
   enabled: boolean;
   records: "none" | "ok" | "broken";
   unreadable: string[];
   arms: ScoreboardArm[];
+  costs?: ScoreboardCost[];
   weekly: Record<string, ScoreboardWeekDifference[]>;
   contests: { judged_early: number; judged_at_end: number; closed: number; open: number; chance_at_most: number } | null;
   contest: ScoreboardContest | null;
@@ -151,12 +158,24 @@ const contest = shape({
   })),
   novelty: dictionary(shape(novelty)),
 });
+const modelArm: Check = (value) => typeof value === "string" && /^model:[1-9]\d*$/.test(value);
+const nil: Check = (value) => value === null;
+const availableCost = shape({
+  arm: modelArm, version, state: oneOf("ok"), spent_krw: number, checked: count, dropped: count,
+  drop_rate: nullable(fraction), unknown_calls: count,
+});
+const unavailableCost = shape({
+  arm: modelArm, version, state: oneOf("none", "broken"), spent_krw: nil, checked: nil, dropped: nil, drop_rate: nil, unknown_calls: nil,
+});
+const costs = array((value) => availableCost(value) || unavailableCost(value));
+
 const envelope = shape({
   now: timestamp,
   enabled: (value) => typeof value === "boolean",
   records: oneOf("none", "ok", "broken"),
   unreadable: array((value) => typeof value === "string"),
   arms: array(arm),
+  costs: (value) => value === undefined || costs(value),
   weekly: dictionary(weeks),
   contests: nullable(shape({ judged_early: count, judged_at_end: count, closed: count, open: count, chance_at_most: fraction })),
   contest: nullable(contest),

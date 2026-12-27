@@ -8,6 +8,9 @@ const week = { week: "2027-W03", model: { used: 2, cap: 13 }, random: { used: 1,
 const off: AgentScoreboard = {
   now: "2027-01-04T00:00:00+00:00", enabled: false, records: "none", arms: [], weekly: {}, contests: null, contest: null,
   versions, week: { week: "2027-W01", model: { used: 0, cap: 13 }, random: { used: 0, cap: 12 }, all_runs: { used: 0, cap: 35 } },
+  costs: [{
+    arm: "model:1", version: 1, state: "none", spent_krw: null, checked: null, dropped: null, drop_rate: null, unknown_calls: null,
+  }],
   left: {}, unreadable: [],
 };
 const differences: ScoreboardWeekDifference[] = [
@@ -42,6 +45,7 @@ const open: AgentScoreboard = {
   ],
   weekly: { "model:1": differences },
   contests: { closed: 0, open: 1, judged_early: 0, judged_at_end: 0, chance_at_most: 0.05 },
+  costs: [{ arm: "model:1", version: 1, state: "ok", spent_krw: 1520.4, checked: 41, dropped: 9, drop_rate: 0.2195, unknown_calls: 0 }],
   contest: openContest, versions, week, left: { model: 1 }, unreadable: [],
 };
 const judged: AgentScoreboard = {
@@ -60,7 +64,7 @@ const judged: AgentScoreboard = {
 };
 const broken: AgentScoreboard = {
   ...off,
-  now: open.now, enabled: true, records: "broken", week, unreadable: ["records"],
+  now: open.now, enabled: true, records: "broken", costs: open.costs, week, unreadable: ["records"],
 };
 
 // @doc: knowledge/semantic/design/Desktop.md#4121-성적표-읽기
@@ -73,6 +77,13 @@ export function sampleScoreboard(scene: string | null): AgentScoreboardSource {
         case "off": return { data: off, failure: null };
         case "judged": return { data: judged, failure: null };
         case "broken": return { data: broken, failure: null };
+        case "cost-broken":
+          return {
+            data: { ...open, costs: [{
+              arm: "model:1", version: 1, state: "broken", spent_krw: null, checked: null, dropped: null, drop_rate: null, unknown_calls: null,
+            }] },
+            failure: null,
+          };
         case "disconnect":
           if (read === 2) {
             return { data: null, failure: { code: "dropped", message: "엔진 연결이 끊겼다.", from: "app" } };
