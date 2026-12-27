@@ -56,6 +56,7 @@ def gap_document(gaps: InputGaps, *, with_days: bool = False) -> dict[str, objec
         "day_count": len(days),
         "days_without_universe": len(gaps.days_without_universe),
         "smallest_universe": min(gaps.universe_sizes.values()),
+        "stocks_without_security_group": len(gaps.unknown_groups),
         "limit": MAX_GAP_SHARE,
         "inputs_over_limit": over,
         "alphas_to_measure_separately": separate,

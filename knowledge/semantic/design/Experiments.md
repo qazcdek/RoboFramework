@@ -310,6 +310,7 @@ python -m roboframework.experiments.input_gaps --data-dir <시세 폴더> --star
 - 검사 번호를 받지 않고 시험한 수 M에 들지 않는다. 앞으로의 수익률을 보지 않으며, 기록과 장부를 만들지 않는다. 그래서 검사 기록 폴더를 받지 않는 따로 부르는 명령이다.
 - 결과는 표준 출력의 JSON 하나([gap_document](../../../src/roboframework/experiments/input_gaps.py#gap_document))이고 진행은 표준 오류에 적는다. 되면 0, 잴 수 없으면 까닭을 적고 2다.
 - `inputs`는 입력마다 `share`(기간의 평균), `reasons`(까닭마다의 몫), `is_over_limit`, `delay_days`, `stocks_without_any_row`(줄이 한 번도 없던 종목의 수), `years`(해마다의 `share`와 `reasons`)다. `--daily`면 `days`(날마다의 비율)도 낸다.
+- `stocks_without_security_group`은 증권그룹을 몰라 시세에서 빠진 주식의 수다. 0이 아니면 종목군이 진짜와 다를 수 있다.
 - `inputs_over_limit`은 기간의 평균이 [MAX_GAP_SHARE](../../../src/roboframework/experiments/input_gaps.py#MAX_GAP_SHARE)(2%)보다 큰 입력이고, `alphas_to_measure_separately`는 그 입력을 하나라도 읽는 알파([new_data_catalog](Models.md#1310-숙제의-알파-후보)의 이름)와 까닭이 된 입력이다. 나머지는 `alphas_to_measure_together`다. 막은 알파(공매도 둘)는 어느 쪽에도 없다.
 - **2%는 검사 기간의 평균으로 본다.** 그래서 판정에 쓸 때는 검사할 기간을 `--start`와 `--end`로 준다. 더 긴 기간으로 재면 판정이 달라질 수 있다.
 - **입력이 빈 비율이지 알파가 빈 비율이 아니다.** 기간 연산자는 창의 3분의 2가 있으면 셈하므로, 하루 빈 입력으로 알파가 비지는 않는다.

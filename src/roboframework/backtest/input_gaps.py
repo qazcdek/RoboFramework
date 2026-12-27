@@ -83,6 +83,8 @@ class InputGaps:
     days_without_universe: tuple[date, ...]
     inputs: Mapping[str, InputGap]
     early_data: EarlyData | None
+    # 증권그룹을 몰라 시세에서 빠진 주식. 종목군에 들 수 없어 비율에도 없다.
+    unknown_groups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +164,7 @@ def measure_input_gaps(
         days_without_universe=tuple(empty),
         inputs={name: _summary(reasons[name], sizes, never[name]) for name in names},
         early_data=data.early_data,
+        unknown_groups=tuple(sorted(item.symbol for item in data.unknown_groups)),
     )
 
 

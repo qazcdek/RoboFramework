@@ -24,6 +24,9 @@ KR = Market.KR
 INVESTOR, CREDIT, LOAN = FlowDataset.INVESTOR, FlowDataset.CREDIT, FlowDataset.LOAN
 STOCKS = [Instrument(market=KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK) for number in range(1, 11)]
 FULL, NO_LOAN, NO_DAY, HALTED, NOT_ASKED, LATE, NO_VALUE, DELISTED, HOLE, LAST = STOCKS
+# 거래대금이 가장 크지만 증권그룹이 저장되지 않은 주식.
+UNKNOWN = Instrument(market=KR, symbol="000011", asset_class=AssetClass.STOCK)
+STOCKS.append(UNKNOWN)
 BACKFILLED = datetime(2025, 6, 1, tzinfo=UTC)
 # 기준일이 이날부터면 그때 알던 판을 쓴다.
 SINCE = date(2024, 12, 20)
@@ -64,7 +67,7 @@ def _write_prices(folder: Path, days: list[date], close: int = 1000) -> None:
     AdjustedDailyBarStore(folder).replace(KR, adjusted)
     IndexCloseStore(folder).update(KR, "KOSPI", dict.fromkeys(days, Decimal(2600)))
     IndexCloseStore(folder).update(KR, "CD91", dict.fromkeys(days, Decimal("3.5")))
-    SecurityGroupStore(folder).update(KR, {item.symbol: "ST" for item in STOCKS})
+    SecurityGroupStore(folder).update(KR, {item.symbol: "ST" for item in STOCKS if item != UNKNOWN})
 
 
 def _fetch(
@@ -138,6 +141,7 @@ def test_the_blanks_are_those_of_the_screening(folder: Path) -> None:
     before = _tree(folder)
     gaps = measure_input_gaps(folder, START, END)
     assert _tree(folder) == before
+    assert gaps.unknown_groups == (UNKNOWN.symbol,)
     assert measure_input_gaps(folder, START, END) == gaps
     past = PastMarketData(StoredDailyMarketData(folder, end=END), END)
     days = [day for day in DAYS if START <= day <= END]

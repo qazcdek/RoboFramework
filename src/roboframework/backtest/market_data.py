@@ -16,7 +16,7 @@ from types import MappingProxyType
 from roboframework.features import DailySeries
 from roboframework.market import Bar, BarInterval, Instrument, Market, require_decimal
 
-from .external import MAX_DELAY, ExternalSource, external_columns
+from .external import MAX_DELAY, ExternalSource, add_external
 from .history import QuoteHistory
 
 _SETTLED_TIME = time(20, 30)
@@ -196,11 +196,9 @@ class PastMarketData(DailyMarketData):
         source = self.external_source()
         if source is None:
             raise ValueError(f"the market data has no source of the external inputs {names}")
-        wider = self._history.series(max(first - MAX_DELAY, 0), len(self._days))
-        columns = external_columns(source, names, series, wider, self._history.trading_days)
-        return MappingProxyType(
-            {instrument: item.with_external(columns[instrument]) for instrument, item in series.items()}
-        )
+        # 첫날부터 읽었으면 앞쪽에 더 읽을 날이 없다. 같은 자료를 두 벌 들지 않는다.
+        wider = self._history.series(max(first - MAX_DELAY, 0), len(self._days)) if first else series
+        return MappingProxyType(add_external(source, names, series, wider, self._history.trading_days))
 
     def external_source(self) -> ExternalSource | None:
         """원본의 원천."""

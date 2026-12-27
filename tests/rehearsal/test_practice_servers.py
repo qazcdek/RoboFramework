@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -195,6 +195,12 @@ def _cancel(server: Running, order_id: str, quantity: int) -> dict[str, Any]:
         "EXCG_ID_DVSN_CD": "KRX",
     }
     return json.loads(_send(server, "cancel", body).body)  # type: ignore[no-any-return]
+
+
+_CANCEL_NOTHING = {
+    "CANO": ACCOUNT, "ACNT_PRDT_CD": "01", "KRX_FWDG_ORD_ORGNO": "06010", "ORGN_ODNO": "0009999999", "ORD_DVSN": "00",
+    "RVSE_CNCL_DVSN_CD": "02", "ORD_QTY": "1", "ORD_UNPR": "0", "QTY_ALL_ORD_YN": "Y", "EXCG_ID_DVSN_CD": "KRX",
+}  # fmt: skip
 
 
 def _today(broker: KisLiveBroker) -> list[Any]:
@@ -716,6 +722,98 @@ def test_not_before_waits_for_the_clock(
     assert len(_today(broker)) == 1
 
 
+def test_tokens_get_old(start: Callable[..., Running], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """발급한 지 6시간 안에는 같은 토큰, 그 뒤에는 새 토큰이다. 옛 토큰은 제 만료 때까지 된다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    first = practice_http.now().replace(hour=8, minute=0, second=0, microsecond=0)
+    clock = [first]
+    for module in (practice_http, fake_kis):
+        monkeypatch.setattr(module, "now", lambda: clock[0])
+    server = start(fake_kis.FakeKis)
+    url = f"https://{fake_kis.FakeKis.host}{fake_kis.TOKEN_PATH}"
+    body = json.dumps({"grant_type": "client_credentials", "appkey": KEY, "appsecret": SECRET}).encode()
+    seen = []
+    for hours in (0, 5.99, 6, 11.99, 24):
+        clock[0] = first + timedelta(hours=hours)
+        answer = json.loads(server(HttpRequest(method="POST", url=url, body=body)).body)
+        until = datetime.strptime(answer["access_token_token_expired"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=practice_http.KST)
+        assert timedelta(seconds=answer["expires_in"]) == until - clock[0]
+        seen.append((answer["access_token"][-1], until - first))
+    day = timedelta(days=1)
+    assert seen == [("1", day), ("1", day), ("2", day * 1.25), ("2", day * 1.25), ("3", day * 2)]
+
+    def ask(hours: float, number: int) -> str:
+        clock[0] = first + timedelta(hours=hours)
+        _send(server, "cancel", _CANCEL_NOTHING, token=f"PRACTICE-TOKEN-{number:06d}")
+        return str(server.lines("cancel")[-1]["token"])
+
+    assert [ask(23.99, 1), ask(24, 1), ask(24, 2), ask(29.99, 2), ask(30, 2), ask(30, 3)] == [
+        "match", "old", "match", "match", "old", "match",
+    ]  # fmt: skip
+    assert ask(30, 4) == ask(30, 0) == "other"
+
+
+def test_a_refused_token_that_comes_back_ends_in_auth(
+    start: Callable[..., Running], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """거절된 토큰을 6시간 안에 또 주면 우리 연결은 AUTH로 끝나고, 조회 한 번에 발급은 한 번만 묻는다. 6시간이 지나면 이어진다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    clock = [practice_http.now().replace(hour=9, minute=0, second=0, microsecond=0)]
+    for module in (practice_http, fake_kis):
+        monkeypatch.setattr(module, "now", lambda: clock[0])
+    server = start(fake_kis.FakeKis, _fault("또 같은 토큰", "token_stuck", "balance", {"nth": 2}))
+    broker = _broker(server, tmp_path, clock=lambda: clock[0])
+    _cash(broker)
+
+    def calls_of_a_refused_look(asking: KisLiveBroker) -> list[str]:
+        before = len(server.lines())
+        with pytest.raises(KisBrokerError) as caught:
+            asking.get_balances()
+        assert caught.value.kind is FailureKind.AUTH
+        return [line["call"] for line in server.lines()[before:]]
+
+    assert calls_of_a_refused_look(broker) == ["balance", "token", "balance"]
+    # 다음 조회도, 새로 뜬 프로세스도 발급을 한 번만 묻고 끝난다.
+    assert calls_of_a_refused_look(broker) == ["token", "balance"]
+    clock[0] += timedelta(hours=5, minutes=59)
+    assert calls_of_a_refused_look(_broker(server, tmp_path, clock=lambda: clock[0])) == ["token", "balance"]
+    assert len(server.lines("token")) == 4
+    clock[0] += timedelta(minutes=1)
+    assert _cash(broker) == (3_000_000, 3_000_000)
+    assert len(server.lines("token")) == 5
+    refused = [line["answer"]["code"] for line in server.lines("balance") if line["answer"]["kind"] != "ok"]
+    assert refused == ["EGW00123"] * 4
+    requests = rehearsal._requests((server.folder / rehearsal.REQUESTS_FILE).read_bytes())
+    assert [item.answer for item in requests].count("token_refused") == 4 and all(item.is_ours for item in requests)
+
+
+@pytest.mark.parametrize("minutes", [-10, -4, 0, 1])
+def test_the_next_day_at_the_same_time_goes_on(
+    start: Callable[..., Running], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minutes: int
+) -> None:
+    """시계를 다음 날 같은 때로 옮겨도 우리 연결이 이어서 조회하고, 토큰을 묻는 일은 하루에 한 번뿐이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    clock = [practice_http.now().replace(hour=9, minute=0, second=0, microsecond=0)]
+    for module in (practice_http, fake_kis):
+        monkeypatch.setattr(module, "now", lambda: clock[0])
+    server = start(fake_kis.FakeKis)
+    _cash(_broker(server, tmp_path, clock=lambda: clock[0]))
+    clock[0] += timedelta(days=1, minutes=minutes)
+    for _ in range(3):
+        # 10분 앞이면 옛 토큰이 아직 되고, 그 뒤 하루가 지나는 사이에 새로 받는다.
+        for _ in range(2):
+            assert _cash(_broker(server, tmp_path, clock=lambda: clock[0])) == (3_000_000, 3_000_000)
+        clock[0] += timedelta(minutes=6)
+    assert len(server.lines("token")) == 2
+    assert all(line["answer"]["kind"] == "ok" for line in server.lines())
+
+
 def test_another_account_and_a_removed_key(start: Callable[..., Running], tmp_path: Path) -> None:
     """다른 계좌의 잔고를 답할 수 있고, 앱키를 없애면 모든 요청을 거절한다.
 
@@ -839,6 +937,29 @@ def test_a_restart_keeps_the_account_and_the_ledger(start: Callable[..., Running
         start(fake_kis.FakeKis)
 
 
+@pytest.mark.parametrize("change", ["old", "added"])
+def test_state_of_another_version_does_not_start(start: Callable[..., Running], tmp_path: Path, change: str) -> None:
+    """앞 판이 남긴 상태 파일이면 새 폴더를 쓰라고 말하고 시작하지 않는다. 장부와 상태 파일은 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    first = start(fake_kis.FakeKis)
+    _cash(_broker(first, tmp_path))
+    first.finish()
+    path = first.folder / "kis-state.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if change == "old":
+        del saved["app"]["tokens"], saved["app"]["stuck"]
+        saved["app"]["token_expires"] = None
+    else:
+        saved["app"]["later"] = 1
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    before = {each.name: each.read_bytes() for each in first.folder.iterdir()}
+    with pytest.raises(practice_http.ConfigError, match="another version.*use a new folder"):
+        start(fake_kis.FakeKis)
+    assert {each.name: each.read_bytes() for each in first.folder.iterdir()} == before
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -857,6 +978,7 @@ def test_a_restart_keeps_the_account_and_the_ledger(start: Callable[..., Running
         {"faults": [_fault("a", "account_change", "buy", cash=1, revoke_key=True)]},
         {"faults": [_fault("a", "other_account", "balance")]},
         {"faults": [_fault("a", "refuse", "buy")]},
+        {"faults": [_fault("a", "token_stuck", "start")]},
         {"faults": [_fault("a", "no_answer", "buy", {"not_before": "9:00"})]},
     ],
 )

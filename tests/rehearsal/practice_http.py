@@ -375,11 +375,14 @@ class PracticeServer(ThreadingHTTPServer):
         try:
             saved = json.loads(self._state_path.read_text(encoding="utf-8"))
             digest, stopped = saved["config"], saved["stopped"]
-            self._sequence, self._schedule.state, self.app.state = saved["sequence"], saved["schedule"], saved["app"]
+            sequence, schedule, state = saved["sequence"], saved["schedule"], saved["app"]
+            is_same_version = set(state) == set(self.app.state)
         except (OSError, ValueError, KeyError, TypeError):
             raise ConfigError(f"cannot read {self._state_path.name}; use a new folder") from None
         need(digest == self._digest, "the config changed since this folder was started; use a new folder")
         need(not stopped, "the practice was stopped by an unexpected request; use a new folder")
+        need(is_same_version, f"{self._state_path.name} was made by another version of this server; use a new folder")
+        self._sequence, self._schedule.state, self.app.state = sequence, schedule, state
         return True
 
     def _save(self, *, stopped: bool = False) -> None:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import PastMarketData
+from roboframework.backtest import PastMarketData, external
 from roboframework.backtest.external import (
     ExternalSource,
     Point,
@@ -167,6 +167,9 @@ class TestDelayAndShares:
         )
         foreign = _column(data, "foreign_net")
         assert [foreign[_day(offset)] for offset in range(1, 8)] == [-30, -30, -30, -45, -30, -30, -30]
+        merged = PastMarketData(SourcedData({A: _prices(8)}, factors={(A, 4): Fraction(1, 5)}, source=source), _day(7))
+        foreign = _column(merged, "foreign_net")
+        assert [foreign[_day(offset)] for offset in range(1, 8)] == [-30, -30, -30, -6, -30, -30, -30]
 
     def test_the_count_does_not_change_the_value_of_a_day(self) -> None:
         source = FakeSource(
@@ -293,6 +296,36 @@ class TestRefusedAndUnchanged:
         assert PastMarketData(sourced, _day(5)).daily_series(4, external=()) == expected
         assert all(item.external == () for item in expected.values())
 
+    def test_reading_in_parts_changes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """종목을 어떻게 나눠 읽어도 값과 종목의 차례가 같고, 한 번에 묻는 자리는 나눈 만큼이다."""
+        stocks = [Instrument(market=Market.KR, symbol=f"{number:06d}", asset_class=A.asset_class) for number in (5, 3, 9, 1)]
+        versions: dict = {}
+        for scale, item in enumerate(stocks, start=1):
+            versions |= _every_day(FlowDataset.INVESTOR, "foreign_net_qty", item, 12, scale)
+            versions |= _every_day(FlowDataset.LOAN, "balance_qty", item, 12, scale)
+        versions[FlowDataset.INVESTOR, stocks[1].symbol, _day(9)] = [(datetime(2099, 1, 1, tzinfo=UTC), {"foreign_net_qty": Decimal(1)})]
+        names = ["foreign_net", "pension_net", "lending_balance"]
+        prices = {item: _prices(12, missing=[number + 2]) for number, item in enumerate(stocks)}
+
+        def read(size: int, count: int | None) -> tuple[list, list[int]]:
+            monkeypatch.setattr(external, "_BATCH", size)
+            source = FakeSource(versions, since={FlowDataset.INVESTOR: _day(6)})
+            data = SourcedData(prices, source=source, factors={(stocks[2], 7): Fraction(5)})
+            sizes = []
+            original = source.read
+            monkeypatch.setattr(source, "read", lambda *asked: (sizes.append(len(asked[2])), original(*asked))[1])
+            series = PastMarketData(data, _day(11)).daily_series(count, external=names)
+            return [(item, one, one.external) for item, one in series.items()], sizes
+
+        for count in (None, 5):
+            whole, once = read(100, count)
+            assert [item for item, *_ in whole] == stocks and len(once) == 3
+            for size in (1, 3):
+                parts, asked = read(size, count)
+                assert parts == whole and sum(asked) == sum(once)
+                assert max(asked) <= size * 12
+        assert any(value is None for _, _, columns in whole for value in dict(columns)["foreign_net"])
+
     def test_without_a_source_inputs_are_refused(self) -> None:
         data = PastMarketData(FakeMarketData({A: _prices(4)}), _day(3))
         with pytest.raises(ValueError, match="no source"):
@@ -348,6 +381,11 @@ class TestStoredSource:
         other = (A.symbol, _day(1), second)
         values = source.read(FlowDataset.INVESTOR, "foreign_net_qty", [before, middle, after, other])
         assert values == {before: None, middle: Decimal(10), after: Decimal(11), other: None}
+        together = source.read_columns(FlowDataset.INVESTOR, ["foreign_net_qty", "pension_net_qty"], [before, after])
+        assert together == {
+            "foreign_net_qty": {before: None, after: Decimal(11)},
+            "pension_net_qty": {before: None, after: None},
+        }
         FlowProgressLog(tmp_path).start_daily(Market.KR, FlowDataset.INVESTOR, _day(1))
         assert source.daily_since(FlowDataset.INVESTOR) == _day(1)
 
@@ -355,6 +393,10 @@ class TestStoredSource:
         source = StoredExternalSource(tmp_path)
         with pytest.raises(ValueError, match="no credit data"):
             source.read(FlowDataset.CREDIT, "loan_balance_qty", [(A.symbol, _day(0), _EARLY)])
+
+    def test_data_never_collected_is_refused_without_stocks(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="no loan data"):
+            external.add_external(StoredExternalSource(tmp_path), ["lending_balance"], {}, {}, [_day(0)])
 
     def test_an_unknown_column_is_refused(self, tmp_path: Path) -> None:
         FlowProgressLog(tmp_path).add(Market.KR, FlowDataset.LOAN, {A.symbol: [(_day(0), _day(0))]}, _EARLY)

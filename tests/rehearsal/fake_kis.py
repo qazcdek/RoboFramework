@@ -6,6 +6,7 @@
 """
 
 import json
+import re
 import sys
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
@@ -53,6 +54,8 @@ _BRANCH = "06010"
 _SYMBOL = r"[0-9A-Z]{6,7}"
 _NUMBER = r"[0-9]{1,15}"
 _HOLIDAY_DAYS = 24
+_TOKEN_LIFE = timedelta(days=1)
+_TOKEN_REPEAT = timedelta(hours=6)
 # 연습의 계좌번호는 0000으로 시작한다. 주문 번호(10자리)에 0000이 앞에 오면 그 안의 여덟 자리가 계좌번호로 가려질 수 있다.
 _FIRST_ORDER = 5_000_001
 
@@ -103,6 +106,7 @@ class FakeKis(App):
         "account_change": {"app_order", "holding", "cash", "fill_open", "revoke_key"},
         "drop_field": {"field"},
         "other_account": set(),
+        "token_stuck": set(),
     }
 
     def __init__(self, config: Mapping[str, Any]) -> None:
@@ -144,7 +148,7 @@ class FakeKis(App):
             self._other = {**_account(other), "orders": []}
         for fault in config.get("faults", []) if isinstance(config.get("faults", []), list) else []:
             self._check_fault(fault)
-        self.state = {**_account(config), "orders": [], "next_order": _FIRST_ORDER, "token": 1, "token_expires": None, "revoked": False}
+        self.state = {**_account(config), "orders": [], "next_order": _FIRST_ORDER, "token": 0, "tokens": {}, "stuck": [], "revoked": False}
 
     def _check_fault(self, fault: Any) -> None:
         if not isinstance(fault, dict) or fault.get("do") not in self.own_faults:
@@ -154,6 +158,8 @@ class FakeKis(App):
             need(call in ("order", "buy", "sell"), f"{name}: outcome needs an order")
             need(fault.get("result") in ("filled", "partial", "open", "rejected", "overfilled"), f"{name}: bad result")
             need(is_count(fault.get("quantity", 1), 1), f"{name}: quantity must be positive")
+        elif kind == "token_stuck":
+            need(call != "start", f"{name}: no token is given yet at start")
         elif kind == "drop_field":
             need(call in _DROPPABLE and isinstance(fault.get("field"), str), f"{name}: drop_field needs a query and a field")
         elif kind == "other_account":
@@ -258,19 +264,24 @@ class FakeKis(App):
     def _token_state(self, header: str | None) -> str:
         if not header:
             return "absent"
-        number = self.state["token"]
-        if header == f"Bearer {_token(number)}":
-            expires = self.state["token_expires"]
-            if expires is None:
-                return "other"  # 아직 발급하지 않았다.
-            return "old" if now() >= datetime.fromisoformat(expires) else "match"
-        return "old" if header in {f"Bearer {_token(old)}" for old in range(1, number)} else "other"
+        found = re.fullmatch(r"Bearer PRACTICE-TOKEN-([0-9]{6})", header, re.ASCII)
+        if found is None or not 1 <= int(found[1]) <= self.state["token"]:
+            return "other"  # 발급한 적이 없다.
+        if int(found[1]) in self.state["stuck"]:
+            return "old"
+        expires = self.state["tokens"].get(str(int(found[1])))
+        return "match" if expires is not None and now() < datetime.fromisoformat(expires) else "old"
 
     # 고장
 
     def change(self, fault: Mapping[str, Any], call: Call | None) -> None:
         """이 서버만의 고장: 계좌를 바꾸거나 이번 답의 내용을 정한다."""
-        if fault["do"] != "account_change":
+        if fault["do"] == "token_stuck":
+            # 지금까지 준 토큰을 거절하지만, 6시간 안에 다시 물으면 거절된 그 토큰을 또 준다.
+            self.state["stuck"] = list(range(1, self.state["token"] + 1))
+            if call is not None and call.record.get("token") == "match":
+                call.record["token"] = "old"
+        elif fault["do"] != "account_change":
             assert call is not None
             call.data.setdefault(fault["do"], fault)
         elif "app_order" in fault:
@@ -381,25 +392,23 @@ class FakeKis(App):
         """초당 거래건수 초과와, 서버가 토큰을 버린 것."""
         if kind == "rate_limit":
             return self.refusal(call, code="EGW00201", message="초당 거래건수를 초과하였습니다.", status=500)
-        self.state["token"] += 1
-        self.state["token_expires"] = None
+        self.state["tokens"].clear()
         return self.refusal(call, code="EGW00123", message="기간이 만료된 token 입니다.", status=500)
 
     def _answer_token(self) -> Answer:
-        at = now()
-        expires = self.state["token_expires"]
-        if expires is not None and at >= datetime.fromisoformat(expires):
+        at, tokens = now(), self.state["tokens"]
+        expires = tokens.get(str(self.state["token"]))
+        # 발급한 지 6시간 안이면 같은 토큰을 준다. 지나면 새로 주고, 옛 토큰은 제 만료 때까지 된다.
+        if expires is None or at - (datetime.fromisoformat(expires) - _TOKEN_LIFE) >= _TOKEN_REPEAT:
             self.state["token"] += 1
-            expires = None
-        if expires is None:
-            expires = self.state["token_expires"] = (at + timedelta(days=1)).isoformat(timespec="seconds")
+            expires = tokens[str(self.state["token"])] = (at + _TOKEN_LIFE).isoformat(timespec="seconds")
         until = datetime.fromisoformat(expires)
         return Answer(
             {
                 "access_token": _token(self.state["token"]),
                 "access_token_token_expired": until.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
                 "token_type": "Bearer",
-                "expires_in": 86400,
+                "expires_in": int((until - at).total_seconds()),
             }
         )
 

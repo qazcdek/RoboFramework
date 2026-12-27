@@ -272,6 +272,8 @@ def run_screening(
         find_part(PartKind.FEATURE, choice.name).column(choice.params) for choice in BASE_FEATURES
     )
     volatility = base[-1]
+    # 검사는 통계량과 수익률만 쓴다. 다 쓴 시세를 들고 있으면 가장 큰 메모리가 그만큼 는다.
+    del series, visible
     screening = screen_alphas(
         features,
         returns,

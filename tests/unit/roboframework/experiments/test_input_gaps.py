@@ -24,7 +24,7 @@ def _gaps(shares: Mapping[str, float]) -> InputGaps:
         return InputGap(total=total, years={DAY.year: total}, days={DAY: share}, without_any_row=stocks)
 
     return InputGaps(
-        universe_sizes={DAY: 200}, days_without_universe=(), early_data=None,
+        universe_sizes={DAY: 200}, days_without_universe=(), early_data=None, unknown_groups=("000009",),
         inputs={name: gap(shares.get(name, 0.0)) for name in MEASURED_INPUTS},
     )  # fmt: skip
 
@@ -50,6 +50,7 @@ def test_alphas_that_read_an_input_over_the_limit() -> None:
     assert (lending["is_over_limit"], lending["delay_days"], lending["stocks_without_any_row"]) == (True, 3, 1)
     assert lending["years"]["2024"]["reasons"]["no_row_ever"] == 0.0201
     assert "days" not in lending
+    assert found["stocks_without_security_group"] == 1
 
 
 def test_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
