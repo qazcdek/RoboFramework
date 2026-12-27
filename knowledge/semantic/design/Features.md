@@ -234,7 +234,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - [StockFeature](../../../src/roboframework/features/parts.py#StockFeature)(종목마다): `compute(history, params) -> float | None`. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
 - [UniverseFeature](../../../src/roboframework/features/parts.py#UniverseFeature)(종목군 전체): `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다. `is_ready(history, params) -> bool`은 그 종목을 계산에 넣을 수 있는지다. 넣을 수 없는 종목은 종목군에 들지 않는다.
 
-부품이 받는 [StockHistory](../../../src/roboframework/features/history.py#StockHistory)는 종목 하나의 마지막 `window`거래일이다. 종목 코드와 날짜는 없다. 날은 "며칠 전"으로만 가리키고, 그날 뒤나 `window`보다 앞을 물으면 `ValueError`다.
+부품이 받는 [StockHistory](../../../src/roboframework/features/history.py#StockHistory)는 종목 하나의 마지막 `window`거래일이다. 종목 코드와 날짜는 없다. 날은 "며칠 전"으로만 가리키고, 그날 뒤나 `window`보다 앞을 물으면 `ValueError`다. **날 수는 진짜 `int`만, 식은 진짜 `Formula`만 받고 아니면 `TypeError`다.** `int`를 상속해 뺄셈을 바꾼 값은 "며칠 전"으로 그날 뒤를 가리킬 수 있고, 식처럼 꾸민 객체는 종목의 안쪽 자료를 넘겨받을 수 있기 때문이다. 참·거짓도 `int`가 아니라고 본다. 시장의 요약 값(`market`)의 날 수도 같다.
 
 | 이름 | 뜻 |
 | --- | --- |
@@ -299,11 +299,59 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 예측 대상: 매매할 수 있으면 `label`로 만든 정답을 `to_returns`로 되돌린 값이 처음의 수익률과 같다.
 - 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다. 한도는 끝난 뒤에 잰다. 멈추지 않는 코드를 끊는 일은 격리 실행이 한다.
 - 예측 대상과 모델 구조의 가짜 자료에는 부품이 `required_features`로 밝힌 열이 든다. 값은 가짜 시세로 그 통계량을 실제로 계산한 것에서 뽑는다.
-- 부품의 소스 파일이 다음을 지킨다.
-  - 가져오는 모듈이 [허락한 것](Models.md#114-부품의-판과-코드)뿐이다.
-  - 이 프로젝트의 것은 `from roboframework.features import …`과 `from roboframework.models import …`로만, 부품을 만드는 데 쓰는 이름만 가져온다. 안쪽 모듈이나 저장 함수를 가져오면 그것을 거쳐 파일에 닿는다. 이 저장소의 기본 제공 부품은 패키지 안에 있어 맨 위에서 가져올 수 없으므로, 정해 둔 계산 모듈만 상대 경로로 가져온다.
-  - 밑줄로 시작하는 속성은 `self`와 `cls`의 것만 쓴다(`super().__init__`은 된다). `history`의 안쪽 값을 꺼내 그날 뒤를 보는 길을 막는다.
-  - `open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `setattr`, `vars`, `globals`, `locals`를 쓰지 않는다.
+- 부품의 소스 파일이 다음을 지킨다. [check_part_source](../../../src/roboframework/models/part_checks.py#check_part_source)`(source, *, package="")`가 **글을 문법 나무로 읽기만 하고 가져오거나 실행하지 않는다.** 그래서 부품을 만들기 앞에 글만으로도 볼 수 있다. `package`는 기본 제공 부품의 패키지 이름이고, 에이전트의 부품은 비워 둔다. **어떤 글을 주어도 통과하거나 `PartCheckError`로 끝난다.** 읽을 수 없는 글(문법 오류, 너무 깊은 괄호, 널 글자)과, 파이썬이 우리와 다르게 읽을 글(UTF-8이 아니라고 적은 글, `\n` 없이 홀로 선 `\r`)도 거절한다. 규칙은 막을 것이 아니라 **허락할 것의 목록**으로 적는다.
+  - **모듈과 그 안의 이름**이 모두 [허락한 것](Models.md#114-부품의-판과-코드)뿐이다. `import math`든 `from math import …`든 같은 목록을 본다. 표준 모듈은 안에서 가져온 다른 모듈(`statistics.sys`, `collections._sys`)을 품고 있기 때문이다. 글을 코드로 돌리는 이름(`typing.get_type_hints`, `dataclasses.make_dataclass`)도 목록에 없다. `from __future__ import annotations`는 받는다.
+  - 모듈은 `모듈.이름`으로만 쓴다. 다른 이름에 담거나 함수에 넘기면 목록을 볼 수 없다. 한 이름에 두 모듈을 담지 않는다. 별표(`*`)로 가져오지 않는다.
+  - 이 프로젝트의 것은 `from roboframework.features import …`과 `from roboframework.models import …`로만, 부품을 만드는 데 쓰는 이름만 가져온다. 안쪽 모듈이나 저장 함수를 가져오면 그것을 거쳐 파일에 닿는다. 이 저장소의 기본 제공 부품은 패키지 안에 있어 맨 위에서 가져올 수 없으므로, 정해 둔 계산 모듈만 상대 경로로 가져온다. 그때도 밑줄 이름과 표준 모듈의 이름은 가져오지 않는다.
+  - **밑줄로 시작하는 속성은 쓰지 않는다. `self`와 `cls`의 것도 그렇다**(`super().__init__`만 된다). `history`의 안쪽 값을 꺼내 그날 뒤를 보는 길을 막는다. `self`는 이름일 뿐이라, `self = history`나 `Gap.peek(history)`로 부르면 남의 안쪽 값이 된다. 부품의 자기 속성과 메서드는 밑줄 없이 짓는다. 모듈 맨 위의 `_days` 같은 이름은 된다.
+  - 밑줄 이름을 글자나 다른 문법으로 닿지 않는다: `format`과 `format_map` 메서드(f-문자열을 쓴다. 그 안의 식은 위의 규칙으로 본다), `match`의 클래스 꼴(`case Name(…)`), 밑줄로 시작하는 이름붙은 인자.
+  - 파이썬의 내장 이름은 계산에 쓰는 것(`len`, `sum`, `sorted`, `range`, 예외 등)만 쓴다. `open`, `eval`, `getattr`, `hasattr`, `vars`, `print` 등은 목록에 없고, 같은 이름의 변수나 인자를 새로 만들어도 거절한다. 가려진 이름인지 진짜인지를 가리지 않기 위해서다. 두 밑줄로 시작하는 이름은 `__name__`, `__slots__`, `__all__`만 된다.
+  - **위의 이름 규칙은 이름이 적히는 모든 자리에 건다.** 변수와 인자뿐 아니라 `case … as 이름`, `case {**이름}`, `except … as 이름`, `import … as 이름`, 함수·클래스·타입 인자의 이름, `global`과 `nonlocal`도 같다. 자리마다 따로 보면 하나가 빠지므로(`case {**__annotations__}`가 그랬다), 문법의 마디마다 이름이 든 칸을 표 하나에 적고 거기서 한꺼번에 모은다. **표에 없는 문법은 거절하고**, 표가 지금 파이썬의 문법과 다르면 시험이 실패한다.
+  - 실행 중인 코드의 안쪽을 여는 속성(제너레이터의 `gi_frame`, 프레임의 `f_globals`, `tb_frame` 등)을 쓰지 않는다. 밑줄로 시작하지 않지만 내장 이름 모두에 닿는다.
+  - **속성을 바꾸거나 지우는 것은 `self.이름`만 된다.** 가져온 클래스나 모듈의 함수를 바꿔치기하는 길을 막는다. `self`와 `cls`는 class 문 바로 안의 함수의 첫 인자로만 만든다(대입, 반복, 람다와 보통 함수의 인자로는 못 만든다). **남는 길**: 메서드를 클래스에서 꺼내 `Gap.put(StockHistory, …)`로 부르면 `self`가 남의 것이 된다. 글만 보고는 가리지 못한다.
+  - **글을 이름으로 하는 클래스를 만들지 않는다.** `dataclass`는 칸의 이름을 이어 붙여 코드로 돌리므로, class 문에 바로 붙은(맨 아래의) 장식으로만 쓴다. `type`은 `type(x)`를 견주는 데만 쓴다(`type(x) is int`). 클래스의 클래스를 꺼내면 새 클래스를 만들 수 있기 때문이다. `metaclass=`와 `ABCMeta`, `TypedDict`는 쓰지 않는다.
+  - 두 밑줄 메서드는 정해 둔 것(`__init__`, `__post_init__`, `__call__`, `__len__`, `__iter__`, `__getitem__`, 견줌, `__repr__` 등)만 정의한다. 클래스를 만드는 일이나 남의 셈에 끼어드는 것(`__new__`, `__init_subclass__`, `__rsub__`, `__index__` 등)은 없다.
+  - **외운 답의 표를 숨기지 못하게 크기를 묶는다.** 개수가 아니라 길이로 센다. 4,000자리 수 하나나 긴 바이트 하나도 표가 되기 때문이다. 부품 하나인 파일(`package`가 빈 것)에만 건다. 기본 제공 부품은 한 파일에 여럿이 있고 사람이 검토한다.
+
+    | 재는 것 | 한도 |
+    | --- | --- |
+    | 파일(UTF-8 바이트). 문법을 읽기 앞에 본다 | 32,768 |
+    | 수, `True`·`False`·`None`을 적은 글자 수의 합 | 400 |
+    | 글과 바이트 상수의 바이트 수의 합(설명 글도 듦. 한글은 한 글자에 3) | 2,000 |
+    | 서로 다른 이름(변수, 속성, 인자, 함수, 클래스, 모듈)의 바이트 수의 합(한글은 한 글자에 3) | 2,000 |
+    | 묶음 하나의 항목 수, 부르기 하나의 인자 수 | 64 |
+
+    견줄 값: 부품 열다섯 남짓이 든 `builtin_parts.py`가 수 205자, 이름 1,401바이트, 묶음 14다. 짧은 이름 몇 개를 여러 문장에 되풀이해 적은 표처럼 식의 모양에 숨긴 것은 다 막지 못한다. 그것은 파일의 크기로만 묶인다.
+  - **이 검사는 실수를 빨리 알려 주는 첫 거름이다.** 돌아가는 길이 더 있다고 보고, 막는 일은 격리와 밖의 판정에 맡긴다([에이전트 설계 19절](EngineAgents.md#19-코드-툴의-격리-검사와-계산8단계의-설계-m5-t2)). 이것을 지났다고 에이전트의 코드를 격리 밖에서 돌리지 않는다.
+  - **거절의 까닭**은 [PartCheckError](../../../src/roboframework/models/part_checks.py#PartCheckError)의 `code`에 이름으로도 담는다. 글은 사람이 읽는 것이라 바뀔 수 있고, 코드는 `code`를 본다. `add_part`와 `check_part`를 거쳐도 남는다. 소스 검사 밖의 거절은 `None`이다. 파일에 부품이 하나인지(`not_one_part`)는 여기서 보지 않는다.
+
+    | `code` | 거절한 것 |
+    | --- | --- |
+    | `source_too_big` | 파일의 크기 |
+    | `source_syntax` | 읽을 수 없는 글, UTF-8이 아니라고 적은 글, 홀로 선 `\r` |
+    | `module_not_allowed` | 가져올 수 없는 모듈 |
+    | `name_not_allowed` | 모듈 안의 이름, 내장 이름, `format`과 실행 중인 코드의 속성, 모듈을 옮겨 담기, 남의 속성 바꾸기, `self`·`cls` 만들기, `type`과 `dataclass`의 다른 쓰임, 메타클래스, 정하지 않은 두 밑줄 메서드 |
+    | `private_attribute` | 밑줄 속성, 밑줄 인자, `match`의 클래스 꼴 |
+    | `too_many_constants` | 수, 글, 이름, 묶음의 길이 한도 |
+  - 시험은 [TestPartSource](../../../tests/unit/roboframework/models/test_part_checks.py#TestPartSource)다. 나쁜 소스는 문자열로만 넣고 실행하지 않는다.
+
+**가짜 시세.** [make_fake_market](../../../src/roboframework/models/fake_market.py#make_fake_market)`(seed, days, *, stocks=12, redraw_after=None, redraw_seed=None) -> `[FakeMarket](../../../src/roboframework/models/fake_market.py#FakeMarket)이 만든다. `check_part`는 고정한 씨앗으로, 에이전트의 부품을 격리에서 검사하는 쪽([에이전트 설계 19.3](EngineAgents.md#193-무엇을-묻고-어떻게-견주나))은 검사마다 새 씨앗으로 쓴다.
+
+- 씨앗이 같으면 어느 프로세스에서나 같은 자료다. 파일을 읽지 않는다. **날짜와 종목 코드는 들지 않는다.** 자리로만 가리키고, 날짜는 쓰는 쪽이 붙인다.
+- 실제 시세의 모양을 흉내 낸다. 종목마다 가격대(처음 3,000~300,000원), 흔들림, 거래량이 다르고, 하루 움직임은 제한폭 안이다. 종목 셋에 하나는 거래 없는 날이 있고(며칠 이어지기도 함), 여섯에 하나는 도중에 상장하며, 바깥 입력과 지수에는 빈 날이 있다. 어느 종목이 그런지는 씨앗이 정한다. 종목이 셋보다 적으면 거래 없는 날이, 여섯보다 적으면 도중 상장이 없다. 나머지 종목은 빠진 날이 없고, 그 종목의 바깥 입력과 지수는 첫 7일에만 빈다. 창 전체가 차야 값을 내는 부품이 씨앗을 잘못 만나 "값을 낸 적이 없음"으로 거절되지 않게 하려는 것이다. 그래서 자료는 창보다 7일 넘게 길게 만든다(`check_part`는 15일).
+- 가격은 늘 짝수라 2:1 분할 뒤에도 정수다.
+- 격리 검사의 물음마다 쓰는 모양:
+
+| 모양 | 부르는 법 |
+| --- | --- |
+| 그날 뒤만 새로 뽑음 | `redraw_after=<자리>, redraw_seed=<다른 씨앗>`. 그날까지는 바이트까지 같고, 뒤는 앞의 마지막 가격에서 같은 방법으로 이어진다. 그날까지 상장하지 않은 종목의 상장일도 새로 뽑는다 |
+| 짧은 자료 | `cut(first, stop)` |
+| 분할 | `split_at(position)` |
+| 그날 뒤에 상장하는 종목 셋을 더함 | `list_later(position)`. 새로 지어낸 종목이고 맨 앞에 든다 |
+| 종목의 차례를 뒤집음 | `backwards()` |
+
+- `check_part`의 "그날 뒤의 자료를 바꾼다"는 새로 뽑지 않고 값을 곱해 바꾼다. 모든 값이 틀림없이 달라져 더 잘 잡는다. 티가 나는 것은 사람이 쓴 부품의 검사라 괜찮다.
+- 시험은 [TestMakeFakeMarket](../../../tests/unit/roboframework/models/test_fake_market.py#TestMakeFakeMarket)이다.
 
 `add_part(part, examples, time_limit=60.0)`가 검사하고 통과하면 등록한다. `examples`는 검사에 쓸 설정값 하나 이상이다. 어기면 [PartCheckError](../../../src/roboframework/models/part_checks.py#PartCheckError)이고 등록하지 않는다. 검사만 하려면 [check_part](../../../src/roboframework/models/part_checks.py#check_part)를 부른다. 새 프로세스에서도 불러야 하므로 부품은 가져올 수 있는 모듈의 최상위 클래스여야 한다.
 

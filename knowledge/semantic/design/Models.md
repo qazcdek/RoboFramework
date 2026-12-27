@@ -564,7 +564,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 - **기본 제공 부품**(이 저장소의 코드): 손으로 올리는 정수 `revision`. 결과가 달라지게 고치면 올린다. 종목군 선택, 수익률 계산, 학습 자료 만들기처럼 부품 밖의 공통 계산을 결과가 달라지게 고칠 때도, 영향을 받는 부품의 판을 올린다. 파일의 해시를 쓰지 않는 이유는, 주석만 고쳐도 저장한 모델을 모두 읽지 못하게 되기 때문이다.
 - **에이전트가 만든 부품**: 파일 하나에 부품 하나이고, 판은 그 파일의 SHA-256이다. 고치면 저절로 다른 실험이 된다. **주석만 고쳐도 새 실험이 된다.** 계산이 같은지를 코드만 보고 판정할 수 없어서이고, 이렇게 홀드아웃을 다시 평가하는 일은 분기마다의 상한([11.8](#118-에이전트가-바꿀-수-없는-것))만 막는다. 시도 기록에 예측 전체의 지문(SHA-256)을 남겨, 예측이 같은 두 실험은 사용자가 알아볼 수 있게 한다.
 - 부품을 더하는 절차는 둘이 같다: 코드 작성 → [자동 검사](Features.md#84-자동-검사) → 목록에 등록. 하나라도 어기면 등록되지 않는다.
-- 부품이 가져올 수 있는 모듈은 계산에 쓰는 것(`math`, `statistics` 같은 표준 라이브러리, 이 프로젝트의 부품 도구, 승인한 학습 라이브러리)으로 정해 두고 검사한다. 표준 라이브러리 전체를 허락하면 파일과 네트워크에 닿는다. 이 목록은 실수를 잡는 장치이고, 일부러 돌아가는 코드는 막지 못한다.
+- 부품이 가져올 수 있는 모듈은 계산에 쓰는 것(`math`, `statistics` 같은 표준 라이브러리, 이 프로젝트의 부품 도구, 승인한 학습 라이브러리)으로 정해 두고 검사한다. 표준 라이브러리 전체를 허락하면 파일과 네트워크에 닿는다. **모듈마다 쓸 수 있는 이름도 정해 둔다.** 허락한 모듈도 안에 `sys` 같은 다른 모듈을 품고 있기 때문이다. `math`와 `itertools`는 밑줄 없는 이름 모두, `statistics`와 `collections.abc`는 `__all__`에 적힌 것, 나머지는 [part_checks](../../../src/roboframework/models/part_checks.py)에 하나씩 적은 것이다. `dataclasses`의 `asdict`와 `replace`는 기본 제공 부품만 쓴다. 글자로 적은 이름을 읽는 함수라서다. 이 목록은 실수를 잡는 장치이고, 일부러 돌아가는 코드는 막지 못한다. 막는 것은 격리다.
 - **에이전트가 쓴 코드는 격리 실행(M5-T2)이 생긴 뒤에만 실행한다.** 제품 비전에서 정한 것이다. 그때까지 새 부품은 사람이 검토한 이 저장소의 코드로만 더하고, 에이전트는 설정 파일로만 실험한다.
 
 ### 11.5 미래 자료를 막는 방법
@@ -824,6 +824,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [roboframework.models.experiment_model](../../../src/roboframework/models/experiment_model.py) | `ExperimentModel`, `train_experiment`, `compute_experiment_features` |
 | [roboframework.models.experiment_folder](../../../src/roboframework/models/experiment_folder.py) | 저장과 읽기 |
 | `roboframework.models.part_checks` | 자동 검사와 등록 `add_part` |
+| `roboframework.models.fake_market` | 씨앗으로 만드는 검사용 [가짜 시세](Features.md#84-자동-검사) `make_fake_market` |
 | `roboframework.models.calibration` | [예측의 크기 맞추기](#14-예측의-크기-맞추기) |
 | [roboframework.models.boosted_trees](../../../src/roboframework/models/boosted_trees.py) | [부스팅 트리 구조](#123-부스팅-트리) |
 | `roboframework.models.devices` | [장치 선택기](#128-장치-선택) |

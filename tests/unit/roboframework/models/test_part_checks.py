@@ -3,8 +3,12 @@
 @doc: knowledge/semantic/design/Features.md#84-자동-검사
 """
 
+import _ast
+import ast
 import importlib
 import json
+import re
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +20,7 @@ from roboframework.models import (
     PartCheckError,
     add_part,
     check_part,
+    check_part_source,
     experiment_from_json,
 )
 
@@ -378,6 +383,332 @@ class TestCheckPart:
         part = find_part(PartKind.ARCHITECTURE, "rank_linear")
         with pytest.raises(PartCheckError, match="limit"):
             check_part(part, [{}], time_limit=0.0)
+
+
+class TestPartSource:
+    """check_part_source: 글만 읽고 거절한다. 나쁜 소스는 문자열로만 두고 실행하지 않는다.
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+
+    @pytest.mark.parametrize(
+        ("source", "message"),
+        [
+            # 허락한 모듈을 거쳐 다른 모듈에 닿는다.
+            ('import statistics\nstatistics.sys.modules["os"]', "statistics.sys"),
+            ("import statistics as s\ns.sys", "statistics.sys"),
+            ("from collections import _sys", "import _sys from collections"),
+            ("from statistics import sys", "import sys from statistics"),
+            ("from collections import abc", "import abc from collections"),
+            ("from math import *", r"import \* from math"),
+            ("import json\njson.decoder.scanner", "json.decoder"),
+            ("import json.decoder", "import json.decoder"),
+            ("import collections.abc\ncollections.abc.sys", "collections.abc.sys"),
+            ("import collections.abc as c\nc.sys", "collections.abc.sys"),
+            ("import enum\nenum.bltns.open('x')", "enum.bltns"),
+            ("import statistics\nm = statistics\nm.sys", "only as statistics"),
+            ("import statistics\n[m.sys for m in (statistics,)]", "only as statistics"),
+            ("import statistics\n(m := statistics).sys", "only as statistics"),
+            ("import math as m\nimport statistics as m\nm.sys", "two modules as m"),
+            ("import typing\ntyping.get_type_hints(f)", "typing.get_type_hints"),
+            ("from dataclasses import make_dataclass", "import make_dataclass"),
+            ("from dataclasses import asdict", "import asdict"),
+            ("from types import FunctionType", "import FunctionType"),
+            ("from .history import StockTrack", "must not import .history"),
+            # 밑줄 이름을 글자나 다른 문법으로 닿는다.
+            ('"{0._track.aligned.closes}".format(history)', "attribute format"),
+            ('"{h._track}".format_map({"h": history})', "attribute format_map"),
+            ("render = str.format", "attribute format"),
+            ('f"{history._track}"', "private attribute _track"),
+            ('f"{1:{history._track}}"', "private attribute _track"),
+            ("match history:\n case object(_track=t): pass", "class pattern"),
+            ("match history:\n case [Mine(t)]: pass", "class pattern"),
+            ("import operator", "import operator"),
+            ("getattr(history, name)", "must not use getattr"),
+            ("hasattr(history, name)", "must not use hasattr"),
+            ("delattr(history, name)", "must not use delattr"),
+            ("dir(history)", "must not use dir"),
+            ("object.__getattribute__(history, name)", "private attribute __getattribute__"),
+            ("history._\uff54rack", "private attribute _track"),
+            ("make(_position=3)", "private argument _position"),
+            # 이름을 담는 자리마다 같은 규칙이다.
+            (
+                "from dataclasses import dataclass\n@dataclass\nclass A:\n"
+                ' match {"<text>": int}:\n  case {**__annotations__}: pass',
+                "must not use __annotations__",
+            ),
+            ("match f:\n case __annotations__: pass", "must not use __annotations__"),
+            ("match f:\n case 1 as __annotations__: pass", "must not use __annotations__"),
+            ("match f:\n case [*__annotations__]: pass", "must not use __annotations__"),
+            ("try: f()\nexcept ValueError as __dict__: pass", "must not use __dict__"),
+            ("try: f()\nexcept* ValueError as open: pass", "must not use open"),
+            ("import math as __builtins__", "must not use __builtins__"),
+            ("from math import sqrt as open", "must not use open"),
+            ("class __annotations__: pass", "must not use __annotations__"),
+            ("class open: pass", "must not use open"),
+            ("def open(): pass", "must not use open"),
+            ("async def __annotations__(): pass", "must not define __annotations__"),
+            ("def f[__annotations__](): pass", "must not use __annotations__"),
+            ("def f[**__annotations__](): pass", "must not use __annotations__"),
+            ("class A[*__annotations__]: pass", "must not use __annotations__"),
+            ("type __annotations__ = int", "must not use __annotations__"),
+            ("def f():\n global __annotations__", "must not use __annotations__"),
+            ("def f():\n global self", "first argument of a method"),
+            ("def f():\n def g():\n  nonlocal open", "must not use open"),
+            ("def f(*__annotations__): pass", "must not use __annotations__"),
+            ("def f(**__annotations__): pass", "must not use __annotations__"),
+            ("[x for __annotations__ in y]", "must not use __annotations__"),
+            ("__annotations__: int", "must not use __annotations__"),
+            ("(__annotations__ := {})", "must not use __annotations__"),
+            ("with f() as __annotations__: pass", "must not use __annotations__"),
+            # 이름을 가려 부른다.
+            ("look = getattr", "must not use getattr"),
+            ("def f(open): pass", "must not use open"),
+            ("self = history\nself._track", "first argument of a method"),
+            ("class A:\n def peek(self): return self._track\nA.peek(history)", "_track"),
+            ("[x._track for x in y]", "private attribute _track"),
+            ('__builtins__["open"]', "must not use __builtins__"),
+            ("__loader__", "must not use __loader__"),
+            ("__spec__", "must not use __spec__"),
+            ("(x for x in y).gi_frame.f_builtins", "attribute (gi_frame|f_builtins)"),
+            ("import math\nmath.sqrt = f", "change the attribute sqrt"),
+            ("StockHistory.closes = f", "change the attribute closes"),
+            ("del StockHistory.closes", "change the attribute closes"),
+            ("cls = StockHistory\ncls.closes = f", "first argument of a method"),
+            ("def put(self): self.closes = f", "first argument of a method"),
+            ("(lambda self: self.closes)(history)", "first argument of a method"),
+            ("for self in (StockHistory,): self.closes = f", "first argument of a method"),
+            ("(self := StockHistory)", "first argument of a method"),
+            ("from math import sqrt as self", "first argument of a method"),
+            ("try: f()\nexcept ValueError as self: pass", "first argument of a method"),
+            ("match f:\n case self: pass", "first argument of a method"),
+            ("class A:\n def f(self, cls): pass", "first argument of a method"),
+            ("class A:\n def f(self):\n  def g(self): pass", "first argument of a method"),
+            ("class A:\n def f(cls): cls.x = 1", "change the attribute x"),
+            # 글을 이름으로 하는 클래스를 만들어 코드로 돌린다.
+            (
+                "from dataclasses import dataclass\n"
+                'dataclass(type("X", (object,), {"__annotations__": {"<text>": int}}))',
+                "dataclass only as",
+            ),
+            ("from dataclasses import dataclass as d\nmake = d", "dataclass only as"),
+            ("import dataclasses as d\nd.dataclass(X)", "dataclass only as"),
+            (
+                "from dataclasses import dataclass\n@dataclass\n@other\nclass A: pass",
+                "dataclass only as",
+            ),
+            ('type("X", (object,), {})', "type only to compare"),
+            ("make = type", "type only to compare"),
+            ("make = type(Gap)", "type only to compare"),
+            ("type(Gap)(*a) is b", "type only to compare"),
+            ("type(*a) is b", "type only to compare"),
+            ("class A(metaclass=f): pass", "metaclass"),
+            ("class A(**f): pass", "metaclass"),
+            ("from abc import ABCMeta", "import ABCMeta"),
+            ("from typing import TypedDict", "import TypedDict"),
+            ("class A(int):\n def __rsub__(self, other): return 1", "must not define __rsub__"),
+            ("class A:\n def __new__(cls): pass", "must not define __new__"),
+            ("from __future__ import division", "import division"),
+            # 파이썬이 다르게 읽거나 읽을 수 없는 글.
+            ("# coding: utf-7\nx = 1", "must be utf-8"),
+            ("\r# coding: utf-7\rx = 1", "carriage return"),
+            ("x = 1\r\r\ny = 2", "carriage return"),
+            ("x = '\ud800'", "cannot be read"),
+            ("x = (", "cannot be read"),
+            ("x = 1\0", "cannot be read"),
+            ("(" * 30_000, "cannot be read"),
+            ("-" * 30_000 + "1", "cannot be read"),
+            # 외운 답의 표를 숨긴다.
+            ("#" * 40_000, "longer than 32768"),
+            ("#" + "가" * 20_000, "source bytes are too long"),
+            ("x = " + "7" * 4_000, "numbers are too long"),
+            ("x = 0x" + "f" * 4_000, "numbers are too long"),
+            ("x = b'" + "a" * 20_000 + "'", "texts are too long"),
+            ("x = '" + "가" * 700 + "'", "texts are too long"),
+            ("\n".join(f"n{number} = 1.5" for number in range(150)), "numbers are too long"),
+            ("\n".join(f"n{number} = x" for number in range(1_500)), "names are too long"),
+            ("\n".join(f"가나다라{number} = x" for number in range(150)), "names are too long"),
+            ("x = [" + "a, b, " * 40 + "]", "more than 64 items"),
+            ("match f:\n case " + "|".join(["True"] * 65) + ": pass", "more than 64 items"),
+            ("dict(" + "".join(f"n{number}=x, " for number in range(70)) + ")", "more than 64"),
+        ],
+    )
+    def test_refuses(self, source: str, message: str) -> None:
+        with pytest.raises(PartCheckError, match=message):
+            check_part_source(source)
+
+    @pytest.mark.parametrize(
+        ("source", "message"),
+        [
+            ("from .history import _hidden", "import _hidden"),
+            ("from .history import math", "import math"),
+            ("from .history import *", r"import \*"),
+            ("from .series import Calendar", "must not import .series"),
+            ("(" * 100_000, "cannot be read"),
+            ("-" * 100_000 + "1", "cannot be read"),
+        ],
+    )
+    def test_refuses_in_the_package(self, source: str, message: str) -> None:
+        with pytest.raises(PartCheckError, match=message):
+            check_part_source(source, package="roboframework.features")
+
+    @pytest.mark.parametrize(
+        ("source", "code"),
+        [
+            ("#" * 40_000, "source_too_big"),
+            ("#" + "가" * 20_000, "source_too_big"),
+            ("x = (", "source_syntax"),
+            ("# coding: utf-7", "source_syntax"),
+            ("import os", "module_not_allowed"),
+            ("from .history import StockTrack", "module_not_allowed"),
+            ("from collections import _sys", "name_not_allowed"),
+            ("import statistics\nstatistics.sys", "name_not_allowed"),
+            ("open('x')", "name_not_allowed"),
+            ('"{0._track}".format(history)', "name_not_allowed"),
+            ("history._track", "private_attribute"),
+            ("match history:\n case object(_track=t): pass", "private_attribute"),
+            ("make(_position=3)", "private_attribute"),
+            ("x = " + "7" * 4_000, "too_many_constants"),
+            ("x = [" + "a, " * 65 + "]", "too_many_constants"),
+        ],
+    )
+    def test_gives_the_code(self, source: str, code: str) -> None:
+        with pytest.raises(PartCheckError) as caught:
+            check_part_source(source)
+        assert caught.value.code == code
+
+    def test_check_part_keeps_the_code(self, maker: _Maker) -> None:
+        with pytest.raises(PartCheckError) as caught:
+            check_part(maker.make(_FEATURE, "Gap", body="open('x')"), [{"days": 10}])
+        assert caught.value.code == "name_not_allowed"
+        with pytest.raises(PartCheckError) as caught:
+            check_part(maker.make(_FEATURE, "Gap", body="return None"), [{"days": 10}])
+        assert caught.value.code is None
+
+    def test_knows_every_name_in_the_grammar(self) -> None:
+        """파이썬의 문법에 표가 모르는 마디나 글자 칸이 생기면 실패한다."""
+        checks = importlib.import_module("roboframework.models.part_checks")
+        # 파일을 읽을 때는 나오지 않는 마디
+        never = {"Expression", "FunctionType", "Interactive", "TypeIgnore"}
+        other_plain_fields = set()
+        nodes = set()
+        for name, kind in vars(_ast).items():
+            if not isinstance(kind, type) or not issubclass(kind, ast.AST):
+                continue
+            # 문서에 문법이 "Name(identifier id, expr_context ctx)"처럼 적혀 있다. 묶는 이름은 "expr = …"다.
+            grammar = kind.__doc__ or ""
+            if kind is ast.AST or name in never or re.match(rf"{name}\s*=", grammar):
+                continue
+            nodes.add(name)
+            assert grammar.startswith(name)
+            fields = re.findall(r"(\w+)[?*]* (\w+)(?=[,)])", grammar)
+            assert [field for _, field in fields] == list(kind._fields)
+            names = tuple(field for type_, field in fields if type_ == "identifier")
+            assert checks._NAME_FIELDS.get(name, ()) == names
+            assert (name in checks._NODES_WITHOUT_NAMES) == (not names)
+            other_plain_fields |= {
+                (name, field) for type_, field in fields if type_ in ("string", "constant")
+            }
+        assert nodes == checks._NAME_FIELDS.keys() | checks._NODES_WITHOUT_NAMES
+        assert {item for item in other_plain_fields if item[1] != "type_comment"} == {
+            ("Constant", "value"),
+            ("Constant", "kind"),
+            # True, False, None뿐이다.
+            ("MatchSingleton", "value"),
+        }
+
+    def test_refuses_unknown_syntax(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        checks = importlib.import_module("roboframework.models.part_checks")
+        known = checks._NODES_WITHOUT_NAMES
+        monkeypatch.setattr(checks, "_NODES_WITHOUT_NAMES", known - {"Lambda"})
+        with pytest.raises(PartCheckError, match="must not use the syntax Lambda"):
+            check_part_source("f = lambda: 1")
+        monkeypatch.setitem(checks._NAME_FIELDS, "alias", ("name",))
+        with pytest.raises(PartCheckError, match="must not use the syntax alias.asname"):
+            check_part_source("import math as m")
+
+    def test_gives_no_warnings(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            check_part_source("x = '\\d'\ny = 1 is 1")
+        assert caught == []
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check_part_source("x = '\\d'")
+
+    @pytest.mark.parametrize("package", ["", "roboframework.features"])
+    @pytest.mark.parametrize(
+        ("start", "piece", "end"),
+        [
+            ("x", ".a", ""),
+            ("x", "[0]", ""),
+            ("x", "()", ""),
+            ("x", "+x", ""),
+            ("", "f(", ")"),
+            ("", "[", "]"),
+            ("", "not ", "x"),
+            ("", "-", "1"),
+            ("", "lambda:", "x"),
+            ("", "x if x else ", "x"),
+            ("", "x and (", "x"),
+            ("if x: pass\n", "elif x: pass\n", ""),
+            ("", "@x\n", "class A: pass"),
+            ("", "x = 1\n", ""),
+            ("", "f'{", "x"),
+            ("x = '", "\\N{", "'"),
+            ("", "\ud800", ""),
+        ],
+    )
+    def test_never_dies(self, start: str, piece: str, end: str, package: str) -> None:
+        for count in (50, 1_000, 2_500, 32_000 // len(piece)):
+            source = start + piece * count + end
+            closed = source + end * (count - 1) if end in (")", "]") else source
+            for text in (source, closed):
+                try:
+                    check_part_source(text, package=package)
+                except PartCheckError as error:
+                    assert error.code is not None
+
+    @pytest.mark.parametrize("coding", ["utf-8", "utf8", "UTF-8", "U8"])
+    def test_accepts_every_name_of_utf_8(self, coding: str) -> None:
+        check_part_source(f"# coding: {coding}\r\nx = 1\r\n")
+
+    def test_accepts_plain_code(self) -> None:
+        check_part_source(
+            """# -*- coding: utf-8 -*-
+from __future__ import annotations
+import collections.abc
+import math as m
+import statistics
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from typing import Any
+
+_DAYS = 5
+
+@dataclass(frozen=True)
+class Pair:
+    __slots__ = ("one",)
+    one: float = field(default=0.0)
+
+class Gap(Base):
+    def __init__(self, scale: float) -> None:
+        super().__init__()
+        self.scale = scale
+
+    def compute(self, history: Any, params: collections.abc.Mapping[str, Any]) -> float | None:
+        values = [value for value in history.closes if type(value) is float]
+        try:
+            text = f"{statistics.fmean(values):.{_DAYS}f}"
+        except (ValueError, ZeroDivisionError):
+            return None
+        match params:
+            case {"days": 1 | 2 as days, **rest}:
+                return m.sqrt(days) + len(rest)
+            case _:
+                return float(text) * self.scale
+"""
+        )
 
 
 class TestAddPart:

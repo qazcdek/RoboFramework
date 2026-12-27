@@ -103,7 +103,8 @@ from .manifest_json import (
     write_manifest,
 )
 from .model_folder import ModelFileError, load_model, save_model
-from .part_checks import PartCheckError, add_part, check_part
+from .fake_market import FakeMarket, make_fake_market
+from .part_checks import PartCheckError, add_part, check_part, check_part_source
 from .portfolio import (
     DecisionReason,
     ForecastErrors,
@@ -199,6 +200,7 @@ __all__ = [
     "ExperimentError",
     "ExperimentModel",
     "ExplorationSlotRule",
+    "FakeMarket",
     "FittedModel",
     "Forecast",
     "ForecastErrors",
@@ -272,6 +274,7 @@ __all__ = [
     "alpha_key",
     "capped_shares",
     "check_part",
+    "check_part_source",
     "choose_architecture_device",
     "choose_device",
     "compare_errors",
@@ -288,6 +291,7 @@ __all__ = [
     "load_experiment_model",
     "load_model",
     "least_allocated",
+    "make_fake_market",
     "manifest_from_json",
     "manifest_to_json",
     "market_relative",

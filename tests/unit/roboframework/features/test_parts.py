@@ -4,8 +4,10 @@
 """
 
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,7 +23,9 @@ from roboframework.features import (
     find_part,
     register_part,
 )
+from roboframework.features.formula_text import parse_formula
 from roboframework.features.history import StockTrack
+from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
 
 
@@ -126,6 +130,58 @@ class TestStockHistory:
             history.daily_returns(11)
         with pytest.raises(ValueError, match="days ago"):
             history.return_between(0, -1)
+
+
+class _Ahead(int):
+    """빼면 도리어 앞날을 가리키는 수."""
+
+    def __rsub__(self, other: int) -> int:
+        return other + 1
+
+    def __add__(self, other: int) -> int:
+        return 0
+
+
+class TestRealNumbersOnly:
+    """날 수는 진짜 int, 식은 진짜 Formula만 받는다.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    @pytest.mark.parametrize(
+        "ask",
+        [
+            lambda history: history.return_between(_Ahead(5), 0),
+            lambda history: history.return_between(5, _Ahead(0)),
+            lambda history: history.return_between(5, False),
+            lambda history: history.daily_returns(_Ahead(5)),
+            lambda history: history.evaluate(SimpleNamespace(window=1)),
+            lambda history: history.evaluate_path(SimpleNamespace(window=1), 5),
+            lambda history: history.evaluate_path(parse_formula("returns"), _Ahead(5)),
+            lambda history: history.market.equal_weight_returns(_Ahead(5)),
+            lambda history: history.market.index_returns("KOSPI", _Ahead(5)),
+            lambda history: history.market.dispersion(_Ahead(5)),
+            lambda history: history.market.limit_balance(_Ahead(5)),
+            lambda history: history.market.share_above_average(_Ahead(5)),
+            lambda history: history.market.average_correlation(_Ahead(5)),
+            lambda history: history.market.turnover_change(_Ahead(5), 20),
+            lambda history: history.market.turnover_change(5, _Ahead(20)),
+        ],
+    )
+    def test_refuses(self, ask: Callable[[StockHistory], object]) -> None:
+        days = [date(2024, 1, 1) + timedelta(days=offset) for offset in range(100)]
+        series = DailySeries(
+            days=days,
+            closes=[Decimal(100)] * 100,
+            volumes=[Decimal(1)] * 100,
+            share_factors=[Fraction(1)] * 100,
+        )
+        track = StockTrack(AlignedSeries(Calendar(days), series))
+        MarketTrack([track], indexes={"KOSPI": [100.0] * 100})
+        with pytest.raises(TypeError, match="must be"):
+            ask(StockHistory(track, 95, 90))
+        with pytest.raises(TypeError, match="must be int"):
+            StockHistory(track, 95, _Ahead(90))
 
 
 class TestTargets:

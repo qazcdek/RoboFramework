@@ -13,7 +13,7 @@ from .formula_values import FormulaValues
 from .market_view import MarketView
 from .sequence import FloatSequence
 from .series import AlignedSeries
-from .windows import MAX_STALE_DAYS
+from .windows import MAX_STALE_DAYS, require_day_counts
 
 if TYPE_CHECKING:
     from .market_track import MarketTrack
@@ -91,6 +91,7 @@ class StockHistory:
     __slots__ = ("_position", "_track", "window")
 
     def __init__(self, track: StockTrack, position: int, window: int) -> None:
+        require_day_counts(window)
         self._track = track
         self._position = position
         self.window = window
@@ -115,6 +116,7 @@ class StockHistory:
 
     def return_between(self, start: int, end: int) -> float | None:
         """start일 전부터 end일 전까지의 수익률. 기준 가격이 없으면 None."""
+        require_day_counts(start, end)
         if not start >= end >= 0:
             raise ValueError(f"need start >= end >= 0 days ago, got {start} and {end}")
         before, after = self._reference(start), self._reference(end)
@@ -124,6 +126,7 @@ class StockHistory:
 
     def daily_returns(self, days: int) -> list[float]:
         """마지막 days일 가운데 계산할 수 있는 일수익률."""
+        require_day_counts(days)
         if days < 1:
             raise ValueError(f"days must be at least 1, got {days}")
         self._require_window(days)
@@ -140,6 +143,7 @@ class StockHistory:
 
     def evaluate(self, formula: Formula) -> float | None:
         """식의 그날 값. 계산할 수 없으면 None."""
+        _require_formula(formula)
         if formula.window > self.window:
             raise ValueError(
                 f"a window of {self.window} days is too short for a formula of {formula.window}"
@@ -162,6 +166,8 @@ class StockHistory:
         빈 날은 앞의 값으로, 처음부터 빈 날은 그 뒤의 첫 값으로 채운다. 오늘 값이 없거나 값이 있는 날이
         3분의 2보다 적으면 None이다.
         """
+        _require_formula(formula)
+        require_day_counts(days)
         if days < 1 or formula.window + days - 1 > self.window:
             raise ValueError(
                 f"a window of {self.window} days is too short for {days} days of a formula "
@@ -195,3 +201,9 @@ class StockHistory:
             raise ValueError(
                 f"a window of {self.window} days is too short to look {days_ago} days back"
             )
+
+
+def _require_formula(formula: object) -> None:
+    # 비슷하게 꾸민 객체를 받으면 그 메서드가 종목의 안쪽 자료를 넘겨받는다.
+    if type(formula) is not Formula:
+        raise TypeError(f"formula must be Formula, got {type(formula).__name__}")
