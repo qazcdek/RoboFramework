@@ -231,9 +231,9 @@ class TestMakeDailyTargets:
         ):
             with pytest.raises(ValueError, match="move"):
                 make_daily_targets(**(arguments | change))
-        # 칸이 없는 파일은 모의의 것이다. 실전의 이름으로는 받지 않고, 파일은 그대로다.
+        # 칸이 없는 파일은 모의의 것이다. 실전의 이름은 실전의 길만 쓰고, 파일은 그대로다.
         assert make_daily_targets(**(arguments | {"account": "paper"})) == document
-        with pytest.raises(ValueError, match="for the account paper, not live"):
+        with pytest.raises(ValueError, match="only from its own pointer"):
             make_daily_targets(**(arguments | {"account": "live"}))
         assert json.loads(book.path(DAY).read_text(encoding="utf-8")) == document
         assert journal.count() == 1
@@ -351,24 +351,26 @@ class TestTargetsCommand:
         assert run("plain", *cash) == 0
         plain = printed()
         assert "account" not in plain
-        assert run("live", *cash, "--account", "live") == 0
+        assert run("named", *cash, "--account", "paper") == 0
         named = printed()
-        assert named == json.loads((tmp_path / "live" / "2024-09-03.json").read_text(encoding="utf-8"))
-        assert named | {"created_at": ""} == plain | {"created_at": "", "account": "live"}
+        path = tmp_path / "named" / "2024-09-03.json"
+        assert named == json.loads(path.read_text(encoding="utf-8"))
+        assert named | {"created_at": ""} == plain | {"created_at": "", "account": "paper"}
+        path.write_text(json.dumps(named | {"account": "live"}), encoding="utf-8")
         # 그날 파일이 다른 계좌의 것이면 주지 않는다. 이름을 주지 않은 부름은 모의다.
         for extra in ((), ("--account", "paper")):
-            assert run("live", *cash, *extra) == 2
+            assert run("named", *cash, *extra) == 2
             said = capsys.readouterr()
             assert "for the account live, not paper" in said.err
             assert not said.out
         assert run("plain", *cash, "--account", "live") == 2
-        assert "for the account paper, not live" in capsys.readouterr().err
+        assert "only from its own pointer" in capsys.readouterr().err
         # 거절의 출력. 이름을 주지 않았으면 앞과 같은 칸뿐이다.
         assert run("none") == 4
         assert printed().keys() == {"targets", "reason", "message"}
-        assert run("none", "--account", "live") == 4
+        assert run("none", "--account", "paper") == 4
         refused = printed()
-        assert (refused["reason"], refused["account"]) == ("no_attempt", "live")
+        assert (refused["reason"], refused["account"]) == ("no_attempt", "paper")
         late = (LAST + timedelta(days=20)).isoformat()
         monkeypatch.setenv("ROBOFRAMEWORK_ACCOUNT", "paper")
         assert run("none", *cash, day=late) == 3

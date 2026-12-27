@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.backtest import HoldoutLedger, ResearchSettings, StoredDailyMarketData, split_holdout, train_final_model
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.market import Market
 from roboframework.models import load_experiment_model
 
@@ -109,7 +110,9 @@ def _save_model(options: argparse.Namespace) -> int:
 def _holdout(options: argparse.Namespace, ledgers: tuple[Path, Path, Path]) -> int:
     today = _today()
     # 이미 시험한 후보면 설정과 자료가 틀려도, 계산 창이어도 먼저 그렇다고 답한다.
-    candidate = confirmation_candidate([load_experiment_model(options.model).experiment.id])
+    experiment = load_experiment_model(options.model).experiment
+    refuse_tool_columns(experiment, "for the locked test")
+    candidate = confirmation_candidate([experiment.id])
     require_not_tested(HoldoutLedger(options.holdout_dir, limit=1), candidate)
     require_outside_window(options)
     verdict = PredictionHoldoutRunner(

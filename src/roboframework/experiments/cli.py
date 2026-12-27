@@ -31,7 +31,8 @@ from roboframework.backtest import (
     split_holdout,
 )
 from roboframework.backtest.external import require_stored_external
-from roboframework.features import PartChoice, PartKind, StockFeature, find_part
+from roboframework.backtest.predictions import refuse_tool_columns
+from roboframework.features import PartChoice, PartKind, StockFeature, find_part, read_tool_columns
 from roboframework.market import Market
 from roboframework.models import (
     DeviceError,
@@ -92,7 +93,7 @@ from .portfolio_cli import COMMANDS as PORTFOLIO_COMMANDS
 from .leak_ledger import report_leaks, update_leaks
 from .portfolio_cli import add_portfolio_commands, finished_confirmations, refresh_mark, run_portfolio_command, run_with_mark
 from .prediction_cli import add_prediction_commands, run_prediction_command
-from .runner import ExperimentRunner
+from .runner import TOOL_COLUMNS_FOLDER, ExperimentRunner
 from .screening import (
     ScreeningAttempt,
     ScreeningJournal,
@@ -211,6 +212,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
         require_external=functools.partial(require_stored_external, options.data_dir),
         allocations=allocations,
+        tool_columns_dir=getattr(options, "tool_columns_dir", None),
     )
     try:
         if options.command == "compare-calibration":
@@ -313,6 +315,14 @@ def _aware_time(text: str) -> datetime:
     return value
 
 
+def _tool_columns_argument(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--tool-columns-dir",
+        type=Path,
+        help="the folder of the columns that agents' code computed (default: tool_columns beside the journal)",
+    )
+
+
 def _refuse_early(command: argparse.ArgumentParser) -> None:
     # 받기는 하되 main이 까닭과 함께 거부한다. 모르는 인자로 끝나면 까닭을 알 수 없다.
     command.add_argument("--early-start", type=date.fromisoformat, help="refused: the first layer may not use it")
@@ -337,10 +347,13 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     numbers.add_argument("numbers", type=int, nargs="+", metavar="number")
     run = commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
     _refuse_early(run)
-    commands.add_parser(
-        "compare-calibration",
-        parents=[common, proposal],
-        help="run one experiment file with and without calibration",
+    _tool_columns_argument(run)
+    _tool_columns_argument(
+        commands.add_parser(
+            "compare-calibration",
+            parents=[common, proposal],
+            help="run one experiment file with and without calibration",
+        )
     )
     commands.add_parser(
         "compare-predictions",
@@ -381,6 +394,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="an experiment file whose per-stock features are only compared with the candidates (repeatable)",
     )
     _refuse_early(screen)
+    _tool_columns_argument(screen)
     shown = commands.add_parser(
         "screenings", parents=[common], help="show the screenings and the number of candidates"
     )
@@ -393,6 +407,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     homework.add_argument("revision", type=int, nargs="?")
     homework.add_argument("--homework-dir", type=Path)
     homework.add_argument("--data-dir", type=Path)
+    _tool_columns_argument(homework)
     homework.add_argument("--plan-file", type=Path)
     homework.add_argument("--week", help="a week like 2026-W52 or a booked round like 2026-W52-B1")
     allocation = argparse.ArgumentParser(add_help=False)
@@ -477,6 +492,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="write the common gate values (last 504 days) and feature correlations of finished attempts (not counted)",
     )
     common_values.add_argument("--data-dir", type=Path, required=True)
+    _tool_columns_argument(common_values)
     again = commands.add_parser(
         "remeasure",
         parents=[common],
@@ -554,6 +570,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="the live folder whose current.json fixes the first layer and the retrained policy (default: not used)",
     )  # fmt: skip
     targets.add_argument(
+        "--live", type=Path,
+        help="make the targets of the live account from the pointer in this folder (nothing else may choose them)",
+    )  # fmt: skip
+    targets.add_argument(
         "--account", choices=ACCOUNTS,
         help=f"the account that the targets are for (default: ${ACCOUNT_VARIABLE}, or not written)",
     )  # fmt: skip
@@ -629,6 +649,9 @@ _NO_TARGETS_EXIT = 4
 ALLOCATION_TRIAL_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 ROLL_START_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_START"
+# 목표 서비스가 1층의 번호를 받는 변수. 목표 명령은 실전의 길에서 이것이 없는지만 본다.
+# @doc: knowledge/semantic/design/Experiments.md#566-실전-계좌의-목표
+FIRST_LAYER_VARIABLE = "ROBOFRAMEWORK_TARGETS_ATTEMPT"
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 MODELS_DIR_VARIABLE = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
@@ -766,6 +789,9 @@ def _open_data(options: argparse.Namespace, settings: ResearchSettings) -> tuple
 
 def _gate1_common(options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal) -> int:
     try:
+        features = journal_features(journal)
+        # 파일이 없거나 다르면 시세를 읽기 앞에 멈춘다.
+        columns = read_tool_columns(options.tool_columns_dir or journal.directory.parent / TOOL_COLUMNS_FOLDER, features)
         data, open_end = _open_data(options, settings)
         written, missing, errors = [], [], []
         for number in options.numbers:
@@ -777,8 +803,9 @@ def _gate1_common(options: argparse.Namespace, settings: ResearchSettings, journ
             (missing if found is None else written).append(number)
         document = feature_correlations(
             data=PastMarketData(data, open_end),
-            features=journal_features(journal),
+            features=features,
             known=read_feature_correlations(journal.directory),
+            tool_columns=columns,
         )
         if document is not None:
             write_feature_correlations(journal.directory, document)
@@ -838,6 +865,7 @@ def _confirm_model(options: argparse.Namespace) -> int:
     today = datetime.now(Market.KR.timezone).date()
     # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
     experiment = load_experiment_model(options.model).experiment
+    refuse_tool_columns(experiment, "for the confirmation")
     try:
         require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
     except ConfirmationAlreadyUsedError:
@@ -973,11 +1001,19 @@ def _targets(
         if account not in (None, options.account):
             return _fail(ValueError(f"--account {options.account} differs from {ACCOUNT_VARIABLE}={account}"))
         account = options.account
+    if options.live is not None:
+        try:
+            _require_live_alone(options, account)
+        except ValueError as error:
+            return _fail(error)
+        account = "live"
     try:
         allocation = options.allocation
         cash_only = options.attempt == NO_LAYER1
         roll_start = options.roll_start
-        if options.policy_pointer is not None:
+        if options.live is not None:
+            pass
+        elif options.policy_pointer is not None:
             for name in (ALLOCATION_TRIAL_VARIABLE, ROLL_START_VARIABLE):
                 if os.environ.get(name):
                     raise ValueError(f"--policy-pointer cannot be used with {name}; unset one of them")
@@ -1016,6 +1052,8 @@ def _targets(
             full_history=_full_history(options),
             policy_pointer=options.policy_pointer,
             account=account,
+            live_pointer=options.live,
+            live_ledger=_environment(LIVE_LEDGER_VARIABLE, Path),
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
@@ -1034,8 +1072,30 @@ def _targets(
     problem = (document.get("full_history") or {}).get("problem")  # type: ignore[attr-defined]
     if problem is not None:
         print(f"warning: the two training lengths were not compared, the targets are made: {problem}", file=sys.stderr)
+    if document.get("ledger") == "unknown":
+        print("warning: the live ledger cannot be read, the targets are made with the length used before", file=sys.stderr)
     _print(document)
     return 0
+
+
+def _require_live_alone(options: argparse.Namespace, account: str | None) -> None:
+    """실전의 길이 가리키는 파일 말고 다른 것을 받지 않는지 본다. 아니면 ValueError."""
+    if account not in (None, "live"):
+        raise ValueError(f"--live makes the targets of the live account, not of {account}")
+    for name in (FIRST_LAYER_VARIABLE, ALLOCATION_TRIAL_VARIABLE, ROLL_START_VARIABLE):
+        if os.environ.get(name, "").strip():
+            raise ValueError(f"--live cannot be used with {name}; unset it")
+    for name in ("attempt", "allocation", "roll_start", "policy_pointer", "close"):
+        if getattr(options, name) is not None:
+            raise ValueError(f"--live cannot be used with --{name.replace('_', '-')}; the live pointer fixes it")
+    if options.full_history:
+        raise ValueError("--live cannot be used with --full-history; the live pointer says it")
+    for name in ("targets_dir", "models_dir"):
+        # 기본값은 모의의 폴더다.
+        if getattr(options, name) is None:
+            raise ValueError(f"--live needs --{name.replace('_', '-')}, apart from the paper account's")
+    if not os.environ.get(LIVE_LEDGER_VARIABLE):
+        raise ValueError(f"--live needs the folder of the live ledger in {LIVE_LEDGER_VARIABLE}")
 
 
 def _month(text: str) -> date:
@@ -1149,11 +1209,17 @@ def _provisional_days(data_dir: Path, start: date, end: date) -> list[date]:
 def _full_history(options: argparse.Namespace) -> FullHistory | None:
     """모든 날로 다시 배우는 설정. 켜지 않았으면 None이고, 인자가 맞지 않으면 ValueError."""
     folders = (options.confirmation_dir, options.holdout_dir)
-    if not options.full_history:
+    if getattr(options, "live", None) is not None:
+        # 켤지는 실전의 가리키는 파일이 정한다. 두 장부는 켰을 때만 쓴다.
+        if folders == (None, None):
+            return None
+        if None in folders:
+            raise ValueError("--confirmation-dir and --holdout-dir must be given together")
+    elif not options.full_history:
         if any(folder is not None for folder in folders):
             raise ValueError("--confirmation-dir and --holdout-dir are only used with --full-history")
         return None
-    if None in folders or (options.policy_pointer is None and options.attempt is None):
+    elif None in folders or (options.policy_pointer is None and options.attempt is None):
         raise ValueError("--full-history needs --attempt (or --policy-pointer), --confirmation-dir and --holdout-dir")
     return FullHistory(
         load_data=functools.partial(_stored_history, options.data_dir),
@@ -1278,6 +1344,7 @@ def _homework(
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
         require_external=functools.partial(require_stored_external, options.data_dir),
+        tool_columns_dir=options.tool_columns_dir,
     )
     done = run_week(
         runner, book, week, journal=journal, screenings=screenings, clock=lambda: datetime.now(UTC)

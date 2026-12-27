@@ -1128,20 +1128,21 @@ def test_a_waiting_result_of_another_account_is_left_alone(tmp_path: Path) -> No
 def test_the_real_command_names_the_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account: str | None
 ) -> None:
-    """진짜 목표 명령이 넘긴 이름을 목표 파일에 적고, 서비스가 그것을 자기 것으로 받는다.
+    """진짜 목표 명령이 넘긴 이름을 목표 파일에 적고, 서비스가 그것을 자기 것으로 받는다. 실전은 제 가리키는 파일 없이는 거절된다.
 
     @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
     """
     monkeypatch.delenv(ACCOUNT_ENV, raising=False)
     real = RealTargets(tmp_path, monkeypatch)
     real.setup.settings = dataclasses.replace(real.setup.settings, account=account)
+    result, target = real.morning(DAY, NO_LAYER1)
     if account == "live":
-        # 결과를 이름과 함께 읽지 않으면 모의로 보고 거절한다.
-        result, target = real.morning(DAY, NO_LAYER1)
-        assert result["status"] == "failed"
-        result = read_result(real.setup.settings.targets_dir, DAY, "live")  # type: ignore[assignment]
-    else:
-        result, target = real.morning(DAY, NO_LAYER1)
+        # 이 서비스는 아직 실전의 가리키는 파일을 넘기지 않는다. 모의의 설정으로 실전의 목표가 만들어지지 않는다.
+        named = read_result(real.setup.settings.targets_dir, DAY, "live")
+        assert named is not None and named["status"] == "failed" and target is None
+        assert "종료 코드 2" in str(named) and "live_pointer" in str(named)
+        assert not (real.setup.settings.targets_dir / f"{DAY}.json").exists()
+        return
     assert result["status"] == "done" and result.get("account") == account
     assert target is not None and target.get("account") == account
 

@@ -29,6 +29,7 @@ from roboframework.features import (
     Target,
     find_part,
 )
+from roboframework.features.tool_columns import is_tool_column
 from roboframework.market import require_aware
 from roboframework.models import (
     CandidateResult,
@@ -44,7 +45,7 @@ from roboframework.models import (
 )
 from roboframework.storage.files import StorageError, write_atomically
 
-from .journal import AttemptStatus, quarter_at
+from .journal import AttemptStatus, column_hashes, quarter_at
 
 REQUEST_FORMAT = "roboframework.screening"
 _FORMAT_VERSION = 1
@@ -188,9 +189,11 @@ def read_request(path: str | os.PathLike[str]) -> ScreeningRequest:
 def feature_key(choice: PartChoice, horizon_days: int) -> str:
     """알파 하나의 열쇠: 맞춘 식과 예측 기간. 같으면 같은 후보다.
 
+    에이전트의 코드가 계산한 열은 파일의 SHA-256을 뺀다. 날을 이어 파일이 바뀌어도 같은 계산은 같은 후보다.
+
     @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
     """
-    return _canonical({"feature": _choice_document(choice), "horizon_days": horizon_days})
+    return _canonical({"feature": _key_document(choice), "horizon_days": horizon_days})
 
 
 def pair_key(first: PartChoice, second: PartChoice, form: PairForm, horizon_days: int) -> str:
@@ -202,8 +205,8 @@ def pair_key(first: PartChoice, second: PartChoice, form: PairForm, horizon_days
     return _canonical(
         {
             "pair": PairForm(form).value,
-            "first": _choice_document(parents[0]),
-            "second": _choice_document(parents[1]),
+            "first": _key_document(parents[0]),
+            "second": _key_document(parents[1]),
             "horizon_days": horizon_days,
         }
     )
@@ -296,9 +299,20 @@ class ScreeningJournal:
             "settings_id": settings.id,
             "quarter": quarter_at(started_at),
         }
+        columns = column_hashes(screening_features(request.alphas, references))
+        if columns:
+            # 열을 읽지 않는 검사의 파일은 전과 같다.
+            content["tool_columns"] = columns
         number = self._make_folder()
         _write(self._folder(number) / _PROPOSAL, content)
         return number
+
+    def tool_columns(self, number: int) -> dict[str, str]:
+        """검사가 읽은, 에이전트의 코드가 계산한 열마다(열 이름) 그 파일의 SHA-256. 없으면 빈 사전이다.
+
+        @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+        """
+        return dict(cast(Mapping, _read(self._folder(number) / _PROPOSAL).get("tool_columns", {})))
 
     def finish(
         self,
@@ -777,6 +791,16 @@ def given_references(
     return tuple(found.values())
 
 
+def screening_features(
+    alphas: Sequence[PartChoice], references: Sequence[Mapping[str, object]]
+) -> tuple[PartChoice, ...]:
+    """검사가 계산하는 통계량: 알파와, 비교용 알파의 정의에 든 식.
+
+    @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+    """
+    return (*alphas, *reference_inputs(references)[1])
+
+
 def merge_references(
     pool: Sequence[Mapping[str, object]],
     given: Sequence[Mapping[str, object]],
@@ -843,6 +867,13 @@ def _column(choice: PartChoice) -> str:
 
 def _choice_document(choice: PartChoice) -> dict[str, object]:
     return {"name": choice.name, "params": dict(choice.params)}
+
+
+def _key_document(choice: PartChoice) -> dict[str, object]:
+    document = _choice_document(choice)
+    if is_tool_column(choice):
+        del document["params"]["sha256"]  # type: ignore[attr-defined]
+    return document
 
 
 def _choice_from(value: object) -> PartChoice:

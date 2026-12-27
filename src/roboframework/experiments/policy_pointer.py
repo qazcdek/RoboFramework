@@ -26,7 +26,7 @@ POLICIES_FOLDER = "policies"
 _FORMAT = "roboframework.policy-pointer"
 _FORMAT_VERSION = 1
 _DEPLOY_FORMAT = ("roboframework.deploy-policy", 1)
-# 실전 계좌의 가리키는 파일은 M7-T4에서 정한다.
+# 실전 계좌의 가리키는 파일은 live_pointer가 읽는다.
 _ACCOUNT = "paper"
 _BROKEN = (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError)
 

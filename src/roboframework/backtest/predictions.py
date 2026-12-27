@@ -7,15 +7,16 @@ import hashlib
 import json
 import math
 from bisect import bisect_left
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from itertools import pairwise
 from types import MappingProxyType
 
-from roboframework.features import risk_free_name
+from roboframework.features import PartChoice, ToolColumn, risk_free_name
+from roboframework.features.tool_columns import find_tool_column, is_tool_column
 from roboframework.market import Instrument
-from roboframework.models import ExperimentModel, Observation, compute_experiment_features
+from roboframework.models import Experiment, ExperimentModel, Observation, compute_experiment_features
 
 from .market_data import PastMarketData, require_day
 
@@ -119,10 +120,40 @@ class PredictedDay:
     risk_free: float | None
 
 
+def refuse_tool_columns(experiment: Experiment, use: str) -> None:
+    """에이전트의 코드가 계산한 열을 읽는 실험이면 ValueError. 매매, 확인, 잠근 시험이 시세를 읽기 앞에 부른다.
+
+    @doc: knowledge/semantic/design/Backtest.md#619-에이전트의-코드가-계산한-열
+    """
+    if experiment.uses_tool_columns:
+        raise ValueError(
+            f"the experiment reads tool columns (values that an agent's code computed); it cannot be used {use}, "
+            "only in research (run, compare-calibration, screen)"
+        )
+
+
+def require_tool_columns(
+    features: Iterable[PartChoice], tool_columns: Mapping[str, ToolColumn] | None
+) -> None:
+    """통계량이 읽는 열을 하나라도 넘기지 않았거나 다른 열이면 ToolColumnError.
+
+    @doc: knowledge/semantic/design/Backtest.md#619-에이전트의-코드가-계산한-열
+    """
+    for choice in features:
+        if is_tool_column(choice):
+            find_tool_column(tool_columns, choice)
+
+
 def predict_days(
-    model: ExperimentModel, data: PastMarketData, days: Sequence[date]
+    model: ExperimentModel,
+    data: PastMarketData,
+    days: Sequence[date],
+    *,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> dict[date, PredictedDay]:
     """정한 날을 이른 날부터 한 번씩 예측한다. 마지막 날 뒤의 시세는 읽지 않는다.
+
+    tool_columns는 실험이 읽는, 에이전트의 코드가 계산한 열이다. 빠뜨리면 ToolColumnError.
 
     @doc: knowledge/semantic/design/Backtest.md#64-predictiontable
     """
@@ -142,6 +173,7 @@ def predict_days(
         rates=past.risk_free_rates(length),
         # 지수를 쓰지 않는 실험은 예전과 똑같이 부른다.
         indexes=past.index_closes(experiment.indexes, length) if experiment.indexes else None,
+        tool_columns=tool_columns,
     )
     name = risk_free_name(experiment.horizon_days)
     predicted = {}

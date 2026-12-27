@@ -376,7 +376,9 @@ def _side(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None") -> _
         )  # fmt: skip
         if chosen.attempt.experiment_id != bundle.experiment_id:
             raise _unknown(f"attempt {bundle.attempt} is another experiment than the one of the bundle")
-        tried = choose_policy(sources.allocations, bundle.trial, allows_equal_weight=True)
+        tried = choose_policy(
+            sources.allocations, bundle.trial, journal=sources.journal, allows_equal_weight=True
+        )
         setting = _setting(bundle, tried)
         if bundle.is_full_history:
             if sources.full_history is None:

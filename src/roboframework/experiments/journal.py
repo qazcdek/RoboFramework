@@ -7,7 +7,7 @@ import enum
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +19,8 @@ from roboframework.backtest import (
     fingerprint_returns,
     quarter_of,
 )
+from roboframework.features import PartChoice, PartKind, find_part
+from roboframework.features.tool_columns import is_tool_column
 from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
@@ -200,9 +202,19 @@ class ExperimentJournal:
         if proposal.early_data is not None:
             # 표시가 없는 시도의 파일은 전과 같다.
             content["early_data"] = dict(proposal.early_data)
+        if isinstance(proposal.experiment, Experiment) and proposal.experiment.uses_tool_columns:
+            # 열을 읽지 않는 시도의 파일은 전과 같다.
+            content["tool_columns"] = column_hashes(proposal.experiment.features)
         number = self._make_folder()
         _write(self._folder(number) / _PROPOSAL, content)
         return number
+
+    def tool_columns(self, number: int) -> dict[str, str]:
+        """시도의 실험이 읽은, 에이전트의 코드가 계산한 열마다(열 이름) 그 파일의 SHA-256. 없으면 빈 사전이다.
+
+        @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+        """
+        return _read(self._folder(number) / _PROPOSAL, lambda content: dict(content.get("tool_columns", {})))
 
     def finish(
         self,
@@ -405,6 +417,19 @@ class ExperimentJournal:
             except FileExistsError:
                 # 다른 프로세스가 같은 번호를 먼저 만들었다.
                 number += 1
+
+
+def column_hashes(features: Iterable[PartChoice]) -> dict[str, str]:
+    """통계량이 읽는, 에이전트의 코드가 계산한 열마다(열 이름) 그 파일의 SHA-256. 이름순이고 이름이 겹치면 앞의 것이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+    """
+    found: dict[str, str] = {}
+    for choice in features:
+        if is_tool_column(choice):
+            name = find_part(PartKind.FEATURE, choice.name).column(choice.params)  # type: ignore[attr-defined]
+            found.setdefault(name, str(choice.params["sha256"]))
+    return dict(sorted(found.items()))
 
 
 def refuse_early_data(attempt: Attempt, use: str) -> None:

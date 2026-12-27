@@ -593,7 +593,7 @@ src/roboframework/backtest/
 
 ### 6.3 run_walk_forward
 
-[run_walk_forward](../../../src/roboframework/backtest/validation.py#run_walk_forward)`(*, data: DailyMarketData, as_of: date, experiment: Experiment, settings: ResearchSettings) -> WalkForwardResult`는 실험 하나를 열린 구간에서 학습하고 채점한다. [roboframework.backtest.validation](../../../src/roboframework/backtest/validation.py)에 있다. `as_of`는 홀드아웃 경계를 정하는 날이다. 실험은 [투자 모델 설계](Models.md#112-실험-파일)의 타입이다.
+[run_walk_forward](../../../src/roboframework/backtest/validation.py#run_walk_forward)`(*, data: DailyMarketData, as_of: date, experiment: Experiment, settings: ResearchSettings, tool_columns=None) -> WalkForwardResult`는 실험 하나를 열린 구간에서 학습하고 채점한다. [roboframework.backtest.validation](../../../src/roboframework/backtest/validation.py)에 있다. `as_of`는 홀드아웃 경계를 정하는 날이다. 실험은 [투자 모델 설계](Models.md#112-실험-파일)의 타입이다.
 
 **검사**(시세를 읽고 학습하기 전. 어기면 `ValueError`):
 
@@ -665,7 +665,7 @@ src/roboframework/backtest/
 - `on(day)`은 그날의 예측, `order_on(day)`은 순서를 정하는 값(순서 점수, 없으면 예측)이다. 표에 없는 날이면 `ValueError`다.
 - `shortlist(count)`는 순서 점수가 있는 표에서 정책에 넘길 종목만 남긴 표다. 날마다 예측이 0보다 큰 종목 가운데 순서 점수가 높은 `count`개이고, 점수가 같으면 예측이 큰 것, 그다음 종목 코드 순서다. 예측값은 바꾸지 않는다. 순서 점수가 없으면 표를 그대로 준다.
 - `fingerprint`는 이름과 모든 예측(있으면 순서 점수도)의 SHA-256이다. 종목의 순서에는 달려 있지 않다. 예측이 같은 두 실험을 알아보는 데 쓴다.
-- [predict_days](../../../src/roboframework/backtest/predictions.py#predict_days)`(model, data, days) -> dict[date, PredictedDay]`는 실험 모델로 정한 날을 이른 날부터 한 번씩 예측한다. 실험이 지수 종가를 쓰면 마지막 날까지의 그 종가를 통계량 계산에 함께 넘긴다(학습과 같다). [PredictedDay](../../../src/roboframework/backtest/predictions.py#PredictedDay)는 그날의 `predictions`와, 모델이 예측에서 뺀 무위험 수익률 `risk_free`(빼지 않았으면 `None`)다. 종목군의 일부만 예측하면 `ValueError`다. 워크포워드와 홀드아웃 평가가 함께 쓴다. 시세는 마지막 날까지만 본다.
+- [predict_days](../../../src/roboframework/backtest/predictions.py#predict_days)`(model, data, days, *, tool_columns=None) -> dict[date, PredictedDay]`는 실험 모델로 정한 날을 이른 날부터 한 번씩 예측한다. 실험이 지수 종가를 쓰면 마지막 날까지의 그 종가를 통계량 계산에 함께 넘긴다(학습과 같다). [PredictedDay](../../../src/roboframework/backtest/predictions.py#PredictedDay)는 그날의 `predictions`와, 모델이 예측에서 뺀 무위험 수익률 `risk_free`(빼지 않았으면 `None`)다. 종목군의 일부만 예측하면 `ValueError`다. 워크포워드와 홀드아웃 평가가 함께 쓴다. 시세는 마지막 날까지만 본다.
 
 ### 6.5 ResearchSettings
 
@@ -874,7 +874,7 @@ src/roboframework/backtest/
 - 날이 4A일보다 적으면 `ValueError`다. 쌍의 네 토막 사이를 A일씩 띄우기 때문이다. 열린 구간이 비교 기간보다 짧아도 `ValueError`다.
 - [ScreeningPeriod](../../../src/roboframework/backtest/alpha_screening.py#ScreeningPeriod): `split`, `comparison_start`, `first_day`, `last_day`, `data_end`
 
-**검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0, references=(), reference_features=()) -> ScreeningRun`
+**검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0, references=(), reference_features=(), tool_columns=None) -> ScreeningRun`
 
 1. 알파의 열 이름을 [alpha_columns](../../../src/roboframework/backtest/alpha_screening.py#alpha_columns)로 정한다. 알파는 시세에서 계산하는 종목마다의 숫자(`StockFeature`)여야 한다. 흐름, 종목군 전체의 값, 학습 자료로 맞추는 통계량은 `ValueError`이고, 알파가 없거나 열 이름이 겹쳐도 `ValueError`다. 원소가 `PartChoice`가 아니면 `TypeError`다.
 2. 예측 대상은 매매할 수 있어야 한다(아니면 `ValueError`). A와 H는 그 부품에서 정한다.
@@ -1144,8 +1144,32 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 
 [roboframework.backtest.feature_correlation](../../../src/roboframework/backtest/feature_correlation.py)에 있다. 두 통계량이 거의 같은 것을 재는지 본다. 쓰는 곳은 [에이전트가 읽는 1단계의 값](Experiments.md#915-에이전트가-읽는-1단계의-값)이다.
 
-- [correlatable_features](../../../src/roboframework/backtest/feature_correlation.py#correlatable_features): 종목마다 숫자 하나인 통계량만 열 이름으로 고른다. 시장 공통, 흐름(시퀀스), 학습 자료로 맞추는 통계량은 뺀다.
-- [measure_feature_correlations](../../../src/roboframework/backtest/feature_correlation.py#measure_feature_correlations)`(data, features, *, start, end, known=())`: `start`부터 `end`까지 [CORRELATION_STEP](../../../src/roboframework/backtest/feature_correlation.py#CORRELATION_STEP)(5)거래일마다 [기본 종목군](#69-기본-종목군과-겹치는-비율) 안에서 순위 상관을 재고 평균한다. 5일마다 재는 것은 이웃한 날의 순위가 거의 같아서다. 통계량을 하나씩 계산하므로 한 통계량이 빈 종목이 다른 짝에서 빠지지 않는다. `known`의 짝은 다시 재지 않는다. 자료(지수 종가, 시세 밖의 입력)가 없는 통계량과 잴 날이 없는 짝은 뺀다. `end` 뒤의 시세는 읽지 않는다.
+- [correlatable_features](../../../src/roboframework/backtest/feature_correlation.py#correlatable_features): 종목마다 숫자 하나인 통계량만 열 이름으로 고른다. 시장 공통, 흐름(시퀀스), 학습 자료로 맞추는 통계량은 뺀다. [에이전트의 코드가 계산한 숫자](#619-에이전트의-코드가-계산한-열)도 든다.
+- [measure_feature_correlations](../../../src/roboframework/backtest/feature_correlation.py#measure_feature_correlations)`(data, features, *, start, end, known=(), tool_columns=None)`: `start`부터 `end`까지 [CORRELATION_STEP](../../../src/roboframework/backtest/feature_correlation.py#CORRELATION_STEP)(5)거래일마다 [기본 종목군](#69-기본-종목군과-겹치는-비율) 안에서 순위 상관을 재고 평균한다. 5일마다 재는 것은 이웃한 날의 순위가 거의 같아서다. 통계량을 하나씩 계산하므로 한 통계량이 빈 종목이 다른 짝에서 빠지지 않는다. `known`의 짝은 다시 재지 않는다. 자료(지수 종가, 시세 밖의 입력)가 없는 통계량과 잴 날이 없는 짝은 뺀다. `end` 뒤의 시세는 읽지 않는다.
+
+### 6.19 에이전트의 코드가 계산한 열
+
+에이전트가 짠 코드는 격리된 상자에서만 돌고, 여기서는 그 값의 [열 파일](Features.md#131-열-파일)만 읽는다([EngineAgents.md 19.7](EngineAgents.md#197-합격한-부품으로-실제-계산하기)). 받는 것은 연구의 계산 셋뿐이다. 폴더와 기록은 [실험 실행기](Experiments.md#59-에이전트의-코드가-계산한-열)가 맡는다.
+
+**받는 곳.** [run_screening](#614-알파-검사의-기간과-입력), [run_walk_forward](#63-run_walk_forward), [measure_feature_correlations](#618-통계량끼리의-순위-상관)의 `tool_columns`(SHA-256마다의 열)다. [predict_days](#64-predictiontable)는 받은 것을 그대로 넘긴다. 열을 읽지 않는 통계량뿐이면 결과가 바이트까지 앞과 같다.
+
+**빠뜨리면 멈춘다.** [require_tool_columns](../../../src/roboframework/backtest/predictions.py#require_tool_columns)가 시세를 읽기 앞에 모든 열이 있고 머리가 설정값과 같은지 보고, 아니면 `ToolColumnError`를 낸다. 이 오류는 `ValueError`라, 계산할 수 없는 통계량을 건너뛰는 자리에서 그 통계량만 조용히 빠질 수 있다. 그래서 그런 자리의 앞에서 본다.
+
+| 자리 | 열이 없거나 다름 | 열은 맞는데 물은 날이나 종목이 없음 |
+| --- | --- | --- |
+| 실험의 통계량, 검사의 후보 | 멈춘다 | 멈춘다 |
+| 검사의 비교용 알파 | 멈춘다 | 그 알파만 `reference_errors`에 까닭을 적고 경고를 낸다 |
+| 통계량끼리의 상관 | 멈춘다 | 멈춘다 |
+
+비교용 알파만 다른 까닭: 약한 알파 풀에는 앞 분기의 열이 남는다. 실행기가 [같은 열쇠의 가장 새 파일](Experiments.md#59-에이전트의-코드가-계산한-열)로 바꾸지만, 날을 아직 잇지 않은 열에는 새 날이 없다. 그때 멈추면 열이 하나라도 풀에 든 뒤로는 모든 검사가 영영 멈춘다. 계산하지 못한 비교용 알파는 지금처럼 검사 기록과 판정의 `uncomputed_references`에 이름이 남는다.
+
+**열에 있어야 할 날.** 시세의 첫 거래일부터 열린 구간의 끝까지면 모자라지 않는다. 실험의 첫 학습일은 통계량의 창이 차기 앞일 수 있으므로, 창이 차지 않은 날도 값을 비운 채 담는다. 그런 날을 빼면 실험이 `ToolColumnError`로 실패한다.
+
+**알파 검사는 흐름을 받지 않는다.** 검사는 종목마다의 숫자 하나로 순위를 매기므로 `tool_column`만 받고, 흐름인 `tool_path`는 그 까닭과 함께 `ValueError`다. 흐름은 실험의 통계량으로만 쓴다.
+
+**매매와 확인은 거절한다.** 실제 매매와 확인은 에이전트의 코드를 쓰지 않는다. [refuse_tool_columns](../../../src/roboframework/backtest/predictions.py#refuse_tool_columns)`(experiment, use)`가 열을 읽는 실험이면 `ValueError`를 낸다. `train_final_model`(모델 저장), `make_live_targets`(매일의 목표), `predict_forward`(홀드아웃 뒤의 예측. 이 둘은 모든 날로 다시 배우기도 한다), [predict_table](#617-관문의-값을-재는-실행)(확인과 잠근 시험), [HoldoutEvaluator](#72-잠금-평가)의 `evaluate`가 **시세를 읽고 장부에 적기 앞에** 부른다. 명령은 그 앞에서 한 번 더 거절한다([Experiments.md 5.9](Experiments.md#59-에이전트의-코드가-계산한-열)).
+
+시험은 [experiments/test_tool_columns](../../../tests/unit/roboframework/experiments/test_tool_columns.py)에 있다.
 
 ## 7. 홀드아웃 잠금
 

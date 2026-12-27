@@ -92,15 +92,15 @@ class World:
     attempt: int
 
     def trial(self, setting: AllocationSetting, *, policy_seed: int = 0, policy_hidden: int | None = None,
-              learned_to: date = date(2024, 7, 20)) -> int:  # fmt: skip
+              learned_to: date = date(2024, 7, 20), learned_on: int | None = None) -> int:  # fmt: skip
         """정책을 학습한 것처럼 저장한 성공한 GRPO 운용 시도를 적는다."""
         from roboframework.models.allocation_policy import (
             AllocationPolicy,
             GrpoSettings,
         )
 
-        source = self.journal.read(self.attempt)
-        trial = AllocationTrial(number=self.attempt, experiment_id=source.experiment_id, setting=setting)
+        source = self.journal.read(learned_on or self.attempt)
+        trial = AllocationTrial(number=source.number, experiment_id=source.experiment_id, setting=setting)
         number = self.allocations.begin(
             Proposal(experiment=trial, reason="test", proposed_by="test"), self.settings, STARTED
         )
@@ -348,7 +348,7 @@ class TestSimpleRule:
         assert document["predictions"] == learned["predictions"]
         assert document["target"] != learned["target"]
         # 계좌의 이름을 주면 그 칸만 는다.
-        assert world.make(REBALANCE_ORDER, number, book="live", account="live") == document | {"account": "live"}
+        assert world.make(REBALANCE_ORDER, number, book="named", account="paper") == document | {"account": "paper"}
         with pytest.raises(ValueError, match="made with allocation attempt"):
             world.make(REBALANCE_ORDER, number + 1)
 

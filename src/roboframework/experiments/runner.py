@@ -43,7 +43,15 @@ from roboframework.backtest import (
     run_walk_forward,
     strategy_feature_choices,
 )
-from roboframework.features import PartChoice, PartKind, find_part
+from roboframework.features import (
+    PartChoice,
+    PartKind,
+    ToolColumn,
+    ToolColumnError,
+    find_part,
+    read_tool_columns,
+)
+from roboframework.features.tool_columns import is_tool_column
 from roboframework.market import Market, require_aware
 from roboframework.models import (
     Architecture,
@@ -67,6 +75,7 @@ from .allocation import (
     measure_index_excess,
     summarize_allocation,
 )
+from .column_files import newest_columns
 from .combination import load_members
 from .exploration_slot import compare_accounts
 from .grpo import TrainingPaused, check_resumable, run_grpo_trial
@@ -80,6 +89,7 @@ from .screening import (
     given_references,
     merge_references,
     reference_inputs,
+    screening_features,
     summarize_screening,
 )
 from .summary import (
@@ -90,6 +100,10 @@ from .summary import (
 )
 
 _LOG = logging.getLogger(__name__)
+
+# 에이전트의 코드가 계산한 열의 기본 폴더. 시도 기록 폴더의 옆이다.
+# @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+TOOL_COLUMNS_FOLDER = "tool_columns"
 
 type LoadData = Callable[[], DailyMarketData]
 
@@ -166,6 +180,7 @@ class ExperimentRunner:
         require_external: Callable[[Sequence[str]], None] | None = None,
         allocations: ExperimentJournal | None = None,
         early_data: Mapping[str, object] | None = None,
+        tool_columns_dir: str | os.PathLike[str] | None = None,
     ) -> None:
         if early_data is not None and not isinstance(early_data, Mapping):
             raise TypeError(f"early_data must be a mapping, got {type(early_data).__name__}")
@@ -184,6 +199,7 @@ class ExperimentRunner:
                 f"allocations must be ExperimentJournal, got {type(allocations).__name__}"
             )
         self._early_data = None if early_data is None else dict(early_data)
+        self._tool_columns_dir = Path(tool_columns_dir or journal.directory.parent / TOOL_COLUMNS_FOLDER)
         self._allocations = allocations
         self._screenings = screenings
         self._require_indexes = require_indexes
@@ -196,11 +212,14 @@ class ExperimentRunner:
     def run(self, proposal: Proposal) -> Attempt:
         """실험을 돌려 시도를 돌려준다. 같은 조건으로 이미 성공했으면 돌리지 않고 그것을 준다.
 
+        에이전트의 코드가 계산한 열의 파일이 없거나 다르면, 이미 성공한 시도를 돌려줄 때도 ToolColumnError다.
+
         고른 장치를 쓸 수 없으면 DeviceError, 예측의 크기를 맞추는지가 연구 설정과 다르면
         ValueError를 내고 시도를 적지 않는다.
         """
         _require_experiment(proposal)
         self._settings.require_calibration_choice(proposal.experiment)
+        self._check_tool_columns(proposal.experiment.features)
         started_at = require_aware(self._clock(), "clock")
         # 2020년 앞의 날로 도는 시도는 기본 시세의 결과를 다시 쓰지 않는다.
         done = None if self._early_data else self._find_result(proposal, started_at)
@@ -281,10 +300,12 @@ class ExperimentRunner:
         if not isinstance(request, ScreeningRequest):
             raise TypeError(f"request must be ScreeningRequest, got {type(request).__name__}")
         started_at = require_aware(self._clock(), "clock")
+        self._check_tool_columns(request.alphas)
         done = self._screenings.find_result(
             request.id, self._settings.id, quarter_at(started_at)
         )
         if done is not None:
+            self._check_tool_columns(screening_features((), done.references))
             return done
         given = given_references(references, request.horizon_days)
         self._check_indexes(required_indexes(request.alphas))
@@ -295,6 +316,9 @@ class ExperimentRunner:
         # 앞 검사들이 쌓은 약한 알파 풀을 비교용 알파로 넘긴다. 후보가 아니라 M에 들지 않는다.
         # 부르는 쪽이 준 것은 그 뒤에 더한다.
         definitions = merge_references(self._screenings.reference_definitions(), given, request)
+        # 풀에 적힌 열은 넣은 때의 파일이다. 같은 계산의 가장 새 파일로 바꾼다.
+        definitions = newest_columns(self._tool_columns_dir, request.alphas, definitions)
+        self._check_tool_columns(screening_features((), definitions))
         number = self._screenings.begin(
             request,
             self._settings,
@@ -310,6 +334,7 @@ class ExperimentRunner:
             self._settings.to_json(),
             request=json.dumps(request.to_document()),
             references=json.dumps(list(definitions)),
+            tool_columns_dir=str(self._tool_columns_dir),
         )
         began = time.monotonic()
         outcome = self._run_process(work)
@@ -321,6 +346,10 @@ class ExperimentRunner:
             error=outcome.error,
         )
         return self._screenings.read(number)
+
+    def _check_tool_columns(self, features: Sequence[PartChoice]) -> None:
+        """통계량이 읽는 열의 파일이 없거나 내용이 다르면 시도로 세기 전에 ToolColumnError를 낸다."""
+        read_tool_columns(self._tool_columns_dir, features)
 
     def _check_indexes(self, names: Sequence[str]) -> None:
         """실험이 쓰는 지수의 종가가 없으면 시도로 세기 전에 MissingIndexError를 낸다."""
@@ -532,6 +561,7 @@ class ExperimentRunner:
             experiment=replace(proposal.experiment, calibration=EVIDENCE),
             parent=plain.experiment.id,
         )
+        self._check_tool_columns(proposal.experiment.features)
         _require_device(proposal.experiment)
         self._check_indexes(proposal.experiment.indexes)
         attempt, ours = self._record_or_repeat(plain, started_at)
@@ -598,8 +628,14 @@ class ExperimentRunner:
             # 2020년 앞의 날을 쓴 실험은 1단계의 값을 만들지 않는다.
             common_days=None if self._early_data else gate1.GATE1_DAYS,
             first_open=gate1.FIRST_OPEN_DAY,
-            features=[{"name": item.name, "params": dict(item.params)} for item in gate1.journal_features(self._journal)],
+            # 앞 시도들이 읽은 열은 여기서 다시 읽지 않는다. 그 짝은 gate1-common 명령이 잰다.
+            features=[
+                {"name": item.name, "params": dict(item.params)}
+                for item in gate1.journal_features(self._journal)
+                if not is_tool_column(item)
+            ],
             correlations=gate1.read_feature_correlations(self._journal.directory),
+            tool_columns_dir=str(self._tool_columns_dir),
         )
 
     def _save_common(self, number: int, outcome: _Outcome) -> None:
@@ -837,18 +873,23 @@ def _run_experiment(
     first_open: date = gate1.FIRST_OPEN_DAY,
     features: Sequence[Mapping[str, object]] = (),
     correlations: Mapping[str, object] | None = None,
+    tool_columns_dir: str = "",
 ) -> _Outcome:
+    chosen = experiment_from_json(experiment)
+    # 열을 쓰지 않으면 폴더를 보지 않는다.
+    columns = read_tool_columns(tool_columns_dir, chosen.features)
     data = load_data()
     result = run_walk_forward(
         data=data,
         as_of=as_of,
-        experiment=experiment_from_json(experiment),
+        experiment=chosen,
         settings=ResearchSettings.from_json(settings),
+        tool_columns=columns,
     )
     common, measured = None, None
     if common_days is not None and result.whole is not None:
         try:
-            common, measured = _common_values(data, result, common_days, first_open, features, correlations)
+            common, measured = _common_values(data, result, common_days, first_open, features, correlations, columns)
         except Exception as problem:  # noqa: BLE001 - 더하는 값이 틀려도 끝난 실험을 버리지 않는다.
             _LOG.warning("cannot measure the common gate values: %r", problem)
     return _Outcome(
@@ -867,6 +908,7 @@ def _common_values(
     first_open: date,
     features: Sequence[Mapping[str, object]],
     known: Mapping[str, object] | None,
+    tool_columns: Mapping[str, ToolColumn],
 ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
     """마지막 days거래일의 관문 1 값과 통계량 상관. 열린 구간의 끝까지만 보인다."""
     visible = PastMarketData(data, result.split.open_end)
@@ -883,9 +925,14 @@ def _common_values(
         first_open=first_open,
     )
     choices = [*experiment.features, *(PartChoice(item["name"], item["params"]) for item in features)]
-    measured = gate1.feature_correlations(
-        data=visible, features=choices, known=known, days=days, first_open=first_open
-    )
+    try:
+        measured = gate1.feature_correlations(
+            data=visible, features=choices, known=known, days=days, first_open=first_open, tool_columns=tool_columns
+        )
+    except ToolColumnError as error:
+        # 끝난 실험과 관문 1의 값은 남긴다.
+        _LOG.warning("cannot measure the feature correlations: %s", error)
+        measured = None
     return common, measured
 
 
@@ -1120,10 +1167,17 @@ def _make_portfolio(
 
 
 def _run_alpha_screening(
-    load_data: LoadData, as_of: date, settings: str, *, request: str, references: str = "[]"
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    request: str,
+    references: str = "[]",
+    tool_columns_dir: str = "",
 ) -> _Outcome:
     chosen = ScreeningRequest.from_document(json.loads(request))
     alphas, features = reference_inputs(json.loads(references))
+    columns = read_tool_columns(tool_columns_dir, [*chosen.alphas, *features])
     run = run_screening(
         data=load_data(),
         as_of=as_of,
@@ -1133,6 +1187,7 @@ def _run_alpha_screening(
         make_pairs=chosen.make_pairs,
         references=alphas,
         reference_features=features,
+        tool_columns=columns,
     )
     return _Outcome(summary=summarize_screening(run))
 

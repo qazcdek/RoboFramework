@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -16,17 +17,23 @@ from roboframework.features import (
     PartKind,
     StockFeature,
     Target,
+    ToolColumn,
+    ToolColumnError,
     compute_selected_features,
     find_part,
 )
 from roboframework.features.future import compute_future_open_returns, compute_future_returns
+from roboframework.features.tool_columns import is_tool_column
 from roboframework.market import Instrument
 from roboframework.models import ReferenceAlpha, Screening, screen_alphas
 
 from .base_universe import BASE_FEATURES, BASE_UNIVERSE
 from .market_data import DailyMarketData, MissingIndexError, PastMarketData
+from .predictions import require_tool_columns
 from .research import ResearchSettings
 from .splits import HoldoutSplit, split_holdout
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -70,6 +77,11 @@ def alpha_columns(alphas: Sequence[PartChoice]) -> tuple[str, ...]:
         if not isinstance(choice, PartChoice):
             raise TypeError(f"alphas must hold PartChoice, got {type(choice).__name__}")
         part = find_part(PartKind.FEATURE, choice.name)
+        if is_tool_column(choice) and not isinstance(part, StockFeature):
+            raise ValueError(
+                f"{choice.name} is a sequence per stock that an agent's code computed; a screening ranks stocks "
+                "by one number each, so it takes tool_column only. Use a sequence in an experiment instead"
+            )
         if not isinstance(part, StockFeature):
             raise ValueError(f"{choice.name} is not one number per stock computed from prices")
         names.append(part.column(choice.params))
@@ -156,10 +168,12 @@ def run_screening(
     seed: int = 0,
     references: Sequence[ReferenceAlpha] = (),
     reference_features: Sequence[PartChoice] = (),
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> ScreeningRun:
     """검사 기간의 거래일마다 알파와 기본 지표, 앞으로의 수익률을 만들어 검사한다.
 
-    시세는 `data_end`(비교 기간 첫날의 전 거래일)까지만 읽는다.
+    시세는 `data_end`(비교 기간 첫날의 전 거래일)까지만 읽는다. tool_columns는 알파와 비교용 알파가 읽는,
+    에이전트의 코드가 계산한 열이다. 하나라도 빠뜨리면 시세를 읽기 앞에 ToolColumnError.
 
     @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
     """
@@ -172,6 +186,8 @@ def run_screening(
     for choice in reference_features:
         if not isinstance(choice, PartChoice):
             raise TypeError(f"reference_features must hold PartChoice, got {type(choice).__name__}")
+    # 비교용 알파의 열도 여기서 본다. 아래에서 계산할 수 없는 통계량과 섞여 조용히 빠지지 않게 한다.
+    require_tool_columns([*alphas, *reference_features], tool_columns)
     if not isinstance(target, PartChoice):
         raise TypeError(f"target must be PartChoice, got {type(target).__name__}")
     target = target.normalized(PartKind.TARGET)
@@ -211,6 +227,7 @@ def run_screening(
         features=choices,
         horizon_days=horizon_days,
         indexes=visible.index_closes(names) if names else None,
+        tool_columns=tool_columns,
     )
     known = {column for row in features.values() for values in row.values() for column in values}
     extra = [
@@ -221,8 +238,9 @@ def run_screening(
     errors: dict[str, str] = {}
     if extra:
         errors = _add_reference_columns(
-            features, visible, series, full_bars, external, trading_days, days, extra, horizon_days
-        )
+            features, visible, series, full_bars, external, trading_days, days, extra, horizon_days,
+            tool_columns,
+        )  # fmt: skip
     compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
     returns = compute(
         trading_days,
@@ -267,11 +285,13 @@ def _add_reference_columns(
     days: Sequence[date],
     choices: Sequence[PartChoice],
     horizon_days: int,
+    tool_columns: Mapping[str, ToolColumn] | None,
 ) -> dict[str, str]:
     """비교용 알파의 열을 따로 계산해, 후보의 종목의 줄에 그 종목의 값이 있으면 더한다.
 
     후보의 종목군과 기간을 바꾸지 않는다. 통계량마다 따로 계산하고, 계산할 수 없는 것은 열을
-    비워 두고(검사가 계산할 수 없는 비교용 알파로 낸다) 열 이름마다 그 오류의 글을 낸다.
+    비워 두고(검사가 계산할 수 없는 비교용 알파로 낸다) 열 이름마다 그 오류의 글을 낸다. 에이전트의 코드가
+    계산한 열은 넘겼는지를 부르는 쪽이 이미 보았으므로, 여기서 나는 그 오류는 옛 열에 새 날이나 종목이 없는 것이다.
     """
     full_bars = any(
         find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params) for choice in choices
@@ -308,6 +328,7 @@ def _add_reference_columns(
             features=list(group),
             horizon_days=horizon_days,
             indexes=visible.index_closes(names) if names else None,
+            tool_columns=tool_columns,
         )
 
     # 함께 계산하면 한 열이라도 없는 종목의 줄이 모두 빠지므로, 열마다 따로 계산한다.
@@ -320,6 +341,8 @@ def _add_reference_columns(
         except (ValueError, LookupError, MissingIndexError) as error:
             column = cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params)
             errors[column] = f"{type(error).__name__}: {error}"
+            if isinstance(error, ToolColumnError):
+                _LOG.warning("the reference alpha %s was not computed: %s", column, error)
     wanted = {
         cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params) for choice in choices
     }

@@ -29,11 +29,11 @@
 
 ### M7-T4 → connectors
 
-- 목표: 실전 주문의 마지막 검사가 경로뿐 아니라 서버의 주소도 보게 한다.
-- 범위: `src/roboframework/broker/kis_live.py`, `src/roboframework/marketdata/kis.py`, 그 시험, Connectors.md 5.6.6
-- 완료 조건: (1) 실전 계좌의 연결은 상수와 허가가 맞아도, 주소가 정해진 실전 서버의 것(서버, 포트, 방식까지 같음)이 아니면 보내지 않는다. 토큰과 키가 다른 서버로 가지 않게 조회(`GET`)도 같은 검사를 한다. (2) 정상 요청은 앞과 바이트까지 같다. (3) 꾸민 주소의 시험을 더한다. 상수는 바꾸지 않는다.
+- 목표: 주문 기록 파일이 이상할 때의 까닭을 바르게 말하고, 시세와 모의의 조회도 정해진 서버로만 보낸다.
+- 범위: `src/roboframework/broker/**`, `src/roboframework/marketdata/kis.py`, 그 시험, Connectors.md
+- 완료 조건: (1) 주문 기록이 UTF-8이 아니거나 너무 깊은 JSON이면 지금은 `UnicodeDecodeError`나 `RecursionError`가 난다(요청은 0건). 다른 깨진 기록과 같은 `KisBrokerError`로 거절한다. 모의와 실전이 같다. (2) 시세와 모의의 `GET`도 주소가 자기 환경의 정해진 서버가 아니면 보내지 않는다. (3) 정상 요청은 앞과 바이트까지 같다. 상수는 바꾸지 않는다.
 - 평가: 간단
-- 참고: Connectors.md 5.6.6, S79
+- 참고: Connectors.md 5.6.3, 5.6.6, 6.1.2, S79
 
 ### M5-T2 → engine
 

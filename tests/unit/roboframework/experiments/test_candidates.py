@@ -808,10 +808,10 @@ class TestLive:
             assert ("live" in _why(json.loads(candidates))) == (live is None)
             assert json.loads(plain)["now"]["live"] is None and "live" not in _why(json.loads(plain))
 
-    def test_only_two_modules_name_the_ledger(self) -> None:
+    def test_only_these_modules_name_the_ledger(self) -> None:
         folder = Path(live_ledger.__file__).parents[1] / "experiments"
         named = {path.name for path in folder.rglob("*.py") if "live_ledger" in path.read_text(encoding="utf-8").lower()}
-        assert named == {"candidates.py", "cli.py"}
+        assert named == {"candidates.py", "cli.py", "targets.py"}
 
     def test_trading_is_not_loaded_without_the_ledger(self, world: World) -> None:
         code = (

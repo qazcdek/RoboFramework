@@ -34,7 +34,7 @@ from .gate_measure import (
 )
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import PerformanceMetrics
-from .predictions import PredictionTable, predict_days
+from .predictions import PredictionTable, predict_days, refuse_tool_columns
 from .research import ResearchSettings
 from .runner import BacktestResult, run_tranches
 from .splits import HoldoutSplit, quarter_of, require_length, split_holdout
@@ -368,6 +368,7 @@ class HoldoutEvaluator:
         )
 
     def _require_usable(self, model: ExperimentModel) -> None:
+        refuse_tool_columns(model.experiment, "for the locked test")
         if not model.experiment.is_tradable:
             raise ValueError("the experiment predicts something that cannot be traded")
         require_fitting_gap(model.experiment, self._settings)

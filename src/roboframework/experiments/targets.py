@@ -24,6 +24,7 @@ from roboframework.backtest import (
     TrainingHistory,
     make_live_targets,
 )
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.market import Currency, Instrument, require_aware
 from roboframework.models import (
     Experiment,
@@ -58,6 +59,7 @@ from .live_allocation import (
     load_policy,
     policy_fingerprint,
 )
+from .live_pointer import LivePointer, LivePrediction, PointerKind, read_live_policy, read_live_pointer
 from .policy_pointer import PointedPolicy, PointerUnusable, read_policy_pointer
 from .runner import _describe, _work
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, CalendarUnknown, TradingCalendar
@@ -81,6 +83,7 @@ _BY_POINTER = "policy"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ACCOUNTS = ("paper", "live")
 _UNNAMED = "paper"
+_LIVE = "live"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ADJUSTED_COVERAGE = Decimal("0.99")
 
@@ -99,6 +102,7 @@ class RefusalReason(enum.StrEnum):
     CANNOT_RERUN = "cannot_rerun"
     NO_POLICY = "no_policy"
     NO_INPUTS = "no_inputs"
+    NO_LEDGER = "no_ledger"
     FAILED = "failed"
 
     @property
@@ -165,6 +169,10 @@ def choose_attempt(
             f"attempt {attempt.number} is not one experiment and cannot be trained again",
         )
     experiment = experiment_from_json(json.dumps(attempt.experiment))
+    try:
+        refuse_tool_columns(experiment, "for targets or a saved model")
+    except ValueError as error:
+        raise TargetsRefused(RefusalReason.CANNOT_RERUN, f"attempt {attempt.number}: {error}") from None
     if not experiment.is_tradable:
         raise TargetsRefused(
             RefusalReason.CANNOT_RERUN, f"attempt {attempt.number} predicts something not tradable"
@@ -200,11 +208,16 @@ class ChosenPolicy:
 
 
 def choose_policy(
-    allocations: ExperimentJournal, number: int, *, allows_equal_weight: bool = False
+    allocations: ExperimentJournal,
+    number: int,
+    *,
+    journal: ExperimentJournal | None = None,
+    allows_equal_weight: bool = False,
 ) -> ChosenPolicy:
     """운용 시도 number의 마지막 구간의 최선 정책. 쓸 수 없으면 TargetsRefused(no_policy).
 
-    allows_equal_weight면 배우지 않는 equal_weight 규칙의 시도도 받는다.
+    allows_equal_weight면 배우지 않는 equal_weight 규칙의 시도도 받는다. journal(예측 시도의 기록)을 주면 정책이
+    에이전트의 코드가 계산한 열에서 배우지 않았는지 본다. 매매와 묶음의 견줌은 꼭 준다.
 
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
     """
@@ -238,6 +251,8 @@ def choose_policy(
         raise TargetsRefused(
             RefusalReason.NO_POLICY, f"allocation attempt {number} uses {setting.rule}, not a trained policy"
         )
+    if journal is not None:
+        _refuse_learned_columns(journal, number, learned_on)
     place = fold_folder(allocations.finished_folder(number), fold) / POLICY_FOLDER
     try:
         files = {name: (place / name).read_bytes() for name in (POLICY_FILE, WEIGHTS_FILE)}
@@ -253,6 +268,31 @@ def choose_policy(
         fingerprint=policy_fingerprint(files),
         learned_on=learned_on,
     )
+
+
+def _refuse_learned_columns(journal: ExperimentJournal, number: int, learned_on: Mapping[str, object]) -> None:
+    """정책이 배운 예측 시도나 그 구성원이 에이전트의 코드가 계산한 열을 읽었거나, 읽었는지 모르면 TargetsRefused."""
+    known = {attempt.number for attempt in journal.attempts()}
+    waiting, seen = [learned_on["attempt"]], set()
+    while waiting:
+        item = waiting.pop()
+        if item in seen:
+            continue
+        seen.add(item)
+        try:
+            if item not in known:
+                raise ValueError("it is not in the journal")
+            attempt = journal.read(item)  # type: ignore[arg-type]
+            if item == learned_on["attempt"] and attempt.experiment_id != learned_on["experiment_id"]:
+                raise ValueError("it is another experiment")
+            if attempt.members:
+                waiting.extend(attempt.members)
+                continue
+            refuse_tool_columns(experiment_from_json(json.dumps(attempt.experiment)), "to learn a policy that trades")
+        except (LookupError, StorageError, TypeError, ValueError) as error:
+            raise TargetsRefused(
+                RefusalReason.NO_POLICY, f"the policy of allocation attempt {number} learned from attempt {item}: {error}"
+            ) from None
 
 
 def find_close_day(
@@ -420,6 +460,8 @@ def make_daily_targets(
     cash_only: bool = False,
     policy_pointer: str | os.PathLike[str] | None = None,
     account: str | None = None,
+    live_pointer: str | os.PathLike[str] | None = None,
+    live_ledger: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
@@ -428,12 +470,44 @@ def make_daily_targets(
     cash_only면 1층이 "없음"이라 종목 없이 현금 1의 목표를 낸다.
     policy_pointer(live 폴더)를 주면 그 가리키는 파일이 1층과 굴리기의 첫날, 다시 배운 정책을 정한다.
     account(paper, live)를 주면 어느 계좌의 목표인지 파일에 적는다.
+    live_pointer(실전의 폴더)를 주면 그 가리키는 파일만으로 실전 계좌의 목표를 만든다. live_ledger(실전 장부의 폴더)가 꼭 있어야 한다.
+    live_ledger를 주면 모의도 장부의 마지막 length 줄을 따른다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
+    @doc: knowledge/semantic/design/Experiments.md#566-실전-계좌의-목표
     """
     if account is not None and account not in ACCOUNTS:
         raise ValueError(f"the account must be one of {', '.join(ACCOUNTS)}, got {account!r}")
+    ledger, live = None, None
+    if live_pointer is not None:
+        if cash_only or account not in (None, _LIVE) or any(
+            item is not None for item in (number, allocation, roll_start, policy_pointer, close)
+        ):  # fmt: skip
+            raise ValueError(
+                "the live pointer alone fixes the targets of the live account; give no attempt number, allocation "
+                "attempt, roll start, cash only, policy pointer, close or paper account"
+            )
+        if allocations is None or live_ledger is None:
+            raise ValueError("the live pointer needs the allocation journal and the live ledger")
+        account = _LIVE
+        ledger = _read_ledger(live_ledger)
+        if ledger.problem is not None:
+            raise TargetsRefused(RefusalReason.NO_LEDGER, f"the live ledger cannot be read: {ledger.problem}")
+        try:
+            live = read_live_pointer(live_pointer)
+        except PointerUnusable as unusable:
+            raise TargetsRefused(RefusalReason.NO_POLICY, str(unusable)) from None
+        if live.prediction is None:
+            cash_only, full_history = True, None
+        else:
+            number, roll_start = live.prediction.attempt, live.prediction.roll_start
+            if not live.prediction.full_history:
+                full_history = None
+            elif full_history is None:
+                raise ValueError("the live pointer learns from the full history; give the two ledgers")
+    elif account == _LIVE:
+        raise ValueError("the targets of the live account are made only from its own pointer (live_pointer)")
     if cash_only and not (number is None and allocation is None and full_history is None):
         raise ValueError(
             "the targets without a first layer hold only cash; give no attempt number, allocation attempt or full history"
@@ -467,6 +541,11 @@ def make_daily_targets(
             raise ValueError(
                 f"the targets of {day} are for the account {owner}, not {account or _UNNAMED}; "
                 f"each account needs its own targets folder"
+            )
+        if live is not None and saved.get("pointer") != live.to_document():
+            raise ValueError(
+                f"the targets of {day} were made with another live pointer; "
+                f"move {book.path(day)} away to make them again"
             )
         if not cash_only and saved["chosen_by"] == NO_LAYER1:
             # 그대로 돌려주면 "없음"을 푼 날에 보유를 모두 파는 목표가 성공으로 보인다.
@@ -505,7 +584,14 @@ def make_daily_targets(
                 f"move {book.path(day)} away to make them again"
             )
         return saved
-    named = {} if account is None else {"account": account}
+    named: dict[str, object] = {} if account is None else {"account": account}
+    if live is not None:
+        named["pointer"] = live.to_document()
+    elif live_ledger is not None:
+        # 실전의 탈로 모의가 멈추지 않는다. 모르면 적고 앞 목표의 길이를 잇는다.
+        ledger = _read_ledger(live_ledger)
+        if ledger.problem is not None:
+            named["ledger"] = "unknown"
     if cash_only:
         document = _cash_document(
             day, _calendar_close(day, list(index_days(day)), close, calendar), settings, _created(clock)
@@ -513,11 +599,22 @@ def make_daily_targets(
         document |= named
         book.write(day, document)
         return document
-    chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
+    policy = None
+    if live is not None:
+        assert live_pointer is not None and allocations is not None
+        chosen, policy = choose_live(
+            live_pointer, live, day, journal=journal, allocations=allocations, settings=settings
+        )
+    else:
+        chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
     if pointed is not None:
         chosen = _pointed_attempt(chosen, pointed)
-    lengths = None if full_history is None else _open_lengths(full_history, chosen, settings, book)
-    policy = None
+    lengths = None
+    if full_history is not None:
+        lengths = _open_lengths(full_history, chosen, settings, book)
+        if ledger is not None and not lengths.record.is_reverted:
+            reverted_by = _reverted_by(ledger, book, day, chosen.attempt.experiment_id, account or _UNNAMED)
+            lengths = replace(lengths, reverted_by=reverted_by)
     if pointed is not None:
         assert allocations is not None
         policy = _explored(_pointed_policy(pointed), allocations)
@@ -525,7 +622,7 @@ def make_daily_targets(
     if allocation is not None:
         if allocations is None:
             raise ValueError("an allocation attempt needs the allocation journal")
-        policy = _explored(choose_policy(allocations, allocation, allows_equal_weight=True), allocations)
+        policy = _explored(choose_policy(allocations, allocation, journal=journal, allows_equal_weight=True), allocations)
         _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close, calendar)
@@ -597,7 +694,99 @@ def _require_made_with(pointed: PointedPolicy, made: Mapping[str, object], day: 
             )
 
 
-def _pointed_attempt(chosen: ChosenAttempt, pointed: PointedPolicy) -> ChosenAttempt:
+def choose_live(
+    folder: str | os.PathLike[str],
+    pointer: LivePointer,
+    day: date,
+    *,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
+    settings: ResearchSettings,
+) -> tuple[ChosenAttempt, ChosenPolicy]:
+    """실전의 가리키는 파일이 정한 1층의 시도와 3층의 정책. 서로 맞지 않거나 쓸 수 없으면 TargetsRefused, 현금이면 ValueError.
+
+    모의의 탐색 자리는 따르지 않는다. 모든 날로 다시 배울 자격은 부르는 쪽이 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#566-실전-계좌의-목표
+    """
+    first = pointer.prediction
+    if first is None:
+        raise ValueError("the live pointer holds only cash")
+    chosen = choose_attempt(journal, settings, day, first.attempt, allows_early_data=first.full_history)
+    chosen = _pointed_attempt(chosen, first)
+    if pointer.kind is PointerKind.POLICY:
+        try:
+            found = read_live_policy(folder, pointer, allocations, day)
+        except PointerUnusable as unusable:
+            raise TargetsRefused(RefusalReason.NO_POLICY, str(unusable)) from None
+        policy = ChosenPolicy(
+            trial=found.trial,
+            setting=found.deployed.setting,
+            files=found.deployed.files,
+            fingerprint=policy_fingerprint(found.deployed.files),
+            learned_on=_learned_on(first),
+            deployed=found.shown,
+        )
+    else:
+        assert pointer.rule is not None
+        policy = choose_policy(allocations, pointer.rule.allocation_trial, journal=journal, allows_equal_weight=True)
+        if (policy.setting.rule, policy.setting.id) != (pointer.rule.name, pointer.rule.setting_id):
+            raise TargetsRefused(
+                RefusalReason.NO_POLICY,
+                f"allocation attempt {policy.trial} has another rule or setting than the live pointer says",
+            )
+    if policy.setting.trial is not None:
+        raise TargetsRefused(
+            RefusalReason.NO_POLICY,
+            f"the setting holds the candidate {policy.setting.trial} that is still on trial in the paper account",
+        )
+    _require_after_holdout(chosen.attempt, first.roll_start)
+    return chosen, policy
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Ledger:
+    """실전 장부에서 읽은 마지막 length 줄(1층의 실험과 쓰이는 첫날). 읽지 못했으면 problem이 있다."""
+
+    experiment_id: str | None = None
+    first_day: date | None = None
+    problem: str | None = None
+
+
+def _read_ledger(folder: str | os.PathLike[str]) -> _Ledger:
+    try:
+        # trading도 이 패키지를 함수 안에서 가져온다. 장부를 준 때만 가져와 서로 물리지 않게 한다.
+        from roboframework.trading.live_ledger import read_ledger
+
+        line = read_ledger(Path(folder)).tested_length
+    except Exception as error:  # noqa: BLE001 - 무엇이 틀렸든 모름이다. 실전은 쉬고 모의는 잇는다
+        return _Ledger(problem=_describe(error))
+    return _Ledger() if line is None else _Ledger(experiment_id=line.experiment_id, first_day=line.first_day)
+
+
+def _reverted_by(ledger: _Ledger, book: TargetsBook, day: date, experiment_id: str, account: str) -> str | None:
+    """장부의 줄이나 이 1층으로 낸 앞 목표가 시험한 길이를 쓰게 하면 그 이름. 긴 길이로 돌아가는 길은 없다."""
+    if ledger.experiment_id == experiment_id and ledger.first_day is not None and ledger.first_day <= day:
+        return "ledger"
+    for path in sorted(book.directory.glob("????-??-??.json"), reverse=True):
+        if path.stem >= day.isoformat():
+            continue
+        try:
+            before = json.loads(path.read_text(encoding="utf-8"))
+            if (before["experiment_id"], before.get("account", _UNNAMED)) != (experiment_id, account):
+                continue
+            used = before["full_history"]["used"]
+        except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError):
+            continue
+        return "previous_targets" if used == "tested" else None
+    return None
+
+
+def _learned_on(first: PointedPolicy | LivePrediction) -> dict[str, object]:
+    return {"attempt": first.attempt, "experiment_id": first.experiment_id, "settings_id": first.settings_id}
+
+
+def _pointed_attempt(chosen: ChosenAttempt, pointed: PointedPolicy | LivePrediction) -> ChosenAttempt:
     """굳힌 번호의 시도가 가리키는 파일이 적은 실험과 연구 설정의 것인지 본다."""
     if (chosen.attempt.experiment_id, chosen.attempt.settings_id) != (pointed.experiment_id, pointed.settings_id):
         raise TargetsRefused(
@@ -613,22 +802,22 @@ def _pointed_policy(pointed: PointedPolicy) -> ChosenPolicy:
         setting=pointed.setting,
         files=pointed.files,
         fingerprint=pointed.fingerprint,
-        learned_on={
-            "attempt": pointed.attempt,
-            "experiment_id": pointed.experiment_id,
-            "settings_id": pointed.settings_id,
-        },
+        learned_on=_learned_on(pointed),
         deployed=pointed.shown,
     )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Lengths:
-    """새 프로세스에 넘기는, 모든 날로 다시 배울 때의 것: 긴 시세를 여는 함수, 배우기 시작하는 날, 지금까지의 기록."""
+    """새 프로세스에 넘기는, 모든 날로 다시 배울 때의 것: 긴 시세를 여는 함수, 배우기 시작하는 날, 지금까지의 기록.
+
+    reverted_by는 기록 말고 시험한 길이로 돌아가게 한 것의 이름이다.
+    """
 
     load_data: LoadQuotes
     first_day: date
     record: LengthRecord
+    reverted_by: str | None = None
 
 
 def _open_lengths(
@@ -658,12 +847,14 @@ def _with_lengths(
     if lengths is None:
         return make(None)[0]
     record, problems = lengths.record, []
-    try:
-        record = run_due_checks(data, record, settings)
-    except Exception as error:  # noqa: BLE001 - 견줌은 기록이라, 실패해도 그날의 목표는 낸다. 다음 날 다시 한다
-        problems.append(_describe(error))
+    if lengths.reverted_by is None:
+        try:
+            record = run_due_checks(data, record, settings)
+        except Exception as error:  # noqa: BLE001 - 견줌은 기록이라, 실패해도 그날의 목표는 낸다. 다음 날 다시 한다
+            problems.append(_describe(error))
     early = tested = None
-    if record.is_reverted:
+    is_reverted = record.is_reverted or lengths.reverted_by is not None
+    if is_reverted:
         parts, _ = make(None)
     else:
         history = _open_quotes(lengths.load_data, close_day)
@@ -679,7 +870,8 @@ def _with_lengths(
                 problems.append(_describe(error))
     return parts | {
         "full_history": {
-            "used": "tested" if record.is_reverted else "full",
+            "used": "tested" if is_reverted else "full",
+            **({} if lengths.reverted_by is None else {"reverted_by": lengths.reverted_by}),
             "first_day": lengths.first_day.isoformat(),
             "early_data": None if early is None else early.to_document(),
             "compared_days": len(compared_days(record, data.trading_days())),

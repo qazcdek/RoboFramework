@@ -7,6 +7,7 @@
 
 import itertools
 import json
+import logging
 import math
 import os
 import statistics
@@ -25,7 +26,9 @@ from roboframework.backtest.gate_measure import (
     excess_mean,
     measure_table,
 )
-from roboframework.features import PartChoice, PartKind
+from roboframework.backtest.base_universe import BASE_UNIVERSE
+from roboframework.features import PartChoice, PartKind, ToolColumn
+from roboframework.features.tool_columns import find_tool_column, is_tool_column
 from roboframework.market import Instrument
 from roboframework.storage.files import write_atomically
 
@@ -56,6 +59,8 @@ CSCV_BLOCKS = 16
 # fill_seeds가 더 돌리는 체결 씨앗의 수.
 # @doc: knowledge/semantic/design/Experiments.md#915-에이전트가-읽는-1단계의-값
 MORE_SEEDS = 5
+
+_LOG = logging.getLogger(__name__)
 
 type Returns = Mapping[date, Mapping[Instrument, float]]
 
@@ -126,10 +131,14 @@ def feature_correlations(
     known: Mapping[str, object] | None = None,
     days: int = GATE1_DAYS,
     first_open: date = FIRST_OPEN_DAY,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> dict[str, object] | None:
     """통계량 짝마다의 순위 상관(EngineAgents.md 17.10의 모양). 새로 잰 짝이 없으면 None.
 
     짝의 둘은 실험 파일의 통계량과 같은 `{"name", "params"}`이고, 열 이름의 순서로 앞이 first다.
+
+    에이전트의 코드가 계산한 열을 tool_columns에서 빠뜨리면 ToolColumnError다. 넘긴 열이 이 기간이나 기본 종목군의
+    것이 아니면 그 통계량을 빼고 알린다.
 
     known이 같은 기간의 것이면 그 값을 그대로 두고 없는 짝만 더한다. 기간이 다르면 모두 새로 잰다.
 
@@ -139,6 +148,7 @@ def feature_correlations(
     if period is None:
         return None
     first, last = period
+    features = _measurable(features, tool_columns, [day for day in data.trading_days() if first <= day <= last])
     names = correlatable_features(features)
     pairs: dict[tuple[str, str], float] = {}
     documents = {name: _document(choice) for name, choice in names.items()}
@@ -149,7 +159,7 @@ def feature_correlations(
             if one is not None and other is not None:
                 pairs[one, other] = item["rank_correlation"]
                 documents |= {one: item["first"], other: item["second"]}
-    found = measure_feature_correlations(data, features, start=first, end=last, known=pairs.keys())
+    found = measure_feature_correlations(data, features, start=first, end=last, known=pairs.keys(), tool_columns=tool_columns)
     if not found:
         return None
     return {
@@ -162,6 +172,26 @@ def feature_correlations(
             for (one, other), value in sorted({**pairs, **found}.items())
         ],
     }
+
+
+def _measurable(
+    features: Sequence[PartChoice], tool_columns: Mapping[str, ToolColumn] | None, days: Sequence[date]
+) -> list[PartChoice]:
+    """그 날들의 기본 종목군에서 잴 수 있는 통계량. 넘기지 않은 열이 있으면 빼지 않고 ToolColumnError."""
+    found = []
+    for choice in features:
+        if is_tool_column(choice):
+            column = find_tool_column(tool_columns, choice)
+            why = None
+            if column.info.universe.normalized(PartKind.UNIVERSE) != BASE_UNIVERSE.normalized(PartKind.UNIVERSE):
+                why = "was computed for another universe than the base universe"
+            elif missing := sorted(set(days) - set(column.days)):
+                why = f"has no day {missing[0]}"
+            if why is not None:
+                _LOG.warning("no correlations for the tool column %s: it %s", column.sha256[:12], why)
+                continue
+        found.append(choice)
+    return found
 
 
 def read_feature_correlations(directory: str | os.PathLike[str]) -> dict[str, object] | None:

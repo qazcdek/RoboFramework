@@ -24,6 +24,7 @@ from roboframework.backtest import (
     run_benchmark,
 )
 from roboframework.backtest.gate_measure import market_adjusted
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import Experiment, TargetWeights
 from roboframework.models._ranks import rank_correlation
@@ -69,6 +70,7 @@ def require_eligible(
 
     @doc: knowledge/semantic/design/Experiments.md#562-모든-날로-다시-배운-모델
     """
+    refuse_tool_columns(experiment, "to learn from the full history")
     candidate = confirmation_candidate([experiment.id])
     ledger = ConfirmationLedger(full.confirmation_directory)
     tests = HoldoutLedger(full.holdout_directory, limit=1).attempts()

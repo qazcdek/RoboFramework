@@ -45,6 +45,7 @@ from roboframework.backtest import (
     split_holdout,
     train_allocation,
 )
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.market import Market, require_aware
 from roboframework.models import (
     AllocationPolicy,
@@ -816,6 +817,7 @@ def run_policy_command(
             f"attempt {source.attempt.number} combines predictions and cannot be predicted again"
         )
     experiment_text = json.dumps(source.attempt.experiment)
+    refuse_tool_columns(experiment_from_json(experiment_text), "for the policy to trade with")
     if not deploy:
         # 시세를 다 읽기 전에 알 수 있는 멈춤을 먼저 본다.
         _require_early_inputs(early_reason, early_data, early_only)

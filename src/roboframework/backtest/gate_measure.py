@@ -29,7 +29,7 @@ from .comparison import run_benchmark
 from .fills import FillModel
 from .market_data import DailyMarketData, PastMarketData, require_day
 from .metrics import daily_returns, measure_costs
-from .predictions import PredictionTable, predict_days
+from .predictions import PredictionTable, predict_days, refuse_tool_columns
 from .research import ResearchSettings
 from .runner import DELISTED_HALT_DAYS, AnyStrategy, BacktestResult, run_tranches
 from .validation import make_schedule, make_strategies
@@ -117,6 +117,7 @@ def predict_table(model: ExperimentModel, data: DailyMarketData, days: Sequence[
 
     @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
     """
+    refuse_tool_columns(model.experiment, "for a confirmation or the locked test")
     visible = data if isinstance(data, PastMarketData) else PastMarketData(data, days[-1])
     predicted = predict_days(model, visible, days)
     return PredictionTable(

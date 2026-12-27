@@ -248,16 +248,16 @@ def test_the_account_must_be_the_one_of_the_pointer(live: Live) -> None:
     plain = live.make(book="plain")
     assert plain | {"account": "paper"} == named
     # 운용 시도 번호의 길도 같은 자리다.
-    trial = live.world.make(BETWEEN_ORDER, live.trial, book="trial", account="live")
-    assert (trial["account"], trial["allocation"]["trial"]) == ("live", live.trial)
-    with pytest.raises(WrongAccount, match="for the account 'paper', not 'live'"):
-        live.make(book="wrong", account="live")
+    trial = live.world.make(BETWEEN_ORDER, live.trial, book="trial", account="paper")
+    assert (trial["account"], trial["allocation"]["trial"]) == ("paper", live.trial)
+    # 실전의 이름은 실전의 길만 쓴다.
+    for changes in ({}, {"policy_pointer": None, "number": live.world.attempt}):
+        with pytest.raises(ValueError, match="only from its own pointer"):
+            live.make(book="wrong", account="live", **changes)
     live.write({"account": "live"})
     with pytest.raises(WrongAccount, match="for the account 'live', not 'paper'"):
         live.make(book="wrong", account="paper")
     assert not (live.world.folder / "wrong").exists()
-    # 실전의 가리키는 파일은 아직 읽지 않는다.
-    assert live.refused(account="live")[0] is RefusalReason.NO_POLICY
 
 
 def test_the_targets_of_a_day_are_not_made_again(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:

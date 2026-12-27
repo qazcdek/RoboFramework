@@ -34,6 +34,7 @@ from roboframework.backtest.gate_measure import (
     predict_table,
 )
 from roboframework.backtest.holdout import read_returns, write_returns
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.backtest.validation import make_schedule, require_fitting_gap
 from roboframework.features import Feature, PartKind, find_part
 from roboframework.market import Market, require_aware
@@ -251,6 +252,7 @@ def require_open_model(model: ExperimentModel, settings: ResearchSettings, open_
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
     """
+    refuse_tool_columns(model.experiment, "for a confirmation or the locked test")
     if not model.experiment.is_tradable:
         raise ValueError("the experiment predicts something that cannot be traded")
     require_fitting_gap(model.experiment, settings)

@@ -14,6 +14,8 @@ from roboframework.features import (
     PartChoice,
     PartKind,
     StockFeature,
+    ToolColumn,
+    ToolColumnError,
     compute_selected_features,
     find_part,
 )
@@ -23,6 +25,7 @@ from .alpha_screening import required_external_inputs, required_indexes
 from .base_universe import BASE_UNIVERSE, FEATURE_WINDOW
 from .gate_measure import _spearman
 from .market_data import PastMarketData
+from .predictions import require_tool_columns
 
 # 이만큼 떨어진 거래일마다 잰다. 이웃한 날의 순위는 거의 같아 날마다 재지 않는다.
 # @doc: knowledge/semantic/design/Backtest.md#618-통계량끼리의-순위-상관
@@ -50,10 +53,12 @@ def measure_feature_correlations(
     start: date,
     end: date,
     known: Collection[tuple[str, str]] = (),
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> dict[tuple[str, str], float]:
     """start부터 end까지 CORRELATION_STEP거래일마다의 순위 상관의 평균. 짝의 이름은 열 이름의 순서다.
 
     known에 든 짝은 다시 재지 않는다. 계산할 수 없는 통계량(자료 없음)이나 잴 날이 없는 짝은 뺀다.
+    에이전트의 코드가 계산한 열은 다르다. 재야 할 짝의 열이 tool_columns에 없거나 날이나 종목이 모자라면 ToolColumnError.
 
     @doc: knowledge/semantic/design/Backtest.md#618-통계량끼리의-순위-상관
     """
@@ -69,13 +74,14 @@ def measure_feature_correlations(
     needed = {name for pair in wanted for name in pair}
     if not days or not needed:
         return {}
+    require_tool_columns([choices[name] for name in needed], tool_columns)
     # 재는 첫날의 창까지만 읽는다. 시세 밖의 자료를 읽지 않는 통계량은 시세를 한 번만 읽는다.
     plain = [name for name in needed if not required_external_inputs([choices[name]])]
     groups = [sorted(plain)] if plain else []
     groups += [[name] for name in sorted(needed - set(plain))]
     values: dict[str, Mapping[date, Mapping[Instrument, float]]] = {}
     for group in groups:
-        values |= _columns(visible, {name: choices[name] for name in group}, days)
+        values |= _columns(visible, {name: choices[name] for name in group}, days, tool_columns)
     measured = {}
     for first, second in wanted:
         if first not in values or second not in values:
@@ -95,7 +101,10 @@ def measure_feature_correlations(
 
 
 def _columns(
-    data: PastMarketData, choices: Mapping[str, PartChoice], days: Sequence[date]
+    data: PastMarketData,
+    choices: Mapping[str, PartChoice],
+    days: Sequence[date],
+    tool_columns: Mapping[str, ToolColumn] | None,
 ) -> dict[str, dict[date, dict[Instrument, float]]]:
     """통계량마다의 날마다의 값. 하나씩 계산해, 다른 통계량이 비어도 종목이 빠지지 않게 한다."""
     trading_days = data.trading_days()
@@ -124,7 +133,10 @@ def _columns(
                 features=[choice],
                 horizon_days=1,
                 indexes=data.index_closes(names, length) if names else None,
+                tool_columns=tool_columns,
             )
+        except ToolColumnError:
+            raise
         except (ValueError, OSError):
             # 지수의 종가가 없다.
             continue

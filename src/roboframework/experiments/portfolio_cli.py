@@ -19,6 +19,7 @@ from roboframework.backtest import (
     StoredDailyMarketData,
     split_holdout,
 )
+from roboframework.backtest.predictions import refuse_tool_columns
 from roboframework.market import Market
 from roboframework.models import load_experiment_model
 from roboframework.storage import StorageError, read_backfill_status
@@ -197,6 +198,7 @@ def _confirm(options: argparse.Namespace) -> int:
     now = datetime.now(UTC)
     today = now.astimezone(Market.KR.timezone).date()
     experiment = load_experiment_model(options.model).experiment
+    refuse_tool_columns(experiment, "for the confirmation")
     choice = read_choice(options.choice)
     candidate = portfolio_candidate(
         choice, horizon_days=experiment.horizon_days, experiment_id=experiment.id, review=options.review
@@ -285,6 +287,7 @@ def _holdout(options: argparse.Namespace) -> int:
         # 끝난 뒤 탐색 자리에 옮기지 못할 것이면 세기 앞에 거절한다.
         require_line(allocations, number, options.confirmation_dir, options.candidate)
         require_outside_window(options)
+        refuse_tool_columns(load_experiment_model(options.model).experiment, "for the locked test")
         verdict = PortfolioHoldoutRunner(
             data=StoredDailyMarketData(options.data_dir, end=today),
             settings=ResearchSettings.from_json(options.settings.read_text(encoding="utf-8")),

@@ -13,6 +13,7 @@ from datetime import date
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
+from roboframework.features import ToolColumn
 from roboframework.market import Currency, Instrument
 from roboframework.models import (
     Calibration,
@@ -40,7 +41,13 @@ from .kelly import KellyReference, measure_kelly
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import CostEffect, daily_returns, measure_costs
 from .model_strategy import ModelStrategy, find_choice_day
-from .predictions import PredictedDay, PredictionTable, predict_days
+from .predictions import (
+    PredictedDay,
+    PredictionTable,
+    predict_days,
+    refuse_tool_columns,
+    require_tool_columns,
+)
 from .references import References, run_references
 from .research import ResearchSettings
 from .runner import BacktestResult, run_tranches
@@ -122,12 +129,22 @@ class PredictionRun:
 
 
 def run_walk_forward(
-    *, data: DailyMarketData, as_of: date, experiment: Experiment, settings: ResearchSettings
+    *,
+    data: DailyMarketData,
+    as_of: date,
+    experiment: Experiment,
+    settings: ResearchSettings,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> WalkForwardResult:
     """구간마다 학습과 예측을 마치고, 모든 예측이 끝난 뒤에 백테스트하고 채점한다.
 
+    tool_columns는 실험이 읽는, 에이전트의 코드가 계산한 열이다. 빠뜨리면 ToolColumnError.
+
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
+    if isinstance(experiment, Experiment):
+        # 하나라도 빠뜨렸으면 시세를 읽기 앞에 멈춘다.
+        require_tool_columns(experiment.features, tool_columns)
     split, folds = _plan(data, as_of, experiment, settings)
     open_data = PastMarketData(data, split.open_end)
     with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
@@ -136,9 +153,11 @@ def run_walk_forward(
         # 구간 하나를 예측까지 마친 뒤에 다음을 학습해야, 뒤 구간의 학습 자료에 든 앞 구간의
         # 검증 기간을 모델이 기억했다가 쓰지 못한다.
         for number, (fold, folder) in enumerate(zip(folds, folders, strict=True), start=1):
-            _train(open_data, experiment, fold, folder, f"0.0.{number}")
+            _train(open_data, experiment, fold, folder, f"0.0.{number}", tool_columns)
             days = _validation_days(open_data, fold, experiment, settings, is_first=number == 1)
-            predicted |= predict_days(load_experiment_model(folder), open_data, days)
+            predicted |= predict_days(
+                load_experiment_model(folder), open_data, days, tool_columns=tool_columns
+            )
         table = _to_table(experiment, predicted)
         comparison = whole = None
         if experiment.is_tradable:
@@ -157,8 +176,9 @@ def run_walk_forward(
         )
         results = tuple(
             _score_fold(
-                open_data, experiment, settings, fold, folder, predicted, returns, whole, base
-            )
+                open_data, experiment, settings, fold, folder, predicted, returns, whole, base,
+                tool_columns,
+            )  # fmt: skip
             for fold, folder in zip(folds, folders, strict=True)
         )
     return WalkForwardResult(
@@ -231,6 +251,8 @@ def train_final_model(
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
+    if isinstance(experiment, Experiment):
+        refuse_tool_columns(experiment, "in a saved model")
     split, _ = _plan(data, as_of, experiment, settings)
     open_data = PastMarketData(data, split.open_end)
     start = open_data.trading_days()[-experiment.training_days]
@@ -298,6 +320,7 @@ def make_live_targets(
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
     if not isinstance(settings, ResearchSettings):
         raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
+    refuse_tool_columns(experiment, "for the day's targets")
     if not experiment.is_tradable:
         raise ValueError(f"{experiment.prediction_name} cannot be traded")
     past = PastMarketData(data, close_day)
@@ -369,6 +392,7 @@ def predict_forward(
     """
     if not isinstance(experiment, Experiment):
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
+    refuse_tool_columns(experiment, "for walk-forward predictions after the holdout")
     if isinstance(retrain_days, bool) or not isinstance(retrain_days, int) or retrain_days < 1:
         raise ValueError(f"retrain_days must be a positive integer, got {retrain_days!r}")
     past = PastMarketData(data, last)
@@ -500,9 +524,12 @@ def _train(
     fold: WalkForwardFold,
     folder: Path,
     version: str,
+    tool_columns: Mapping[str, ToolColumn] | None,
 ) -> None:
     """학습해 저장한다. 모델 객체는 돌려주지 않아 함께 사라진다."""
-    model = _fit(data, experiment, fold.training_start, fold.training_end, version)
+    model = _fit(
+        data, experiment, fold.training_start, fold.training_end, version, tool_columns=tool_columns
+    )
     save_experiment_model(model, folder)
 
 
@@ -537,6 +564,7 @@ def _fit(
     version: str,
     *,
     day_count: int | None = None,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> ExperimentModel:
     """day_count는 학습할 거래일 수. 주지 않으면 실험의 training_days다."""
     past = PastMarketData(data, end)
@@ -552,6 +580,7 @@ def _fit(
         version=version,
         rates=past.risk_free_rates(length),
         indexes=past.index_closes(experiment.indexes, length) if experiment.indexes else None,
+        tool_columns=tool_columns,
     )
 
 
@@ -681,13 +710,14 @@ def _score_fold(
     returns: Mapping[date, Mapping[Instrument, float]],
     whole: PeriodResult | None,
     base: Mapping[date, Collection[Instrument]],
+    tool_columns: Mapping[str, ToolColumn] | None,
 ) -> FoldResult:
     model = load_experiment_model(folder)
     metrics = model.manifest.evaluations[0].metrics
     average = metrics["average_universe_return"]
     past = PastMarketData(data, fold.training_end)
     training_days = past.trading_days()[-experiment.training_days : -experiment.answer_days]
-    training = predict_days(model, past, training_days)
+    training = predict_days(model, past, training_days, tool_columns=tool_columns)
     validation = {
         day: predicted[day]
         for day in returns
