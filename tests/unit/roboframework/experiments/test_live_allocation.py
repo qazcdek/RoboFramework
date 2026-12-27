@@ -347,6 +347,8 @@ class TestSimpleRule:
         assert document.keys() == learned.keys() and found.keys() == learned["allocation"].keys()
         assert document["predictions"] == learned["predictions"]
         assert document["target"] != learned["target"]
+        # 계좌의 이름을 주면 그 칸만 는다.
+        assert world.make(REBALANCE_ORDER, number, book="live", account="live") == document | {"account": "live"}
         with pytest.raises(ValueError, match="made with allocation attempt"):
             world.make(REBALANCE_ORDER, number + 1)
 

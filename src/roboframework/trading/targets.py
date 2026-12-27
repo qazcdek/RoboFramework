@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from roboframework.broker import AccountMode
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import TargetWeights
 from roboframework.trading.prices import MarketView
@@ -52,6 +53,15 @@ def _day(value: object, name: str) -> date:
         raise TargetsError(f"{name} must be a YYYY-MM-DD date, got {value!r}") from None
 
 
+def _account(document: dict) -> AccountMode | None:
+    if "account" not in document:
+        return None
+    try:
+        return AccountMode(document["account"])
+    except ValueError:
+        raise TargetsError(f"account must be paper or live, got {document['account']!r}") from None
+
+
 def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
     if not isinstance(item, dict):
         raise TargetsError("each target weight must be an object")
@@ -79,7 +89,7 @@ def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TargetFile:
-    """읽은 목표 파일: 목표 비중, 시도 번호, 파일에 적힌 현금 비중.
+    """읽은 목표 파일: 목표 비중, 시도 번호, 파일에 적힌 현금 비중, 파일에 적힌 계좌(칸이 없으면 None).
 
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
@@ -87,6 +97,14 @@ class TargetFile:
     target: TargetWeights
     attempt: int | None
     cash: Decimal
+    account: AccountMode | None = None
+
+    def is_for(self, account: AccountMode) -> bool:
+        """그 계좌의 목표면 참. 칸이 없는 파일은 모의의 것이다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+        """
+        return (self.account or AccountMode.PAPER) is account
 
 
 def load_targets(path: Path, market: MarketView, *, day: date) -> TargetWeights:
@@ -144,4 +162,4 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
     attempt = document.get("attempt")
     if isinstance(attempt, bool) or not isinstance(attempt, int):
         attempt = None
-    return TargetFile(target=target_weights, attempt=attempt, cash=cash)
+    return TargetFile(target=target_weights, attempt=attempt, cash=cash, account=_account(document))

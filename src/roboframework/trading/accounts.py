@@ -7,9 +7,26 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from roboframework.broker import AccountMode
 from roboframework.trading.journal import JOURNAL_FILE_NAME, LOCK_FILE_NAME, TRADING_DIR_ENV
 
 SUPABASE_SESSION_ENV = "ROBOFRAMEWORK_SUPABASE_SESSION"
+# @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+ACCOUNT_ENV = "ROBOFRAMEWORK_ACCOUNT"
+
+
+def named_account(environ: Mapping[str, str]) -> AccountMode | None:
+    """ROBOFRAMEWORK_ACCOUNT에 정한 계좌. 비었으면 None(모의로 봄), 두 이름이 아니면 ValueError다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    value = environ.get(ACCOUNT_ENV, "").strip()
+    if not value:
+        return None
+    try:
+        return AccountMode(value)
+    except ValueError:
+        raise ValueError(f"{ACCOUNT_ENV} must be paper or live, got {value!r}") from None
 
 
 @dataclass(frozen=True, slots=True)

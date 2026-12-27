@@ -56,6 +56,11 @@ _POINTER_OVERLAY = "deploy/compose.trading.policy-pointer.yaml"
 _DEPLOYED = "deployed"
 _MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 
+# 이 서비스의 계좌. 비면 이름을 적지 않고 모의로 본다. 주문 명령과 목표 명령도 같은 변수를 읽는다.
+# @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+ACCOUNT_ENV = "ROBOFRAMEWORK_ACCOUNT"
+PAPER, LIVE = "paper", "live"
+
 TARGETS_TIME = time(7, 30)
 # 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 매매 서비스의 건너뛰기 기준과 같다.
 DEADLINE_AFTER_OPEN = timedelta(minutes=30)
@@ -74,6 +79,8 @@ _ERROR_NAME = re.compile(r"(?:^|; )([A-Za-z_]\w*(?:Error|Exception|Refused|Stopp
 _PROBLEM_NAMES = 3
 # 승인 글에 적는 예외 이름 하나의 길이 한도.
 _ERROR_NAME_LIMIT = 40
+# 틀린 계좌의 이름을 알릴 때 보이는 길이.
+_ACCOUNT_SHOWN = 20
 # 그날 앞의 가장 늦은 KOSPI 종가를 찾을 때 보는 기간.
 _CLOSE_LOOKBACK = timedelta(days=60)
 
@@ -94,6 +101,8 @@ class TargetsServiceSettings:
     # 시도 번호, NO_LAYER1(현금만), None(순위 1위)
     attempt: int | str | None = None
     full_history: "FullHistorySettings | None" = None
+    # 계좌의 이름(PAPER, LIVE). None이면 명령에도 파일에도 적지 않는다(13.7.6).
+    account: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -119,6 +128,7 @@ class TargetsServiceSettings:
             allocation=None if attempt == NO_LAYER1 else AllocationSettings.from_env(environ, journal_dir),
             attempt=attempt,
             full_history=FullHistorySettings.from_env(environ, attempt),
+            account=chosen_account(environ),
         )
 
 
@@ -263,6 +273,32 @@ def _month_text(value: object) -> str | None:
     return value if isinstance(value, str) and _MONTH.fullmatch(value) else None
 
 
+def chosen_account(environ: Mapping[str, str]) -> str | None:
+    """정한 계좌의 이름. 비면 None이고, 두 이름이 아니면 ValueError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    name = environ.get(ACCOUNT_ENV, "").strip()
+    if name not in ("", PAPER, LIVE):
+        raise ValueError(f"{ACCOUNT_ENV}={name!r} must be {PAPER} or {LIVE}")
+    return name or None
+
+
+def another_account(found: Path | Mapping[str, Any], account: str | None) -> str | None:
+    """목표 파일이나 결과 파일이 정한 계좌의 것이 아니면 그 까닭, 맞으면 None이다.
+
+    모의(정하지 않은 때도)는 이름이 없는 파일도 자기 것으로 받는다. 실전은 읽을 수 없거나 이름이 없으면 받지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    wanted, content = account or PAPER, _content(found) or {}
+    if "account" not in content:
+        return None if wanted == PAPER else f"계좌의 이름이 없음(정한 계좌는 {wanted})"
+    if content["account"] == wanted:
+        return None
+    return f"다른 계좌({str(content['account'])[:_ACCOUNT_SHOWN]})의 것임(정한 계좌는 {wanted})"
+
+
 def layer1_attempt(environ: Mapping[str, str]) -> int | str | None:
     """아침 목표의 1층: 시도 번호, "없음"(NO_LAYER1), 비면 None(순위 1위). 다른 글은 ValueError다.
 
@@ -320,8 +356,8 @@ def result_path(targets_dir: Path, day: date) -> Path:
 NO_POLICY = "no_policy"
 
 
-def read_result(targets_dir: Path, day: date) -> dict[str, Any] | None:
-    """그날 결과. 아직 없으면 None이고, 깨졌으면 `failed`와 까닭이다.
+def read_result(targets_dir: Path, day: date, account: str | None = None) -> dict[str, Any] | None:
+    """그날 결과. 아직 없으면 None이고, 깨졌거나 정한 계좌(account)의 것이 아니면 `failed`와 까닭이다.
 
     @doc: knowledge/semantic/design/Deploy.md#137-목표-서비스
     """
@@ -333,6 +369,8 @@ def read_result(targets_dir: Path, day: date) -> dict[str, Any] | None:
     except (OSError, UnicodeDecodeError, ValueError) as error:
         return {"status": "failed", "detail": f"결과 파일 {path}을 읽을 수 없음: {type(error).__name__}"}
     ok = isinstance(data, dict) and data.get("day") == day.isoformat()
+    if ok and (problem := another_account(data, account)) is not None:
+        return {"status": "failed", "detail": f"결과 파일이 {problem}"}
     if ok and data.get("status") == "done" and isinstance(data.get("file"), str):
         return data
     if ok and data.get("status") == WAITING:
@@ -399,7 +437,8 @@ class TargetsLoop:
             self._make(day, deadline, opening, attempts=0)
             return
         waiting = _read_waiting(path, day)
-        if waiting is not None:
+        # 다른 계좌의 서비스가 기다리는 결과를 덮어쓰지 않는다. 폴더를 나눠 쓴 잘못은 띄울 때 알린다(made_with_another).
+        if waiting is not None and another_account(waiting, self._settings.account) is None:
             self._retry(day, deadline, opening, waiting)
 
     def _retry(self, day: date, deadline: datetime, opening: datetime, waiting: dict[str, Any]) -> None:
@@ -410,6 +449,7 @@ class TargetsLoop:
             record = {
                 "day": day.isoformat(),
                 "at": self._now().isoformat(),
+                **self._named(),
                 "status": "failed",
                 "detail": _gave_up(
                     str(waiting.get("detail") or "stale_calendar"),
@@ -445,6 +485,8 @@ class TargetsLoop:
         ]  # fmt: skip
         if settings.attempt is not None:
             args += ["--attempt", str(settings.attempt)]
+        if settings.account is not None:
+            args += ["--account", settings.account]
         # 거부(no_attempt, no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
         if settings.allocation is not None:
             args += settings.allocation.args()
@@ -461,11 +503,14 @@ class TargetsLoop:
         attempts += 1
         name = f"{day.isoformat()}.json"
         now = self._now()
-        record: dict[str, Any] = {"day": day.isoformat(), "at": now.isoformat()}
+        record: dict[str, Any] = {"day": day.isoformat(), "at": now.isoformat(), **self._named()}
         retry_until = opening - RETRY_STOP_BEFORE_OPEN
         if result.code == 0 and (settings.targets_dir / name).is_file():
             used = used_attempt(settings.targets_dir / name)
-            if not _follows(settings, used):
+            if (problem := another_account(settings.targets_dir / name, settings.account)) is not None:
+                record |= {"status": "failed", "detail": f"목표 파일이 {problem}"}
+                _LOG.error("targets of %s failed: %s", day, record["detail"])
+            elif not _follows(settings, used):
                 # 번호를 모르는 명령이나 손댄 파일이다. 굳힌 것과 다른 예측으로 주문하지 않는다.
                 detail = _another_targets(settings, used)
                 record |= {"status": "failed", "detail": detail}
@@ -511,6 +556,10 @@ class TargetsLoop:
                 record["reason"] = NO_POLICY
             _LOG.error("targets of %s failed: %s", day, record["detail"])
         _write(result_path(settings.targets_dir, day), record)
+
+    def _named(self) -> dict[str, str]:
+        # 명령이 2로 끝나면 출력이 없으므로 이 서비스가 정한 이름을 적는다. 정하지 않았으면 칸이 없다.
+        return {} if self._settings.account is None else {"account": self._settings.account}
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
@@ -679,6 +728,12 @@ def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | 
     """
     day = require_aware(now, "now").astimezone(_KST).date()
     path = settings.targets_dir / f"{day.isoformat()}.json"
+    for made in (path, result_path(settings.targets_dir, day)):
+        if made.exists() and another_account(made, settings.account) is not None:
+            return (
+                f"{made} is not for the account {settings.account or PAPER} ({ACCOUNT_ENV}); it is not used."
+                " Each account needs its own targets folder"
+            )
     if not path.exists():
         return None
     found = used_attempt(path)

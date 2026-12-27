@@ -48,6 +48,7 @@ class JournalView:
     """
 
     adopted: bool = False
+    adopted_mode: str | None = None
     runs: Mapping[str, str | None] = field(default_factory=dict)
     unfinished: tuple[str, ...] = ()
     known: KnownAccount = field(default_factory=KnownAccount)
@@ -208,6 +209,7 @@ def _equity(text: Any) -> Decimal:
 class _ViewBuilder:
     def __init__(self) -> None:
         self.adopted = False
+        self.adopted_mode: str | None = None
         self.runs: dict[str, str | None] = {}
         self.run_days: dict[str, date] = {}
         self.settled: set[str] = set()
@@ -251,6 +253,7 @@ class _ViewBuilder:
     def _on_adopted(self, record: dict[str, Any]) -> None:
         self._take_snapshot(record["snapshot"])
         self.adopted = True
+        self.adopted_mode = record["snapshot"]["mode"]
         self.baseline = Decimal(record["baseline_equity"])
         self.transfers = _ZERO
         self.settled.update(run for run, status in self.runs.items() if status is None)
@@ -319,6 +322,7 @@ class _ViewBuilder:
         baseline = None if self.baseline is None else self.baseline + self.transfers
         return JournalView(
             adopted=self.adopted,
+            adopted_mode=self.adopted_mode,
             runs=MappingProxyType(dict(self.runs)),
             unfinished=unfinished,
             known=KnownAccount(

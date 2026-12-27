@@ -59,6 +59,7 @@ class RunStatus(enum.StrEnum):
     INTERRUPTED = "interrupted"
     BROKER_ERROR = "broker_error"
     LIVE_ACCOUNT = "live_account"
+    WRONG_ACCOUNT = "wrong_account"
     RECONCILE_STOPPED = "reconcile_stopped"
     ACCOUNT_ERROR = "account_error"
     ALLOCATION_ERROR = "allocation_error"
@@ -142,12 +143,14 @@ class OrderRunner:
         clock: Callable[[], datetime] = _default_clock,
         skip_threshold: Decimal = Decimal("0.005"),
         auto_switch: Callable[[], AutoSwitch] | None = None,
+        account: AccountMode = AccountMode.PAPER,
     ) -> None:
         for value, expected, name in (
             (broker, BrokerClient, "broker"),
             (gate, RiskGate, "gate"),
             (journal, OrderJournal, "journal"),
             (cost_model, CostModel, "cost_model"),
+            (account, AccountMode, "account"),
         ):
             if not isinstance(value, expected):
                 raise TypeError(f"{name} must be {expected.__name__}, got {type(value).__name__}")
@@ -160,6 +163,15 @@ class OrderRunner:
         self._dry_run = False
         # 자동 투자 스위치를 읽는 함수. 없으면 늘 켜짐이다.
         self._auto_switch = auto_switch
+        self._account = account
+
+    def _wrong_account(self, view: JournalView) -> str | None:
+        # 증권사를 부르기 전에 안다. 모의가 실전 연결을 만난 것은 조회 자리의 LIVE_ACCOUNT가 맡는다.
+        if self._account is AccountMode.LIVE and self._broker.mode is not AccountMode.LIVE:
+            return f"the broker connects to a {self._broker.mode.value} account, not {self._account.value}"
+        if view.adopted_mode not in (None, self._account.value):
+            return f"the journal belongs to a {view.adopted_mode} account, not {self._account.value}"
+        return None
 
     def _auto_off(self) -> bool:
         if self._auto_switch is None:
@@ -190,9 +202,12 @@ class OrderRunner:
             raise ValueError("baseline_equity must be positive")
         with self._journal.lock():
             view = self._journal.view()
+            wrong = self._wrong_account(view)
+            if wrong is not None:
+                raise ValueError(wrong)
             snapshot = self._broker.snapshot()
-            if snapshot.mode is not AccountMode.PAPER:
-                raise ValueError("refusing to adopt a live account")
+            if snapshot.mode is not self._account:
+                raise ValueError(f"refusing to adopt a {snapshot.mode.value} account")
             if snapshot.open_orders:
                 raise ValueError("cannot adopt an account with open orders")
             try:
@@ -269,6 +284,9 @@ class OrderRunner:
             view = self._journal.view()
         except JournalError as error:
             return RunResult(status=RunStatus.JOURNAL_ERROR, message=str(error))
+        wrong = self._wrong_account(view)
+        if wrong is not None:
+            return RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong)
         if run_id in view.runs:
             return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="run already started")
         if view.unfinished:
@@ -314,8 +332,9 @@ class OrderRunner:
         snapshot = self._snapshot(run_id, "before", fail=True)
         if snapshot is None:
             raise _Stop(RunStatus.BROKER_ERROR, "snapshot failed")
-        if snapshot.mode is not AccountMode.PAPER:
-            raise _Stop(RunStatus.LIVE_ACCOUNT, "refusing to trade a live account")
+        if snapshot.mode is not self._account:
+            status = RunStatus.LIVE_ACCOUNT if snapshot.mode is AccountMode.LIVE else RunStatus.WRONG_ACCOUNT
+            raise _Stop(status, f"refusing to trade a {snapshot.mode.value} account")
         progress.issues = reconcile(view.known, snapshot)
         self._write(
             "reconciled",

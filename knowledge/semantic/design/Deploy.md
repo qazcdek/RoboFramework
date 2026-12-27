@@ -1136,6 +1136,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | `ROBOFRAMEWORK_BUNDLE_SETTLE` | 없음(끔) | `on`이면 지난달의 묶음 굳히기와 알림(13.13)을 켠다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. |
 | `ROBOFRAMEWORK_TELEGRAM_AGENTS` | 없음(끔) | `on`이면 에이전트 창구(14.7)를 켠다. 비었거나 `off`면 끈다. 그 밖의 값과 `ROBOFRAMEWORK_AGENTS_DIR`이 이미 있는 절대 경로의 폴더가 아닌 때는 오류 로그를 남기고 끈 채로 뜬다(봇의 승인과 정지가 이 기능의 설정에 걸리지 않게 설정 오류로 끝내지 않는다). |
 | `ROBOFRAMEWORK_AGENTS_DIR` | 없음 | 에이전트 폴더. 창구를 켰을 때만 읽는다. |
+| `ROBOFRAMEWORK_ACCOUNT` | 없음(모의로 봄) | 이 서비스의 계좌의 이름(13.7.6). `paper`만 받는다. `live`는 실전 구현이 없어 까닭을 로그에 남기고 `2`로 끝난다. 그 밖의 값도 설정 오류다. 구성은 이 변수를 넘기지 않는다. |
 | `ROBOFRAMEWORK_SYNC_ALIAS` | 없음(올리기 꺼짐) | 투자 이력을 올릴 때 쓰는 계좌 별칭(13.8). 비면 장 마감 뒤에 체결만 적고 올리지 않는다. |
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | 없음 | 올리기 명령(`trading sync`)이 읽는다. 주소는 환경 변수, 키는 매매용 키 저장소나 환경 변수다(13.8). 서비스는 읽지 않고 새 프로세스에 그대로 넘긴다. |
 
@@ -1420,7 +1421,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 ### 13.7 목표 서비스
 
-목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키와 위험 관리, 계좌, 텔레그램을 모른다.
+목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키와 위험 관리, 계좌의 내용, 텔레그램을 모른다. 정하면 계좌의 이름만 안다(13.7.6).
 
 [TargetsServiceSettings](../../../src/roboframework/services/targets.py#TargetsServiceSettings)`.from_env(environ)`가 읽는다. 틀리면 변수 이름을 담은 `ValueError`이고 `run targets`는 `2`로 끝난다.
 
@@ -1439,6 +1440,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 | `ROBOFRAMEWORK_TARGETS_MODELS_DIR` | 없음(번호를 주면 꼭 필요) | 굴리기의 예측 모델을 저장해 다음 날 다시 쓰는 폴더(`--models-dir`). 이미 있는 폴더여야 한다. 컨테이너의 `/tmp`(메모리)에 쌓이지 않게 꼭 받는다. |
 | `ROBOFRAMEWORK_ALLOCATION_START` | 없음(명령의 기본 2026-10-01) | 굴리기의 첫날(`--roll-start`, `YYYY-MM-DD`). 정했으면 바꾸지 않는다(같은 날의 결정이 늘 같은 이력에서 나오게). |
 | `ROBOFRAMEWORK_POLICY_POINTER` | 없음(끔) | 가리키는 파일 `current.json`이 든 `live` 폴더. 주면 1층 번호와 운용 시도 번호 대신 그 파일이 1층과 정책을 정한다(13.7.5). |
+| `ROBOFRAMEWORK_ACCOUNT` | 없음(이름을 적지 않음) | 어느 계좌의 목표를 만드는가: `paper`나 `live`(13.7.6). 다른 값이면 설정 오류다. 구성은 이 변수를 넘기지 않는다. |
 
 - **때**: 거래일(13.2)의 07:30부터 건너뛰기 기준(개장 30분 뒤)까지. 그날 결과 파일이 없을 때(또는 `waiting`이고 새 종가가 왔을 때, 13.7.2)만 `python -m roboframework.experiments targets --date <오늘> --data-dir … --journal-dir … --settings … --targets-dir …`를 부른다. 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`)가 있으면 `--allocation <번호> --allocation-dir … --models-dir …`와 정했으면 `--roll-start …`를 더한다. 가리키는 파일을 켰으면 13.7.5의 인자를 대신 준다. 1층 번호(`ROBOFRAMEWORK_TARGETS_ATTEMPT`)가 있으면 `--attempt <번호>`를 더한다. 시간 한도는 건너뛰기 기준까지다.
 
@@ -1594,6 +1596,29 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 | 만드는 중 | 멈춘 명령은 결과를 남기지 않는다. 목표 파일이 아직 없으면 새 설정으로 만든다. 이미 있으면 다른 설정의 파일이라(운용 시도로 만든 파일을 운용 시도 없이 만난 때도) `failed`이고 그날은 주문하지 않는다. 그날 매매하려면 13.7.1처럼 목표 파일과 결과 파일을 치운다 |
 
 믿는 코드가 가리키는 파일을 바꾸는 것도 같다. 그날 결과가 있으면 다음 거래일부터 쓰인다.
+
+#### 13.7.6 정한 계좌의 목표만 쓰기(켤 때만)
+
+[실전 절차 설계 4.2](EngineLive.md#42-틀린-계좌로-주문하는-길을-막는-검사)의 첫 검사 가운데 서비스의 몫이다(M7-T4의 1단계). `ROBOFRAMEWORK_ACCOUNT`([ACCOUNT_ENV](../../../src/roboframework/services/targets.py#ACCOUNT_ENV))에 계좌의 이름(`paper`, `live`)을 정하고 [chosen_account](../../../src/roboframework/services/targets.py#chosen_account)가 읽는다. **정하지 않으면** 명령의 인자, 파일, 글이 이 절이 없을 때와 바이트까지 같다. 저장소의 구성 파일은 이 변수를 넘기지 않으므로 `.env`에 적어도 꺼져 있다.
+
+- **목표 서비스**는 목표 명령에 `--account <이름>`을 더하고([실험 설계 5.6](Experiments.md#56-그날의-목표-비중)), 결과 파일에는 `done`, `failed`, `waiting` 모두 `account`를 적는다. 명령이 `2`로 끝나거나 죽으면 출력이 없으므로, 명령의 답이 아니라 자기가 정한 이름을 적는다.
+- **받은 목표 파일**의 맨 바깥 `account`가 정한 이름과 다르면 `failed`다(`목표 파일이 다른 계좌(live)의 것임(정한 계좌는 paper)`). 매매 서비스가 그 까닭을 알리고 그날 주문하지 않는다.
+- **매매 서비스**는 목표 서비스를 믿지 않고 결과 파일과, 미리 보기와 주문에 쓸 **사본**을 따로 본다. 틀리면 미리 보기도 승인 요청도 없이 `목표를 만들지 못해 오늘은 주문하지 않는다`로 끝낸다. 미리 보기를 부르기 바로 앞에도 사본을 다시 본다. 주문 명령은 같은 변수를 환경 변수로 물려받아 한 번 더 본다([주문 구성 요소 설계 8.1](EngineTrading.md#81-정한-계좌)).
+
+견주는 규칙은 두 서비스가 [another_account](../../../src/roboframework/services/targets.py#another_account) 하나를 쓴다.
+
+| 정한 계좌 | 이름이 없는 파일 | `paper` | `live` | 다른 값, `null` |
+| --- | --- | --- | --- | --- |
+| 정하지 않음, `paper` | 받음(이름을 정하기 앞에 만든 그날 파일) | 받음 | 거절 | 거절 |
+| `live` | 거절 | 거절 | 받음 | 거절 |
+
+- **주문 명령이 멈춘 때.** 주문 명령은 목표, 주문 기록, 증권사 연결의 계좌를 견주어 틀리면 상태 `wrong_account`(종료 코드 `1`)로 멈춘다. 주문 결과 알림에 [WRONG_ACCOUNT_TEXT](../../../src/roboframework/services/trading.py#WRONG_ACCOUNT_TEXT)와 볼 곳을 적고, 승인하는 날의 미리 보기가 이 까닭으로 실패해도 같은 말로 적는다.
+  - 되풀이해 부르지 않는다. 승인하는 날은 미리 보기에서 그날을 끝내고, 목록 날은 주문 명령을 한 번 부른 뒤 `done`으로 적는다. 다시 켜도 그날은 부르지 않는다. 고치지 않으면 다음 거래일에 다시 한 번 알린다.
+  - 장 마감 뒤의 체결 적기도 같은 까닭으로 실패하면 정한 횟수(13.8)만 다시 하고 한 번 알린다.
+- 정하지 않은 때도 모의로 보고 `live`의 것을 거절한다. 지금 배포에는 그런 파일이 없다.
+- 두 서비스 가운데 하나만 `paper`로 정해도 그날이 이어진다. 켜는 차례를 맞추지 않아도 된다.
+- **다른 계좌의 결과를 덮지 않는다.** 그날 결과 파일이 다른 계좌의 것이면 목표 서비스는 기다리는 것(`waiting`)이라도 다시 만들지 않고 둔다. 계좌마다 목표 폴더가 따로여야 하며, 띄울 때 오늘의 파일이 다른 계좌의 것이면 시작 로그에 경고한다.
+- **`live`로는 매매 서비스가 뜨지 않는다.** 실전 주문의 구현이 없기 때문이다(S43). `there is no broker for a live account yet`을 로그에 남기고 `2`로 끝난다. 목표 서비스는 `live`로도 뜨지만, 실전 목표를 만드는 길과 승인의 이름, 폴더, 버튼은 뒤의 단계에서 만든다.
 
 ### 13.8 투자 이력 올리기
 

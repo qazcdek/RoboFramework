@@ -16,14 +16,14 @@ from zoneinfo import ZoneInfo
 
 from roboframework.accounts import AccountError, AccountFailure, SupabaseAuth
 from roboframework.allocation import CostModel, KisCostModel
-from roboframework.broker import BrokerClient, BrokerError
+from roboframework.broker import AccountMode, BrokerClient, BrokerError
 from roboframework.market import Currency
 from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
 from roboframework.marketdata.http import HttpRequest, HttpResponse
-from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.accounts import AccountPaths, named_account
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
-from roboframework.trading.fills import FillReport, record_fills
+from roboframework.trading.fills import FillReport, WrongAccountError, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
 from roboframework.trading.member import require_email, sign_in_member, sign_out_member
@@ -44,7 +44,7 @@ from roboframework.trading.results import (
     result_record,
     write_result,
 )
-from roboframework.trading.runner import OrderRunner, RunResult, record_transfer
+from roboframework.trading.runner import OrderRunner, RunResult, RunStatus, record_transfer
 from roboframework.trading.adjust import AdjustError, file_sha256, load_adjust_file
 from roboframework.trading.preview import preview_record, write_preview
 from roboframework.trading.targets import TargetsError, load_target_file
@@ -57,6 +57,10 @@ class _UsageError(Exception):
     pass
 
 
+class _NoLiveBroker(Exception):
+    pass
+
+
 def _default_broker(paths: AccountPaths, market: MarketView) -> BrokerClient:
     from roboframework.broker.kis import KisPaperBroker
 
@@ -65,6 +69,18 @@ def _default_broker(paths: AccountPaths, market: MarketView) -> BrokerClient:
         order_journal_path=paths.broker_orders_file,
         instrument_for=market.instrument_for,
     )
+
+
+def _broker_factory(given: BrokerFactory | None, account: AccountMode) -> BrokerFactory:
+    """증권사 연결을 만드는 함수. 실전 구현이 없으므로 실전이면 만들지 않고 멈춘다(S43).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    if given is not None:
+        return given
+    if account is not AccountMode.PAPER:
+        raise _NoLiveBroker(f"there is no broker for a {account.value} account")
+    return _default_broker
 
 
 def main(
@@ -92,16 +108,18 @@ def main(
         if args.command == "run" and args.adjust is not None and args.adjust_sha256 is None and not args.dry_run:
             raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
         paths = AccountPaths.from_env(env)
+        named = named_account(env)
+        account = named or AccountMode.PAPER
         if args.command == "transfer":
             record_transfer(OrderJournal(paths.folder), _amount(args.amount, "--amount"), at=now(), note=args.note)
             print(f"recorded transfer {args.amount}")
             return EXIT_OK
         if args.command == "status":
-            return _status(paths, env, now())
+            return _status(paths, env, now(), named)
         if args.command == "auto":
             return _auto(paths, args, now())
         if args.command == "fills":
-            return _fills(paths, env, args, now, broker_factory or _default_broker)
+            return _fills(paths, env, args, now, _broker_factory(broker_factory, account), account)
         if args.command == "compare":
             return _compare(paths, env, args, now)
         if args.command == "bundle":
@@ -111,21 +129,22 @@ def main(
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
         cost_model = KisCostModel.bankis()
         runner = OrderRunner(
-            broker=(broker_factory or _default_broker)(paths, market),
+            broker=_broker_factory(broker_factory, account)(paths, market),
             gate=RiskGate.from_env(env),
             journal=OrderJournal(paths.folder),
             cost_model=cost_model,
             clock=now,
             auto_switch=lambda: read_auto_switch(paths),
+            account=account,
         )
         if args.command == "adopt":
             return _adopt(runner, paths, market, args)
-        return _run(runner, paths, market, args, now, cost_model)
+        return _run(runner, paths, market, args, now, cost_model, named)
     except (_UsageError, TargetsError, AdjustError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    except (StalePricesError, BrokerError, JournalError, JournalLockedError) as error:
-        print(f"stopped: {type(error).__name__}: {error}", file=sys.stderr)
+    except (StalePricesError, BrokerError, JournalError, JournalLockedError, _NoLiveBroker) as error:
+        print(f"stopped: {type(error).__name__.lstrip('_')}: {error}", file=sys.stderr)
         return EXIT_STOPPED
 
 
@@ -290,6 +309,7 @@ def _run(
     args: argparse.Namespace,
     now: Callable[[], datetime],
     cost_model: CostModel,
+    named: AccountMode | None,
 ) -> int:
     day = now().astimezone(_SEOUL).date()
     target = load_target_file(Path(args.targets), market, day=day)
@@ -306,12 +326,22 @@ def _run(
     if preview is not None:
         # 남은 파일이 이번 시험 회차의 것으로 읽히지 않게 먼저 지운다.
         preview.unlink(missing_ok=True)
-    result = runner.run_once(
-        target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run, adjust=adjust
-    )
+    account = named or AccountMode.PAPER
+    if target.is_for(account):
+        result = runner.run_once(
+            target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run, adjust=adjust
+        )
+    else:
+        # 증권사를 부르지 않고 주문 기록에도 남기지 않는다. 바른 목표가 오면 그날 다시 돌 수 있다.
+        owner = "no account" if target.account is None else f"the account {target.account.value}"
+        result = RunResult(
+            status=RunStatus.WRONG_ACCOUNT,
+            message=f"the targets name {owner}, not {account.value}",
+            dry_run=args.dry_run,
+        )
     code = exit_code_for(result)
     if not result.dry_run:
-        write_result(paths, result_record(result, at=now(), exit_code=code))
+        write_result(paths, result_record(result, at=now(), exit_code=code, account=named))
     _print_result(result, code, market)
     if preview is not None:
         record = preview_record(
@@ -355,7 +385,7 @@ def _print_result(result: RunResult, code: int, market: MarketView) -> None:
             print(f"adjusted buy {change.symbol}: {change.before} -> {change.after}")
 
 
-def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime) -> int:
+def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: AccountMode | None) -> int:
     view = OrderJournal(paths.folder).view()
     today = now.astimezone(_SEOUL).date()
     value, count = view.ordered_today(today)
@@ -365,6 +395,8 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime) -> int:
         halted = "unknown"
     last_status = None if view.last_run is None else view.runs.get(view.last_run)
     print(f"account folder: {paths.folder}")
+    if named is not None:
+        print(f"account: {named.value}")
     print(f"adopted: {'yes' if view.adopted else 'no'}")
     print(f"baseline equity: {view.baseline_equity}")
     print(f"day start equity ({today}): {view.day_start_equity(today)}")
@@ -511,6 +543,7 @@ def _fills(
     args: argparse.Namespace,
     now: Callable[[], datetime],
     broker_factory: BrokerFactory,
+    account: AccountMode,
 ) -> int:
     today = now().astimezone(_SEOUL).date()
     try:
@@ -522,13 +555,18 @@ def _fills(
     except (_UsageError, StalePricesError):
         # 체결은 우리 주문의 종목으로 적으므로 최근가가 없어도 된다.
         market = MarketView(last_day=today)
-    report = record_fills(
-        OrderJournal(paths.folder),
-        broker_factory(paths, market),
-        day=day,
-        cost_model=KisCostModel.bankis(),
-        at=now(),
-    )
+    try:
+        report = record_fills(
+            OrderJournal(paths.folder),
+            broker_factory(paths, market),
+            day=day,
+            cost_model=KisCostModel.bankis(),
+            at=now(),
+            account=account,
+        )
+    except WrongAccountError as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return EXIT_STOPPED
     return _print_fills(report, day)
 
 

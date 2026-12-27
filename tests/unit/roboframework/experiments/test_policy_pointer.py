@@ -22,7 +22,7 @@ from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.exploration import PortfolioLine
 from roboframework.experiments.exploration_slot import ExplorationBook, ExplorationSlot, QueuedPortfolio
 from roboframework.experiments.full_history import FullHistory
-from roboframework.experiments.policy_pointer import PointerUnusable, read_policy_pointer
+from roboframework.experiments.policy_pointer import PointerUnusable, WrongAccount, read_policy_pointer
 from roboframework.experiments.policy_test import PolicyTestRequest
 from roboframework.experiments.targets import RefusalReason, TargetsRefused, choose_policy
 
@@ -236,6 +236,28 @@ def test_the_first_layer_must_still_be_that_attempt(live: Live, monkeypatch: pyt
     assert reason is RefusalReason.NO_ATTEMPT and "another experiment" in said
     live.write({"prediction": live.pointer["prediction"] | {"roll_start": "2024-07-31"}})
     assert live.refused()[0] is RefusalReason.NO_INPUTS
+
+
+def test_the_account_must_be_the_one_of_the_pointer(live: Live) -> None:
+    """이름을 주면 맨 바깥에도 적고, 가리키는 파일이 다른 계좌의 것이면 no_policy가 아니라 틀린 부름으로 거절한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+    """
+    named = live.make(account="paper")
+    assert named["account"] == named["allocation"]["deployed"]["account"] == "paper"
+    plain = live.make(book="plain")
+    assert plain | {"account": "paper"} == named
+    # 운용 시도 번호의 길도 같은 자리다.
+    trial = live.world.make(BETWEEN_ORDER, live.trial, book="trial", account="live")
+    assert (trial["account"], trial["allocation"]["trial"]) == ("live", live.trial)
+    with pytest.raises(WrongAccount, match="for the account 'paper', not 'live'"):
+        live.make(book="wrong", account="live")
+    live.write({"account": "live"})
+    with pytest.raises(WrongAccount, match="for the account 'live', not 'paper'"):
+        live.make(book="wrong", account="paper")
+    assert not (live.world.folder / "wrong").exists()
+    # 실전의 가리키는 파일은 아직 읽지 않는다.
+    assert live.refused(account="live")[0] is RefusalReason.NO_POLICY
 
 
 def test_the_targets_of_a_day_are_not_made_again(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:

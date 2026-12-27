@@ -49,7 +49,18 @@ from roboframework.services.session_check import (
     morning_due,
 )
 from roboframework.services.session_check import HUMAN as SESSION_HUMAN
-from roboframework.services.targets import NO_POLICY, TARGETS_DIR_ENV, WAITED_FOR, WAITING, existing_path, read_result
+from roboframework.services.targets import (
+    ACCOUNT_ENV,
+    LIVE,
+    NO_POLICY,
+    TARGETS_DIR_ENV,
+    WAITED_FOR,
+    WAITING,
+    another_account,
+    chosen_account,
+    existing_path,
+    read_result,
+)
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
     AutoRequest,
@@ -161,6 +172,10 @@ ASKED_UNWRITTEN = "asked targets unwritten"
 RESTART_TEXT = "상태를 적지 못했으므로 서비스를 다시 띄우면 이어 간다."
 # 하루 손실로 막힌 날의 회차가 돈 뒤. 그 회차가 평가액을 적어 다음 거래일의 기준이 된다(EngineTrading.md 5.1).
 _FREED_AFTER_RUN = "오늘의 평가액을 적었으므로 더 잃지 않으면 다음 거래일에 풀린다."
+WRONG_ACCOUNT = "wrong_account"
+# 주문 명령의 회차 상태 wrong_account(EngineTrading.md 8.1)의 글.
+# @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+WRONG_ACCOUNT_TEXT = "목표, 주문 기록, 증권사 연결 가운데 정한 계좌의 것이 아닌 것이 있어 주문하지 않고 멈췄다"
 _APPROVALS = (None, "approved", "rejected", "expired", "skipped")
 _FEEDBACK_REQUEST_ID = re.compile(r"(?:trade|list)-([0-9]{4}-[0-9]{2}-[0-9]{2})-([rc])[1-9][0-9]{0,2}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -189,6 +204,8 @@ class TradingServiceSettings:
     bundle_settle: bool = False
     # 굳히기 앞에 있는지 볼 기록의 폴더들(bundle_settle의 RecordFolders). 켰을 때만 있다.
     bundle_records: Any = None
+    # 계좌의 이름. None이면 모의로 본다(13.7.6). 실전은 아직 구현이 없어 from_env가 거절한다.
+    account: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -208,7 +225,15 @@ class TradingServiceSettings:
             feedback=_feedback(environ),
             bundle_settle=(settles := _bundle_settle(environ)),
             bundle_records=_bundle_records(environ) if settles else None,
+            account=_account(environ),
         )
+
+
+def _account(environ: Mapping[str, str]) -> str | None:
+    account = chosen_account(environ)
+    if account == LIVE:
+        raise ValueError(f"{ACCOUNT_ENV}={LIVE}: there is no broker for a live account yet, so trading does not start")
+    return account
 
 
 def _feedback(environ: Mapping[str, str]) -> bool:
@@ -719,7 +744,7 @@ class TradingLoop:
         """목표 서비스의 결과 파일을 본다. 아직 없으면 state를 그대로 돌려준다."""
         day = state.day
         settings = self._settings
-        result = read_result(settings.targets_dir, day)
+        result = read_result(settings.targets_dir, day, settings.account)
         if result is None:
             return state
         if result["status"] == WAITING:
@@ -742,6 +767,9 @@ class TradingLoop:
         # 원본을 한 번만 읽어 계좌 폴더의 사본에 쓴다. 미리 보기와 주문은 사본만 쓴다(E997).
         copy = self._copy_file(day)
         digest = _copy_targets(path, copy) if result["status"] == "done" else None
+        if digest is not None and (problem := another_account(copy, settings.account)) is not None:
+            # 목표 서비스가 이미 보았어도 주문에 쓸 사본을 여기서 따로 본다(13.7.6).
+            result = {"status": "failed", "detail": f"목표 파일이 {problem}"}
         if result["status"] == "done" and digest is not None:
             approved = self._days.approved_before(day)
             state = replace(
@@ -793,7 +821,7 @@ class TradingLoop:
         if result.code == AUTO_OFF_EXIT:
             return self._end_auto_off(state)
         if result.code not in _DRY_RUN_OK:
-            detail = _command_failure(result)
+            detail = _dry_run_failure(result)
             self._post(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}")
             state = replace(state, confirmation={"status": "failed", "detail": detail})
             self._days.write(state)
@@ -896,7 +924,7 @@ class TradingLoop:
         if result.code == AUTO_OFF_EXIT:
             return self._end_auto_off(state, list_day=True)
         if result.code not in _DRY_RUN_OK:
-            return self._list_failed(state, f"주문 미리 보기가 실패함: {_command_failure(result)}")
+            return self._list_failed(state, f"주문 미리 보기가 실패함: {_dry_run_failure(result)}")
         try:
             if not self._targets_unchanged(state):
                 raise PreviewError("목표 파일이 목표를 받은 뒤 바뀜")
@@ -1436,7 +1464,8 @@ class TradingLoop:
             return OLD_STATE_REASON
         if not self._targets_unchanged(state):
             return "목표 파일이 목표를 받은 뒤 바뀜"
-        return None
+        problem = another_account(self._copy_file(state.day), self._settings.account)
+        return None if problem is None else f"목표 파일이 {problem}"
 
     def _targets_unchanged(self, state: TradingDayState) -> bool:
         """목표 파일이 목표를 받을 때 잰 SHA-256과 같은지. 값이 없거나 잴 수 없으면 아니다."""
@@ -1467,6 +1496,8 @@ class TradingLoop:
             reason = result.last_error_line or "결과 파일이 없음"
             return f"[매매] {day} 주문 결과: 끝나지 못함 (종료 코드 {code})\n{reason}"
         lines = [f"[매매] {day} 주문 결과: {record.get('status')} (종료 코드 {code})"]
+        if record.get("status") == WRONG_ACCOUNT:
+            lines.append(f"{WRONG_ACCOUNT_TEXT}. 저절로 풀리지 않으니 계좌 폴더와 목표 폴더, {ACCOUNT_ENV}를 본다.")
         if record.get("message"):
             lines.append(f"메시지: {record['message']}")
         refused = [item for item in record.get("decisions") or [] if not item.get("approved", True)]
@@ -1696,6 +1727,13 @@ def _quantity(items: Sequence[Mapping[str, Any]]) -> str:
         return f"{sum((Decimal(str(item.get('quantity'))) for item in items), Decimal(0)).normalize():f}"
     except ArithmeticError:
         return "?"
+
+
+def _dry_run_failure(result: CommandResult) -> str:
+    # 틀린 계좌는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
+    if result.code == 1 and f": {WRONG_ACCOUNT} " in result.stdout.partition("\n")[0]:
+        return WRONG_ACCOUNT_TEXT
+    return _command_failure(result)
 
 
 def _command_failure(result: CommandResult) -> str:

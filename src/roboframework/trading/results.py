@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from roboframework.broker import AccountMode
 from roboframework.market import require_aware
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.runner import RunResult, RunStatus
@@ -38,7 +39,9 @@ def exit_code_for(result: RunResult) -> int:
     return EXIT_OK
 
 
-def result_record(result: RunResult, *, at: datetime, exit_code: int) -> dict[str, Any]:
+def result_record(
+    result: RunResult, *, at: datetime, exit_code: int, account: AccountMode | None = None
+) -> dict[str, Any]:
     """다른 구성 요소가 읽는 회차 결과 JSON을 만든다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
@@ -85,6 +88,9 @@ def result_record(result: RunResult, *, at: datetime, exit_code: int) -> dict[st
             for o in result.orders
         ],
     }
+    if account is not None:
+        # 계좌의 이름을 정한 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
+        record["account"] = account.value
     if result.adjusted is not None:
         # 조정 파일로 돈 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
         record["adjust"] = {

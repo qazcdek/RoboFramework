@@ -324,6 +324,8 @@ def _run_targets(
         return EXIT_BAD_SETTINGS
     loop = TargetsLoop(targets, ModuleRunner(environ, stop), stop, clock=_utc_now)
     _logger.info("targets folder %s", targets.targets_dir)
+    if targets.account is not None:
+        _logger.info("the targets are for the account %s", targets.account)
     if targets.allocation is not None and targets.allocation.pointer is not None:
         pointed = pointed_text(targets.allocation.pointer)
         _logger.info("layer 1 and the policy: the policy pointer (%s)", pointed)
@@ -369,6 +371,8 @@ def _run_trading(
         _logger.error("invalid settings: %s", error)
         return EXIT_BAD_SETTINGS
     loop = TradingLoop(trading, ModuleRunner(environ, stop), stop, clock=_utc_now)
+    if trading.account is not None:
+        _logger.info("the account is %s", trading.account)
     _logger.info(
         "account folder %s, approvals needed for %d trading days",
         trading.trading_dir,

@@ -77,6 +77,10 @@ NO_LAYER1 = "none"
 # 가리키는 파일로 만든 목표의 allocation.source와 chosen_by.
 _DEPLOYED = "deployed"
 _BY_POINTER = "policy"
+# 목표 파일의 account에 적는 계좌의 이름: 모의와 실전. 칸이 없는 파일은 모의의 것이다.
+# @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+ACCOUNTS = ("paper", "live")
+_UNNAMED = "paper"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ADJUSTED_COVERAGE = Decimal("0.99")
 
@@ -415,6 +419,7 @@ def make_daily_targets(
     full_history: FullHistory | None = None,
     cash_only: bool = False,
     policy_pointer: str | os.PathLike[str] | None = None,
+    account: str | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
@@ -422,10 +427,13 @@ def make_daily_targets(
     full_history를 주면 1층에 합격한 number의 설정을 2016년부터의 모든 날로 다시 배워 쓴다.
     cash_only면 1층이 "없음"이라 종목 없이 현금 1의 목표를 낸다.
     policy_pointer(live 폴더)를 주면 그 가리키는 파일이 1층과 굴리기의 첫날, 다시 배운 정책을 정한다.
+    account(paper, live)를 주면 어느 계좌의 목표인지 파일에 적는다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
     """
+    if account is not None and account not in ACCOUNTS:
+        raise ValueError(f"the account must be one of {', '.join(ACCOUNTS)}, got {account!r}")
     if cash_only and not (number is None and allocation is None and full_history is None):
         raise ValueError(
             "the targets without a first layer hold only cash; give no attempt number, allocation attempt or full history"
@@ -440,7 +448,7 @@ def make_daily_targets(
         if allocations is None:
             raise ValueError("the policy pointer needs the allocation journal")
         try:
-            pointed = read_policy_pointer(policy_pointer, allocations, day)
+            pointed = read_policy_pointer(policy_pointer, allocations, day, account)
         except PointerUnusable as unusable:
             raise TargetsRefused(RefusalReason.NO_POLICY, str(unusable)) from None
         number, roll_start = pointed.attempt, pointed.roll_start
@@ -454,6 +462,11 @@ def make_daily_targets(
             raise ValueError(
                 f"the targets of {day} do not say how they were made (no {', '.join(missing)}); "
                 f"move {book.path(day)} away to make them again"
+            )
+        if (owner := saved.get("account", _UNNAMED)) != (account or _UNNAMED):
+            raise ValueError(
+                f"the targets of {day} are for the account {owner}, not {account or _UNNAMED}; "
+                f"each account needs its own targets folder"
             )
         if not cash_only and saved["chosen_by"] == NO_LAYER1:
             # 그대로 돌려주면 "없음"을 푼 날에 보유를 모두 파는 목표가 성공으로 보인다.
@@ -492,10 +505,12 @@ def make_daily_targets(
                 f"move {book.path(day)} away to make them again"
             )
         return saved
+    named = {} if account is None else {"account": account}
     if cash_only:
         document = _cash_document(
             day, _calendar_close(day, list(index_days(day)), close, calendar), settings, _created(clock)
         )
+        document |= named
         book.write(day, document)
         return document
     chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
@@ -566,7 +581,7 @@ def make_daily_targets(
         }
     if lengths is not None:
         outcome = _save_lengths(book, day, chosen, lengths, outcome)
-    document = _document(day, chosen, settings, outcome, _created(clock))
+    document = _document(day, chosen, settings, outcome, _created(clock)) | named
     book.write(day, document)
     return document
 

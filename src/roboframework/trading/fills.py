@@ -12,10 +12,17 @@ from typing import Any
 from roboframework.allocation import CostModel, TradeSide
 from roboframework.broker import AccountMode, BrokerClient, OrderFillSummary, OrderSide
 from roboframework.market import require_aware
-from roboframework.trading.journal import OrderJournal
+from roboframework.trading.journal import OrderJournal, view_records
 from roboframework.trading.records import decode_request, encode_instrument
 
 _ZERO = Decimal(0)
+
+
+class WrongAccountError(ValueError):
+    """증권사 연결이나 주문 기록이 정한 계좌의 종류가 아니다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#99-체결-내역
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +57,7 @@ def record_fills(
     day: date,
     cost_model: CostModel,
     at: datetime,
+    account: AccountMode = AccountMode.PAPER,
 ) -> FillReport:
     """그날 체결을 읽어 합친 수량이 늘어난 주문만 fill 줄로 더한다.
 
@@ -58,10 +66,13 @@ def record_fills(
     require_aware(at, "at")
     if not isinstance(day, date) or isinstance(day, datetime):
         raise TypeError(f"day must be a date, got {type(day).__name__}")
-    if broker.mode is not AccountMode.PAPER:
-        raise ValueError("refusing to read fills of a live account")
+    if broker.mode is not account:
+        raise WrongAccountError(f"refusing to read fills of a {broker.mode.value} account")
     with journal.lock():
         records = journal.records()
+        adopted_mode = view_records(records).adopted_mode
+        if adopted_mode not in (None, account.value):
+            raise WrongAccountError(f"the journal belongs to a {adopted_mode} account, not {account.value}")
         summaries = broker.get_fill_summaries(day)
         # 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로 (날짜, 주문 번호)로 찾는다.
         ours = _our_orders(records)

@@ -219,6 +219,7 @@ class TestMakeDailyTargets:
         assert [item["chooses_today"] for item in tranches] == [False] * 4 + [True]
         assert sorted(document["predictions"]["days"]) == [item["choice_day"] for item in tranches]
         assert json.loads(book.path(DAY).read_text(encoding="utf-8")) == document
+        assert "account" not in document
         # 같은 날 다시 부르면 다시 학습하지 않고 같은 파일을 준다.
         again = make_daily_targets(**(arguments | {"load_data": functools.partial(os._exit, 9)}))
         assert again == document
@@ -230,6 +231,11 @@ class TestMakeDailyTargets:
         ):
             with pytest.raises(ValueError, match="move"):
                 make_daily_targets(**(arguments | change))
+        # 칸이 없는 파일은 모의의 것이다. 실전의 이름으로는 받지 않고, 파일은 그대로다.
+        assert make_daily_targets(**(arguments | {"account": "paper"})) == document
+        with pytest.raises(ValueError, match="for the account paper, not live"):
+            make_daily_targets(**(arguments | {"account": "live"}))
+        assert json.loads(book.path(DAY).read_text(encoding="utf-8")) == document
         assert journal.count() == 1
 
     def test_refusals_write_no_file(
@@ -319,6 +325,68 @@ class TestTargetsCommand:
         monkeypatch.setenv("ROBOFRAMEWORK_MARKET_HOLIDAYS", str(holidays))
         assert main(["targets", *bare, "--date", "2024-09-05"]) == 0
         capsys.readouterr()
+
+    def test_the_account_is_written(
+        self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable,
+        capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        """인자나 환경 변수의 이름을 현금과 규칙의 목표, 목표를 내지 않은 때의 출력에 적는다."""
+        settings_file = tmp_path / "settings.json"
+        settings_file.write_text(settings.to_json(), encoding="utf-8")
+        holidays = tmp_path / "holidays.json"
+        holidays.write_text('{"2024": []}', encoding="utf-8")
+        monkeypatch.delenv("ROBOFRAMEWORK_ACCOUNT", raising=False)
+
+        def run(folder: str, *extra: str, day: str = "2024-09-03") -> int:
+            return main([
+                "targets", "--journal-dir", str(tmp_path / "journal"), "--settings", str(settings_file),
+                "--data-dir", str(data_dir), "--market-holidays", str(holidays), "--date", day,
+                "--targets-dir", str(tmp_path / folder), *extra,
+            ])  # fmt: skip
+
+        def printed() -> dict:
+            return json.loads(capsys.readouterr().out)
+
+        cash = ("--attempt", "none")
+        assert run("plain", *cash) == 0
+        plain = printed()
+        assert "account" not in plain
+        assert run("live", *cash, "--account", "live") == 0
+        named = printed()
+        assert named == json.loads((tmp_path / "live" / "2024-09-03.json").read_text(encoding="utf-8"))
+        assert named | {"created_at": ""} == plain | {"created_at": "", "account": "live"}
+        # 그날 파일이 다른 계좌의 것이면 주지 않는다. 이름을 주지 않은 부름은 모의다.
+        for extra in ((), ("--account", "paper")):
+            assert run("live", *cash, *extra) == 2
+            said = capsys.readouterr()
+            assert "for the account live, not paper" in said.err
+            assert not said.out
+        assert run("plain", *cash, "--account", "live") == 2
+        assert "for the account paper, not live" in capsys.readouterr().err
+        # 거절의 출력. 이름을 주지 않았으면 앞과 같은 칸뿐이다.
+        assert run("none") == 4
+        assert printed().keys() == {"targets", "reason", "message"}
+        assert run("none", "--account", "live") == 4
+        refused = printed()
+        assert (refused["reason"], refused["account"]) == ("no_attempt", "live")
+        late = (LAST + timedelta(days=20)).isoformat()
+        monkeypatch.setenv("ROBOFRAMEWORK_ACCOUNT", "paper")
+        assert run("none", *cash, day=late) == 3
+        assert printed()["account"] == "paper"
+        _add(ExperimentJournal(tmp_path / "journal"), settings, experiment(), 0.3)
+        assert run("rule") == 0
+        made = printed()
+        assert (made["account"], made["chosen_by"]) == ("paper", "ranking")
+        # 둘이 다르거나 모르는 이름이면 시작하지 않는다. 빈 변수는 주지 않은 것이다.
+        assert run("wrong", *cash, "--account", "live") == 2
+        assert "differs from ROBOFRAMEWORK_ACCOUNT=paper" in capsys.readouterr().err
+        monkeypatch.setenv("ROBOFRAMEWORK_ACCOUNT", "Live")
+        assert run("wrong", *cash) == 2
+        assert "must be one of paper, live" in capsys.readouterr().err
+        assert not (tmp_path / "wrong").exists()
+        monkeypatch.setenv("ROBOFRAMEWORK_ACCOUNT", "")
+        assert run("empty", *cash) == 0
+        assert "account" not in printed()
 
     def test_no_first_layer_holds_only_cash(
         self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable,

@@ -38,6 +38,13 @@ class PointerUnusable(ValueError):
     """
 
 
+class WrongAccount(ValueError):
+    """가리키는 파일이 다른 계좌의 것이다. 정책의 탈이 아니라 부른 쪽의 설정이 틀린 것이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+    """
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DeployedPolicy:
     """다시 배운 정책의 폴더(deploy.json과 첫 씨앗의 정책 파일)에서 읽은 것. document는 deploy.json의 내용이다.
@@ -95,8 +102,12 @@ class PointedPolicy:
     shown: Mapping[str, str]
 
 
-def read_policy_pointer(folder: str | PathLike[str], allocations: ExperimentJournal, day: date) -> PointedPolicy:
+def read_policy_pointer(
+    folder: str | PathLike[str], allocations: ExperimentJournal, day: date, account: str | None = None
+) -> PointedPolicy:
     """live 폴더의 가리키는 파일과 정책을 읽고 서로 맞는지 본다. 하나라도 다르면 PointerUnusable.
+
+    account를 주면 파일의 계좌가 그 이름이어야 하고, 아니면 WrongAccount다.
 
     @doc: knowledge/semantic/design/Experiments.md#564-가리키는-파일의-1층과-정책
     """
@@ -105,6 +116,8 @@ def read_policy_pointer(folder: str | PathLike[str], allocations: ExperimentJour
         pointer = json.loads(path.read_text(encoding="utf-8"))
         if (pointer["format"], pointer["format_version"]) != (_FORMAT, _FORMAT_VERSION):
             raise ValueError("unknown format")
+        if account is not None and pointer["account"] != account:
+            raise WrongAccount(f"{path} is for the account {pointer['account']!r}, not {account!r}")
         if pointer["account"] != _ACCOUNT:
             raise ValueError(f"the account must be {_ACCOUNT!r}, got {pointer['account']!r}")
         name = pointer["policy"]
@@ -124,6 +137,8 @@ def read_policy_pointer(folder: str | PathLike[str], allocations: ExperimentJour
         }  # fmt: skip
         if not all(isinstance(value, str) for value in (*shown.values(), *list(first.values())[1:], named["fingerprint"])):
             raise ValueError("a value is not text")
+    except WrongAccount:
+        raise
     except _BROKEN as error:
         raise PointerUnusable(f"{path} cannot be used: {error!r}") from error
     deployed, trial = read_checked_policy(

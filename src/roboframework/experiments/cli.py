@@ -103,7 +103,7 @@ from .screening import (
 )
 from .shadow_targets import make_shadow_targets
 from .summary import summarize_agreement
-from .targets import NO_LAYER1, RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
+from .targets import ACCOUNTS, NO_LAYER1, RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
 from .trade_gate import TRADE_GATE_DIR_VARIABLE, require_trade_gate
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, MarketHolidays, read_market_holidays
 
@@ -553,6 +553,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         "--policy-pointer", type=Path,
         help="the live folder whose current.json fixes the first layer and the retrained policy (default: not used)",
     )  # fmt: skip
+    targets.add_argument(
+        "--account", choices=ACCOUNTS,
+        help=f"the account that the targets are for (default: ${ACCOUNT_VARIABLE}, or not written)",
+    )  # fmt: skip
     targets.add_argument("--roll-start", type=date.fromisoformat)
     targets.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
     targets.add_argument("--models-dir", type=Path)
@@ -627,6 +631,8 @@ ALLOCATION_TRIAL_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ROLL_START_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_START"
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 MODELS_DIR_VARIABLE = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
+# @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+ACCOUNT_VARIABLE = "ROBOFRAMEWORK_ACCOUNT"
 
 
 def _diagnose(
@@ -959,6 +965,11 @@ def _targets(
     allocations: ExperimentJournal,
 ) -> int:
     book = TargetsBook(options.targets_dir or options.journal_dir.parent / "targets")
+    account = os.environ.get(ACCOUNT_VARIABLE, "").strip() or None
+    if options.account is not None:
+        if account not in (None, options.account):
+            return _fail(ValueError(f"--account {options.account} differs from {ACCOUNT_VARIABLE}={account}"))
+        account = options.account
     try:
         allocation = options.allocation
         cash_only = options.attempt == NO_LAYER1
@@ -1001,10 +1012,12 @@ def _targets(
             calendar=calendar,
             full_history=_full_history(options),
             policy_pointer=options.policy_pointer,
+            account=account,
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
-        _print({"targets": None, "reason": refused.reason.value, "message": str(refused)})
+        named = {} if account is None else {"account": account}
+        _print({"targets": None, "reason": refused.reason.value, "message": str(refused), **named})
         return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
     except ValueError as error:
         return _fail(error)

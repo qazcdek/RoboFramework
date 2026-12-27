@@ -20,6 +20,7 @@ from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import (
+    ACCOUNT_ENV,
     AllocationSettings,
     FULL_HISTORY_ENV,
     NO_LAYER1,
@@ -28,6 +29,8 @@ from roboframework.services.targets import (
     FullHistorySettings,
     TargetsLoop,
     TargetsServiceSettings,
+    another_account,
+    chosen_account,
     made_with_another,
     read_result,
     result_path,
@@ -999,6 +1002,148 @@ STALE = CommandResult(
     json.dumps({"targets": None, "reason": "stale_calendar", "message": "2026-12-31 종가가 없음"}),
     "",
 )
+
+
+def _named(setup: Setup, account: str | None) -> None:
+    setup.settings = dataclasses.replace(setup.settings, account=account)
+    setup.loop = TargetsLoop(setup.settings, setup._run, setup.stop, clock=lambda: setup.now)
+
+
+@pytest.mark.parametrize("value", ["", " ", "paper", " live ", "real", "PAPER"])
+def test_the_account_is_named_like_the_order_command(tmp_path: Path, value: str, caplog: pytest.LogCaptureFixture) -> None:
+    """계좌의 이름을 주문 명령과 똑같이 읽고, 두 이름이 아니면 띄울 때 2다. 정한 때만 시작 로그에 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    from roboframework.trading.accounts import ACCOUNT_ENV as ORDER_ENV
+    from roboframework.trading.accounts import named_account
+
+    assert ACCOUNT_ENV == ORDER_ENV
+    environ = _environ(tmp_path, Setup(tmp_path)) | {ACCOUNT_ENV: value}
+    caplog.set_level(logging.INFO)
+    try:
+        named = named_account(environ)
+    except ValueError:
+        with pytest.raises(ValueError, match=ACCOUNT_ENV):
+            chosen_account(environ)
+        assert main(["run", "targets"], environ=environ, stop=_stopped()) == 2
+        return
+    assert TargetsServiceSettings.from_env(environ).account == (None if named is None else named.value)
+    assert main(["run", "targets"], environ=environ, stop=_stopped()) == 0
+    assert ("for the account" in caplog.text) is (named is not None)
+
+
+@pytest.mark.parametrize("account", [None, "paper", "live"])
+def test_every_result_names_the_account(tmp_path: Path, account: str | None) -> None:
+    """정한 이름을 명령에 넘기고 기다림, 끝내 실패, 출력 없는 실패, 성공의 결과에 모두 적는다. 정하지 않으면 인자도 칸도 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    named = {} if account is None else {"account": account}
+    setup = Setup(tmp_path)
+    _named(setup, account)
+    _close(setup, date(2026, 12, 30))
+    setup.result, setup.writes_file = STALE, False
+    setup.at(_kst(DAY, 7, 30))
+    waiting = _raw(setup)
+    setup.at(_kst(DAY, 9, 30))
+    failed = _raw(setup)
+    result_path(setup.settings.targets_dir, DAY).unlink()
+    setup.result = CommandResult(2, "", "error: wrong\n")
+    setup.at(_kst(DAY, 9, 31))
+    silent = _raw(setup)
+    args, _ = _made(setup, dict(named), NEXT)
+    assert ("--account" in args) is (account is not None)
+    assert args[-2:] == ["--account", account] if account else args[-2] == "--targets-dir"
+    done = json.loads(result_path(setup.settings.targets_dir, NEXT).read_text())
+    assert [record["status"] for record in (waiting, failed, silent, done)] == ["waiting", "failed", "failed", "done"]
+    for record in (waiting, failed, silent, done):
+        assert {key: record[key] for key in record if key == "account"} == named
+    assert set(failed) - {"account"} == set(silent) - {"account"} == {"day", "at", "status", "detail"}
+    assert set(done) - {"account"} == {"day", "at", "status", "file"}
+
+
+@pytest.mark.parametrize(("account", "found", "is_mine"), [
+    *((account, found, is_mine) for account in (None, "paper") for found, is_mine in (
+        ({}, True), ({"account": "paper"}, True), ({"account": "live"}, False), ({"account": None}, False),
+        ({"account": ["paper"]}, False), ({"account": "x" * 5000}, False))),
+    ("live", {}, False), ("live", {"account": "paper"}, False), ("live", {"account": None}, False),
+    ("live", {"account": "live"}, True),
+])
+def test_only_the_targets_of_the_account_pass(
+    tmp_path: Path, account: str | None, found: dict[str, object], is_mine: bool
+) -> None:
+    """모의는 이름이 없는 옛 목표를 받고 실전의 것을 거절하며, 실전은 이름이 없는 것도 거절한다. 띄울 때도 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    setup = Setup(tmp_path)
+    _named(setup, account)
+    _made(setup, found, DAY)
+    record = _raw(setup)
+    assert record["status"] == ("done" if is_mine else "failed")
+    if not is_mine:
+        assert "정한 계좌는" in record["detail"] and len(record["detail"]) < 100
+    assert (made_with_another(setup.settings, _kst(DAY, 8)) is None) is is_mine
+    # 결과 파일도 같은 규칙이다. 되돌리기 버튼의 까닭(no_policy)도 다른 계좌의 것이면 넘기지 않는다.
+    for status in ({"status": "done", "file": "x.json"}, {"status": "waiting"}, {"status": "failed", "reason": "no_policy"}):
+        result_path(setup.settings.targets_dir, DAY).write_text(json.dumps({"day": DAY.isoformat(), **status, **found}))
+        read = read_result(setup.settings.targets_dir, DAY, account)
+        assert read is not None
+        if is_mine:
+            assert read["status"] == status["status"]
+        else:
+            assert set(read) == {"status", "detail"} and read["status"] == "failed" and "결과 파일이" in read["detail"]
+
+
+def test_an_unreadable_file_is_not_live(tmp_path: Path) -> None:
+    """읽을 수 없는 파일은 실전의 것으로 보지 않는다. 모의에서는 앞과 같이 이 검사가 막지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    path = tmp_path / "x.json"
+    for text in ("{broken", "[]"):
+        path.write_text(text)
+        assert another_account(path, "live") is not None
+        assert another_account(path, "paper") is None and another_account(path, None) is None
+
+
+def test_a_waiting_result_of_another_account_is_left_alone(tmp_path: Path) -> None:
+    """폴더를 잘못 나눠 써 다른 계좌가 기다리는 결과를 만나면 다시 만들지도 실패로 덮지도 않고, 띄울 때 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    setup = _refused_at_7_30(tmp_path)
+    path = result_path(setup.settings.targets_dir, DAY)
+    path.write_text(json.dumps(_raw(setup) | {"account": "live"}))
+    before = path.read_bytes()
+    _close(setup, date(2026, 12, 31))
+    setup.at(_kst(DAY, 8))
+    setup.at(_kst(DAY, 9, 40))
+    assert len(setup.calls) == 1 and path.read_bytes() == before
+    assert "not for the account paper" in (made_with_another(setup.settings, _kst(DAY, 8)) or "")
+
+
+@pytest.mark.parametrize("account", [None, "paper", "live"])
+def test_the_real_command_names_the_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account: str | None
+) -> None:
+    """진짜 목표 명령이 넘긴 이름을 목표 파일에 적고, 서비스가 그것을 자기 것으로 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    monkeypatch.delenv(ACCOUNT_ENV, raising=False)
+    real = RealTargets(tmp_path, monkeypatch)
+    real.setup.settings = dataclasses.replace(real.setup.settings, account=account)
+    if account == "live":
+        # 결과를 이름과 함께 읽지 않으면 모의로 보고 거절한다.
+        result, target = real.morning(DAY, NO_LAYER1)
+        assert result["status"] == "failed"
+        result = read_result(real.setup.settings.targets_dir, DAY, "live")  # type: ignore[assignment]
+    else:
+        result, target = real.morning(DAY, NO_LAYER1)
+    assert result["status"] == "done" and result.get("account") == account
+    assert target is not None and target.get("account") == account
 
 
 def _close(setup: Setup, day: date) -> None:

@@ -22,6 +22,7 @@ from roboframework.allocation import KisCostModel
 from roboframework.broker import OrderRequest, OrderSide, OrderStatus, OrderType
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.risk import AccountState, RiskLimits, review_orders
+from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.order_preview import (
     list_summary_message,
@@ -989,6 +990,119 @@ def test_bad_targets_result_stops_the_day(tmp_path: Path, content: str, detail: 
     assert detail in world.texts()[0]
 
 
+@pytest.mark.parametrize("account", [None, "paper"])
+@pytest.mark.parametrize("where", ["result", "targets", "copy"])
+def test_targets_of_another_account_are_never_shown(tmp_path: Path, account: str | None, where: str) -> None:
+    """결과 파일, 목표 파일, 받은 뒤의 사본 가운데 어느 것이 실전의 것이어도 미리 보기도 승인도 주문도 없이 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account=account)
+    target, result = world.settings.targets_dir / f"{DAY}.json", result_path(world.settings.targets_dir, DAY)
+    result.parent.mkdir()
+    other = {"account": "live"}
+    target.write_text(json.dumps(other if where == "targets" else {}))
+    record = {"day": DAY.isoformat(), "status": "done", "file": target.name}
+    result.write_text(json.dumps(record | (other if where == "result" else {})))
+    world.trading_at(kst(DAY, 7, 30))
+    # 결과 파일과 목표 파일은 받는 자리에서 막는다. 확인 요청 때까지 두지 않는다.
+    assert ((world.days.read(DAY).targets or {})["status"] == "failed") is (where != "copy")
+    if where == "copy":
+        # 이 검사가 없던 판이 받아 둔 사본이다. 해시는 맞다.
+        copy = world.settings.trading_dir / "service" / "targets" / f"{DAY}.json"
+        copy.write_text(json.dumps(other))
+        state = world.days.read(DAY)
+        digest = hashlib.sha256(copy.read_bytes()).hexdigest()
+        world.days.write(replace(state, targets={**(state.targets or {}), "sha256": digest}))
+    world.trading_at(kst(DAY, 8))
+    world.trading_at(kst(DAY, 9, 1))
+    assert world.commands.calls == []
+    assert all(item["kind"] == "text" for item in world.outbox())
+    assert "다른 계좌(live)의 것임(정한 계좌는 paper)" in world.texts()[0]
+
+
+@pytest.mark.parametrize(("in_result", "in_targets", "is_mine"), [
+    ("live", "live", True), (None, "live", False), ("live", None, False), ("paper", "live", False), ("live", "paper", False)])
+def test_a_live_loop_takes_only_named_targets(
+    tmp_path: Path, in_result: str | None, in_targets: str | None, is_mine: bool
+) -> None:
+    """실전으로 정한 고리(지금은 설정이 막아 뜨지 않음)는 결과와 목표에 모두 실전이라 적힌 것만 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account="live")
+    result = result_path(world.settings.targets_dir, DAY)
+    result.parent.mkdir()
+    named = [{} if name is None else {"account": name} for name in (in_result, in_targets)]
+    (world.settings.targets_dir / f"{DAY}.json").write_text(json.dumps(named[1]))
+    result.write_text(json.dumps({"day": DAY.isoformat(), "status": "done", "file": f"{DAY}.json"} | named[0]))
+    world.trading_at(kst(DAY, 7, 30))
+    assert (world.days.read(DAY).targets or {})["status"] == ("done" if is_mine else "failed")
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+@pytest.mark.parametrize("is_told_early", [True, False])
+def test_a_wrong_account_is_told_once_and_not_repeated(tmp_path: Path, approval_days: int, is_told_early: bool) -> None:
+    """주문 명령이 틀린 계좌라고 멈추면 우리말로 한 번 알리고, 여러 번 돌고 다시 켜도 그날 명령을 다시 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    if is_told_early:
+        world.commands.dry_run = CommandResult(1, "run None: wrong_account (dry run), exit code 1\nmessage: x\n", "")
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    if approval_days:
+        world.answer("approved")
+    inner = world.commands
+
+    def run(module: str, args: tuple[str, ...], timeout: float, interruptible: bool) -> CommandResult:
+        done = inner(module, args, timeout, interruptible)
+        if args[0] != "run" or "--dry-run" in args:
+            return done
+        record = {"at": world.now.isoformat(), "status": "wrong_account", "message": "the targets name live", "orders": [],
+                  "decisions": [], "issues": [], "account": "paper"}
+        (world.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        return CommandResult(1, "", "")
+
+    world.loop._run_module = run
+    for minute in range(1, 29):
+        world.trading_at(kst(DAY, 9, minute))
+        if minute == 10:
+            world.loop = TradingLoop(world.settings, run, world.stop, clock=lambda: world.now, background=lambda work: work())
+    is_stopped_early = is_told_early and approval_days > 0
+    assert inner.names() == ["targets", "dry-run", *([] if is_stopped_early else ["run"])]
+    told = [text for text in world.texts() if "정한 계좌의 것이 아닌 것이 있어 주문하지 않고 멈췄다" in text]
+    assert len(told) == 1
+    if not is_stopped_early:
+        assert "주문 결과: wrong_account (종료 코드 1)" in told[0] and "저절로 풀리지 않으니" in told[0]
+
+
+def test_a_named_paper_day_is_the_same_as_before(tmp_path: Path) -> None:
+    """모의로 정한 날은 이름이 없는 옛 목표로도, 이름이 있는 목표로도 정하지 않은 날과 같은 인자와 글로 끝난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    seen = []
+    for name, account, content in (("a", None, {}), ("b", "paper", {}), ("c", "paper", {"account": "paper"})):
+        (tmp_path / name).mkdir()
+        world = World(tmp_path / name)
+        world.loop._settings = replace(world.settings, account=account)
+        result = result_path(world.settings.targets_dir, DAY)
+        result.parent.mkdir()
+        (world.settings.targets_dir / f"{DAY}.json").write_text(json.dumps(content))
+        result.write_text(json.dumps({"day": DAY.isoformat(), "status": "done", "file": f"{DAY}.json"} | content))
+        world.trading_at(kst(DAY, 7, 30))
+        world.trading_at(kst(DAY, 8))
+        world.answer("approved")
+        world.trading_at(kst(DAY, 9, 1))
+        assert world.commands.names() == ["dry-run", "run"]
+        seen.append((str(world.commands.calls).replace(str(tmp_path / name), ""), world.texts()))
+    assert seen[0] == seen[1] == seen[2]
+
+
 def test_start_between_steps_catches_up_in_order(tmp_path: Path) -> None:
     """08:30에 켜지면 목표와 확인 요청을 바로 한다. 확인 요청이 09:00 뒤라면 보내지 않는다.
 
@@ -1252,6 +1366,14 @@ def test_settings_are_read_from_the_environment(tmp_path: Path) -> None:
     assert read == s
     assert read.approval_days == 3
     assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_APPROVAL_DAYS": "0"}).approval_days == 0
+    assert read.account is None
+    assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_ACCOUNT": "paper"}).account == "paper"
+    for wrong, why in (("live", "no broker for a live account"), ("real", "must be paper or live")):
+        with pytest.raises(ValueError, match=why):
+            TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_ACCOUNT": wrong})
+        stop = threading.Event()
+        stop.set()
+        assert main(["run", "trading"], environ={**environ, "ROBOFRAMEWORK_ACCOUNT": wrong}, stop=stop) == 2
     assert read.data_dir is None
     data = TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_DATA_DIR": str(tmp_path / "data")})
     assert data.data_dir == tmp_path / "data"
