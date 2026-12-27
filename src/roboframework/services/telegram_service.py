@@ -150,6 +150,8 @@ class _Tries:
     rotated: bool = False
     not_before: float | None = None
     is_slow_halt: bool = False  # 한 시간이나 하루마다로 늦춘 긴급 정지의 글(14.11)
+    day_slowed_at: float | None = None  # 하루마다로 늦춘 긴급 정지의 글을 마지막으로 보내 본 때
+    early_tries: int = 0  # 다른 글이 가서 하루를 기다리지 않고 당긴 수
 
 
 class _HaltAnswer(str):
@@ -204,6 +206,23 @@ class _LiveStops:
             with self._lock:
                 stop, self._waiting = self._waiting, None
                 self._is_working = stop is not None
+
+
+class _NotingBot:
+    """에이전트의 창구에 주는 연결. 글이 제대로 가면 봇에 알린다(14.11)."""
+
+    def __init__(self, bot: Any, sent: Callable[[], None]) -> None:
+        self._bot, self._sent = bot, sent
+
+    def send_text(self, *given: Any, **options: Any) -> object:
+        result = self._bot.send_text(*given, **options)
+        self._sent()
+        return result
+
+    def send_buttons(self, *given: Any, **options: Any) -> object:
+        result = self._bot.send_buttons(*given, **options)
+        self._sent()
+        return result
 
 
 class _BudgetUsed(Exception):
@@ -656,7 +675,8 @@ class BotLoop:
                         wait = SLOW_WAIT
                         if _halts(item):
                             tries.is_slow_halt = True
-                            wait = HALT_SLOW_WAIT if self._is_day_over(item) else SLOW_WAIT
+                            if self._is_day_over(item):
+                                wait, tries.day_slowed_at = HALT_SLOW_WAIT, self._monotonic()
                     tries.not_before = self._monotonic() + wait
                     _LOG.warning(
                         "cannot send %s %d times in a row (%s, code %s); moved behind, trying again in %.0fs",
@@ -673,6 +693,21 @@ class BotLoop:
                 self._desk.sent(item.content, result)
             self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
+            if _kind(item) != "close_confirmation":  # 쉬기는 아무것도 보내지 않을 수 있다
+                self._hurry_halts()
+
+    def _hurry_halts(self) -> None:
+        """글 하나가 제대로 갔다. 하루마다로 늦춘 긴급 정지의 글을 당겨 보낸다(14.11).
+
+        처음은 곧, 그래도 못 보내면 앞 시도의 1시간, 2시간, 4시간… 뒤다. 그 글만 이어서 못 보내도 자주 가지 않는다.
+        """
+        for tries in self._tries.values():
+            if tries.day_slowed_at is None or tries.not_before is None:
+                continue
+            soon = tries.day_slowed_at + (SLOW_WAIT * 2 ** (tries.early_tries - 1) if tries.early_tries else 0.0)
+            if soon < tries.not_before:
+                tries.not_before = soon
+                tries.early_tries += 1
 
     def halt_round(self) -> None:
         """긴급 정지가 켜지거나 풀렸으면 보낼 함에 알림을 둔다. 받은 명령과 버튼을 모두 다룬 뒤에 하고, 보내기는 다음 고리가 한다.
@@ -747,7 +782,7 @@ class BotLoop:
             # 이 묶음의 긴급 정지와 승인은 모두 다뤘고 답도 보냈다. 알림을 띄웠으면 글은 다음 바퀴에 보낸다.
             if self._receiver.show_notice():
                 return
-            error = self._agents.send_one(self._bot)  # type: ignore[arg-type]
+            error = self._agents.send_one(_NotingBot(self._bot, self._hurry_halts))
         except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 승인과 정지는 그대로 돈다(14.7).
             _LOG.error("the agents desk failed while sending: %s", type(failure).__name__)
             return
@@ -924,6 +959,7 @@ class BotLoop:
             self._note_rate_limit(error)
             _LOG.warning("cannot answer chat message %s: %s", update_id, type(error).__name__)
             return
+        self._hurry_halts()
         _LOG.info("answered chat message %s", update_id)
 
     def answer_command(self, name: str, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
@@ -1232,6 +1268,7 @@ class BotLoop:
         if not self._sending_blocked():
             try:
                 self._bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT)
+                self._hurry_halts()
                 self._halt_answered(answer)
                 return
             except TelegramError as error:

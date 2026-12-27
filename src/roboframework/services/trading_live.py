@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from roboframework.broker import AccountMode, OrderSide
 from roboframework.market import Market
@@ -28,7 +28,8 @@ if TYPE_CHECKING:
     from roboframework.services.trading import TradingServiceSettings
 
 __all__ = [
-    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "LeaveWatch", "approval_text", "clean_line", "live_not_approved",
+    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "LeaveUnknown", "LeaveWatch",
+    "approval_text", "clean_line", "live_not_approved",
     "live_problems", "live_request_id", "lock_refusal", "locked_listing", "locked_notice", "locked_preview_text",
     "locked_text", "service_problems", "trouble_text", "write_request",
 ]  # fmt: skip
@@ -56,6 +57,12 @@ _UNFINISHED_BEFORE = re.compile(r"\(unfinished: ([^)]*)\) ")
 # 낮에 친 물러나기를 끝맺는 때(EngineLive.md 7.2). 엔진은 07:00~18:00에 묶음을 바꾸지 않는다.
 LEAVE_FROM, LEAVE_UNTIL = time(18, 10), time(7, 0)
 LEAVE_RETRY = timedelta(minutes=30)
+# 아침에 요청이 있는지 볼 수 없으면 이만큼 고리마다 다시 본다. 승인할 틈을 남기도록 개장에 이만큼 다가가면 그친다.
+LEAVE_LOOK_FOR = timedelta(minutes=10)
+LEAVE_LOOK_MARGIN = timedelta(minutes=2)
+# 주문 직전에는 잠깐씩만 다시 본다(모두 2초).
+ORDER_LOOKS = 3
+ORDER_LOOK_WAIT = 1.0
 
 
 def locked_text(
@@ -234,66 +241,188 @@ def _leave_problems(environ: Mapping[str, str]) -> list[str]:
     ]
 
 
-class LeaveWatch:
-    """낮에 친 `live leave`의 요청을 저녁에 끝맺는다. 증권사를 부르지 않는다.
+class LeaveUnknown(Exception):
+    """물러나기의 요청이 있는지 볼 수 없다. 글은 까닭이다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
 
-    def __init__(self, environ: Mapping[str, str], clock: Callable[[], datetime], post: Callable[[str], bool]) -> None:
+
+class LeaveWatch:
+    """낮에 친 `live leave`의 요청을 저녁에 끝맺고, 남아 있는 아침에는 주문하지 않을 까닭을 준다. 증권사를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+
+    def __init__(
+        self, environ: Mapping[str, str], clock: Callable[[], datetime], post: Callable[[str], bool], trading_dir: Path
+    ) -> None:
         self._environ, self._clock, self._post = environ, clock, post
         self._next: datetime | None = None
-        self._unsent: str | None = None
-        self._told: set[str] = set()
+        self._unseen_since: datetime | None = None
+        # 끝맺기를 시작했고 아직 끝을 알리지 않음(is_open), 끝맺지 못한다고 알린 밤들(told). 다시 켜도 이어 간다.
+        self._file = AccountPaths(trading_dir).folder / "service" / "leave.json"
+        self._note = _read_note(self._file)
 
-    def tick(self) -> None:
-        """저녁과 밤이면 요청을 보고 끝맺는다. 하지 못하면 알리고 30분 뒤 다시 한다. 같은 까닭은 그 밤에 한 번만 알린다."""
-        if self._unsent is not None and self._post(self._unsent):
-            self._unsent = None
-        now = self._clock()
-        if LEAVE_UNTIL <= now.astimezone(Market.KR.timezone).time() < LEAVE_FROM:
-            self._next = None
-            self._told.clear()
-            return
-        if self._next is not None and now < self._next:
-            return
-        from roboframework.trading.live_change import LEAVE_REQUEST_FILE, NotChanged, finish_leave, ledger_folder
+    def has_request(self) -> bool:
+        """장부의 폴더에 요청이 있는가. 볼 수 없으면 LeaveUnknown이다."""
+        from roboframework.trading.live_change import LEAVE_REQUEST_FILE, NotChanged, ledger_folder
 
         try:
-            folder = ledger_folder(self._environ)
+            os.lstat(ledger_folder(self._environ) / LEAVE_REQUEST_FILE)
+        except FileNotFoundError:
+            return False
         except NotChanged as error:
-            # 요청이 있는지 모른다. 이 폴더가 없으면 서비스가 뜨지 않으므로(live_problems) 도중에 사라진 때다.
+            raise LeaveUnknown(_clean_names(str(error))) from None
+        except OSError as error:
+            raise LeaveUnknown(f"실전 장부의 폴더를 볼 수 없다({type(error).__name__})") from None
+        return True
+
+    def asking_refusal(self, day: date, expires_at: datetime) -> str | None:
+        """승인을 묻기 앞에 본다. 주문하지 않을 날이면 그 글이다. 볼 수 없지만 더 볼 틈이 있으면 LeaveUnknown이고, 다음 고리에
+        다시 부른다."""
+        try:
+            is_asked = self.has_request()
+        except LeaveUnknown as error:
+            now = self._clock()
+            self._unseen_since = self._unseen_since or now
+            if now < min(self._unseen_since + LEAVE_LOOK_FOR, expires_at - LEAVE_LOOK_MARGIN):
+                raise
+            self._unseen_since = None  # 다음 거래일에는 처음부터 다시 본다
+            return self._unknown_text(day, error)
+        self._unseen_since = None
+        return self._asked_text(day) if is_asked else None
+
+    def order_refusal(self, day: date, wait: Callable[[float], object]) -> str | None:
+        """주문 직전에 본다. 주문하지 않을 까닭의 글이거나 None이다. 볼 수 없으면 잠깐씩만 다시 본다."""
+        for look in range(1, ORDER_LOOKS + 1):
+            try:
+                return self._asked_text(day) if self.has_request() else None
+            except LeaveUnknown as error:
+                unknown = self._unknown_text(day, error)
+            if look < ORDER_LOOKS:
+                wait(ORDER_LOOK_WAIT)
+        return unknown
+
+    def _unknown_text(self, day: date, error: LeaveUnknown) -> str:
+        return (
+            f"[매매] {day} 물러나기(`live leave`)의 요청이 있는지 볼 수 없어 오늘은 주문하지 않아요.\n까닭: {error}\n"
+            "할 일: 실전 장부의 폴더가 붙어 있고 읽히는지 보세요. 다음 거래일 아침에 다시 봐요."
+        )
+
+    def _asked_text(self, day: date) -> str:
+        head = f"[매매] {day} 낮에 친 물러나기(`live leave`)가 끝나지 않아 오늘은 주문하지 않아요. "
+        if self._is_cash():
+            return (
+                f"{head}실전의 묶음은 이미 현금이고 요청 파일만 남았어요.\n"
+                "할 일: 장부의 폴더에서 `leave.request.json`을 지우세요. 그러면 다음 거래일 아침에 파는 주문을 보이고 물어요. "
+                "쓸 수 있는 허가가 없으면 팔지 않아요."
+            )
+        return (
+            f"{head}앞의 묶음으로 사지 않으려고 막았어요.\n"
+            "할 일: 오늘 18:10에 저절로 다시 끝맺어요. 되지 않으면 18:00 뒤에 컴퓨터의 터미널에서 `live leave`를 다시 치세요. "
+            "요청 파일만 지워서는 물러나기가 취소되지 않아요."
+        )
+
+    def tick(self) -> None:
+        """저녁과 밤이면 요청을 끝맺는다. 하지 못하면 그 밤에 한 번 알리고 30분마다 다시 한다. 끝난 것은 보낼 때까지 알린다."""
+        now = self._clock()
+        if self._next is not None and now < self._next:
+            return
+        self._next = None
+        try:
+            is_asked = self.has_request()
+        except LeaveUnknown as error:
+            # 이 폴더가 없으면 서비스가 뜨지 않으므로(live_problems) 도중에 사라진 때다. 아침에는 주문하지 않는다.
             self._next = now + LEAVE_RETRY
             _LOG.error("cannot look for a leave request: %s", error)
             return
-        if not os.path.lexists(folder / LEAVE_REQUEST_FILE):
+        if not is_asked:
+            if self._note["is_open"]:
+                self._tell_done(now)
             return
+        if LEAVE_UNTIL <= now.astimezone(Market.KR.timezone).time() < LEAVE_FROM:
+            return
+        if not self._note["is_open"]:
+            # 끝맺은 뒤 알리기 전에 죽어도 다시 켠 서비스가 알리도록 먼저 적는다.
+            self._keep(is_open=True)
+        from roboframework.trading.live_change import NotChanged, finish_leave
+
         try:
-            is_done = finish_leave(self._environ, self._clock)
+            if finish_leave(self._environ, self._clock):
+                self._tell_done(now)
         except Exception as error:  # noqa: BLE001 - 무엇이 틀렸든 알리고 다음에 다시 한다
             self._next = now + LEAVE_RETRY
             _LOG.error("cannot finish the leave: %s", type(error).__name__)
             why = str(error) if isinstance(error, NotChanged) else f"{type(error).__name__}: {error}"
-            # 환경 변수의 이름은 길어서 키로 보고 가린다. 앞머리를 떼어 어느 것인지 남긴다.
-            self._tell_failure(clean_line(why.replace("ROBOFRAMEWORK_", "")))
+            self._tell_failure(why, now)
+
+    def _tell_done(self, now: datetime) -> None:
+        """요청이 없어졌다. 장부가 현금이면 끝맺었다고 알린다. 사람이 요청을 지웠으면 말하지 않는다."""
+        is_cash = self._is_cash()
+        if is_cash is None:
+            self._next = now + LEAVE_RETRY
             return
         text = (
             "[매매] 낮에 친 물러나기(`live leave`)를 끝맺었어요. 실전의 묶음은 이제 현금이라 새로 사지 않아요.\n"
-            "가진 것은 허가에 따라 팔아요. `sell`이면 다음 거래일부터 묻지 않고, `ask`나 `run`이면 승인한 날에 팔고, "
-            "쓸 수 있는 허가가 없으면 팔지 않아요. 컴퓨터에서 `live leave`를 다시 치면 허가부터 이어서 해요."
+            "다음 거래일 아침에 파는 주문을 보이고 물어요. 승인하면 팔아요. 쓸 수 있는 허가가 없으면 팔지 않아요. "
+            "컴퓨터에서 `live leave`를 다시 치면 허가부터 이어서 해요."
         )
-        if is_done and not self._post(text):
-            self._unsent = text
+        if not is_cash or self._post(text):
+            self._keep(is_open=False)
 
-    def _tell_failure(self, why: str) -> None:
-        text = (
-            "[매매] 낮에 친 물러나기(`live leave`)를 아직 끝맺지 못했어요. 07:00까지 30분마다 다시 해요.\n"
-            f"까닭: {why}\n"
-            "그때까지 되지 않으면 다음 거래일에 앞의 묶음으로 승인을 물을 수 있어요. "
-            "컴퓨터의 터미널에서 `live leave`를 다시 치거나 /halt를 보내세요."
-        )
-        if why not in self._told and self._post(text):
-            self._told.add(why)
+    def _tell_failure(self, why: str, now: datetime) -> None:
+        # 현금으로 바꾼 뒤 요청만 지우지 못한 때의 엔진의 글(trading/live_change.py).
+        is_only_file = why.startswith("현금으로 바꿨지만")
+        night = f"{(now.astimezone(Market.KR.timezone) - timedelta(hours=12)).date()}{' file' if is_only_file else ''}"
+        if night in self._note["told"]:
+            return
+        cause = f"까닭: {_clean_names(why)}\n"
+        if is_only_file:
+            text = (
+                "[매매] 낮에 친 물러나기(`live leave`)로 실전의 묶음은 현금이 됐는데 요청 파일을 지우지 못했어요.\n"
+                f"{cause}파일이 남아 있는 동안에는 아침에 묻지도 팔지도 않아요. 장부의 폴더에서 `leave.request.json`을 지우세요."
+            )
+        else:
+            text = (
+                "[매매] 낮에 친 물러나기(`live leave`)를 아직 끝맺지 못했어요. 07:00까지 30분마다 다시 해요.\n"
+                f"{cause}그때까지 되지 않으면 다음 거래일에는 주문하지 않아요. 앞의 묶음으로 사지도, 가진 것을 팔지도 않아요. "
+                "컴퓨터의 터미널에서 `live leave`를 다시 치세요."
+            )
+        if self._post(text):
+            self._keep(told=[*self._note["told"], night][-4:])
+
+    def _is_cash(self) -> bool | None:
+        """장부의 지금 묶음이 현금인가. 장부를 모르면 None이다."""
+        from roboframework.trading.live_change import NotChanged, ledger_folder
+        from roboframework.trading.live_ledger import LiveLedgerError, read_ledger
+
+        try:
+            current = read_ledger(ledger_folder(self._environ)).current
+        except (LiveLedgerError, NotChanged, OSError, RecursionError):
+            return None
+        return current is not None and current.bundle is None
+
+    def _keep(self, **changes: Any) -> None:
+        self._note = {**self._note, **changes}
+        try:
+            self._file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_file(self._file, json.dumps(self._note) + "\n")
+        except OSError as error:  # 켜져 있는 동안은 기억한다
+            _LOG.error("cannot note the leave: %s", type(error).__name__)
+
+
+def _read_note(path: Path) -> dict[str, Any]:
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return {"is_open": found["is_open"] is True, "told": [str(night) for night in found["told"]]}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):  # 깨진 파일이 서비스를 막지 않는다
+        return {"is_open": False, "told": []}
+
+
+def _clean_names(text: str) -> str:
+    # 환경 변수의 이름은 길어서 키로 보고 가린다. 앞머리를 떼어 어느 것인지 남긴다.
+    return clean_line(text.replace("ROBOFRAMEWORK_", ""))
 
 
 def approval_text(

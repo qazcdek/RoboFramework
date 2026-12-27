@@ -186,6 +186,8 @@ ALREADY_RAN = "already_ran"
 LIVE_LOCKED = "live trading is locked"
 # 실전의 저녁 글을 보낸 날(상태 파일의 notices, 13.15).
 EVENING_TOLD = "evening_told"
+# 실전의 물러나기가 끝나지 않아 주문하지 않은 날의 까닭(13.15).
+LEAVE_PENDING = "leave_pending"
 # @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
 LIVE_REFUSED_TEXT = "실전에서만 보는 검사(허가, 승인, 거래일, 시각 따위)에 걸려 더는 주문하지 않고 멈췄다"
 # 체결 적기가 틀린 계좌라고 멈춘 때의 표준 오류 마지막 줄의 앞(trading/fills.py, trading/journal.py의 글)과 알림의 글.
@@ -599,7 +601,9 @@ class TradingLoop:
         if settings.account == LIVE:
             from roboframework.services.trading_live import LeaveWatch
 
-            self._leaving = LeaveWatch(os.environ if environ is None else environ, self._now, self._post)
+            self._leaving = LeaveWatch(
+                os.environ if environ is None else environ, self._now, self._post, settings.trading_dir
+            )
         # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
         self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
         # 회원 로그인 확인(13.9). 올리기가 켜졌을 때만 한다. 아침 확인은 따로 된 스레드에서 한다.
@@ -781,8 +785,8 @@ class TradingLoop:
                 return
             if state.needs_approval:
                 state = self._confirm(state)
-                if state.is_over:
-                    return
+                if state.is_over or (self._leaving is not None and state.confirmation is None):
+                    return  # 뒤의 것은 물러나기의 요청이 있는지 볼 수 없어 다음 고리에 다시 보는 때다(13.15)
             elif not _order_started(state):
                 # 아침 목록(13.5.2). 시험 회차를 부른 tick에서는 주문하지 않고, 다음 tick이 끄기와 늦음을 다시 본 뒤
                 # 주문한다. 부르지 않은 tick(늦음 등)은 시간이 흐르지 않았으므로 같은 tick에서 주문 단계로 간다.
@@ -857,6 +861,8 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
             self._days.write(state)
             return state
+        if (left := self._end_leaving(state)) is not None:
+            return left
         try:
             request_id = self._ask_id(state)
         except AskedTargetsError as error:
@@ -924,6 +930,8 @@ class TradingLoop:
             return state
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
+        elif (left := self._end_leaving(state)) is not None:  # 시험 회차가 도는 사이에 쳤을 수 있다
+            return left
         else:
             again = request_id != state.request_id
             try:
@@ -957,6 +965,23 @@ class TradingLoop:
             )
         self._days.write(state)
         return state
+
+    def _end_leaving(self, state: TradingDayState) -> TradingDayState | None:
+        """실전의 물러나기가 끝나지 않았으면 그날을 끝낸 상태, 볼 수 없어 다음 고리에 다시 볼 것이면 그대로의 상태다(13.15).
+        물어도 되면 None이고, 모의는 늘 None이다."""
+        if self._leaving is None:
+            return None
+        from roboframework.services.trading_live import LeaveUnknown
+
+        try:
+            why = self._leaving.asking_refusal(state.day, self._expires_at)
+        except LeaveUnknown as error:
+            _LOG.warning("cannot look for a leave request before asking; looking again: %s", error)
+            return state
+        if why is None:
+            return None
+        ended = replace(state, confirmation={"status": "failed", "detail": LEAVE_PENDING})
+        return self._end_day(ended, self._with_lock(why))
 
     def _show_locked(self, state: TradingDayState, listing: Sequence[str], refusal: str) -> TradingDayState:
         """실전이 스스로 잠긴 날(13.15): 목록은 보이고, 승인을 묻지 않고 그날을 끝낸다."""
@@ -1265,6 +1290,18 @@ class TradingLoop:
         return None
 
     def _order(self, state: TradingDayState) -> None:
+        if self._leaving is not None and (why := self._leaving.order_refusal(state.day, self._stop.wait)) is not None:
+            order: dict[str, Any] = {"status": "skipped", "detail": LEAVE_PENDING}
+            if _order_started(state):
+                # 주문 명령을 부른 뒤 죽었다 다시 켜졌다. 나갔는지 모르므로 다시 부르지 않고 그렇게 말한다.
+                from roboframework.services.trading_live import ALREADY_RAN_TEXT, trouble_text
+
+                order["previous"] = dict(state.order or {})
+                why = f"{why}\n{ALREADY_RAN_TEXT} {trouble_text(self._settings.trading_dir)}"
+            else:
+                why = self._with_lock(why)
+            self._end_day(replace(state, order=order), why)
+            return
         if not _order_started(state) and (why := self._not_shown(state)) is not None:
             if self._feedback is not None:
                 self._feedback.close(state.day)
