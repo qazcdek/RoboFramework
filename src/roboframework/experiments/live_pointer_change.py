@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from roboframework.backtest import ResearchSettings
+from roboframework.market import require_aware
 from roboframework.storage.files import write_atomically, write_lock
 
 from .full_history import FullHistory, require_eligible
@@ -58,7 +59,7 @@ def write_live_pointer(
         _require_usable(place, pointer, first_day, journal, allocations, settings, full_history)
 
         def still_open() -> None:
-            now = (clock or (lambda: datetime.now(UTC)))()
+            now = require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
             if _first_day(now) != first_day:
                 raise ValueError(f"the pointer was made to be used from {first_day}, but it is {now.isoformat()} now")
 
@@ -104,12 +105,18 @@ def _replace(place: Path, pointer: LivePointer, still_open: Callable[[], None]) 
     still_open()
     try:
         _put(path, content)
-    except BaseException:
+    except BaseException as error:
         # 바꿔 넣은 뒤에 실패했으면 되돌린다. 실패했다고 답한 내용이 쓰이지 않게 한다.
-        if before is None:
-            path.unlink(missing_ok=True)
-        elif path.read_bytes() != before:
-            write_atomically(path, _writer(before))
+        try:
+            if before is None:
+                path.unlink(missing_ok=True)
+            elif path.read_bytes() != before:
+                write_atomically(path, _writer(before))
+        except OSError as undone:
+            raise OSError(
+                f"changing {path} failed ({error!r}) and so did putting the content before back ({undone!r}); "
+                "the new content may be there, look at the file"
+            ) from error
         raise
     return kept
 

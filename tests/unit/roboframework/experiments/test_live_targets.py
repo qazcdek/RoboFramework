@@ -390,6 +390,17 @@ def test_each_account_has_its_own_folder(account: Account) -> None:
         account.world.make(BETWEEN_ORDER, None, **given)
         (folder / f"{BETWEEN_ORDER}.json").unlink()
     (folder / "2024-08-27.json").unlink()
+    # 보통 파일이 아니면 열지 않고 건너뛴다. 그날의 자리면 거절한다.
+    os.mkfifo(folder / "2024-08-26.json")
+    (folder / "2024-08-25.json").mkdir()
+    for make in (account.make, functools.partial(account.world.make, allocation=None, cash_only=True)):
+        make(BETWEEN_ORDER, book="shared")
+        (folder / f"{BETWEEN_ORDER}.json").unlink()
+        for day in (25, 26):
+            with pytest.raises(ValueError, match="is not a regular file"):
+                make(date(2024, 8, day), book="shared")
+    (folder / "2024-08-26.json").unlink()
+    (folder / "2024-08-25.json").rmdir()
     account.make(date(2024, 8, 27), book="shared")
     account.make(book="shared")
     (folder / f"{BETWEEN_ORDER}.json").unlink()
@@ -484,6 +495,9 @@ class TestWriting:
             with pytest.raises(ValueError, match=message):
                 account.write(early, clock=lambda later=later: early.changed_at + later)
             assert path.read_bytes() == before
+        with pytest.raises(ValueError, match="clock must have a time zone"):
+            account.write(early, clock=lambda: datetime(2024, 9, 1, 21, 59))
+        assert path.read_bytes() == before
         with pytest.raises(ValueError):
             # 시계를 주지 않으면 지금이다.
             account.write(early, clock=None)
@@ -537,6 +551,23 @@ class TestWriting:
         with pytest.raises(OSError, match="the disk is gone"):
             account.write(account.cash())
         assert (path.read_bytes() if path.exists() else None) == before
+
+        # 되돌리기도 실패하면 새 내용이 남았을 수 있다고 알린다.
+        def undo(*_: object, **__: object) -> None:
+            raise PermissionError("read only")
+
+        def fail_and_lock(descriptor: int) -> None:
+            try:
+                fail(descriptor)
+            except OSError:
+                monkeypatch.setattr(live_pointer_change, "write_atomically", undo)
+                monkeypatch.setattr(Path, "unlink", undo)
+                raise
+
+        monkeypatch.setattr(os, "fsync", fail_and_lock)
+        with pytest.raises(OSError, match="the disk is gone.*read only.*the new content may be there"):
+            account.write(account.cash())
+        assert read_live_pointer(account.folder) == account.cash()
 
     def test_a_failure_leaves_the_file(self, account: Account, tmp_path: Path) -> None:
         account.write(account.pointer())

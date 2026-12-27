@@ -417,6 +417,8 @@ class TargetsBook:
         path = self.path(day)
         if not path.exists():
             return None
+        if not path.is_file():
+            raise ValueError(f"{path} is not a regular file")
         content = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(content, dict) or (
             content.get("format"),
@@ -424,6 +426,10 @@ class TargetsBook:
         ) != (_FORMAT, _FORMAT_VERSION):
             raise ValueError(f"{path} is not a daily targets file")
         return content
+
+    def _files(self) -> list[Path]:
+        """날짜 이름의 목표 파일. 이른 날부터다. 보통 파일이 아니면 뺀다. 파이프를 열면 멈추기 때문이다."""
+        return sorted(path for path in self._directory.glob("????-??-??.json") if path.is_file())
 
     def write(self, day: date, document: Mapping[str, object]) -> None:
         """다 쓴 뒤 바꿔 넣는다. 이미 있으면 ValueError."""
@@ -681,8 +687,7 @@ def make_daily_targets(
 
 def _require_own_folder(book: TargetsBook, day: date, account: str) -> None:
     """목표 폴더에 다른 계좌의 목표가 하루라도 있으면 ValueError. 읽을 수 없는 파일은 실전만 거절한다."""
-    paths = sorted(book.directory.glob("????-??-??.json"), key=lambda path: (path != book.path(day), path))
-    for path in paths:
+    for path in sorted(book._files(), key=lambda path: path != book.path(day)):
         try:
             owner = json.loads(path.read_text(encoding="utf-8")).get("account", _UNNAMED)
         except (AttributeError, OSError, RecursionError, ValueError) as error:
@@ -781,7 +786,7 @@ def _reverted_by(ledger: _Ledger, book: TargetsBook, day: date, experiment_id: s
     """장부의 줄이나 이 1층으로 낸 앞 목표가 시험한 길이를 쓰게 하면 그 이름. 긴 길이로 돌아가는 길은 없다."""
     if ledger.experiment_id == experiment_id and ledger.first_day is not None and ledger.first_day <= day:
         return "ledger"
-    for path in sorted(book.directory.glob("????-??-??.json"), reverse=True):
+    for path in reversed(book._files()):
         if path.stem >= day.isoformat():
             continue
         try:
