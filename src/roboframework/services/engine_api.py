@@ -2,7 +2,7 @@
 
 데스크톱 앱이 자식 프로세스로 부른다. 띄우기 전에 계좌 폴더, 위험 관리 설정, 목표 폴더가
 도는 매매 컨테이너가 붙인 호스트 폴더와 같은지 보고, 다르면 띄우지 않는다. 엔진 API의 코드는
-가져오지 않는다(확인에는 웹 서버 묶음이 필요 없다).
+가져오지 않는다(확인에는 웹 서버 묶음이 필요 없다). 긴급 정지가 매매에 닿는지는 `mount_reach`가 본다.
 
 @doc: knowledge/semantic/design/Deploy.md#17-엔진-api-띄우기
 """
@@ -13,10 +13,16 @@ import os
 import socket
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
+
+from roboframework.risk.limits import RiskSettingsError, load_settings
+from roboframework.services.mount_reach import (
+    NO, UNKNOWN, YES, ContainerView, HostView, InspectError, inspect_template, parse_inspected, reach_problems, WHERE,
+)  # fmt: skip
 
 DEFAULT_PORT = 8731
 HOST = "127.0.0.1"
@@ -24,6 +30,9 @@ TRADING_PROJECT = "roboframework-trading"
 TRADING_SERVICE = "trading"
 DEFAULT_RISK_NAME = "risk.toml"
 DOCKER_TIMEOUT_SECONDS = 30.0
+
+# deploy/setup.sh가 이 글로 경고를 가린다.
+UNVERIFIED_TEXT = "긴급 정지가 매매 컨테이너에 닿는지 끝까지 확인하지 못함"
 
 EXIT_OK = 0
 EXIT_BAD_SETTINGS = 2
@@ -67,6 +76,8 @@ SERVICE_SECRET_FILES = tuple(
 )
 OPTIONAL_NAMES = (*MODEL_NAMES, *SERVICE_SECRET_FILES)
 COMPARED = (TRADING_DIR, TARGETS_DIR, RISK_DIR, RISK_NAME, DATA_DIR)
+# 어느 .env로 떴는지 엔진 API에 알린다. `/v1/engine-check`가 같은 파일로 다시 견준다(19.4).
+ENGINE_ENV_FILE = "ROBOFRAMEWORK_ENGINE_ENV_FILE"
 DAEMON_OFF_MARKS = ("Cannot connect to the Docker daemon", "Is the docker daemon running")
 
 
@@ -134,6 +145,25 @@ class ApiPlan:
     container: str = "not_running"
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # 까닭의 이름과 그 뜻(17.5). 글을 읽어 가르지 않게 한다.
+    findings: dict[str, str | None] = field(default_factory=dict)
+    compared: int = 0
+
+    def find(self, code: str, reach: str | None, problem: str | None = None, *, warning: str | None = None) -> None:
+        """까닭 하나를 적는다. problem은 띄우지 않는 까닭, warning은 띄우되 알릴 것이다."""
+        self.findings.setdefault(code, reach)
+        if problem is not None:
+            self.problems.append(problem)
+        if warning is not None and warning not in self.warnings:
+            self.warnings.append(warning)
+
+    @property
+    def stop_reach(self) -> str:
+        """긴급 정지가 매매에 닿는가: `yes`, `no`, `unknown`. 끝까지 본 컨테이너가 있을 때만 `yes`다."""
+        found = set(self.findings.values())
+        if NO in found:
+            return NO
+        return UNKNOWN if UNKNOWN in found or not self.compared else YES
 
     @property
     def risk_settings(self) -> Path | None:
@@ -182,7 +212,7 @@ def run_docker(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
 
 
 def plan_api(
-    file_values: Mapping[str, str], shell: Mapping[str, str], *, home: Path, docker: Runner
+    file_values: Mapping[str, str], shell: Mapping[str, str], *, home: Path, docker: Runner, proc: Path = Path("/proc")
 ) -> ApiPlan:
     """값을 정하고 도는 매매 컨테이너와 견준다. 설정 오류는 SettingsError다.
 
@@ -194,7 +224,8 @@ def plan_api(
         from_shell = shell.get(name, "").strip()
         from_file = file_values.get(name, "").strip()
         if from_shell and from_file and from_shell != from_file:
-            plan.problems.append(
+            plan.find(
+                "shell_conflict", UNKNOWN,
                 f"셸의 {name}({from_shell})와 환경 변수 파일의 값({from_file})이 다르다. "
                 "매매 컨테이너가 어느 값으로 떴는지 알 수 없으니 한쪽을 지운다."
             )
@@ -229,17 +260,18 @@ def plan_api(
     _plan_model_values(plan, file_values, shell, home)
     shell_risk = shell.get(RISK_SETTINGS, "").strip()
     if shell_risk and (plan.risk_settings is None or Path(shell_risk) != plan.risk_settings):
-        plan.problems.append(
+        plan.find(
+            "shell_conflict", UNKNOWN,
             f"셸의 {RISK_SETTINGS}({shell_risk})가 {RISK_DIR}/{RISK_NAME}의 파일"
             f"({plan.risk_settings})과 다르다. 셸의 값을 지운다."
         )
     if plan.risk_dir is None:
-        plan.warnings.append(
-            f"{RISK_DIR}가 없어 엔진 API의 긴급 정지가 매매 서비스에 닿지 않는다."
+        plan.find(
+            "no_risk_settings", UNKNOWN, warning=f"{RISK_DIR}가 없어 엔진 API의 긴급 정지가 매매 서비스에 닿지 않는다."
         )
     if JOURNAL_DIR not in plan.passed:
         plan.warnings.append(f"{JOURNAL_DIR}를 넘기지 않아 모델 관리 화면이 실험 기록을 읽지 못한다.")
-    _compare_container(plan, docker)
+    _compare_container(plan, docker, proc)
     return plan
 
 
@@ -281,22 +313,23 @@ def _plan_model_values(
             plan.passed[name] = str(found)
 
 
-def _compare_container(plan: ApiPlan, docker: Runner) -> None:
+def _compare_container(plan: ApiPlan, docker: Runner, proc: Path) -> None:
     labels = [
         "--filter",
         f"label=com.docker.compose.project={TRADING_PROJECT}",
         "--filter",
         f"label=com.docker.compose.service={TRADING_SERVICE}",
     ]
+    host = _host_view(plan)
     try:
         # 멈췄거나 만들어지기만 한 것도 찾는다. 되살아나면 만들 때의 폴더를 그대로 본다(17.2).
         listed = docker(["container", "ls", "--all", "--quiet", "--no-trunc", *labels])
     except FileNotFoundError:
         plan.container = "no_docker"
+        _nothing_to_compare(plan, host, "no_docker")
         return
     except (OSError, subprocess.TimeoutExpired) as error:
-        plan.container = "unreachable"
-        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {error}")
+        _unreachable(plan, f"매매 컨테이너를 볼 수 없다: {error}")
         return
     if listed.returncode != 0:
         if any(mark in listed.stderr for mark in DAEMON_OFF_MARKS):
@@ -305,79 +338,116 @@ def _compare_container(plan: ApiPlan, docker: Runner) -> None:
                 "Docker가 꺼져 있어 매매 컨테이너와 폴더를 견주지 못했다. Docker가 켜지면 옛 폴더로 "
                 "만든 매매 컨테이너가 되살아날 수 있으니 켜진 뒤 다시 확인한다."
             )
+            _nothing_to_compare(plan, host, "daemon_off")
             return
-        plan.container = "unreachable"
-        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {_last_line(listed.stderr)}")
+        _unreachable(plan, f"매매 컨테이너를 볼 수 없다: {_last_line(listed.stderr)}")
         return
     ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not ids:
         plan.container = "not_running"
+        _nothing_to_compare(plan, host, "no_container")
         return
-    running = False
+    states = []
     for container in ids:
-        state = _compare_one(plan, docker, container)
-        if state is None:
+        try:
+            states.append(_compare_one(plan, host, docker, container, proc))
+        except InspectError as error:
+            _unreachable(plan, str(error))
             return
-        running = running or state == "running"
-    plan.container = "running" if running else "stopped"
+        plan.compared += 1
+    plan.container = "running" if "running" in states else "stopped"
+    if plan.stop_reach == UNKNOWN and not plan.problems:
+        # 컨테이너는 있으나 끝까지 보지 못했다. 앱은 running과 stopped만 "같다"로 본다(17.5).
+        plan.container = "unverified"
 
 
-def _compare_one(plan: ApiPlan, docker: Runner, container: str) -> str | None:
-    """컨테이너 하나의 폴더를 견주고 상태를 돌려준다. 읽지 못했으면 None이다."""
-    # 상태, 붙인 폴더, 위험 관리 설정 한 줄만 읽는다. 다른 환경 변수(키)는 읽지 않는다.
-    template = (
-        "{{.State.Status}}\n{{json .Mounts}}\n{{range .Config.Env}}"
-        f'{{{{if eq (index (split . "=") 0) "{RISK_SETTINGS}"}}}}{{{{.}}}}{{{{end}}}}'
-        "{{end}}"
-    )
+def _host_view(plan: ApiPlan) -> HostView | None:
+    """엔진 API가 쓸 폴더와, 한도 파일이 정한 정지 파일. 위험 관리 폴더가 없으면 None이다."""
+    if plan.risk_settings is None or plan.risk_dir is None:
+        return None
     try:
-        inspected = docker(["container", "inspect", "--format", template, container])
+        halt_file = load_settings(plan.risk_settings).halt_file
+        # 절대 경로로 적었는지는 합친 경로로 알 수 없어 적힌 글을 본다.
+        written = tomllib.loads(plan.risk_settings.read_text(encoding="utf-8")).get("halt_file")
+        host = HostView(plan.risk_dir, plan.risk_name, halt_file, None if written is None else str(written))
+        host.own_problems()  # 정지 파일의 자리를 볼 권한이 없으면 여기서 드러난다
+    except (RiskSettingsError, OSError, ValueError):
+        plan.find(
+            "risk_settings_unreadable", UNKNOWN,
+            warning=f"위험 관리 설정 {plan.risk_settings}를 읽지 못해 긴급 정지가 매매에 닿는지 모른다.",
+        )
+        return HostView(plan.risk_dir, plan.risk_name)
+    return host
+
+
+def _nothing_to_compare(plan: ApiPlan, host: HostView | None, code: str) -> None:
+    plan.find(code, UNKNOWN)
+    if host is not None:
+        # 막지 않는다. 컨테이너를 만들면 닿지 않을 설정이라고만 알린다.
+        plan.warnings.extend(text for _, text in host.own_problems())
+
+
+def _unreachable(plan: ApiPlan, problem: str) -> None:
+    plan.container = "unreachable"
+    plan.find("docker_unreachable", UNKNOWN, problem)
+
+
+def _inspect(docker: Runner, container: str) -> ContainerView:
+    try:
+        inspected = docker(["container", "inspect", "--format", inspect_template(), container])
     except (OSError, subprocess.TimeoutExpired) as error:
-        plan.container = "unreachable"
-        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {error}")
-        return None
+        raise InspectError(f"매매 컨테이너를 볼 수 없다: {error}") from None
     if inspected.returncode != 0:
-        plan.container = "unreachable"
-        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {_last_line(inspected.stderr)}")
-        return None
-    lines = inspected.stdout.splitlines()
-    state = lines[0].strip() if lines else ""
-    try:
-        mounts = json.loads(lines[1]) if len(lines) > 1 else None
-    except json.JSONDecodeError:
-        mounts = None
-    if not isinstance(mounts, list):
-        plan.container = "unreachable"
-        plan.problems.append("매매 컨테이너가 붙인 폴더를 읽지 못했다.")
-        return None
-    where = "매매 컨테이너" if state == "running" else f"멈춘 매매 컨테이너({state or '상태 모름'})"
-    sources = {
-        mount.get("Destination"): mount.get("Source")
-        for mount in mounts
-        if isinstance(mount, dict)
-    }
-    for target, mine, name in (
-        ("/trading", plan.trading_dir, TRADING_DIR),
-        ("/targets", plan.targets_dir, TARGETS_DIR),
-        ("/risk", plan.risk_dir, RISK_DIR),
-    ):
-        theirs = sources.get(target)
-        if theirs is None:
-            continue
-        if mine is None or not _same(mine, Path(theirs)):
-            plan.problems.append(f"{where}의 {target}는 {theirs}인데 엔진 API의 {name}는 {mine}다.")
-    risk_line = next((line for line in lines[2:] if line.startswith(f"{RISK_SETTINGS}=")), "")
-    their_name = Path(risk_line.partition("=")[2]).name if risk_line else ""
-    if their_name and their_name != plan.risk_name:
-        plan.problems.append(f"{where}의 위험 관리 파일은 {their_name}인데 엔진 API는 {plan.risk_name}다.")
-    data = sources.get("/data")
+        raise InspectError(f"매매 컨테이너를 볼 수 없다: {_last_line(inspected.stderr)}")
+    return parse_inspected(container, inspected.stdout)
+
+
+def _compare_one(plan: ApiPlan, host: HostView | None, docker: Runner, container: str, proc: Path) -> str:
+    """컨테이너 하나를 견주고 상태를 돌려준다. 읽지 못했으면 InspectError다."""
+    view = _inspect(docker, container)
+    assert plan.trading_dir is not None
+    problems = reach_problems(view, host, plan.trading_dir, proc)
+    if view.pid:
+        # 보는 사이에 다시 뜬 컨테이너의 옛 프로세스를 본 것이면 한 번 다시 한다.
+        after = _inspect(docker, container)
+        if after.life != view.life:
+            view = after
+            problems = reach_problems(view, host, plan.trading_dir, proc)
+            if _inspect(docker, container).life != view.life:
+                problems.append(("mounts_unreadable", UNKNOWN, f"보는 사이에 {WHERE}가 거듭 바뀌어 확인하지 못했다."))
+    where = "매매 컨테이너" if view.state == "running" else f"멈춘 매매 컨테이너({view.state or '상태 모름'})"
+    for code, reach, text in problems:
+        text = text.replace(WHERE, where)
+        if reach == NO:
+            plan.find(code, reach, text)
+        else:
+            plan.find(code, reach, warning=text)
+    targets = view.source("/targets")
+    if targets is not None and (plan.targets_dir is None or not _same(plan.targets_dir, Path(targets))):
+        # 목표 폴더는 긴급 정지와 상관없으므로 reach를 바꾸지 않는다.
+        plan.find(
+            "targets_differs", None,
+            f"{where}의 /targets는 {targets}인데 엔진 API의 {TARGETS_DIR}는 {plan.targets_dir}다.",
+        )
+    data = view.source("/data")
     if data is not None and (plan.data_dir is None or not _same(plan.data_dir, Path(data))):
         plan.warnings.append(f"{where}의 /data는 {data}인데 엔진 API는 {plan.data_dir}다.")
-    return "running" if state == "running" else "stopped"
+    return "running" if view.state == "running" else "stopped"
 
 
 def _same(left: Path, right: Path) -> bool:
     return os.path.realpath(left) == os.path.realpath(right)
+
+
+def _settled_python(python: str) -> str:
+    """`<엔진 폴더>/current/bin/python`이면 current만 푼 경로. 업데이트로 링크가 바뀌어도 처음의 환경을 쓴다(19.2).
+
+    파이썬 자신의 링크는 풀지 않는다. 풀면 가상 환경을 잃는다.
+    """
+    path = Path(python)
+    if len(path.parents) > 2 and path.parents[1].name == "current" and path.parents[1].is_symlink():
+        return str(path.parents[1].resolve() / path.parent.name / path.name)
+    return python
 
 
 def _last_line(text: str) -> str:
@@ -441,6 +511,7 @@ def run_cli(
     is_running: Callable[[Path], bool] = api_running,
     is_port_free: Callable[[int], bool] = port_free,
     python: str = sys.executable,
+    proc: Path = Path("/proc"),
     out: TextIO | None = None,
 ) -> int:
     """`engine-api check|run`을 돌려 종료 코드를 돌려준다.
@@ -449,7 +520,8 @@ def run_cli(
     """
     stream = sys.stdout if out is None else out
     body: dict[str, Any] = {"state": "bad_settings", "port": port, "token_file": None,
-                            "settings": None, "container": None, "problems": [], "warnings": []}
+                            "settings": None, "container": None, "problems": [], "warnings": [],
+                            "stop_reach": UNKNOWN, "findings": []}
     home = Path(environ.get("HOME") or Path.home())
     try:
         file_values = read_env_file(env_file) if env_file is not None else {}
@@ -457,7 +529,7 @@ def run_cli(
         body["problems"] = [f"환경 변수 파일 {env_file}을 읽을 수 없다: {error}"]
         return _emit(stream, as_json, body, EXIT_BAD_SETTINGS)
     try:
-        plan = plan_api(file_values, environ, home=home, docker=docker)
+        plan = plan_api(file_values, environ, home=home, docker=docker, proc=proc)
     except SettingsError as error:
         body["problems"] = [str(error)]
         return _emit(stream, as_json, body, EXIT_BAD_SETTINGS)
@@ -469,6 +541,8 @@ def run_cli(
         container=plan.container,
         problems=plan.problems,
         warnings=plan.warnings,
+        stop_reach=plan.stop_reach,
+        findings=[{"code": code, "reach": reach} for code, reach in plan.findings.items()],
     )
     if plan.problems:
         body["state"] = "mismatch"
@@ -486,9 +560,11 @@ def run_cli(
         return EXIT_OK
     stream.flush()
     # 셸의 모델 화면 값과 나눈 키 파일 경로는 확인한 것(api_environment)만 넘긴다.
-    inherited = {name: text for name, text in environ.items() if name not in OPTIONAL_NAMES}
+    inherited = {name: text for name, text in environ.items() if name not in (*OPTIONAL_NAMES, ENGINE_ENV_FILE)}
     environment = {**inherited, **plan.api_environment()}
-    argv = [python, "-m", "roboframework.api", "--host", HOST, "--port", str(port)]
+    if env_file is not None:
+        environment[ENGINE_ENV_FILE] = os.path.abspath(env_file)
+    argv = [_settled_python(python), "-m", "roboframework.api", "--host", HOST, "--port", str(port)]
     execute(argv, environment)
     return EXIT_OK
 
@@ -508,7 +584,8 @@ def _text(body: Mapping[str, Any]) -> tuple[str, str]:
     warnings = " ".join(body["warnings"])
     state = body["state"]
     if state == "running":
-        return f"떠 있음 ({HOST}, 토큰 파일 {body['token_file']})", warnings
+        unsure = f", {UNVERIFIED_TEXT}" if body["container"] == "unverified" else ""
+        return f"떠 있음 ({HOST}, 토큰 파일 {body['token_file']}{unsure})", warnings
     if state == "ready":
         where = {
             "running": "매매 컨테이너와 같은 폴더",
@@ -516,6 +593,7 @@ def _text(body: Mapping[str, Any]) -> tuple[str, str]:
             "not_running": "매매 컨테이너가 돌지 않음",
             "no_docker": "docker가 없음",
             "daemon_off": "Docker가 꺼져 있음",
+            "unverified": UNVERIFIED_TEXT,
         }.get(body["container"], body["container"])
         return f"떠 있지 않음. 앱이 띄운다({where}, 포트 {body['port']})", warnings
     if state == "port_in_use":

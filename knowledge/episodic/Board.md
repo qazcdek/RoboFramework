@@ -50,13 +50,6 @@
 - 완료 조건: (1) 응답의 꼴과 `status`의 조건은 infra의 설계(Deploy.md 19.4, 읽을 수 없으면 아래 요약)를 따른다. (2) `same`은 `check`가 0, `state`가 `running`, `stop_reach`가 `yes`이고, `check`가 읽은 네 경로와 떠 있는 엔진 API의 네 경로가 같을 때만이다. 하나라도 모르면 `unknown`이다. (3) `different`는 `stop_reach`가 `no`이거나 떠 있는 엔진 API의 경로가 지금 `.env`와 다를 때(`stale_settings`)다. (4) 자식은 `engine-api check --json --env-file <ROBOFRAMEWORK_ENGINE_ENV_FILE>`이고, 자식에 `ROBOFRAMEWORK_*`를 하나도 넘기지 않는다. 제한은 60초, 도는 중에 또 물으면 같은 답을 함께 기다리며, 답을 담아 두지 않는다. 그 변수가 없으면 `unknown`(`not_started_by_run`)이다. (5) `api_version`은 1 그대로이고 다른 응답은 바뀌지 않는다. 키, 토큰, 계좌번호, `.env`의 다른 값은 싣지 않는다. (6) `check`의 새 칸 `findings`(`[{"code","reach"}]`)와 `stop_reach`는 infra가 만드는 중이다. 가짜 `check`로 시험하고, 칸이 없는 옛 `check`는 `unknown`(`check_failed`)이다. (7) I98: `tests/unit/roboframework/agents/test_retrain.py`의 `test_run_child_ends_the_whole_group_when_asked`는 `/proc`가 없는 Mac에서 실패한다. 다른 시험처럼 Linux에서만 돌게 하고 까닭을 적는다.
 - 참고: 응답의 칸: `status`(`same`, `different`, `unknown`), `reason`(없거나 `code`), `checked_at`, `container`, `settings`(`trading_dir`, `risk_settings`, `targets_dir`, `data_dir`), `findings`, `problems`, `warnings`. `reason`은 `different`면 `findings`에서 처음 나온 `no`의 `code`, `unknown`이면 `unknown`인 `code`나 `timeout`, `check_failed`, `not_started_by_run`이다. 목표 폴더만 다르면(`targets_differs`) `same`이 아니라 `unknown`이다. EngineApi.md 2.21, 2.24, 4. 2.24의 "작업 폴더는 저장소 루트"는 서비스로 뜨면 엔진 폴더이므로 고친다
 
-### M7-T5 → infra
-
-- 목표: 엔진 API와 매매 서비스가 정말 같은 정지 폴더를 보는지 가리는 코드(Deploy.md 17.5)를 만든다. 봇의 고칠 점(M7-T4)을 마친 뒤에 한다.
-- 범위: `src/roboframework/services/engine_api.py`, `cli.py`, `deploy/setup.sh`, 그 시험, Deploy.md 17, 19
-- 완료 조건: (1) 설계의 다듬기를 먼저 고친다: ㉠ `running`이 아니라 `State.Pid`가 0이 아닌 컨테이너(잠시 멈춘 것 포함)를 장치와 inode까지 견준다. ㉡ `/proc/<번호>/cgroup`에 그 컨테이너의 번호가 없으면 모름으로 둔다(다른 Docker 데몬). ㉢ `update`가 단위의 모양이 달라졌으면 다시 쓰고 되돌릴 때 함께 되돌린다. ㉣ 앞 판도 못 뜰 때 `--recover`에서 빠져나오는 길. ㉤ 저널의 줄 수. ㉥ 사람이 읽는 글에 `unverified`의 이름을 더한다. (2) 17.5의 조건을 `check`에 만든다. 앞서 `same`이 되던 여섯 경우가 모두 `same`이 아니다. 맞게 도는 지금의 구성은 앞과 같이 0이다. (3) `run`이 `.env`의 절대 경로를 `ROBOFRAMEWORK_ENGINE_ENV_FILE`로 넘긴다. (4) 지금의 개발용 앱이 읽는 칸은 없애거나 바꾸지 않는다. (5) 까는 도구(19.6의 3)는 아직 만들지 않는다. 진짜 컨테이너는 보기만 하고 바꾸지 않는다. (6) I98: `test_telegram_retrain.py`의 `test_a_folder_removed_under_the_mount_is_a_trouble`은 지운 폴더의 링크 수가 Linux와 다른 Mac에서 실패한다. 봇은 Linux 컨테이너에서만 돌므로, Linux에서만 돌게 하고 까닭을 적는다.
-- 참고: Deploy.md 17.2, 17.5, 19.2, 19.4, 19.6, S51
-
 ### I99 → infra
 
 - 목표: 어디에서 누르든(앱, 명령, 다른 앱) 긴급 정지가 켜지거나 풀리면 봇이 텔레그램으로 알린다. `### M7-T5 → infra`를 마친 뒤, `### M7-T4 → infra`보다 먼저 한다.
@@ -70,6 +63,13 @@
 - 범위: `src/roboframework/services/**`, 그 시험, Deploy.md 14
 - 완료 조건: (1) 실전의 보낼 함에 보내지지 않는 글이 100개 쌓여도 확인 요청을 먼저 고른다. (2) `/halt`가 3초 안에 실전의 정지를 확인하지 못하면 "멈추지 못했어요"가 아니라 "아직 확인하지 못했어요"로 답하고 할 일을 함께 보인다(글은 connectors의 `notify/live.py`이므로 필요한 이름을 보고에 적는다). (3) 끝나지 않은 실전의 정지가 있으면 새 스레드를 더 만들지 않는다. (4) 실전의 폴더를 비운 모의는 앞과 바이트까지 같다.
 - 참고: Deploy.md 14.9, 14.10, EngineLive.md 7.1, S51, S79
+
+### M7-T5 → infra
+
+- 목표: 엔진 API를 따로 켜는 도구(Deploy.md 19.6의 3, 4)를 만든다. `### I99 → infra`와 `### M7-T4 → infra`를 마친 뒤에 한다.
+- 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md 17, 19
+- 완료 조건: (1) `engine-api install`, `update`(`--recover` 포함), `status`, `uninstall`이 19.2, 19.3의 글대로 된다. (2) 19.6의 3과 4에 적힌 시험을 모두 둔다. 진짜 systemd에 깔지 않는다(가짜 systemctl, 임시 폴더, 빈 포트). 진짜로 까는 것은 사용자에게 알린 뒤 리드가 한다. (3) 토큰과 키가 단위 파일, 로그, 출력에 나오지 않는다. (4) `setup.sh`가 "끝까지 확인하지 못함"을 손으로 적은 글이 아니라 `UNVERIFIED_TEXT`와 맞는지 시험이 상수로 견준다.
+- 참고: Deploy.md 17.5, 18.6, 19, S51
 
 ### M7-T4 → backtest
 

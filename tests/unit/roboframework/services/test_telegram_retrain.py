@@ -794,6 +794,8 @@ def test_a_mended_folder_works_again_and_old_notices_stay_old(tmp_path: Path) ->
     assert len(world.sent()) == 3
 
 
+# 봇은 Linux 컨테이너에서만 돈다. Mac의 파일 시스템은 지운 폴더의 링크 수를 0으로 내지 않는다.
+@pytest.mark.skipif(sys.platform != "linux", reason="지운 폴더의 링크 수가 0인 것은 Linux에서만이다")
 def test_a_folder_removed_under_the_mount_is_a_trouble(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """붙인 뒤 호스트에서 지운 폴더(링크 수가 0)는 보여도 쓸 수 없는 것이다.
 
