@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from roboframework.services.telegram_agents import AgentsDesk
     from roboframework.services.telegram_agents_bot import AgentsReceiver
     from roboframework.services.telegram_feedback import FeedbackDesk
+    from roboframework.services.telegram_live import LiveDesk
     from roboframework.services.telegram_retrain import RetrainDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -60,6 +61,8 @@ LONG_SEND_TIMEOUT = 25.0
 BUTTON_TIMEOUT = 3.0
 # 보내기를 멈추는 가장 긴 때. 429의 retry_after가 길어도 이만큼 뒤에 다시 해 본다(14.2).
 HOLD_LIMIT = 300.0
+# `/halt`의 답이 모의를 멈춘 뒤 실전의 정지를 더 기다리는 시간(14.9).
+LIVE_HALT_WAIT = 3.0
 # 같은 파일이 잇달아 이만큼 실패하면 맨 뒤로 돌리고 따로 기다리게 한다(14.2).
 ROTATE_AFTER = 3
 # 뒤로 돌린 파일의 기다림: 1분, 2분, 그 뒤 5분마다.
@@ -119,6 +122,7 @@ class Bot(Protocol):
         text: str,
         *,
         expires_at: datetime,
+        buttons: tuple[str, str] = ...,
         quick: bool = ...,
         timeout_seconds: float | None = ...,
     ) -> object: ...
@@ -148,6 +152,10 @@ class _BudgetUsed(Exception):
 
 class _NotSending(Exception):
     """글 받기(14.6.5): 그날 살아 있는 요청에 답이 있어 버튼 메시지를 보내지 않는다."""
+
+
+class _CannotMark(Exception):
+    """실전 폴더가 물었다고 적지 못해 확인 요청을 보내지 않는다(14.9)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,8 +242,11 @@ class BotLoop:
         agents: "AgentsDesk | None" = None,
         retrain: "RetrainDesk | None" = None,
         account: str | None = None,
+        live: "LiveDesk | None" = None,
     ) -> None:
         self._bot = bot
+        # 실전의 창구(14.9). None이면(끈 때) 이 기능 전과 같다.
+        self._live = live
         # 환경 변수에 적힌 계좌의 이름 그대로. 틀려도 봇은 뜨고(긴급 정지를 잃지 않게) 스위치의 상태만 모른다고 답한다.
         self._account = account
         # 다시 학습의 창구(14.8). None이면(끈 때) 이 기능 전과 같다. 켰으면 bot은 그 버튼을 가리는 받기(RetrainReceiver)다.
@@ -290,6 +301,8 @@ class BotLoop:
         """
         from roboframework.notify.telegram import ChatMessage, TelegramError
 
+        if self._live is not None:
+            self._tell_live_problems()
         if self._desk is not None:
             return self._feedback_step()
         self.send_outbox()
@@ -359,9 +372,53 @@ class BotLoop:
             return wait
         return 0.0
 
+    def _tell_live_problems(self) -> None:
+        """실전의 폴더가 새로 막혔으면 모의의 보낼 함으로 알린다(14.9). 모의의 일은 그대로 한다."""
+        assert self._live is not None
+        for text in self._live.new_problems():
+            _LOG.error("the live folders have a problem: %s", text)
+            try:
+                self._folder.post_text(text)
+            except OSError as error:
+                _LOG.error("cannot leave the notice of the live folders: %s", type(error).__name__)
+
+    def _is_paper_answer(self, request_id: str) -> bool:
+        """이 답을 모의의 폴더에 쓸 것인가. 실전의 창구가 없으면 실전 이름의 답만 거른다(14.9)."""
+        from roboframework.notify.live import AccountMode, account_of_request
+
+        account = account_of_request(request_id)
+        if self._live is None:
+            return account is not AccountMode.LIVE
+        return account is AccountMode.PAPER
+
+    def _live_answer(self, answer: "ConfirmationAnswer") -> tuple[StoredAnswer | None, str | None]:
+        """모의의 것이 아닌 답. 실전의 폴더가 물은 것만 그 폴더에 쓴다. (남은 답, 할 말)이다(14.9)."""
+        if self._live is None:
+            _LOG.error("the live answer for %s is not written: no live folder is set", answer.request_id)
+            return None, None
+        if answer.expired and self._confirmation_waiting(answer.request_id):
+            _LOG.warning("expired answer for %s while it is still waiting in the live outbox; not written", answer.request_id)
+            return None, None
+        return self._live.record(answer)
+
+    def _live_feedback_button(self, answer: "ConfirmationAnswer") -> str | None:
+        """글 받기를 켠 봇의 실전 버튼. 글 받기를 거치지 않고 쓴 뒤 `resolve`한다(14.9)."""
+        from roboframework.notify.telegram import AnswerOutcome
+
+        stored, reply = self._live_answer(answer)
+        outcome = AnswerOutcome.UNAVAILABLE
+        if stored is not None and stored.decision == "rejected":
+            outcome = AnswerOutcome.REJECTED
+        elif stored is not None and not stored.expired:
+            outcome = AnswerOutcome.APPROVED
+        self._resolve(answer, outcome, None, outcome is AnswerOutcome.APPROVED)
+        return reply
+
     def _feedback_button(self, answer: "ConfirmationAnswer") -> str | None:
         """버튼 하나: 글 받기가 정한 대로 쓴 뒤 `resolve`한다. 새 메시지로 보낼 답을 돌려준다(14.6.4)."""
         assert self._desk is not None
+        if not self._is_paper_answer(answer.request_id):
+            return self._live_feedback_button(answer)
         waiting = answer.expired and self._confirmation_waiting(answer.request_id)
         result = self._desk.handle_button(answer, waiting_in_outbox=waiting)
         if result.error is not None:
@@ -470,11 +527,12 @@ class BotLoop:
             return
         started = self._monotonic()
         items = list(self._folder.outbox())
-        present = {item.path.name for item in items}
+        live = self._live.items() if self._live is not None else []
+        present = {_key(item) for item in (*items, *live)}
         for name in [name for name in self._tries if name not in present]:
             del self._tries[name]
-        rotated = [item for item in items if self._tries_of(item).rotated]
-        for item in [item for item in items if not self._tries_of(item).rotated] + rotated:
+        # 실전의 것(14.9)은 모의의 것 뒤에 남은 시간 몫으로 보낸다.
+        for item in [*self._rotated_last(items), *self._rotated_last(live)]:
             if self._monotonic() - started >= OUTBOX_BUDGET:
                 _LOG.info("outbox time budget used; the rest is sent in the next round")
                 return
@@ -496,8 +554,12 @@ class BotLoop:
                 _LOG.info("outbox time budget used inside %s; the rest is sent in the next round", item.path.name)
                 return
             except _NotSending:
-                self._tries.pop(item.path.name, None)
+                self._tries.pop(_key(item), None)
                 self._folder.move_to_failed(item)
+                continue
+            except _CannotMark as error:
+                tries.not_before = self._monotonic() + FIRST_BACKOFF
+                _LOG.error("cannot mark %s as asked by the live folder: %s; not sent", item.path.name, error)
                 continue
             except (ValueError, TypeError, KeyError) as error:
                 _LOG.error("cannot send %s: %s; moved to failed", item.path.name, type(error).__name__)
@@ -537,7 +599,7 @@ class BotLoop:
                     continue
                 self._hold_sending(error, item.path.name)
                 return
-            if self._desk is not None and _kind(item) == "confirmation" and item.content is not None:
+            if self._desk is not None and not self._is_live(item) and _kind(item) == "confirmation" and item.content is not None:
                 self._desk.sent(item.content, result)
             self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
@@ -599,10 +661,19 @@ class BotLoop:
         return now >= max(day_end, posted + KEEP_AT_LEAST)
 
     def _tries_of(self, item: OutboxItem) -> _Tries:
-        return self._tries.setdefault(item.path.name, _Tries())
+        return self._tries.setdefault(_key(item), _Tries())
+
+    def _rotated_last(self, items: list[OutboxItem]) -> list[OutboxItem]:
+        return sorted(items, key=lambda item: self._tries_of(item).rotated)
+
+    def _is_live(self, item: OutboxItem) -> bool:
+        return self._live is not None and self._live.owns(item)
 
     def _drop(self, item: OutboxItem, *, sent: bool = False) -> None:
-        self._tries.pop(item.path.name, None)
+        self._tries.pop(_key(item), None)
+        if self._live is not None and self._live.owns(item):
+            self._live.drop(item, sent=sent)
+            return
         if sent:
             self._folder.remove(item)
         else:
@@ -631,6 +702,8 @@ class BotLoop:
         if self._ask_retrain("take", False, event):
             return None
         if isinstance(event, ConfirmationAnswer):
+            if not self._is_paper_answer(event.request_id):
+                return self._live_answer(event)[1]
             if event.expired and self._confirmation_waiting(event.request_id):
                 # 보냈는지 모르게 실패한 승인 요청의 버튼이다. 다시 보낼 메시지의 답을 잃지 않게 쓰지 않는다(14.2).
                 _LOG.warning(
@@ -654,7 +727,7 @@ class BotLoop:
     def _confirmation_waiting(self, request_id: str) -> bool:
         """그 `request_id`의 확인 요청이 보낼 함에 있고 만료 전인가."""
         now = require_aware(self._clock(), "clock()")
-        for item in self._folder.outbox():
+        for item in (*self._folder.outbox(), *(self._live.items() if self._live is not None else ())):
             content = item.content
             if content is None or content.get("kind") != "confirmation" or content.get("request_id") != request_id:
                 continue
@@ -715,23 +788,69 @@ class BotLoop:
                 from roboframework.services.session_check import status_line
 
                 text += f"\n\n[이력 올리기]\n{status_line(self._trading_dir)}"
-            return text
+            return text if self._live is None else f"{text}\n\n{self._live.halt_line()}"
         if name == "halt":
             reason = "telegram: " + (" ".join(args) or "no reason")
+            if self._live is not None:
+                return self._halt_both(self._live, reason)
             result = self._run_module(
                 "roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True
             )
             return f"[긴급 정지]\n{_shown(result)}"
         if name == "resume":
+            if self._live is not None:
+                if (refusal := _resume_refusal(args)) is not None:
+                    return refusal
+                if self._live.shares_halt_file():
+                    from roboframework.services.telegram_live import RESUME_SHARED_REFUSED
+
+                    return RESUME_SHARED_REFUSED
             result = self._run_module("roboframework.risk", ["resume"], COMMAND_TIMEOUT, True)
             return f"[긴급 정지 끄기]\n{_shown(result)}"
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
+        text = HELP_TEXT
+        if self._live is not None:
+            from roboframework.services.telegram_live import HELP_LINES as LIVE_HELP_LINES
+
+            text = f"{text}\n{LIVE_HELP_LINES}"
         if self._agents is not None:
             from roboframework.services.telegram_agents import HELP_LINES
 
-            return f"{HELP_TEXT}\n{HELP_LINES}"
-        return HELP_TEXT
+            text = f"{text}\n{HELP_LINES}"
+        return text
+
+    def _halt_both(self, live: "LiveDesk", reason: str) -> str:
+        """두 계좌를 나란히 멈춘다. 한쪽이 실패하거나 느려도 다른 쪽을 막지 않는다(14.9)."""
+        from roboframework.services.telegram_live import halt_text
+
+        done: list[bool] = []
+
+        def stop_live() -> None:
+            try:
+                done.append(live.halt(reason, now))
+            except Exception as error:  # noqa: BLE001 - 답을 못 받은 것으로 센다.
+                _LOG.error("halting the live account failed: %s", type(error).__name__)
+
+        now = require_aware(self._clock(), "clock()")
+        thread = threading.Thread(target=stop_live, name="live-halt", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError as error:  # 모의는 꼭 멈춘다.
+            _LOG.error("cannot start halting the live account: %s", type(error).__name__)
+        try:
+            result = self._run_module("roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True)
+            paper_stopped, detail = result.code == 0, _shown(result)
+        except Exception as error:  # noqa: BLE001 - 실전을 멈췄는지는 꼭 답한다.
+            _LOG.error("halting the paper account failed: %s", type(error).__name__)
+            paper_stopped, detail = False, type(error).__name__
+        if thread.ident is not None:
+            thread.join(LIVE_HALT_WAIT)
+        if not done:
+            _LOG.error("the live halt is not confirmed in time")
+        live_stopped = done == [True]
+        text = halt_text(paper_stopped=paper_stopped, live_stopped=live_stopped)
+        return text if paper_stopped else f"{text}\n\n[모의의 명령]\n{detail}"
 
     def answer_auto(self, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
         """`/auto`의 답. 상태는 스위치 파일을 읽기만 하고, 끄고 켜기는 텔레그램 폴더에 요청을 둔다.
@@ -746,7 +865,17 @@ class BotLoop:
         if action not in ("on", "off", "status"):
             return "[자동 투자] /auto, /auto off [까닭], /auto on 가운데 하나를 쓴다."
         if action == "status":
-            return self._auto_status()
+            return self._auto_status() if self._live is None else f"{self._auto_status()}\n{self._live.auto_line()}"
+        account = None
+        if self._live is not None and len(args) > 1:
+            from roboframework.services.telegram_live import account_word
+
+            if (account := account_word(args[1])) is not None:
+                args = (args[0], *args[2:])
+        if action == "on" and account == "live":
+            from roboframework.notify.live import live_auto_on_refused
+
+            return live_auto_on_refused()
         reason = " ".join(args[1:]) or None
         if action == "on":
             reason = None
@@ -755,6 +884,8 @@ class BotLoop:
         except (TypeError, ValueError) as error:
             return f"[자동 투자] 까닭이 틀려 넘기지 않았다: {error}"
         at = require_aware(sent_at if sent_at is not None else self._clock(), "sent_at")
+        if self._live is not None and action == "off" and account != "paper":
+            return self._auto_off(self._live, reason, at, live_only=account == "live")
         if action == "on":
             pending = self._folder.peek_auto_request()
             if pending is not None and not pending.enabled:
@@ -763,7 +894,22 @@ class BotLoop:
             self._folder.write_auto_request(AutoRequest(enabled=action == "on", reason=reason, requested_at=at))
         except OSError as error:
             return f"[자동 투자] 요청을 두지 못했다: {type(error).__name__}"
-        return AUTO_HANDED if action == "on" else AUTO_OFF_HANDED
+        text = AUTO_HANDED if action == "on" else AUTO_OFF_HANDED
+        return text if self._live is None else f"[모의매매] {text}\n실전의 자동 투자는 바뀌지 않아요."
+
+    def _auto_off(self, live: "LiveDesk", reason: str | None, at: datetime, *, live_only: bool) -> str:
+        """두 계좌(또는 실전만)에 끄기를 넘긴다. 한쪽의 실패가 다른 쪽을 막지 않는다(14.9)."""
+        from roboframework.services.telegram_live import auto_off_live_text, auto_off_text
+
+        live_off = live.request_auto_off(reason, at)
+        if live_only:
+            return auto_off_live_text(live_off)
+        try:
+            self._folder.write_auto_request(AutoRequest(enabled=False, reason=reason, requested_at=at))
+        except OSError as error:
+            _LOG.error("cannot leave the auto trading request: %s", type(error).__name__)
+            return auto_off_text(paper_off=False, live_off=live_off)
+        return auto_off_text(paper_off=True, live_off=live_off)
 
     def _auto_status(self) -> str:
         from roboframework.trading.accounts import ACCOUNT_ENV, AccountPaths, named_account
@@ -798,6 +944,8 @@ class BotLoop:
         if content is None:
             raise ValueError("malformed outbox file")
         timeout = LONG_SEND_TIMEOUT if tries.long_timeout else SEND_TIMEOUT
+        if self._is_live(item):
+            return self._send_live(item, content, tries, started, timeout)
         if content["kind"] == "text":
             text = content["text"]
             if not isinstance(text, str) or not text.strip():
@@ -816,6 +964,8 @@ class BotLoop:
             return None
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")
+        if str(content["request_id"]).startswith("live-"):
+            raise ValueError("a live request in the paper outbox")
         expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the confirmation expired before it was sent")
@@ -823,6 +973,38 @@ class BotLoop:
             raise _NotSending
         return self._bot.send_confirmation(
             content["request_id"], content["text"], expires_at=expires_at, quick=True, timeout_seconds=timeout
+        )
+
+    def _send_live(self, item: OutboxItem, content: Mapping[str, Any], tries: _Tries, started: float, timeout: float) -> object:
+        """실전의 보낼 함의 것 하나. 글과 확인 요청만 받고, 글머리와 버튼을 실전의 것으로 한다(14.9)."""
+        from roboframework.notify.live import LIVE_BUTTONS, LIVE_HEAD, AccountMode, account_of_request
+
+        assert self._live is not None
+        text = content["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("malformed text")
+        if content["kind"] == "text":
+            if tries.pieces is None or tries.pieces_done == 0:
+                pieces = _pieces([text + self._late_note(item)])
+                tries.pieces = [piece if piece.startswith(LIVE_HEAD) else f"{LIVE_HEAD} {piece}" for piece in pieces]
+            self._send_pieces(tries.pieces, tries, started, timeout)
+            return None
+        if content["kind"] != "confirmation":
+            raise ValueError("unknown kind")
+        request_id = content["request_id"]
+        if account_of_request(request_id) is not AccountMode.LIVE:
+            raise ValueError("a request of another account in the live outbox")
+        now = require_aware(self._clock(), "clock()")
+        expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")
+        if expires_at <= now:
+            raise ValueError("the confirmation expired before it was sent")
+        try:
+            self._live.mark_asked(request_id, now)
+        except OSError as error:
+            # 물었다고 적지 못하면 답도 받을 수 없다. 이 파일만 조금 뒤에 다시 한다.
+            raise _CannotMark(type(error).__name__) from None
+        return self._bot.send_confirmation(
+            request_id, text, expires_at=expires_at, quick=True, timeout_seconds=timeout, buttons=LIVE_BUTTONS
         )
 
     def _late_note(self, item: OutboxItem) -> str:
@@ -967,6 +1149,22 @@ def _cut_at(line: str, limit: int) -> int:
         if size > limit:
             return max(index, 1)
     return len(line)
+
+
+def _resume_refusal(args: tuple[str, ...]) -> str | None:
+    """실전의 창구를 켠 봇의 `/resume`. 모의라고 적었을 때만 풀므로 그때 None이고, 아니면 답할 글이다(14.9)."""
+    from roboframework.notify.live import resume_which_account
+    from roboframework.services.telegram_live import RESUME_LIVE_REFUSED, account_word
+
+    account = account_word(args[0]) if len(args) == 1 else None
+    if account == "paper":
+        return None
+    return RESUME_LIVE_REFUSED if account == "live" else resume_which_account()
+
+
+def _key(item: OutboxItem) -> str:
+    # 두 계좌의 보낼 함에 같은 이름의 파일이 있을 수 있다.
+    return str(item.path)
 
 
 def _kind(item: OutboxItem) -> object:

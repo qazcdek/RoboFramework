@@ -6,6 +6,7 @@
 import itertools
 import json
 import os
+import stat
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
@@ -28,6 +29,8 @@ _FAILED = "failed"
 # 아침 목록을 다 보냈다는 표시(13.5.2). 봇이 쓰고 매매 서비스가 있는지만 본다.
 _SENT = ("feedback", "sent")
 _counter = itertools.count()
+# 이 폴더의 파일 하나를 읽는 한도. 우리가 쓰는 파일은 텔레그램 글 몇 개의 크기다.
+_READ_LIMIT = 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +174,7 @@ class TelegramFolder:
         """
         path = self._sent_path(request_id)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(read_small_text(path))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("request_id") == request_id
@@ -186,10 +189,10 @@ class TelegramFolder:
         for name in names:
             path = folder / name
             try:
-                content = json.loads(path.read_text(encoding="utf-8"))
+                content = json.loads(read_small_text(path))
             except FileNotFoundError:
                 continue
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            except (OSError, ValueError, RecursionError):
                 content = None
             yield OutboxItem(path, content if isinstance(content, dict) else None)
 
@@ -226,9 +229,9 @@ class TelegramFolder:
         return os.path.lexists(self._answer_path(request_id))
 
     def read_answer(self, request_id: str) -> StoredAnswer | None:
-        """답 파일을 읽는다. 없거나 모양이 틀리면 None이다."""
+        """답 파일을 읽는다. 없거나 모양이 틀리면 None이다. 너무 깊은 파일의 RecursionError는 올린다(주문 명령이 까닭을 가른다)."""
         try:
-            data = json.loads(self._answer_path(request_id).read_text(encoding="utf-8"))
+            data = json.loads(read_small_text(self._answer_path(request_id)))
             answered_at = datetime.fromisoformat(data["answered_at"])
             answer = StoredAnswer(
                 request_id=data["request_id"],
@@ -250,7 +253,10 @@ class TelegramFolder:
         path = self._answer_path(request_id)
         if not path.exists() and not path.is_symlink():
             return None
-        answer = self.read_answer(request_id)
+        try:
+            answer = self.read_answer(request_id)
+        except RecursionError:  # 너무 깊은 파일. 글 받기를 켠 봇의 고리를 멈추지 않는다.
+            answer = None
         if answer is None:
             raise AnswerFileError(f"answer {request_id} cannot be read")
         return answer
@@ -333,7 +339,7 @@ def _require_request_id(request_id: object) -> None:
 
 def _auto_request(path: Path) -> AutoRequest | None:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_small_text(path)
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as error:
@@ -347,6 +353,21 @@ def _auto_request(path: Path) -> AutoRequest | None:
     except (ValueError, KeyError, TypeError, RecursionError) as error:
         raise AutoRequestError(f"{path.name} is malformed: {type(error).__name__}") from None
     return AutoRequest(enabled=enabled, reason=reason, requested_at=at)
+
+
+def read_small_text(path: Path) -> str:
+    """보통 파일만 기다리지 않고 1MiB까지 읽는다. 파이프, 장치, 너무 큰 파일은 OSError다. 봇의 고리가 파일 하나에 서지 않게 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        data = stream.read(_READ_LIMIT + 1)
+    if len(data) > _READ_LIMIT:
+        raise OSError(f"{path.name} is larger than {_READ_LIMIT} bytes")
+    return data.decode("utf-8")
 
 
 def _write_private(path: Path, content: dict[str, Any]) -> None:

@@ -372,6 +372,8 @@ def _run_trading(
     settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
 ) -> int:
     from roboframework.services.commands import ModuleRunner
+    from roboframework.services.halt_place import warn_if_outside
+    from roboframework.services.telegram_folder import TelegramFolder
     from roboframework.services.trading import TradingLoop, TradingServiceSettings
 
     try:
@@ -380,6 +382,7 @@ def _run_trading(
         _logger.error("invalid settings: %s", error)
         return EXIT_BAD_SETTINGS
     loop = TradingLoop(trading, ModuleRunner(environ, stop), stop, clock=_utc_now)
+    warn_if_outside(environ, TelegramFolder(trading.telegram_dir))
     if trading.account is not None:
         _logger.info("the account is %s", trading.account)
     _logger.info(
@@ -395,6 +398,7 @@ def _run_telegram(
 ) -> int:
     from roboframework.notify.telegram import TelegramBot, TelegramError
     from roboframework.services.commands import ModuleRunner
+    from roboframework.services.halt_place import warn_if_outside
     from roboframework.services.telegram_folder import TelegramFolder
     from roboframework.services.telegram_service import (
         BotLoop,
@@ -441,7 +445,14 @@ def _run_telegram(
             retrain_desk = RetrainDesk(retrain, folder, bot, clock=_utc_now)
             bot = RetrainReceiver(bot)  # type: ignore[assignment]
             _logger.info("retraining desk is on (folder %s)", retrain.root)
+        live = None
+        if any(environ.get(name, "").strip() for name in ("ROBOFRAMEWORK_LIVE_TELEGRAM_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR")):
+            from roboframework.services.telegram_live import LiveDesk
+
+            live = LiveDesk.from_env(environ, folder)
+            _logger.info("the live folders (outbox, answers, halt file) are watched too")
         with TelegramLock(folder):
+            warn_if_outside(environ, folder)
             desk = None
             if telegram_settings.feedback:
                 desk = _feedback_desk(bot, folder, environ)
@@ -458,6 +469,7 @@ def _run_telegram(
                 agents=agents,  # type: ignore[arg-type]
                 retrain=retrain_desk,
                 account=environ.get("ROBOFRAMEWORK_ACCOUNT"),
+                live=live,
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]
