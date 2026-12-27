@@ -181,6 +181,24 @@ class OrderFillSummary:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DayOrder:
+    """하루의 주문 하나. 정정·취소 요청이면 original_order_id에 원주문 번호가 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#51-주문과-계좌-타입
+    """
+
+    order: Order
+    original_order_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_type(self.order, Order, "order")
+        if self.original_order_id is not None:
+            require_text(self.original_order_id, "original_order_id")
+            if self.original_order_id == self.order.order_id:
+                raise ValueError("original_order_id must be another order")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Position:
     """보유 종목 하나.
 
@@ -372,6 +390,18 @@ class BrokerClient(ABC):
             raise BrokerError(str(error)) from None
         return summaries
 
+    def get_day_orders(self, day: date) -> tuple[DayOrder, ...]:
+        """그 날의 주문을 누가 냈든 모두 조회한다. 빈 튜플은 0건이고, 모르면 예외다. 읽기만 한다."""
+        if not isinstance(day, date) or isinstance(day, datetime):
+            raise TypeError(f"day must be date, got {type(day).__name__}")
+        self._ensure_usable()
+        orders = _checked_items(self._get_day_orders(day), DayOrder)
+        try:
+            _require_unique((item.order.order_id for item in orders), "day order order_id")
+        except ValueError as error:
+            raise BrokerError(str(error)) from None
+        return orders
+
     def _ensure_usable(self) -> None:
         mode = self.mode
         if not isinstance(mode, AccountMode):
@@ -402,3 +432,7 @@ class BrokerClient(ABC):
     def _get_fill_summaries(self, day: date) -> Iterable[OrderFillSummary]:
         """증권사에서 그 날의 합친 체결을 조회한다. 기본은 지원하지 않음이다."""
         raise BrokerError(f"{type(self).__name__} does not support fill summaries")
+
+    def _get_day_orders(self, day: date) -> Iterable[DayOrder]:
+        """증권사에서 그 날의 주문을 모두 조회한다. 기본은 지원하지 않음이다."""
+        raise BrokerError(f"{type(self).__name__} does not support day orders")

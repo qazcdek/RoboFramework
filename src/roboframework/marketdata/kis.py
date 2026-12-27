@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import ClassVar
 
 from roboframework.market import (
     AssetClass,
@@ -119,6 +120,8 @@ _FAILURE_KINDS = {
 }
 _TOKEN_PATH = "/oauth2/tokenP"
 _TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
+# 토큰 파일에서 주인을 적는 칸. 시세와 모의의 파일에는 없다.
+_TOKEN_OWNER = "owner"
 
 _MINUTE_TR_ID = "FHKST03010230"
 _MINUTE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
@@ -501,6 +504,7 @@ class KisReply:
 
     payload: dict[str, object] = field(repr=False)
     tr_cont: str = ""
+    status: int = field(default=200, repr=False)
 
 
 class KisSession:
@@ -509,6 +513,9 @@ class KisSession:
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
     """
+
+    # 실전 환경에서 보낼 수 있는 요청의 끝. 실전 계좌 조회의 연결(broker/kis_live.py)만 다른 표로 바꾼다.
+    _live_queries: ClassVar[frozenset[tuple[str, str, str]]] = MARKET_QUERIES
 
     def __init__(
         self,
@@ -537,8 +544,8 @@ class KisSession:
             raise TypeError(f"environment must be KisEnvironment, got {type(environment).__name__}")
         self._environment = environment
         self._allowed = frozenset(allowed)
-        if environment is KisEnvironment.LIVE and not self._allowed <= MARKET_QUERIES:
-            raise ValueError("a LIVE session may only send the market data queries")
+        if environment is KisEnvironment.LIVE and not all(map(self._is_live_query, self._allowed)):
+            raise ValueError("a LIVE session may only send its listed queries")
         if call_interval is None:
             call_interval = _DEFAULT_CALL_INTERVALS[environment]
         self._rate_limit_wait = require_duration(rate_limit_wait, "rate_limit_wait")
@@ -589,9 +596,9 @@ class KisSession:
         if method not in ("GET", "POST"):
             raise ValueError(f"method must be GET or POST, got {method!r}")
         asked = (method, tr_id, path)
-        # 실전이면 만들 때 받은 표와 상관없이 시세 표를 다시 본다.
+        # 실전이면 만들 때 받은 표와 상관없이 다시 본다.
         live = self._environment is KisEnvironment.LIVE
-        if asked not in self._allowed or (live and asked not in MARKET_QUERIES):
+        if asked not in self._allowed or (live and not self._is_live_query(asked)):
             raise UnsupportedRequestError(
                 self.hide(f"{method} {tr_id} {path} is not an allowed KIS request"), code=NOT_ALLOWED_CODE
             )
@@ -629,7 +636,7 @@ class KisSession:
                     kind=http_failure_kind(status),
                 )
             if payload.get("rt_cd") == "0":
-                return KisReply(payload=payload, tr_cont=_reply_tr_cont(response))
+                return KisReply(payload=payload, tr_cont=_reply_tr_cont(response), status=status)
             code = _text_or_none(payload.get("msg_cd"))
             if code == _RATE_LIMIT_CODE and retries < self._max_rate_limit_retries:
                 retries += 1
@@ -648,6 +655,10 @@ class KisSession:
                     token_is_new = True
                     continue
             raise error
+
+    def _is_live_query(self, asked: tuple[str, str, str]) -> bool:
+        # 실전으로는 어떤 표로도 POST를 보내지 않는다. 토큰 발급은 이 길을 지나지 않는다.
+        return asked[0] == "GET" and asked in self._live_queries
 
     def hide(self, text: str) -> str:
         """키, 접근 토큰, 가릴 문자열을 ***로 가린다."""
@@ -674,7 +685,7 @@ class KisSession:
         response = send_request(self._http, request, label=label, hide=self.hide)
         try:
             payload: object = json.loads(response.body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             payload = None
         return response, payload
 
@@ -695,8 +706,32 @@ class KisSession:
         self._write_token_file(token)
         return token.access_token
 
+    def _is_foreign_token(self, stored: object) -> bool:
+        """토큰 파일의 내용이 건드리면 안 되는 다른 연결의 것이면 참. 읽지 못한 파일은 None이다."""
+        # 주인을 적은 파일은 실전 계좌의 연결(broker/kis_live.py)만 쓴다.
+        return isinstance(stored, dict) and stored.get(_TOKEN_OWNER) is not None
+
+    def _guard_token_file(self) -> None:
+        # 읽기, 덮기, 지우기 앞마다 본다. 도는 사이에 파일이 바뀌었을 수 있다.
+        try:
+            stored: object = json.loads(self._token_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+            stored = None
+        if self._is_foreign_token(stored):
+            raise MarketDataError(
+                "the KIS token file belongs to another connection or an old app key and was left untouched; "
+                "use a separate file, or delete it if the live account key was changed",
+                kind=FailureKind.STORAGE,
+            )
+
+    def _token_text(self, token: _Token) -> str:
+        return token.to_json()
+
     def _discard_token(self) -> None:
         self._token = None
+        self._guard_token_file()
         try:
             self._token_path.unlink(missing_ok=True)
         except OSError as error:
@@ -709,17 +744,19 @@ class KisSession:
         )
 
     def _read_token_file(self) -> _Token | None:
+        self._guard_token_file()
         try:
             return _Token.from_json(json.loads(self._token_path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return None
-        except (OSError, UnicodeDecodeError, ValueError) as error:
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
             self._log.warning("ignoring unreadable KIS token file: %s", type(error).__name__)
             return None
 
     def _write_token_file(self, token: _Token) -> None:
+        self._guard_token_file()
         try:
-            write_private_file(self._token_path, token.to_json())
+            write_private_file(self._token_path, self._token_text(token))
         except OSError as error:
             raise MarketDataError(
                 f"cannot save the KIS token file: {type(error).__name__}",

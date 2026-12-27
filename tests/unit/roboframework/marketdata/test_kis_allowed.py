@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from roboframework.broker.kis import PAPER_CALLS
+from roboframework.broker.kis_live import LIVE_ACCOUNT_QUERIES
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 from roboframework.marketdata import MarketDataError, UnsupportedRequestError
 from roboframework.marketdata.http import HttpRequest, HttpResponse
@@ -217,11 +218,11 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
-    table = MARKET_QUERIES | PAPER_CALLS
+    table = MARKET_QUERIES | PAPER_CALLS | LIVE_ACCOUNT_QUERIES
     codes = {tr_id for _, tr_id, _ in table} | {str(channel) for channel in RealtimeChannel}
     paths = {path for _, _, path in table} | {"/oauth2/tokenP", "/oauth2/Approval"}
     # kis_flows의 _BASE처럼 '/'로 끝나는 앞부분은 표의 경로를 만드는 데 쓴다.
-    found_codes, users = set(), set()
+    found_codes, users, live_account, widened = set(), set(), set(), set()
     for path in _source_files():
         text = path.read_text(encoding="utf-8")
         name = path.relative_to(ROOT / "src" / "roboframework").as_posix()
@@ -230,8 +231,15 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
             assert found in paths or (found.endswith("/") and any(p.startswith(found) for p in paths)), (name, found)
         if re.search(r"\bKisSession\b|_session\.call\b", text):
             users.add(name)
+        if "TTTC" in text:
+            live_account.add(name)
+        if "_live_queries" in text:
+            widened.add(name)
     assert found_codes == codes
-    assert users == {"marketdata/kis.py", "broker/kis.py"}
+    assert users == {"marketdata/kis.py", "broker/kis_account.py", "broker/kis_live.py"}
+    # 실전 계좌의 거래 코드와, 실전 연결의 표를 바꾸는 자리는 조회만 하는 모듈 하나뿐이다.
+    assert live_account == {"broker/kis_live.py"}
+    assert widened == {"marketdata/kis.py", "broker/kis_live.py"}
 
 
 def _kis_reach(text: str) -> Counter[str]:

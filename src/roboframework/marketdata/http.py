@@ -43,6 +43,11 @@ class HttpRequest:
     body: bytes | None = field(default=None, repr=False)
     total_seconds: float = field(default=TOTAL_SECONDS, repr=False)
 
+    def __repr__(self) -> str:
+        # 주소의 물음표 뒤에는 계좌 번호나 키가 들 수 있다.
+        address, mark, _ = self.url.partition("?")
+        return f"HttpRequest(method={self.method!r}, url={address + mark + '***' * bool(mark)!r})"
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HttpResponse:
