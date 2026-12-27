@@ -34,6 +34,7 @@ src/roboframework/
 │   └── kis_live.py        # 한국투자증권 실전 계좌를 조회만 하는 구현(KisLiveBroker, 5.6)
 ├── notify/
 │   ├── __init__.py
+│   ├── live.py            # 모의와 실전을 가르는 글과 버튼(8.7)
 │   └── telegram.py        # 텔레그램 봇(TelegramBot)과 시험 명령
 ├── accounts/
 │   ├── __init__.py
@@ -1807,6 +1808,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |
+| [notify/test_live](../../../tests/unit/roboframework/notify/test_live.py) | [8.7](#87-모의와-실전을-가르는-글과-버튼): 글마다 첫 줄, 요청 번호로 계좌 가르기, 같은 날 두 계좌에 물어 엇갈려 누름, 실전의 요청이 모의처럼 보이면 보내지 않음, 되돌리기 버튼의 계좌 글자, 64바이트, 멈추지 못한 쪽, 계좌번호와 키를 가림, 모의 요청의 본문이 앞과 같음. 가짜 HTTP만 쓴다 |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패, 닫기의 고치기를 간격을 늘려 가며 다시 함(5초부터 두 배, 많아야 5분, 다시 켜도 이음, 그 시각 전에는 고치지 않음), 닫은 요청의 `resolve`가 note 없이도 닫을 때의 글을 다시 씀, 다시 고칠 칸의 틀린 모양, 시계가 튀었다 돌아온 뒤 먼 앞날의 다시 고칠 시각, 더 받는 버튼과 명령(켜지 않은 봇의 요청·사건·상태 파일이 그 전 코드에서 뜬 값과 같음, 켜도 걸리지 않는 것은 같음, 긴급 정지와 승인보다 뒤, 승인·긴급 정지의 이름은 못 줌, 답은 받기 하나에 한 번이고 느린 성공도 3.9초 안, 밀린 것이 있는지, 버튼이 달린 글과 서식 없는 한 통) |
 
 ## 8. 텔레그램 봇
@@ -1848,7 +1850,7 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 - `send_text(text: str) -> tuple[SentMessage, ...]`: 글을 그대로 보이게 보낸다. 이스케이프해 `parse_mode=MarkdownV2`로 보낸다. 글이 한 메시지 한도(4,096자, UTF-16 단위로 센다)보다 길면 줄바꿈에서 나누고, 한 줄이 한도보다 길면 한도에서 자른다. 나눈 조각을 차례로 보내고 보낸 메시지들을 돌려준다. 빈 글(공백뿐 포함)은 `ValueError`다.
 - `send_markdown(markdown: str) -> SentMessage`: 이미 MarkdownV2로 쓴 글을 그대로 보낸다. 나누면 서식이 깨질 수 있으므로 한도보다 길면 `ValueError`다.
 - [SentMessage](../../../src/roboframework/notify/telegram.py#SentMessage)는 `message_id: int`, `chat_id: int`다.
-- `send_confirmation(request_id: str, text: str, *, expires_at: datetime) -> SentMessage`: 승인·거절 버튼이 달린 확인 요청을 보낸다.
+- `send_confirmation(request_id: str, text: str, *, expires_at: datetime, buttons: tuple[str, str] = ("승인", "거절")) -> SentMessage`: 승인·거절 버튼이 달린 확인 요청을 보낸다. `buttons`는 버튼에 보이는 글이고, 실전의 요청에 거는 검사는 [8.7](#87-모의와-실전을-가르는-글과-버튼)에 있다.
   - `request_id`는 영문자·숫자·`_`·`.`·`-` 1~60자다. 콜백 데이터는 `a:<id>`(승인)와 `r:<id>`(거절)이므로 공식 한도 1~64바이트 안에 든다.
   - `expires_at`은 시간대가 있어야 하고 지금보다 뒤여야 한다. 글 끝에 "(만료: YYYY-MM-DD HH:MM KST)"를 붙인다. 붙인 뒤에 한도를 넘으면 `ValueError`다.
   - 같은 `request_id`가 상태 파일에 있으면 `ValueError`다(한 요청에 한 번만 묻는다).
@@ -1992,6 +1994,39 @@ python -m roboframework.notify.telegram poll --state-path <상태 파일> [--tim
 - `send-test`는 시험 글 하나와 5분 뒤 만료되는 확인 요청 하나(요청 id `send-test-<UTC 시각>`)를 보내고 메시지 id를 찍는다.
 - `poll`은 `poll`을 한 번 불러 받은 사건을 한 줄씩 찍는다(처음이면 쌓인 것을 버리므로 아무것도 찍지 않을 수 있다). 명령이 아닌 메시지는 종류, 글의 길이, 1:1·전달·고침 여부만 찍고 글은 찍지 않는다.
 - 성공하면 종료 코드 0, `TelegramError`면 종류와 글을 표준 오류에 찍고 1이다.
+
+### 8.7 모의와 실전을 가르는 글과 버튼
+
+[notify/live.py](../../../src/roboframework/notify/live.py)는 봇 하나가 모의와 실전 두 계좌를 다룰 때의 글과 버튼을 만든다(M7-T4 6단계). 값만 받고 파일, 환경 변수, 텔레그램을 건드리지 않는다. 보내는 자리는 봇과 매매 서비스가 잇는다. 지금의 모의 글, 버튼 자료, 명령의 답은 이 일로 바뀌지 않는다.
+
+**계좌를 가르기.** 상태 파일의 확인 요청과 버튼 자료(`a:<요청 번호>`, `r:<요청 번호>`)는 요청 번호로만 이어진다. 번호가 계좌마다 달라 한쪽의 버튼이 다른 쪽의 답이 되지 않는다.
+
+- [account_of_request](../../../src/roboframework/notify/live.py#account_of_request)`(request_id) -> AccountMode | None`: `live-trade-<날짜>-<16진 소문자 8자>`면 실전, `trade-<날짜>`와 `list-<날짜>`(뒤에 `-r<n>`·`-c<n>`·`-k<n>` 하나까지)면 모의다. 그 밖과 없는 날짜는 `None`이고 부르는 쪽은 어느 쪽의 답으로도 쓰지 않는다.
+- `send_confirmation`은 `live-`로 시작하는 번호면 위의 실전 꼴이고, 버튼의 글이 `실전 승인`·`실전 거절`([LIVE_BUTTONS](../../../src/roboframework/notify/live.py#LIVE_BUTTONS))이고, 글이 `[실전매매]`([LIVE_HEAD](../../../src/roboframework/notify/live.py#LIVE_HEAD))로 시작할 때만 보낸다. 그 밖의 번호에 "실전"이 든 버튼의 글도 거절한다. 어긋나면 아무것도 보내지 않고 `ValueError`다. 실제 돈의 요청이 모의처럼 보이지 않게 하기 위해서다.
+- 되돌리기 버튼: [rollback_button](../../../src/roboframework/notify/live.py#rollback_button)`(data, account) -> str`은 `rt:b:…` 끝에 `:p`(모의)나 `:l`(실전)을 붙인다. 64바이트를 넘거나 이미 붙었으면 `ValueError`다. [read_rollback_button](../../../src/roboframework/notify/live.py#read_rollback_button)`(data) -> (뗀 값, AccountMode) | None`은 거꾸로 읽는다. 끝 칸이 두 글자 이상이면 계좌를 적지 않은 옛 버튼으로 보고 모의의 것이다(옛 값의 끝 칸은 늘 두 글자 이상이라고 보았다). 끝 칸이 비었거나 `p`·`l`이 아닌 한 글자면 `None`이다. 뗀 값의 나머지 꼴은 부르는 쪽이 본다.
+
+**글.** 모두 실제 돈이라는 말과 `[실전매매]`가 첫 줄에 있다. 글머리는 모의 `[모의매매]`([PAPER_HEAD](../../../src/roboframework/notify/live.py#PAPER_HEAD)), 실전 `[실전매매]`, 시험 회차 `[실전매매] 시험`([LIVE_TRIAL_HEAD](../../../src/roboframework/notify/live.py#LIVE_TRIAL_HEAD))이다.
+
+| 함수 | 언제 | 적는 것 |
+| --- | --- | --- |
+| [live_approval](../../../src/roboframework/notify/live.py#live_approval)`(day, expires_at, orders, *, changed_day=None)` | 승인을 물을 때 | 날짜, 팔 것과 살 것, 금액의 합, 기한, 답이 없으면 주문하지 않음, 묶음이나 정책이 바뀐 뒤 몇째 거래일인지(있을 때) |
+| [live_trial](../../../src/roboframework/notify/live.py#live_trial)`(day, orders)` | 시험 회차 뒤 | 주문했다면 냈을 목록, 주문은 없음 |
+| [live_sell_plan](../../../src/roboframework/notify/live.py#live_sell_plan)`(day, orders)` | 팔기만 하는 허가의 아침 | 팔 것, 승인을 묻지 않음, 막으려면 `/halt`. 사는 주문이 있으면 `ValueError` |
+| [live_not_approved](../../../src/roboframework/notify/live.py#live_not_approved)`(day, *, rejected)` | 거절했거나 답이 없음 | 그날 주문하지 않음 |
+| [halt_answer](../../../src/roboframework/notify/live.py#halt_answer)`(*, paper_stopped, live_stopped, steps="")` | `/halt` | 둘 다 멈춤, 또는 첫 줄에 **멈추지 못한 쪽**과 컴퓨터에서 할 일(`steps`). 참이 아닌 값은 모두 멈추지 못한 것이다 |
+| [resume_which_account](../../../src/roboframework/notify/live.py#resume_which_account)`()` | 계좌를 적지 않은 `/resume` | 아무것도 풀지 않음, 계좌를 적어 다시 보내기 |
+| [auto_off_answer](../../../src/roboframework/notify/live.py#auto_off_answer)`(*, paper_off, live_off, steps="")` | 계좌를 적지 않은 `/auto off` | `halt_answer`와 같은 모양 |
+| [live_auto_on_refused](../../../src/roboframework/notify/live.py#live_auto_on_refused)`()` | 텔레그램에서 실전을 켜려 함 | 컴퓨터의 명령으로만 켬 |
+| [live_permit_ending](../../../src/roboframework/notify/live.py#live_permit_ending)`(until, days_left)` | 끝나기 다섯 거래일([PERMIT_NOTICE_DAYS](../../../src/roboframework/notify/live.py#PERMIT_NOTICE_DAYS)) 앞부터 날마다 | 남은 거래일(오늘 뒤의 수, 0이면 오늘이 마지막), 저절로 늘어나지 않음, 보유는 남음 |
+| [live_permit_ended](../../../src/roboframework/notify/live.py#live_permit_ended)`(until)` | 허가가 끝남 | 주문만 멈추고 보유는 남음 |
+| [live_bundle_answer](../../../src/roboframework/notify/live.py#live_bundle_answer)`(change)` | 묶음 버튼([LiveBundleChange](../../../src/roboframework/notify/live.py#LiveBundleChange): 넣음, 되돌림, 현금까지 되돌림) | 버튼은 주문을 켜지 않음, 다시 승인받음. 현금이면 `live leave` |
+| [live_unsold](../../../src/roboframework/notify/live.py#live_unsold)`(day, holdings)` | 팔 허가가 없는 동안 날마다 | 아직 팔지 않음, 가진 종목 수, `live leave` |
+| [live_sold_out](../../../src/roboframework/notify/live.py#live_sold_out)`(day)` | 다 팔림 | 모두 팔았음 |
+| [live_limit_reached](../../../src/roboframework/notify/live.py#live_limit_reached)`(day, limit)` | 한도에 닿음 | 장중에 끊지 못하고 다음 날 더 사지 않게 할 뿐임 |
+
+- 주문은 [LiveOrder](../../../src/roboframework/notify/live.py#LiveOrder)(`name`, `side`, `quantity`, `amount`: 원으로 셈한 예상 금액)로 받는다. 글이 4,000자를 넘으면 줄여 보이지 않고 `ValueError`다. 주문 몇 개를 감춘 채 실제 돈의 승인을 받지 않기 위해서다. 그때 부르는 쪽은 승인이 없는 것으로 다룬다.
+- **개인 정보.** 계좌번호, 키, 총자산을 받는 인자가 없다. 밖에서 받는 글(종목 이름, 한도 이름, 할 일)에 계좌번호 꼴(8자리, 10자리)이나 8자리 이상의 숫자, 32자 이상 이어진 영문·숫자가 있으면 "(가림)"으로 바꾼다. 이름은 줄바꿈을 없애고 40자에서 자른다.
+- `/halt`와 `/auto off`의 답은 `steps`가 비거나 틀려도 예외를 내지 않는다. 멈추지 못했다는 말이 먼저 나가야 한다.
 
 ## 9. 회원 계정
 

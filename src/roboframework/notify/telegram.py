@@ -33,6 +33,13 @@ from roboframework.marketdata.http import (
 )
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import FailureKind, MarketDataError
+from roboframework.notify.live import (
+    LIVE_BUTTONS,
+    LIVE_HEAD,
+    LIVE_REQUEST_START,
+    PAPER_BUTTONS,
+    account_of_request,
+)
 
 _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
@@ -637,10 +644,12 @@ class TelegramBot:
         text: str,
         *,
         expires_at: datetime,
+        buttons: tuple[str, str] = PAPER_BUTTONS,
         quick: bool = False,
         timeout_seconds: float | None = None,
     ) -> SentMessage:
         """승인·거절 버튼이 달린 확인 요청을 보내고 상태 파일에 남긴다. quick과 timeout_seconds는 send_text와 같다.
+        buttons는 (승인, 거절) 버튼의 글이다. 실전의 요청은 LIVE_BUTTONS와 실전의 글머리가 있어야 보낸다.
 
         @doc: knowledge/semantic/design/Connectors.md#82-보내기
         """
@@ -651,6 +660,7 @@ class TelegramBot:
             raise TypeError(f"text must be str, got {type(text).__name__}")
         if not text.strip():
             raise ValueError("text must not be empty")
+        approve, reject = _confirmation_labels(request_id, text, buttons)
         require_aware(expires_at, "expires_at")
         now = self._now()
         if expires_at <= now:
@@ -665,8 +675,8 @@ class TelegramBot:
         keyboard = {
             "inline_keyboard": [
                 [
-                    {"text": "승인", "callback_data": f"a:{request_id}"},
-                    {"text": "거절", "callback_data": f"r:{request_id}"},
+                    {"text": approve, "callback_data": f"a:{request_id}"},
+                    {"text": reject, "callback_data": f"r:{request_id}"},
                 ]
             ]
         }
@@ -1479,6 +1489,22 @@ def _failure_kind(code: int) -> FailureKind:
 
 def _malformed(message: str) -> TelegramError:
     return TelegramError(message, kind=FailureKind.MALFORMED)
+
+
+def _confirmation_labels(request_id: str, text: str, buttons: tuple[str, str]) -> tuple[str, str]:
+    """버튼의 글을 검사한다. 실전의 요청이 모의처럼 보이거나 거꾸로 보이면 ValueError다."""
+    if not isinstance(buttons, tuple) or len(buttons) != 2 or not all(isinstance(label, str) for label in buttons):
+        raise TypeError("buttons must be a tuple of two str")
+    if not all(label.strip() for label in buttons):
+        raise ValueError("button text must not be empty")
+    if request_id.startswith(LIVE_REQUEST_START):
+        if account_of_request(request_id) is None:
+            raise ValueError("the live request_id has a wrong form")
+        if buttons != LIVE_BUTTONS or not text.startswith(LIVE_HEAD):
+            raise ValueError(f"a live request needs the live buttons and a text that starts with {LIVE_HEAD}")
+    elif any("실전" in label for label in buttons):
+        raise ValueError("live buttons need a live request_id")
+    return buttons
 
 
 def _utf16_length(text: str) -> int:
