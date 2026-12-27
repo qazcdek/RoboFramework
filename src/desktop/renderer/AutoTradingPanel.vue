@@ -25,6 +25,9 @@ const props = withDefaults(defineProps<{
   lateMs?: number;
   // 메뉴에서 계좌 화면이 보이는지. 숨겨진 동안에는 refreshKey가 바뀌어도 읽지 않고, 다시 보이면 읽는다(5.6).
   active?: boolean;
+  installed?: boolean;
+  locked?: boolean;
+  credentialsId?: number | null;
 }>(), { active: true });
 const emit = defineEmits<{ state: [result: AutoTradingResult | null] }>();
 
@@ -33,6 +36,7 @@ const asking = ref<"on" | "off" | null>(null);
 const reason = ref("");
 const busy = ref(false);
 const outcome = ref<ResultLine | null>(null);
+const confirmedOn = ref(false);
 let seq = 0;
 // 바꾸는 요청의 차례. 끄기·켜기를 새로 누르면 늘어, 앞 요청의 늦은 답이 새 결과 글을 덮지 못한다.
 let turn = 0;
@@ -44,7 +48,7 @@ const engine = useEngineConnection(disconnect, () => {
   if (props.active) void load();
 });
 
-const view = computed(() => autoTradingView(engine.connected.value ? result.value : offline, props.halted));
+const view = computed(() => autoTradingView(engine.connected.value || confirmedOn.value ? result.value : offline, props.halted));
 
 // 읽은 결과와, 그 결과가 화면에 쓰였는지(더 새 읽기가 없었는지).
 async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
@@ -58,6 +62,11 @@ async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
   }
   // 늦게 온 옛 답은 버린다.
   if (mine === seq) {
+    if (confirmedOn.value && next.state === null) {
+      engine.reportFailure(next.failure?.code);
+      return { next: result.value ?? offline, applied: false };
+    }
+    confirmedOn.value = false;
     result.value = next;
     emit("state", next);
     if (uncertain !== null && next.state !== null) {
@@ -90,8 +99,15 @@ function stopLate(): void {
 
 function disconnect(): void {
   seq += 1;
-  turn += 1;
   stopLate();
+  if (props.installed && (busy.value || confirmedOn.value)) {
+    if (!confirmedOn.value) {
+      result.value = null;
+      emit("state", null);
+    }
+    return;
+  }
+  turn += 1;
   uncertain = changing ?? uncertain;
   changing = null;
   if (asking.value !== "off" || busy.value) cancel();
@@ -102,6 +118,8 @@ function disconnect(): void {
 }
 
 function ask(kind: "on" | "off"): void {
+  if (props.locked || busy.value) return;
+  confirmedOn.value = false;
   stopLate();
   turn += 1;
   changing = null;
@@ -117,7 +135,7 @@ function cancel(): void {
 }
 
 async function confirm(): Promise<void> {
-  if (asking.value === null || busy.value) {
+  if (asking.value === null || busy.value || props.locked) {
     return;
   }
   // "모름"이나 켜짐에서는 켜기를 보내지 않는다.
@@ -141,6 +159,11 @@ async function confirm(): Promise<void> {
   if (mine !== turn) return;
   const line = changeLine(change, wanted, before);
   outcome.value = line;
+  if (props.installed && wanted && change.outcome === "changed" && change.state?.enabled === true) {
+    confirmedOn.value = true;
+    result.value = { state: change.state, failure: null };
+    emit("state", result.value);
+  }
   if (change.outcome === "unknown" || !wanted) {
     result.value = null;
     emit("state", null);
@@ -191,6 +214,18 @@ onMounted(() => {
   void load();
 });
 
+let lastCredentialsId: number | null = null;
+watch(() => props.credentialsId, (id) => {
+  if (id == null || id === lastCredentialsId) return;
+  lastCredentialsId = id;
+  if (confirmedOn.value) {
+    confirmedOn.value = false;
+    result.value = null;
+    outcome.value = null;
+    emit("state", null);
+  }
+}, { immediate: true });
+
 watch(
   () => props.refreshKey,
   () => {
@@ -225,9 +260,9 @@ watch(
     <p v-for="line in view.warnings" :key="line" class="small auto__warn" data-test="auto-warning">{{ line }}</p>
 
     <div v-if="asking === null" class="auto__buttons">
-      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
-      <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
-      <button type="button" class="plain" :disabled="busy" data-test="auto-reload" @click="load">다시 읽기</button>
+      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
+      <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
+      <button type="button" class="plain" :disabled="busy || locked" data-test="auto-reload" @click="load">다시 읽기</button>
     </div>
     <div v-else class="auto__confirm" data-test="auto-confirm">
       <template v-if="asking === 'off'">
@@ -237,7 +272,7 @@ watch(
         <p v-for="line in onConfirmLines(halted)" :key="line" data-test="auto-confirm-text">{{ line }}</p>
       </template>
       <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="auto-reason" />
-      <button type="button" class="auto__button" :disabled="busy" data-test="auto-confirm-button" @click="confirm">
+      <button type="button" class="auto__button" :disabled="busy || locked" data-test="auto-confirm-button" @click="confirm">
         {{ asking === "off" ? "끈다" : "켠다" }}
       </button>
       <button type="button" class="plain" :disabled="busy" data-test="auto-cancel" @click="cancel">취소</button>

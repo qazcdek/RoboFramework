@@ -3,7 +3,7 @@
 
 import type { EngineCheck, EngineStatus, LauncherSource, SetupReport, SetupResult } from "./contract.js";
 
-const REPO = "/home/me/RoboFramework";
+const REPO = "/example/RoboFramework";
 const TOKEN_FILE = `${REPO}/private/trading/api/token`;
 const SETTINGS = {
   trading_dir: `${REPO}/private/trading`,

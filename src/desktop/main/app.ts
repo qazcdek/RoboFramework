@@ -17,6 +17,8 @@ import type {
   LauncherSource,
   ModelSource,
 } from "./contract.js";
+import { registerInstalledHandlers } from "./installed.js";
+import type { InstalledBridge } from "./installedTypes.js";
 import {
   isAppPage,
   registerAgentHandlers,
@@ -51,6 +53,7 @@ export interface StartOptions {
   fillCompare?: FillCompareSource;
   // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
   launcher?: LauncherSource & { stop?: () => void };
+  installed?: InstalledBridge;
   screenshotPath?: string;
 }
 
@@ -81,6 +84,7 @@ export function parseLaunchOptions(
 export async function createMainWindow(
   indexHtmlPath: string,
   preloadPath?: string,
+  installed = false,
 ): Promise<BrowserWindow> {
   const window = new BrowserWindow({
     width: 1200,
@@ -91,6 +95,7 @@ export async function createMainWindow(
       nodeIntegration: false,
       sandbox: true,
       ...(preloadPath === undefined ? {} : { preload: preloadPath }),
+      ...(installed ? { additionalArguments: ["--roboframework-installed"] } : {}),
     },
   });
   guardNavigation(window, pathToFileURL(indexHtmlPath).href);
@@ -152,7 +157,7 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
   let quitRequested = false;
   const openMainWindow = async (): Promise<BrowserWindow | null> => {
     try {
-      const window = await createMainWindow(indexHtmlPath, options.preloadPath);
+      const window = await createMainWindow(indexHtmlPath, options.preloadPath, options.installed !== undefined);
       holdClose(window, pending, (message) => warnBeforeClose(window, message), CLOSE_WAIT_MS, () => {
         if (quitRequested) {
           app.quit();
@@ -224,6 +229,9 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     if (options.launcher !== undefined) {
       registerLaunchHandlers(ipcMain, options.launcher, pathToFileURL(indexHtmlPath).href);
       void options.launcher.startEngine().catch(() => undefined);
+    }
+    if (options.installed !== undefined) {
+      registerInstalledHandlers(ipcMain, pathToFileURL(indexHtmlPath).href, options.installed);
     }
     const window = await openMainWindow();
     if (window === null || options.screenshotPath === undefined) {

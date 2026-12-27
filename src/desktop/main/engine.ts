@@ -1,10 +1,12 @@
 // 엔진 API(EngineApi.md)를 부르는 쪽이다. 토큰은 이 파일 안에서만 다루고 결과에 넣지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
 
-import { readFile as readFileAsync } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 
 import { parseAgentScoreboard } from "./agentScoreboard.js";
+import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
 import { parseModelCandidates } from "./modelCandidates.js";
 import type {
   AgentCardItem,
@@ -90,7 +92,7 @@ const MAYBE = "정지되지 않았을 수 있다. 주문이 계속 나갈 수 �
 // @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
 export interface EngineDeps {
   fetch: typeof fetch;
-  readFile: (path: string) => Promise<string>;
+  readFile: (path: string) => Promise<string | { text: string; readableByOthers: boolean }>;
   now: () => Date;
   timeoutMs: number;
   // 회원 계정 요청의 제한 시간. 엔진이 Supabase를 거치므로 읽기보다 길다.
@@ -110,6 +112,9 @@ export interface EngineDeps {
   longFetch: typeof fetch;
   // 앱이 띄운 엔진의 토큰 파일(4.9). 주면 환경 변수 대신 부를 때마다 이것을 쓴다. null이면 아직 붙을 곳이 없다.
   tokenFile: () => string | null;
+  installedSettings: () => InstalledSettings;
+  engineCheckTimeoutMs: number;
+  tokenTimeoutMs: number;
 }
 
 class Failure extends Error {
@@ -144,14 +149,57 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
   };
 }
 
+const TOKEN_FILE_LIMIT = 4096;
+
+async function readTokenFile(path: string): Promise<{ text: string; readableByOthers: boolean }> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > TOKEN_FILE_LIMIT) {
+      throw new Failure("unauthorized", "토큰 파일은 4 KiB 이하의 일반 파일이어야 한다.", false);
+    }
+    const buffer = Buffer.alloc(TOKEN_FILE_LIMIT + 1);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > TOKEN_FILE_LIMIT) {
+      throw new Failure("unauthorized", "토큰 파일은 4 KiB 이하의 일반 파일이어야 한다.", false);
+    }
+    return { text: buffer.toString("utf8", 0, bytesRead), readableByOthers: (stat.mode & 0o044) !== 0 };
+  } finally {
+    await file.close();
+  }
+}
+
+function engineTimestamp(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d:\d\d)$/.exec(value);
+  if (match === null) return null;
+  const calendar = new Date(`${match[1]}Z`);
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 19) !== match[1]) return null;
+  const whole = Date.parse(`${match[1]}${match[3]}`) * 1000;
+  const time = whole + Number((match[2] ?? "").padEnd(6, "0"));
+  return Number.isSafeInteger(time) ? time : null;
+}
+
+function pastDateSecond(header: string | null): number | null {
+  if (header === null) return null;
+  const parsed = new Date(header);
+  if (parsed.toUTCString() !== header) return null;
+  const time = (parsed.getTime() + 1000) * 1000;
+  // The response Date has no subsecond precision, so it cannot order requests within that second.
+  return Number.isSafeInteger(time) ? time : null;
+}
+
 // @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & ModelCandidatesSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & ModelCandidatesSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource & {
+  loadInstalledHealth(): Promise<InstalledHealth>;
+  loadEngineFolders(connectionId: number, notBefore?: number | null): Promise<EngineFolders>;
+} {
   const fetchImpl = deps.fetch ?? fetch;
   const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
-  const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
+  const readFile = deps.readFile ?? readTokenFile;
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.timeoutMs ?? 5000;
   let beginSafetyRead: Parameters<NonNullable<DashboardSource["watchSafety"]>>[0] | null = null;
@@ -166,13 +214,20 @@ export function createEngineSource(
   const fillCompareTimeoutMs = deps.fillCompareTimeoutMs ?? 40000;
   const fixedTokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
+  const installedSettings = deps.installedSettings;
+  const engineCheckTimeoutMs = deps.engineCheckTimeoutMs ?? 65000;
+  const tokenTimeoutMs = deps.tokenTimeoutMs ?? 2000;
+  let connectionId = 0;
+  let nextCredentialsId = 0;
+  let credentials: { settings: InstalledSettings; token: string; id: number } | null = null;
+  let session: { id: number; settings: InstalledSettings; token: string; health: Promise<InstalledHealth>; confirmed: boolean } | null = null;
 
-  async function token(): Promise<string> {
-    if (base === null) {
+  async function token(settings?: InstalledSettings): Promise<{ secret: string; readableByOthers: boolean }> {
+    if (settings === undefined && base === null) {
       throw new Failure("not_configured", MESSAGES.not_configured, false);
     }
-    let tokenFile = fixedTokenFile;
-    if (deps.tokenFile !== undefined) {
+    let tokenFile = settings === undefined ? fixedTokenFile : settings.tokenFile;
+    if (settings === undefined && deps.tokenFile !== undefined) {
       tokenFile = deps.tokenFile();
       if (tokenFile === null) {
         // 앱이 엔진을 띄우는 중이거나 띄우지 못했다. 시작 화면이 까닭을 보인다.
@@ -180,24 +235,33 @@ export function createEngineSource(
       }
     }
     if (tokenFile === null) {
-      throw new Failure("not_configured", MESSAGES.not_configured, false);
+      throw new Failure("not_configured", settings === undefined ? MESSAGES.not_configured : "시작 화면에서 엔진 토큰 파일을 선택한다.", false);
     }
-    let text: string;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let file: Awaited<ReturnType<EngineDeps["readFile"]>>;
     try {
-      text = await readFile(tokenFile);
-    } catch {
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Failure("unreachable", "토큰 파일을 제때 읽지 못해 요청을 보내지 못했다.", false)), tokenTimeoutMs);
+      });
+      file = await Promise.race([deadline, readFile(tokenFile)]);
+    } catch (error) {
+      if (error instanceof Failure) throw error;
       // 엔진이 꺼지면 토큰 파일을 지운다(EngineApi.md 4절).
+      if (settings !== undefined) {
+        throw new Failure("unauthorized", "엔진의 토큰 파일을 읽지 못했다.", false);
+      }
       throw new Failure("unreachable", "엔진의 토큰 파일이 없다. 엔진 API가 켜져 있는지 본다.", false);
+    } finally {
+      clearTimeout(timer);
     }
-    const value = text.trim();
-    if (value === "") {
-      throw new Failure("unreachable", "엔진의 토큰 파일이 비어 있다.", false);
+    const secret = (typeof file === "string" ? file : file.text).trim();
+    if (secret === "") {
+      throw new Failure(settings === undefined ? "unreachable" : "unauthorized", "엔진의 토큰 파일이 비어 있다.", false);
     }
-    return value;
+    return { secret, readableByOthers: typeof file !== "string" && file.readableByOthers };
   }
 
-  async function call(path: string, init: RequestInit = {}, limitMs = timeoutMs, impl: typeof fetch = fetchImpl): Promise<{ status: number; body: unknown }> {
-    const secret = await token();
+  async function request(path: string, target: URL, secret: string, init: RequestInit, limitMs: number, impl: typeof fetch) {
     const controller = new AbortController();
     // 제한 시간은 응답 머리부터 본문을 다 읽을 때까지 건다.
     const expired = new Promise<never>((_resolve, reject) => {
@@ -209,9 +273,10 @@ export function createEngineSource(
       let response: Response;
       try {
         response = await Promise.race([
-          impl(new URL(path, base as URL), {
+          impl(new URL(path, target), {
             ...init,
             headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${secret}` },
+            redirect: "error",
             signal: controller.signal,
           }),
           expired,
@@ -241,9 +306,111 @@ export function createEngineSource(
         }
         throw new Failure("bad_response", MESSAGES.bad_response, true);
       }
-      return { status: response.status, body };
+      return { status: response.status, body, date: response.headers.get("date") };
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  function healthFailure(error: unknown): InstalledHealth {
+    const kind = error instanceof Failure ? error.kind : "bad_response";
+    const state = kind === "unauthorized" ? "token" : kind === "not_configured" || kind === "unreachable" ? kind : "unknown";
+    return { state, apiVersion: null, engineVersion: null, connectionId: null, credentialsId: null, tokenReadableByOthers: false };
+  }
+
+  function identifyCredentials(settings: InstalledSettings, secret: string): number {
+    if (credentials === null || credentials.settings.endpoint !== settings.endpoint || credentials.settings.tokenFile !== settings.tokenFile || credentials.token !== secret) {
+      credentials = { settings, token: secret, id: ++nextCredentialsId };
+    }
+    return credentials.id;
+  }
+
+  function checkHealth(target: URL, settings: InstalledSettings, secret: string): NonNullable<typeof session> {
+    if (session?.settings === settings && session.token === secret) {
+      return session;
+    }
+    const id = ++connectionId;
+    const credentialsId = identifyCredentials(settings, secret);
+    const failed = (error: unknown): InstalledHealth => ({ ...healthFailure(error), credentialsId });
+    const health = request("/v1/health", target, secret, {}, timeoutMs, fetchImpl).then(({ status, body }): InstalledHealth => {
+      if (status !== 200 || !isRecord(body) || body.status !== "ok" || typeof body.api_version !== "number" || !Number.isSafeInteger(body.api_version)) {
+        return failed(null);
+      }
+      return {
+        state: body.api_version === SUPPORTED_API_VERSION ? "compatible" : "mismatch",
+        apiVersion: body.api_version,
+        engineVersion: typeof body.engine_version === "string" ? body.engine_version.slice(0, 80) : null,
+        connectionId: id,
+        credentialsId,
+        tokenReadableByOthers: false,
+      };
+    }, failed);
+    const current = { id, settings, token: secret, health, confirmed: false };
+    session = current;
+    // A failed probe is shared by pending callers, then the next refresh may retry.
+    void health.then(({ state }) => {
+      current.confirmed = state === "compatible";
+      if (session === current && state !== "compatible" && state !== "mismatch") {
+        session = null;
+      }
+    });
+    return current;
+  }
+
+  async function call(
+    path: string,
+    init: RequestInit = {},
+    limitMs = timeoutMs,
+    impl: typeof fetch = fetchImpl,
+    stopRequest?: { credentialsId: number | null },
+  ) {
+    const settings = installedSettings?.();
+    const target = settings === undefined ? base : parseBase(settings.endpoint);
+    if (target === null) {
+      throw new Failure("not_configured", MESSAGES.not_configured, false);
+    }
+    const previous = session;
+    let current: typeof session = null;
+    const isStop = path === "/v1/safety/stop";
+    let sent = false;
+    try {
+      const { secret } = await token(settings);
+      if (settings !== undefined && !isStop) {
+        if (installedSettings?.() !== settings) {
+          throw new Failure("unreachable", DROPPED, false);
+        }
+        current = checkHealth(target, settings, secret);
+        if (init.method !== undefined && init.method !== "GET" && !current.confirmed) {
+          throw new Failure("not_configured", "시작 화면에서 엔진 API 연결과 호환 여부를 확인한다.", false);
+        }
+        const { state } = await current.health;
+        if (state !== "compatible") {
+          throw new Failure("not_configured", "시작 화면에서 엔진 API 연결과 호환 여부를 확인한다.", false);
+        }
+      }
+      if (installedSettings?.() !== settings || (current !== null && current !== session)) {
+        throw new Failure("unreachable", DROPPED, false);
+      }
+      if (settings !== undefined && stopRequest !== undefined) {
+        stopRequest.credentialsId = identifyCredentials(settings, secret);
+        if (session !== null && (session.settings !== settings || session.token !== secret)) session = null;
+      }
+      const requestConnectionId = session !== null && session.settings === settings && session.token === secret ? session.id : null;
+      sent = true;
+      const result = await request(path, target, secret, init, limitMs, impl);
+      const autoOn = settings !== undefined && path === "/v1/auto-trading" && init.method === "PUT" &&
+        result.status === 200 && autoTradingState(result.body)?.enabled === true;
+      const validAutoOn = autoOn && await token(settings).then((read) => read.secret === secret, () => false);
+      if (!isStop && (installedSettings?.() !== settings || (autoOn ? !validAutoOn : current !== null && current !== session))) {
+        throw new Failure("unreachable", DROPPED, true);
+      }
+      return { ...result, connectionId: requestConnectionId };
+    } catch (error) {
+      if (settings !== undefined && session !== null && session.settings === settings && (session === previous || session === current) &&
+          error instanceof Failure && (error.kind === "unauthorized" || (error.kind === "unreachable" && (sent || !isStop)))) {
+        session = null;
+      }
+      throw error;
     }
   }
 
@@ -512,6 +679,53 @@ export function createEngineSource(
       return keyCall(name, null);
     },
 
+    async loadInstalledHealth(): Promise<InstalledHealth> {
+      const settings = installedSettings?.();
+      const target = settings === undefined ? null : parseBase(settings.endpoint);
+      if (settings === undefined || target === null) {
+        return healthFailure(new Failure("not_configured", MESSAGES.not_configured, false));
+      }
+      const previous = session;
+      try {
+        const { secret, readableByOthers } = await token(settings);
+        if (installedSettings?.() !== settings) {
+          return healthFailure(null);
+        }
+        const checked = checkHealth(target, settings, secret);
+        const health = await checked.health;
+        const lostSession = session === null && health.state !== "compatible" && health.state !== "mismatch";
+        return installedSettings?.() === settings && (session === checked || lostSession)
+          ? { ...health, tokenReadableByOthers: readableByOthers }
+          : healthFailure(null);
+      } catch (error) {
+        if (session === previous && previous?.settings === settings) {
+          session = null;
+        }
+        return healthFailure(error);
+      }
+    },
+
+    async loadEngineFolders(expected: number, notBefore?: number | null): Promise<EngineFolders> {
+      if (notBefore === null || session?.id !== expected) return "unknown";
+      try {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const { status, body, connectionId } = await call("/v1/engine-check", {}, engineCheckTimeoutMs);
+          if (connectionId !== expected || status !== 200 || !isRecord(body)) return "unknown";
+          if (notBefore !== undefined) {
+            const checkedAt = engineTimestamp(body.checked_at);
+            if (checkedAt === null) return "unknown";
+            if (checkedAt < notBefore) continue;
+          }
+          if (body.status === "different") return "different";
+          return body.status === "same" && body.reason === null && Array.isArray(body.findings) && body.findings.length === 0
+            ? "same" : "unknown";
+        }
+      } catch {
+        // A folder check can fail on its own while the engine still answers.
+      }
+      return "unknown";
+    },
+
     async loadSession(): Promise<AuthSessionResult> {
       try {
         const { status, body } = await call("/v1/auth/session");
@@ -670,36 +884,48 @@ export function createEngineSource(
       const trimmed = reason.trim();
       let status: number;
       let body: unknown;
+      let date: string | null;
+      const stopRequest: { credentialsId: number | null } = { credentialsId: null };
       try {
-        ({ status, body } = await call("/v1/safety/stop", {
+        ({ status, body, date } = await call("/v1/safety/stop", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: trimmed === "" ? undefined : JSON.stringify({ reason: trimmed }),
-        }));
+        }, timeoutMs, fetchImpl, stopRequest));
       } catch (error) {
         const failure = toFailure(error);
         // 보내기 전에 실패했거나 엔진이 토큰을 거절했으면 정지되지 않은 것이 확실하다.
         const certain = !(error instanceof Failure) ? false : !error.sent || error.kind === "unauthorized";
-        return stopFailure(certain ? "not_stopped" : "maybe", failure.message);
+        return {
+          ...stopFailure(certain ? "not_stopped" : "maybe", failure.message),
+          ...(installedSettings === undefined ? {} : stopRequest),
+        };
       }
+      const installedFields = installedSettings === undefined ? {} : {
+        folderCheckNotBefore: pastDateSecond(date),
+        ...stopRequest,
+      };
       if (status === 200 && isRecord(body) && body.stopped === true) {
         const stop = body as unknown as StopResponse;
+        const haltTime = stop.already_halted === false ? engineTimestamp(stop.halt?.halted_at) : null;
         return {
           outcome: "stopped",
           stopped: true,
           alreadyHalted: stop.already_halted === true,
           haltedAt: stop.halt?.halted_at ?? null,
           message: null,
+          ...installedFields,
+          ...(installedSettings !== undefined && haltTime !== null ? { folderCheckNotBefore: haltTime } : {}),
         };
       }
       const error = isRecord(body) && isRecord(body.error) ? body.error : null;
       const code = typeof error?.code === "string" ? error.code : null;
       if (code !== null && Object.hasOwn(NOT_STOPPED_CODES, code)) {
-        return stopFailure("not_stopped", NOT_STOPPED_CODES[code]);
+        return { ...stopFailure("not_stopped", NOT_STOPPED_CODES[code]), ...installedFields };
       }
       // 엔진의 오류 글(3.2)에는 키·토큰이 없다. 모를 때만 덧붙인다.
-      const engineText = typeof error?.message === "string" ? error.message.slice(0, 300) : null;
-      return stopFailure("maybe", `(HTTP ${status}${code === null ? "" : `, ${code}`}${engineText === null ? "" : `: ${engineText}`})`);
+      const engineText = installedSettings === undefined && typeof error?.message === "string" ? error.message.slice(0, 300) : null;
+      return { ...stopFailure("maybe", `(HTTP ${status}${code === null ? "" : `, ${code}`}${engineText === null ? "" : `: ${engineText}`})`), ...installedFields };
     },
   };
 }

@@ -18,8 +18,8 @@ const STATUS = {
   running: false,
   run_started_at: null,
   last_request: null,
-  settings_file: "/home/me/.config/roboframework/docker-cleanup.json",
-  log_file: "/home/me/.local/state/roboframework/docker-cleanup.jsonl",
+  settings_file: "/example/config/docker-cleanup.json",
+  log_file: "/example/state/docker-cleanup.jsonl",
 };
 
 function json(body: unknown, status = 200): Response {
@@ -99,10 +99,12 @@ describe("Docker 정리의 엔진 쪽", () => {
     } finally {
       spy.mockRestore();
     }
-    expect(limits[0]).toBe(5000);
-    expect(limits[1]).toBe(130000);
-    expect(limits[2]).toBeGreaterThanOrEqual(360000);
-    expect(limits[3]).toBe(5000);
+    const requestLimits = limits.filter((limit) => limit !== 2000);
+    expect(requestLimits).toHaveLength(4);
+    expect(requestLimits[0]).toBe(5000);
+    expect(requestLimits[1]).toBe(130000);
+    expect(requestLimits[2]).toBeGreaterThanOrEqual(360000);
+    expect(requestLimits[3]).toBe(5000);
   });
 
   it("설정 바꾸기의 실패는 state의 enabled(참·거짓·null)를 읽고, 틀린 state는 null이다", async () => {
