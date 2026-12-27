@@ -35,18 +35,22 @@ _DAY = r"(\d{4}-\d{2}-\d{2})"
 _PAPER_REQUEST = re.compile(rf"(?:trade|list)-{_DAY}(?:-[rck][1-9][0-9]{{0,3}})?", re.ASCII)
 _LIVE_REQUEST = re.compile(rf"live-trade-{_DAY}-[0-9a-f]{{8}}", re.ASCII)
 
-_ROLLBACK_START = "rt:b:"
-_BUTTON_DATA_BYTES = 64
+# 달과 묶음 지문의 앞 16자. 끝의 계좌 글자는 옛 버튼에 없다.
+_ROLLBACK = re.compile(r"(rt:b:\d{4}-(?:0[1-9]|1[0-2]):[0-9a-f]{16})(?::([pl]))?", re.ASCII)
 _LETTERS = {AccountMode.PAPER: "p", AccountMode.LIVE: "l"}
 
 _TEXT_LIMIT = 4000  # 텔레그램의 한도 4,096에서 만료 줄의 자리를 뺐다.
 _NAME_LIMIT = 40
 _STEPS_LIMIT = 1500
-# 계좌번호(8자리나 10자리, 사이에 줄표나 빈칸이 있어도)와 키처럼 보이는 긴 글자.
+# 밖에서 받은 이름에서 가릴 것: 계좌번호(8자리나 10자리, 사이에 줄표나 빈칸이 있어도), 긴 숫자, 키처럼 보이는 긴 글자.
 _SECRETS = re.compile(
     r"[A-Za-z0-9+/=_-]{100,}|(?<!\d)\d{4}[- ]?\d{4}(?:[- ]?\d{2})?(?!\d)|\d{8,}|[A-Za-z0-9+_=-]{32,}",
     re.ASCII,
 )
+# 할 일(steps)은 우리 코드가 쓰는 글이라 계좌번호만 가린다. 컨테이너의 이름과 번호, 프로세스 번호는 그대로 둔다.
+_ACCOUNT = re.compile(r"(?<![0-9A-Za-z])\d{4}-?\d{4}(?:-?\d{2})?(?![0-9A-Za-z])", re.ASCII)
+_YEARS = re.compile(r"(?:19|20)\d{2} (?:19|20)\d{2}", re.ASCII)
+_DATE = re.compile(r"(?:19|20)\d{6}", re.ASCII)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -103,46 +107,37 @@ def account_of_request(request_id: object) -> AccountMode | None:
 
 
 def rollback_button(data: str, account: AccountMode) -> str:
-    """되돌리기 버튼의 값(rt:b:…) 끝에 계좌 한 글자를 붙인다.
+    """되돌리기 버튼의 값(rt:b:<달>:<지문>) 끝에 계좌 한 글자를 붙인다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
     if not isinstance(data, str) or not isinstance(account, AccountMode):
         raise TypeError("data must be str and account must be AccountMode")
-    # 끝 칸이 한 글자면 이미 계좌가 붙은 것이다.
-    if not data.startswith(_ROLLBACK_START) or len(data[len(_ROLLBACK_START) :].rpartition(":")[2]) < 2:
+    found = _ROLLBACK.fullmatch(data)
+    if found is None or found[2] is not None:
         raise ValueError("data must be a rollback button without an account")
-    marked = f"{data}:{_LETTERS[account]}"
-    if len(marked.encode()) > _BUTTON_DATA_BYTES:
-        raise ValueError(f"button data must fit in {_BUTTON_DATA_BYTES} bytes")
-    return marked
+    return f"{data}:{_LETTERS[account]}"
 
 
 def read_rollback_button(data: object) -> tuple[str, AccountMode] | None:
-    """되돌리기 버튼을 (계좌 글자를 뗀 값, 계좌)로 읽는다. 글자가 없으면 모의의 옛 버튼이다. 모르는 글자는 None이다.
+    """되돌리기 버튼을 (계좌 글자를 뗀 값, 계좌)로 읽는다. 글자가 없으면 모의의 옛 버튼이다. 꼴이 다르면 None이다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
-    if not isinstance(data, str) or not data.startswith(_ROLLBACK_START):
+    found = _ROLLBACK.fullmatch(data) if isinstance(data, str) else None
+    if found is None:
         return None
-    base, _, last = data.rpartition(":")
-    if len(last) > 1:
-        return data, AccountMode.PAPER
-    for account, letter in _LETTERS.items():
-        # 뗀 값도 되돌리기 버튼의 값이어야 한다.
-        if last == letter and len(base[len(_ROLLBACK_START) :].rpartition(":")[2]) > 1:
-            return base, account
-    return None
+    return found[1], AccountMode.LIVE if found[2] == _LETTERS[AccountMode.LIVE] else AccountMode.PAPER
 
 
 def live_approval(day: date, expires_at: datetime, orders: Sequence[LiveOrder], *, changed_day: int | None = None) -> str:
-    """실전의 주문을 승인받는 글. changed_day는 묶음이나 정책이 바뀐 뒤 몇째 거래일인지다(1부터).
+    """실전의 주문을 승인받는 글. changed_day는 묶음이나 정책이 바뀐 뒤 몇째 거래일인지다(1~3).
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
     require_aware(expires_at, "expires_at")
-    if changed_day is not None and (type(changed_day) is not int or changed_day < 1):
-        raise ValueError("changed_day must be a positive int")
+    if changed_day is not None and (type(changed_day) is not int or not 1 <= changed_day <= _ASK_DAYS):
+        raise ValueError(f"changed_day must be 1-{_ASK_DAYS}")
     lines = [f"{LIVE_HEAD} 실제 돈으로 하는 {_day(day)} 주문이에요. 승인할까요?", ""]
     if changed_day is not None:
         lines += [
@@ -180,6 +175,11 @@ def live_sell_plan(day: date, orders: Sequence[LiveOrder]) -> str:
     """
     if any(order.side is not OrderSide.SELL for order in orders):
         raise ValueError("a sell plan must not have a buy order")
+    if not orders:
+        return (
+            f"{LIVE_HEAD} 실제 돈의 계좌에서 {_day(day)}에 팔 것이 없어요. 이 날은 주문하지 않아요.\n"
+            "지금 허가는 팔기만 하는 것이라 새로 사지도 않아요."
+        )
     return _fits(
         [
             f"{LIVE_HEAD} 실제 돈의 계좌에서 {_day(day)}에 팔 것이에요.",
@@ -187,7 +187,7 @@ def live_sell_plan(day: date, orders: Sequence[LiveOrder]) -> str:
             "",
             *_order_lines(orders),
             "",
-            "팔지 않으려면 /halt 를 보내세요.",
+            "팔지 않으려면 /halt 를 보내세요. 모의도 함께 멈춰요.",
         ]
     )
 
@@ -229,7 +229,7 @@ def resume_which_account() -> str:
     """
     return (
         f"{LIVE_HEAD} 실제 돈과 {PAPER_HEAD} 가운데 어느 쪽인지 적지 않아 아무것도 풀지 않았어요.\n"
-        "두 계좌의 긴급 정지는 그대로예요. 계좌를 적어 다시 보내세요."
+        "두 계좌의 긴급 정지는 그대로예요. 모의를 풀려면 계좌를 적어 다시 보내세요. 실전은 컴퓨터에서 풀어요."
     )
 
 
@@ -362,7 +362,7 @@ def _fits(lines: Sequence[str]) -> str:
 
 
 def _steps(steps: str) -> list[str]:
-    text = _hide(steps).strip()[:_STEPS_LIMIT] if isinstance(steps, str) else ""
+    text = _ACCOUNT.sub(_keep_dates, steps).strip()[:_STEPS_LIMIT] if isinstance(steps, str) else ""
     return ["컴퓨터에서 바로 할 일:", text or "컴퓨터에서 직접 멈추고 확인하세요."]
 
 
@@ -374,7 +374,21 @@ def _name(text: str) -> str:
 
 
 def _hide(text: str) -> str:
-    return _SECRETS.sub("(가림)", text)
+    return _SECRETS.sub(_keep_dates, text)
+
+
+def _keep_dates(found: re.Match[str]) -> str:
+    """상품 이름의 만기일(20251231)과 연도 둘(2030 2040)은 남기고 그 밖은 가린다."""
+    text = found[0]
+    if _YEARS.fullmatch(text):
+        return text
+    if _DATE.fullmatch(text):
+        try:
+            datetime.strptime(text, "%Y%m%d")
+        except ValueError:
+            return "(가림)"
+        return text
+    return "(가림)"
 
 
 def _day(day: date) -> str:

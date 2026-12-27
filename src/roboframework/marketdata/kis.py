@@ -595,10 +595,7 @@ class KisSession:
         """허용 표에 있는 요청 하나를 보내고 성공한 응답을 돌려준다. 한도 초과와 거부된 토큰은 다시 보낸다."""
         if method not in ("GET", "POST"):
             raise ValueError(f"method must be GET or POST, got {method!r}")
-        asked = (method, tr_id, path)
-        # 실전이면 만들 때 받은 표와 상관없이 다시 본다.
-        live = self._environment is KisEnvironment.LIVE
-        if asked not in self._allowed or (live and not self._is_live_query(asked)):
+        if not self._is_allowed((method, tr_id, path)):
             raise UnsupportedRequestError(
                 self.hide(f"{method} {tr_id} {path} is not an allowed KIS request"), code=NOT_ALLOWED_CODE
             )
@@ -656,9 +653,18 @@ class KisSession:
                     continue
             raise error
 
+    def _is_allowed(self, asked: tuple[str, str, str]) -> bool:
+        # 실전이면 만들 때 받은 표와 상관없이 다시 본다.
+        live = self._environment is KisEnvironment.LIVE
+        return asked in self._allowed and (not live or self._is_live_query(asked))
+
     def _is_live_query(self, asked: tuple[str, str, str]) -> bool:
         # 실전으로는 어떤 표로도 POST를 보내지 않는다. 토큰 발급은 이 길을 지나지 않는다.
+        # 주문은 실전 계좌의 연결(broker/kis_live.py)이 _is_allowed와 _before_send에서 따로 본다.
         return asked[0] == "GET" and asked in self._live_queries
+
+    def _before_send(self, request: HttpRequest) -> None:
+        """요청마다 간격을 기다린 뒤, 보내기 바로 앞에 부른다. 예외를 내면 보내지 않는다."""
 
     def hide(self, text: str) -> str:
         """키, 접근 토큰, 가릴 문자열을 ***로 가린다."""
@@ -682,6 +688,7 @@ class KisSession:
 
     def _exchange(self, request: HttpRequest, label: str) -> tuple[HttpResponse, object]:
         self._pacer.wait()
+        self._before_send(request)
         response = send_request(self._http, request, label=label, hide=self.hide)
         try:
             payload: object = json.loads(response.body.decode("utf-8"))

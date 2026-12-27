@@ -152,11 +152,11 @@
 
 ### 3.4 허가와 실전 연결의 코드
 
-5단계에서 만든 것이다. **주문하는 코드는 없다.** 지금은 어떤 허가도 만들어지지 않으므로(아래) 실전 연결도 만들어지지 않는다.
+5단계에서 만들고 8단계에서 주문 구현을 더한 것이다. **주문하는 코드는 있지만 상수가 거짓이라 요청이 나가지 않는다.** 지금은 어떤 허가도 만들어지지 않으므로(아래) 실전 연결도 만들어지지 않는다.
 
 | 모듈 | 하는 일 |
 | --- | --- |
-| [live_release](../../../src/roboframework/trading/live_release.py) | 상수 둘. [LIVE_ORDERS_RELEASED](../../../src/roboframework/trading/live_release.py#LIVE_ORDERS_RELEASED)(거짓. 결정 나 앞에는 바꾸지 않는다. **지금 이것을 보는 코드는 없다.** 아래의 "8단계가 할 일")와 [LIVE_RELEASE](../../../src/roboframework/trading/live_release.py#LIVE_RELEASE)(처음 값 1) |
+| [live_release](../../../src/roboframework/trading/live_release.py) | 상수 둘. [LIVE_ORDERS_RELEASED](../../../src/roboframework/trading/live_release.py#LIVE_ORDERS_RELEASED)(거짓. 결정 나 앞에는 바꾸지 않는다. [실전 구현](Connectors.md#566-주문의-자물쇠)이 요청마다 본다)와 [LIVE_RELEASE](../../../src/roboframework/trading/live_release.py#LIVE_RELEASE)(처음 값 1. 허가를 만들 수 있게 되기 앞의 고침은 세지 않는다) |
 | [live_permit](../../../src/roboframework/trading/live_permit.py) | 허가 파일과 `account.json`을 읽고 쓰고, 계좌의 확인값을 셈한다 |
 | [live_access](../../../src/roboframework/trading/live_access.py) | [LiveAccess](../../../src/roboframework/trading/live_access.py#LiveAccess): 허가, 계좌의 짝, 장부를 파일에서 물을 때마다 새로 읽어 [LiveGuard](EngineTrading.md#82-실전에서만-보는-것)에 답한다 |
 | [open_broker](../../../src/roboframework/trading/open_broker.py) | 증권사 연결을 만드는 함수 하나 |
@@ -189,10 +189,10 @@
 3. 키에서 셈한 확인값이 허가와 `account.json`의 것과 같다(4.2의 2). 아니면 `WRONG_ACCOUNT`다. 그 뒤 주문마다 허가를 새로 읽을 때도 이 확인값과 견준다.
 4. 실전 구현(`broker/kis_live.py`)을 가져와 `allow_live`를 참으로 주어 만든다. 저장소에서 이 둘을 하는 곳은 여기 하나이고, [시험](../../../tests/unit/roboframework/trading/test_open_broker.py)이 소스를 훑어 본다. 인자로 주기, 변수나 칸에 참을 담기, 인자의 처음 값을 참으로 두기를 잡는다. 이것은 실수를 잡는 것이고 **일부러 피하는 꼴은 못 잡는다**: 이름 없이 차례로 넘긴 참, 다른 이름의 묶음을 `**`로 넘기기, 이어 붙인 글자, `allow_live` 속성을 덮어쓴 하위 클래스. 그것은 사람의 검토가 본다. 만드는 것만으로는 증권사를 부르지 않는다.
 
-**남는 것과 8단계가 할 일.**
+**남는 것과 8단계가 한 일.**
 
-- `live permit`이 허가를 만들지 못하게 막아도, 허가 파일은 보통 파일이다. 열쇠 파일과 계좌번호를 가진 사람이 확인값을 셈해 규칙에 맞는 파일을 **손으로 쓰면 조회까지는 된다**. 사용자의 계정과 키를 이미 가진 사람의 일이라 이 코드로는 막지 않는다. 주문은 되지 않는다. 막는 것은 허가도 상수도 아니라 **주문하는 코드가 없는 것**이다(실전 구현의 주문과 취소는 보내지 않고 실패한다).
-- 그래서 8단계는 주문 구현을 넣을 때 **`LIVE_ORDERS_RELEASED`를 보는 코드와 그 시험을 같은 커밋에** 넣는다. 상수가 거짓이면 허가가 어떤 단계이든, 손으로 쓴 것이든 주문과 취소의 요청이 0건이어야 한다. 이것이 없으면 손으로 쓴 `run` 허가로 주문이 나간다.
+- `live permit`이 허가를 만들지 못하게 막아도, 허가 파일은 보통 파일이다. 열쇠 파일과 계좌번호를 가진 사람이 확인값을 셈해 규칙에 맞는 파일을 **손으로 쓰면 조회까지는 된다**. 사용자의 계정과 키를 이미 가진 사람의 일이라 이 코드로는 막지 않는다. 주문은 되지 않는다. 막는 것은 상수다.
+- 그래서 8단계는 주문 구현과 **`LIVE_ORDERS_RELEASED`를 보는 코드와 그 시험을 같은 커밋에** 넣었다. 상수가 거짓이면 허가가 어떤 단계이든, 손으로 쓴 것이든 주문과 취소의 요청이 0건이다. `open_broker`는 아직 주문마다의 허가(`order_permit`)와 주문 기록(`order_journal_path`)을 넘기지 않아, 상수가 참이어도 주문은 거절된다. 잇는 것은 engine의 몫이고 연습(11단계) 앞에 한다.
 
 **목표의 묶음(4.2의 3).** `LiveAccess`가 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`의 장부와 `ROBOFRAMEWORK_LIVE_POLICY_POINTER` 폴더의 `current.json`을 읽는다. 장부의 지금 줄이 오늘부터 쓰이는 것이고, 가리키는 파일이 그 줄의 것이고, 목표 파일의 묶음([read_target_bundle](../../../src/roboframework/trading/bundle_sources.py#read_target_bundle))이 장부의 묶음과 같아야 한다. 묶음의 칸을 몰라 같은지 정할 수 없는 것도 다른 것이다. 장부가 현금이면 목표에 종목이 하나도 없어야 한다. 현금을 가리키는 파일과 목표에 더 적을 칸은 7단계에서 정한다. `run` 허가가 세는 첫 거래일도 이 줄의 `from`이다.
 
@@ -532,6 +532,7 @@ python -m roboframework.trading live revoke
 | 8 | 다시 배운 모델을 실전에 넣는 버튼을 누른 뒤 | **3거래일은 다시 승인** / 바로 맡김 | 잘못 누른 것을 돌릴 틈이 있다 |
 | 9 | 실전의 긴급 정지를 텔레그램의 `/resume`으로 풀 수 있게 하나 | **풀지 못함(컴퓨터의 명령으로만)** / 계좌를 적으면 풀림 | 전화기를 잃었을 때 멈춘 매매가 다시 돌지 않는다. 급히 다시 켜야 할 일은 드물다 |
 | 10 | 모두 파는 날에도 `/halt`가 그 매도까지 막는다 | **그대로 막음** / 파는 것은 막지 않음 | 멈춤의 뜻이 하나여야 급할 때 헷갈리지 않는다. 글에 모의도 함께 멈춘다고 적는다 |
+| 11 | 실전 계좌의 증거금을 100%로 둘까 | **100%로 두고, 켜기 앞에 앱에서 확인** / 그대로 | 증거금이 40%인 계좌면 매수 주문이 빚으로 사는 미수가 될 수 있다. 주문 코드로는 막지 못한다([커넥터 설계 5.6.7](Connectors.md#567-확인하지-못한-것)) |
 
 앞서 물은 셋(R79, [7.4의 표](EngineEvolution.md#74-실제-돈까지의-차례))의 답도 있어야 켜기의 한 달이 시작된다. 허가의 길이(45일, 92일, 30일)와 시험 회차 세 날은 리드가 처음 값으로 정하고 뒤에 검토한다.
 

@@ -6,30 +6,18 @@
 """
 
 import argparse
-import json
 import logging
 import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from roboframework.broker.client import (
-    AccountMode,
-    BrokerError,
-    Order,
-    OrderRequest,
-    OrderSide,
-    OrderStatus,
-    OrderType,
-)
+from roboframework.broker.client import AccountMode, BrokerError, Order, OrderStatus
 from roboframework.broker.kis_account import (
     KST,
     ORDERS_PATH,
-    KisAccount,
     KisBrokerError,
     KisQueryCodes,
     UnsupportedOrderError,
@@ -38,33 +26,27 @@ from roboframework.broker.kis_account import (
     read_named,
     split_account,
 )
-from roboframework.market import AssetClass, Instrument, Market, require_aware
-from roboframework.marketdata.files import write_private_file
+from roboframework.broker.kis_orders import DuplicateOrderError, JournalEntry, KisOrderAccount, KisOrderCodes
+from roboframework.market import Instrument, require_aware
 from roboframework.marketdata.http import HttpRequest, HttpResponse, require_callable
 from roboframework.marketdata.kis import KisEnvironment
-from roboframework.marketdata.source import FailureKind
+
+__all__ = [
+    "PAPER_CALLS",
+    "DuplicateOrderError",
+    "KisBrokerError",
+    "KisPaperBroker",
+    "UnsupportedOrderError",
+    "main",
+]
 
 _LOG = logging.getLogger(__name__)
 
 _QUERIES = KisQueryCodes(balance="VTTC8434R", buyable="VTTC8908R", orders="VTTC0081R")
-_SELL_TR_ID = "VTTC0011U"
-_BUY_TR_ID = "VTTC0012U"
-_ORDER_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
-_CANCEL_TR_ID = "VTTC0013U"
-_CANCEL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+_ORDERS = KisOrderCodes(sell="VTTC0011U", buy="VTTC0012U", cancel="VTTC0013U")
 # 모의 계좌 연결이 보낼 수 있는 요청(방법, 거래 ID, 경로) 전부.
 # @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
-PAPER_CALLS: frozenset[tuple[str, str, str]] = frozenset(
-    {
-        *_QUERIES.calls,
-        ("POST", _SELL_TR_ID, _ORDER_PATH),
-        ("POST", _BUY_TR_ID, _ORDER_PATH),
-        ("POST", _CANCEL_TR_ID, _CANCEL_PATH),
-    }
-)
-
-_JOURNAL_DAYS = 30
-_TRADABLE = frozenset({AssetClass.STOCK, AssetClass.ETF})
+PAPER_CALLS: frozenset[tuple[str, str, str]] = _QUERIES.calls | _ORDERS.calls
 
 _APP_KEY_NAME = "KIS_PAPER_APP_KEY"
 _APP_SECRET_NAME = "KIS_PAPER_APP_SECRET"
@@ -72,71 +54,7 @@ _ACCOUNT_NAME = "KIS_PAPER_ACCOUNT_NO"
 _DAY = re.compile(r"[0-9]{8}")
 
 
-class DuplicateOrderError(BrokerError):
-    """같은 client_order_id의 주문을 이미 보냈다. 증권사를 부르기 전에 낸다.
-
-    @doc: knowledge/semantic/design/Connectors.md#554-주문과-취소
-    """
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _JournalEntry:
-    day: str
-    order_id: str
-    orgno: str | None
-    request: OrderRequest
-
-    def to_json(self) -> dict[str, object]:
-        request = self.request
-        return {
-            "date": self.day,
-            "order_id": self.order_id,
-            "orgno": self.orgno,
-            "client_order_id": request.client_order_id,
-            "symbol": request.instrument.symbol,
-            "asset_class": str(request.instrument.asset_class),
-            "side": str(request.side),
-            "quantity": str(request.quantity),
-            "order_type": str(request.order_type),
-            "limit_price": None if request.limit_price is None else str(request.limit_price),
-        }
-
-    @classmethod
-    def from_json(cls, data: object) -> "_JournalEntry":
-        if not isinstance(data, dict):
-            raise ValueError("journal entry must be an object")
-        day, order_id = data.get("date"), data.get("order_id")
-        if not isinstance(day, str) or not _DAY.fullmatch(day):
-            raise ValueError("journal entry has no date")
-        if not isinstance(order_id, str) or not order_id:
-            raise ValueError("journal entry has no order id")
-        orgno = data.get("orgno")
-        if orgno is not None and not isinstance(orgno, str):
-            raise ValueError("journal entry has a bad orgno")
-        limit_price = data.get("limit_price")
-        request = OrderRequest(
-            instrument=Instrument(
-                market=Market.KR,
-                symbol=_text(data, "symbol"),
-                asset_class=AssetClass(_text(data, "asset_class")),
-            ),
-            side=OrderSide(_text(data, "side")),
-            quantity=Decimal(_text(data, "quantity")),
-            order_type=OrderType(_text(data, "order_type")),
-            limit_price=None if limit_price is None else Decimal(_text(data, "limit_price")),
-            client_order_id=_text(data, "client_order_id"),
-        )
-        return cls(day=day, order_id=order_id, orgno=orgno, request=request)
-
-
-def _text(data: Mapping[str, object], name: str) -> str:
-    value = data.get(name)
-    if not isinstance(value, str):
-        raise ValueError(f"{name} must be a string")
-    return value
-
-
-class KisPaperBroker(KisAccount):
+class KisPaperBroker(KisOrderAccount):
     """한국투자증권 모의투자 계좌 하나. 조회, 주문, 취소를 모의 주소로만 보낸다.
 
     @doc: knowledge/semantic/design/Connectors.md#551-만들기
@@ -144,6 +62,7 @@ class KisPaperBroker(KisAccount):
     """
 
     _codes = _QUERIES
+    _order_codes = _ORDERS
     _environment = KisEnvironment.PAPER
     _allowed = PAPER_CALLS
     _log = _LOG
@@ -229,78 +148,6 @@ class KisPaperBroker(KisAccount):
     def _get_open_orders(self) -> Iterable[Order]:
         return tuple(order for order, _ in self._today_orders() if order.status.is_open)
 
-    def _place_order(self, request: OrderRequest) -> Order:
-        self._check_order(request)
-        journal = self._read_journal()
-        if any(e.request.client_order_id == request.client_order_id for e in journal):
-            raise DuplicateOrderError(
-                f"client_order_id {request.client_order_id!r} was already sent"
-            )
-        body = {
-            **self._account(),
-            "PDNO": request.instrument.symbol,
-            "ORD_DVSN": "01" if request.order_type is OrderType.MARKET else "00",
-            "ORD_QTY": _integer_text(request.quantity),
-            "ORD_UNPR": "0" if request.limit_price is None else _integer_text(request.limit_price),
-            "EXCG_ID_DVSN_CD": "KRX",
-        }
-        if request.side is OrderSide.SELL:
-            body["SLL_TYPE"] = "01"
-        tr_id = _SELL_TR_ID if request.side is OrderSide.SELL else _BUY_TR_ID
-        reply = self._call(tr_id, _ORDER_PATH, method="POST", body=body)
-        outputs = self._rows(reply.payload, "output")
-        order_id = _either(outputs[0], "ODNO") if outputs else None
-        if order_id is None:
-            raise self._malformed("order was accepted but the response has no order number")
-        now = require_aware(self._clock(), "clock()").astimezone(KST)
-        submitted_at = kst_time(now.date(), _either(outputs[0], "ORD_TMD")) or now
-        entry = _JournalEntry(
-            day=now.strftime("%Y%m%d"),
-            order_id=order_id,
-            orgno=_either(outputs[0], "KRX_FWDG_ORD_ORGNO"),
-            request=request,
-        )
-        try:
-            self._write_journal([*journal, entry], now.date())
-        except OSError as error:
-            raise KisBrokerError(
-                f"order {order_id} was placed but the order journal could not be saved: "
-                f"{type(error).__name__}",
-                kind=FailureKind.STORAGE,
-            ) from None
-        _LOG.info("placed order %s (%s)", order_id, request.client_order_id)
-        return Order(
-            order_id=order_id,
-            request=request,
-            status=OrderStatus.PENDING,
-            filled_quantity=Decimal(0),
-            submitted_at=submitted_at,
-        )
-
-    def _cancel_order(self, order_id: str) -> Order:
-        order, row = self._find_today_order(order_id)
-        if not order.status.is_open:
-            raise BrokerError(f"order {order_id} is {order.status} and cannot be cancelled")
-        entry = self._journal_index().get((self._field(row, "ord_dt"), order_id))
-        orgno = (entry.orgno if entry is not None else None) or optional(row, "ord_gno_brno")
-        if orgno is None:
-            raise self._malformed(f"order {order_id} has no exchange order organization number")
-        body = {
-            **self._account(),
-            "KRX_FWDG_ORD_ORGNO": orgno,
-            "ORGN_ODNO": order_id,
-            "ORD_DVSN": optional(row, "ord_dvsn_cd") or "00",
-            "RVSE_CNCL_DVSN_CD": "02",
-            "ORD_QTY": _integer_text(order.remaining_quantity),
-            "ORD_UNPR": "0",
-            "QTY_ALL_ORD_YN": "Y",
-            "EXCG_ID_DVSN_CD": "KRX",
-        }
-        self._call(_CANCEL_TR_ID, _CANCEL_PATH, method="POST", body=body)
-        _LOG.info("sent cancel of order %s", order_id)
-        cancelled, _ = self._find_today_order(order_id)
-        return cancelled
-
     def _today_orders(self) -> list[tuple[Order, dict[str, object]]]:
         today = require_aware(self._clock(), "clock()").astimezone(KST).date()
         params = self._orders_params(today, filled="00", order="00")
@@ -326,7 +173,7 @@ class KisPaperBroker(KisAccount):
         raise KisBrokerError(f"order {order_id} is not among today's orders")
 
     def _order_from_row(
-        self, row: dict[str, object], journal: Mapping[tuple[str, str], _JournalEntry]
+        self, row: dict[str, object], journal: Mapping[tuple[str, str], JournalEntry]
     ) -> Order:
         day = self._field(row, "ord_dt")
         order_id = self._field(row, "odno")
@@ -369,57 +216,6 @@ class KisPaperBroker(KisAccount):
                 submitted_at=submitted_at,
             )
         )
-
-    def _check_order(self, request: OrderRequest) -> None:
-        instrument = request.instrument
-        if instrument.market is not Market.KR or instrument.asset_class not in _TRADABLE:
-            raise UnsupportedOrderError(
-                f"only domestic stocks and ETFs can be ordered, got {instrument.asset_class}"
-            )
-        if request.quantity != request.quantity.to_integral_value():
-            raise UnsupportedOrderError(f"quantity must be whole shares, got {request.quantity}")
-        price = request.limit_price
-        if price is not None and price != price.to_integral_value():
-            raise UnsupportedOrderError(f"limit_price must be whole won, got {price}")
-
-    def _read_journal(self) -> list[_JournalEntry]:
-        try:
-            text = self._journal_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise KisBrokerError(
-                f"cannot read the order journal: {type(error).__name__}", kind=FailureKind.STORAGE
-            ) from None
-        try:
-            data = json.loads(text)
-            if not isinstance(data, dict) or not isinstance(data.get("orders"), list):
-                raise ValueError("order journal must hold an orders list")
-            return [_JournalEntry.from_json(item) for item in data["orders"]]
-        except (ValueError, TypeError, InvalidOperation) as error:
-            raise KisBrokerError(
-                f"order journal is malformed: {type(error).__name__}", kind=FailureKind.STORAGE
-            ) from None
-
-    def _journal_index(self) -> dict[tuple[str, str], _JournalEntry]:
-        return {(entry.day, entry.order_id): entry for entry in self._read_journal()}
-
-    def _sent_requests(self) -> Mapping[tuple[str, str], OrderRequest]:
-        return {key: entry.request for key, entry in self._journal_index().items()}
-
-    def _write_journal(self, entries: Sequence[_JournalEntry], today: date) -> None:
-        oldest = (today - timedelta(days=_JOURNAL_DAYS)).strftime("%Y%m%d")
-        kept = [entry.to_json() for entry in entries if entry.day >= oldest]
-        write_private_file(self._journal_path, json.dumps({"orders": kept}, ensure_ascii=False))
-
-
-def _either(row: Mapping[str, object], name: str) -> str | None:
-    """문서의 표와 예가 대소문자를 달리 적은 필드를 둘 다 받는다."""
-    return optional(row, name) or optional(row, name.lower())
-
-
-def _integer_text(value: Decimal) -> str:
-    return str(int(value))
 
 
 def main(

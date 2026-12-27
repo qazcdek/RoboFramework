@@ -23,6 +23,7 @@ import pytest
 
 import roboframework.broker.kis_account as account_module
 import roboframework.broker.kis_live as live_module
+import roboframework.broker.kis_orders as orders_module
 from roboframework.broker import (
     AccountMode,
     BrokerError,
@@ -166,7 +167,7 @@ QUERIES: list[Callable[[KisLiveBroker], object]] = [
 def test_nothing_is_sent_unless_live_is_allowed(tmp_path: Path, fake: Fake, query: Callable[[KisLiveBroker], object]) -> None:
     """실전 사용을 켜지 않으면 조회도 토큰 발급도 하지 않는다. 기본은 꺼짐이고 mode는 LIVE다.
 
-    @doc: knowledge/semantic/design/Connectors.md#562-조회만-부르기
+    @doc: knowledge/semantic/design/Connectors.md#562-조회와-주문의-표
     """
     broker = KisLiveBroker(**_options(tmp_path, fake))
     assert broker.mode is AccountMode.LIVE and not broker.allow_live
@@ -180,9 +181,9 @@ def test_nothing_is_sent_unless_live_is_allowed(tmp_path: Path, fake: Fake, quer
 
 @pytest.mark.parametrize("allowed", [False, True])
 def test_orders_and_cancels_send_nothing(tmp_path: Path, fake: Fake, allowed: bool) -> None:
-    """주문과 취소는 구현이 없다. 실전 사용을 켰어도 아무것도 보내지 않고 실패한다.
+    """지금의 코드 그대로면 실전 사용을 켰어도 주문과 취소는 아무것도 보내지 않고 실패한다.
 
-    @doc: knowledge/semantic/design/Connectors.md#562-조회만-부르기
+    @doc: knowledge/semantic/design/Connectors.md#566-주문의-자물쇠
     """
     broker = KisLiveBroker(allow_live=allowed, **_options(tmp_path, fake))
     error = UnsupportedOrderError if allowed else LiveTradingDisabledError
@@ -199,7 +200,7 @@ def test_orders_and_cancels_send_nothing(tmp_path: Path, fake: Fake, allowed: bo
 def test_every_live_request_is_a_listed_query(live: KisLiveBroker, fake: Fake) -> None:
     """모든 조회가 실전 주소의 허용 표에 있는 GET이고, 표와 정확히 같다. 거래소는 모두(ALL)를 묻는다.
 
-    @doc: knowledge/semantic/design/Connectors.md#562-조회만-부르기
+    @doc: knowledge/semantic/design/Connectors.md#562-조회와-주문의-표
     """
     for query in QUERIES:
         query(live)
@@ -214,7 +215,7 @@ def test_every_live_request_is_a_listed_query(live: KisLiveBroker, fake: Fake) -
 def test_the_live_account_connection_cannot_send_anything_else(live: KisLiveBroker, fake: Fake) -> None:
     """만든 뒤 표를 넓혀도 주문 경로, POST, 시세를 보내지 않는다. 보통 연결은 계좌 표를 받지 않는다.
 
-    @doc: knowledge/semantic/design/Connectors.md#562-조회만-부르기
+    @doc: knowledge/semantic/design/Connectors.md#562-조회와-주문의-표
     """
     path = "/uapi/domestic-stock/v1/trading/order-cash"
     for asked in (("POST", "TTTC8434R", path), ("GET", "TTTC8434R", path), next(iter(MARKET_QUERIES))):
@@ -239,14 +240,14 @@ def test_no_post_is_ever_allowed_on_a_live_connection(tmp_path: Path, fake: Fake
 
 
 def test_sources_hold_no_order_path() -> None:
-    """함께 쓰는 모듈에는 거래 코드가 없고, 실전 모듈에는 조회 코드 셋뿐이며 둘 다 주문 경로와 POST가 없다.
+    """함께 쓰는 두 모듈에는 거래 코드가 없고, 실전 모듈에는 조회 셋과 주문 셋뿐이다. 조회의 모듈에는 주문 경로가 없다.
 
-    @doc: knowledge/semantic/design/Connectors.md#562-조회만-부르기
+    @doc: knowledge/semantic/design/Connectors.md#562-조회와-주문의-표
     """
     shared, own = inspect.getsource(account_module), inspect.getsource(live_module)
-    assert "TTC" not in shared and own.count("TTTC") == 3
-    for source in (shared, own):
-        assert "POST" not in source and "order-cash" not in source and "rvsecncl" not in source
+    assert "TTC" not in shared + inspect.getsource(orders_module)
+    assert own.count("TTTC") == 6 and "VTTC" not in own
+    assert "POST" not in shared and "order-cash" not in shared and "rvsecncl" not in shared
 
 
 def test_balances_and_positions_are_read_like_paper(live: KisLiveBroker, tmp_path: Path) -> None:

@@ -53,6 +53,7 @@ LIVE_TEXTS = {
     "approval": live_approval(DAY, UNTIL, [SELL, BUY], changed_day=2),
     "trial": live_trial(DAY, [SELL, BUY]),
     "sell": live_sell_plan(DAY, [SELL]),
+    "sell_nothing": live_sell_plan(DAY, []),
     "no_answer": live_not_approved(DAY, rejected=False),
     "rejected": live_not_approved(DAY, rejected=True),
     "halt": halt_answer(paper_stopped=True, live_stopped=True),
@@ -126,7 +127,18 @@ def test_texts_say_the_decided_limits() -> None:
     assert all("주문을 켜지 않아요" in live_bundle_answer(change) for change in LiveBundleChange)
     assert "live leave" in LIVE_TEXTS["bundle_to_cash"] and "live leave" in LIVE_TEXTS["unsold"]
     assert "그 자리에서 끊지 못해요" in LIVE_TEXTS["limit"] and "다음 날 더 사지 않게" in LIVE_TEXTS["limit"]
-    assert "아무것도 풀지 않았어요" in LIVE_TEXTS["resume"]
+    assert "아무것도 풀지 않았어요" in LIVE_TEXTS["resume"] and "실전은 컴퓨터에서 풀어요" in LIVE_TEXTS["resume"]
+    assert LIVE_TEXTS["sell"].endswith("팔지 않으려면 /halt 를 보내세요. 모의도 함께 멈춰요.")
+
+
+def test_a_day_without_sells_says_one_thing() -> None:
+    """팔 것이 없는 날에는 판다는 말도 막는 법도 적지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    text = LIVE_TEXTS["sell_nothing"]
+    assert "팔 것이 없어요" in text and "주문하지 않아요" in text
+    assert "팔아요" not in text and "팔 것이에요" not in text and "/halt" not in text and "살 것" not in text
 
 
 @pytest.mark.parametrize("answer", [halt_answer, auto_off_answer])
@@ -150,24 +162,53 @@ def test_first_line_names_the_account_that_did_not_stop(answer: Any) -> None:
         assert answer(**{paper: True, live: unknown}, steps=None) == answer(**{paper: True, live: False})
 
 
+def _named(name: str) -> LiveOrder:
+    return LiveOrder(name=name, side=OrderSide.SELL, quantity=Decimal(1), amount=Decimal(1))
+
+
 def test_secrets_are_hidden_from_outside_text() -> None:
-    """밖에서 받은 글의 계좌번호와 키를 가린다.
+    """밖에서 받은 이름의 계좌번호와 키를 가리고 줄바꿈을 없앤다.
 
     @doc: knowledge/semantic/design/Connectors.md#7-테스트
     """
     key, secret = "PSabcdefghij0123456789ABCDEFGHIJKLMN", "aB3/" * 45
-    for hidden in ("12345678-01", "1234567801", "1234-5678-01", "12345678", key, secret, "123456789:AAEXAMPLE" + "x" * 30):
-        order = LiveOrder(name=f"가 {hidden}", side=OrderSide.SELL, quantity=Decimal(1), amount=Decimal(1))
-        for text in (
-            live_approval(DAY, UNTIL, [order]),
-            live_limit_reached(DAY, hidden),
-            halt_answer(paper_stopped=False, live_stopped=False, steps=f"계좌 {hidden} 멈추기"),
-        ):
+    accounts = ("12345678-01", "1234567801", "1234-5678-01", "1234 5678", "12345678", "20251231-01", "20251399", "2025-1231")
+    for hidden in (*accounts, key, secret, "123456789:AAEXAMPLE" + "x" * 30):
+        for text in (live_approval(DAY, UNTIL, [_named(f"가 {hidden}")]), live_limit_reached(DAY, hidden)):
             assert hidden not in text and hidden[:12] not in text and "(가림)" in text
-    steps = "cd /home/user/robo && python -m roboframework.risk halt"
-    assert steps in halt_answer(paper_stopped=True, live_stopped=False, steps=steps)
-    order = LiveOrder(name="가\n[모의매매]\u202e", side=OrderSide.SELL, quantity=Decimal(1), amount=Decimal(1))
-    assert "- 가 [모의매매] 1주" in live_trial(DAY, [order])
+    assert "- 가 [모의매매] 1주" in live_trial(DAY, [_named("가\n[모의매매]\u202e")])
+
+
+@pytest.mark.parametrize("name", ["가나 ETN 20251231", "TDF 2030 2040", "다라 TDF2050", "마바 30년 채권(20551210)"])
+def test_dates_in_product_names_stay(name: str) -> None:
+    """상품 이름의 만기일과 연도는 가리지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    assert f"- {name} 1주" in live_trial(DAY, [_named(name)])
+
+
+@pytest.mark.parametrize("answer", [halt_answer, auto_off_answer])
+def test_our_commands_come_out_as_they_are(answer: Any) -> None:
+    """컴퓨터에서 할 일의 컨테이너 이름, 번호, 경로, 환경 변수는 그대로 나오고 계좌번호만 가린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    paper, live = ("paper_stopped", "live_stopped") if answer is halt_answer else ("paper_off", "live_off")
+    commands = (
+        "docker stop roboframework-live-trading-trading-1",
+        "docker stop roboframework-trading-1 roboframework-live-trading-trading-1 roboframework-live-telegram-telegram-1",
+        "docker stop 3f12345678ab 1234567890ab0123456789abcdef0123456789abcdef0123456789abcdef0123",
+        "docker compose -f /home/user/Workspace/roboframework/deploy/live/compose.yaml -p roboframework-live-trading stop",
+        "ROBOFRAMEWORK_ACCOUNT=live python -m roboframework.trading auto off --reason 'stopped-by-hand-after-telegram-failure'",
+        "kill 1234 5678 12345",
+    )
+    steps = "\n".join(commands)
+    text = answer(**{paper: True, live: False}, steps=steps)
+    assert text.endswith("컴퓨터에서 바로 할 일:\n" + steps)
+    for account in ("12345678", "12345678-01", "1234567801", "1234-5678-01"):
+        text = answer(**{paper: True, live: False}, steps=f"계좌 {account} 확인")
+        assert text.endswith("계좌 (가림) 확인")
 
 
 def test_wrong_values_are_refused() -> None:
@@ -183,7 +224,7 @@ def test_wrong_values_are_refused() -> None:
     for days in (-1, 6, True):
         with pytest.raises(ValueError):
             live_permit_ending(DAY, days)
-    for changed in (0, True):
+    for changed in (0, 4, True):
         with pytest.raises(ValueError):
             live_approval(DAY, UNTIL, [SELL], changed_day=changed)
     with pytest.raises(ValueError):
@@ -226,7 +267,7 @@ def test_request_id_tells_the_account(request_id: object, account: AccountMode |
 
 
 def test_rollback_button_carries_the_account() -> None:
-    """되돌리기 버튼의 계좌 글자를 붙이고 읽는다.
+    """되돌리기 버튼의 계좌 글자를 붙이고 읽는다. 정한 꼴이 아니면 받지 않는다.
 
     @doc: knowledge/semantic/design/Connectors.md#7-테스트
     """
@@ -234,14 +275,19 @@ def test_rollback_button_carries_the_account() -> None:
     assert rollback_button(old, AccountMode.PAPER) == old + ":p"
     assert rollback_button(old, AccountMode.LIVE) == old + ":l"
     for account in AccountMode:
-        assert read_rollback_button(rollback_button(old, account)) == (old, account)
+        marked = rollback_button(old, account)
+        assert read_rollback_button(marked) == (old, account) and len(marked.encode()) <= 64
     assert read_rollback_button(old) == (old, AccountMode.PAPER)
-    for wrong in (old + ":x", old + ":L", old + ":", old + ":p:l", "rt:b:p", "rt:b:", "rt:b", "rt:c:12:l", "ag:stop", None):
-        assert read_rollback_button(wrong) is None
-    for wrong in (old + ":p", old + ":", "rt:b:", "ag:stop", "rt:b:" + "a" * 58):
+    broken = [
+        old + ":x", old + ":L", old + ":", old + ":p:l", old + ":live", old + "\n", old[:-1], old + "0", old.upper(),
+        "rt:b:2026-13:0123456789abcdef", "rt:b:0123456789abcdef:2026-12", "rt:b:0123456789abcdef", "rt:b:", "ag:stop",
+        "rt:c:2026-12:0123456789abcdef",
+    ]
+    for wrong in (*broken, None):
+        assert read_rollback_button(wrong) is None, wrong
+    for wrong in (*broken, old + ":p", old + ":l"):
         with pytest.raises(ValueError):
             rollback_button(wrong, AccountMode.LIVE)
-    assert len(rollback_button("rt:b:" + "a" * 57, AccountMode.LIVE).encode()) == 64
 
 
 class _Telegram:

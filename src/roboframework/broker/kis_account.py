@@ -256,6 +256,10 @@ class KisAccount(BrokerClient):
         return {}
 
     def _get_day_orders(self, day: date) -> Iterable[DayOrder]:
+        return [order for order, _ in self._day_orders_and_rows(day)]
+
+    def _day_orders_and_rows(self, day: date) -> list[tuple[DayOrder, dict[str, object]]]:
+        """하루의 주문과 그 응답 줄."""
         self._check_day(day)
         sent = self._sent_requests()
         # 읽는 동안 새 주문이 생겨도 앞쪽이 밀리지 않게 정순으로 읽는다.
@@ -277,7 +281,7 @@ class KisAccount(BrokerClient):
         orders = [self._day_order(row, day, sent, order_id in originals) for order_id, row in rows.items()]
         self._check_total(orders, reported)
         self._log.info("%s orders on %s: %d", self._codes.orders, day, len(orders))
-        return orders
+        return list(zip(orders, rows.values(), strict=True))
 
     def _reported_quantity(self, payload: Mapping[str, object]) -> Decimal:
         """답이 말하는 총주문수량. 없거나 수가 아니면 다 읽었는지 알 수 없으므로 MALFORMED다."""

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from roboframework.broker.kis import PAPER_CALLS
-from roboframework.broker.kis_live import LIVE_ACCOUNT_QUERIES
+from roboframework.broker.kis_live import LIVE_ACCOUNT_QUERIES, LIVE_ORDER_CALLS
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 from roboframework.marketdata import MarketDataError, UnsupportedRequestError
 from roboframework.marketdata.http import HttpRequest, HttpResponse
@@ -173,7 +173,7 @@ def test_a_live_session_cannot_be_widened(tmp_path: Path) -> None:
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
     options = _options(tmp_path, Recorder())
-    for extra in PAPER_CALLS:
+    for extra in PAPER_CALLS | LIVE_ORDER_CALLS:
         with pytest.raises(ValueError):
             KisSession(environment=KisEnvironment.LIVE, allowed=MARKET_QUERIES | {extra}, **options)  # type: ignore[arg-type]
     narrow = KisSession(environment=KisEnvironment.LIVE, allowed={DAILY}, **options)  # type: ignore[arg-type]
@@ -182,15 +182,18 @@ def test_a_live_session_cannot_be_widened(tmp_path: Path) -> None:
         narrow.call("CTPF1002R", "/uapi/domestic-stock/v1/quotations/search-stock-info")
 
 
-def test_a_live_session_checks_the_market_table_again_on_every_call(tmp_path: Path) -> None:
-    """만든 뒤에 표를 바꿔도 실전 연결은 시세 표 밖의 요청을 보내지 않는다.
+def test_a_live_session_checks_the_market_table_again_on_every_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """만든 뒤에 표를 바꾸고 주문의 상수를 풀어도 시세의 실전 연결은 시세 표 밖의 요청을 보내지 않는다.
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
     http = Recorder()
     session = KisSession(environment=KisEnvironment.LIVE, **_options(tmp_path, http))  # type: ignore[arg-type]
-    session._allowed = MARKET_QUERIES | PAPER_CALLS
-    for method, tr_id, path in PAPER_CALLS:
+    monkeypatch.setattr("roboframework.trading.live_release.LIVE_ORDERS_RELEASED", True)
+    session._allowed = MARKET_QUERIES | PAPER_CALLS | LIVE_ORDER_CALLS
+    for method, tr_id, path in PAPER_CALLS | LIVE_ORDER_CALLS:
         with pytest.raises(UnsupportedRequestError) as caught:
             session.call(tr_id, path, method=method)
         assert caught.value.code == "not_allowed"
@@ -218,7 +221,7 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
-    table = MARKET_QUERIES | PAPER_CALLS | LIVE_ACCOUNT_QUERIES
+    table = MARKET_QUERIES | PAPER_CALLS | LIVE_ACCOUNT_QUERIES | LIVE_ORDER_CALLS
     codes = {tr_id for _, tr_id, _ in table} | {str(channel) for channel in RealtimeChannel}
     paths = {path for _, _, path in table} | {"/oauth2/tokenP", "/oauth2/Approval"}
     # kis_flows의 _BASE처럼 '/'로 끝나는 앞부분은 표의 경로를 만드는 데 쓴다.
@@ -237,7 +240,7 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
             widened.add(name)
     assert found_codes == codes
     assert users == {"marketdata/kis.py", "broker/kis_account.py", "broker/kis_live.py"}
-    # 실전 계좌의 거래 코드와, 실전 연결의 표를 바꾸는 자리는 조회만 하는 모듈 하나뿐이다.
+    # 실전 계좌의 거래 코드와, 실전 연결의 표를 바꾸는 자리는 실전 계좌의 모듈 하나뿐이다.
     assert live_account == {"broker/kis_live.py"}
     assert widened == {"marketdata/kis.py", "broker/kis_live.py"}
 
@@ -291,16 +294,16 @@ def test_only_known_places_reach_kis() -> None:
 
 # 공식 API 목록의 실전 주문·정정·취소·예약 코드(국내, 해외, 채권, 선물옵션)의 꼴. 모의 코드는 V로 시작한다.
 _LIVE_ORDER_CODE = re.compile(r"[TJCSO]T[A-Z]{2}[0-9]{4}U|(?<!V)TTC[0-9]{4}U")
-# 실전 주문 코드를 둘 수 있는 모듈. 아직 없다. 만들면 이 한 줄만 바꾼다.
-_LIVE_ORDER_MODULE: str | None = None
+# 실전 주문 코드를 둘 수 있는 하나뿐인 모듈.
+_LIVE_ORDER_MODULE = "src/roboframework/broker/kis_live.py"
 
 
 def _has_live_order_code(text: str) -> bool:
     return _LIVE_ORDER_CODE.search(text) is not None
 
 
-def test_live_order_codes_are_nowhere_in_the_repository() -> None:
-    """실전 주문·정정·취소 코드는 정한 한 모듈에만 있을 수 있다. 문서와 reference/는 뺀다.
+def test_live_order_codes_are_in_one_module_only() -> None:
+    """실전 주문·정정·취소 코드는 정한 한 모듈에만 있다. 문서와 reference/는 뺀다.
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
@@ -325,4 +328,10 @@ def test_live_order_codes_are_nowhere_in_the_repository() -> None:
         with contextlib.suppress(OSError, UnicodeDecodeError):
             if _has_live_order_code((ROOT / name).read_text(encoding="utf-8")):
                 holders.append(name)
-    assert holders == ([] if _LIVE_ORDER_MODULE is None else [_LIVE_ORDER_MODULE])
+    assert holders == [_LIVE_ORDER_MODULE]
+    # 그 모듈의 주문 코드는 표의 셋뿐이고, 공식 문서의 번호와 같다.
+    codes = _LIVE_ORDER_CODE.findall((ROOT / _LIVE_ORDER_MODULE).read_text(encoding="utf-8"))
+    assert sorted(codes) == sorted(tr_id for _, tr_id, _ in LIVE_ORDER_CALLS)
+    assert {(tr_id[4:], path.rsplit("/", 1)[-1]) for _, tr_id, path in LIVE_ORDER_CALLS} == {
+        ("0011U", "order-cash"), ("0012U", "order-cash"), ("0013U", "order-rvsecncl")
+    }
