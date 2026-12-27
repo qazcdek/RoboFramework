@@ -17,13 +17,13 @@ from typing import Any, Protocol
 
 from roboframework.agents.cards import CardStatus, CardStore, Choice
 from roboframework.agents.errors import AgentFileError
-from roboframework.agents.files import read_json
+from roboframework.agents.files import append_line, read_json, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.proposals import Proposal, ProposalRefused
 from roboframework.agents.schedule import ESTIMATE_SECONDS
 from roboframework.agents.tool_check import EXIT_UNAVAILABLE
 from roboframework.agents.tool_code import ToolVersions, cpu_name, make_versions, read_runner_code
-from roboframework.agents.tool_column import column_header
+from roboframework.agents.tool_column import BROKEN_COLUMN, column_header
 from roboframework.agents.tool_files import (
     CODE_TOOL_FORMAT,
     CheckResult,
@@ -44,6 +44,22 @@ TOOL_COLUMNS_FOLDER = "tool_columns"
 # 새 툴의 검사에 먼저 쓰는 시간.
 # @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
 NEW_TOOLS_TIME = dt.timedelta(minutes=30)
+# 같은 열이 COLUMN_FAILURES_KEPT 안의 이만큼의 창에서 실패하면 그 열을 쓰는 제안을 모두 닫는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+COLUMN_FAILURES_TO_CLOSE = 3
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+COLUMN_FAILURES_KEPT = dt.timedelta(days=30)
+# 열마다의 실패를 적는 파일(`runs/execute/` 안). 까닭이 null인 줄은 그 열을 만들었다는 것이다.
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+COLUMN_FAILURES_FILE = "column_failures.jsonl"
+# 끝난 툴 검사를 창과 함께 적는 파일(`runs/execute/` 안).
+# @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
+TOOL_CHECKS_FILE = "tool_checks.jsonl"
+_MAX_LINES_BYTES = 32 * 1024 * 1024
+# 자식이 시작을 거절한 종료 코드(`STOP`, 금지한 변수, 다른 검사가 도는 중).
+_EXIT_REFUSED = 2
+# 우리가 한도로 끝낸 까닭. 답이 없어도 열의 실패로 센다.
+_LIMITS = ("overrun", "memory")
 # 이미 푼 통계량의 이름(열 파일을 읽는 부품).
 _COLUMN_PARTS = ("tool_column", "tool_path")
 # 검사에는 끝날 어림 앞에 컨테이너를 거두는 시간이 더 든다.
@@ -113,6 +129,7 @@ def replace_tool_parts(value: Any, replace: Callable[[Mapping[str, Any]], Mappin
 class ToolNight:
     """제안 실행기 한 번 동안의 코드 툴 일. can_run은 종류를 받아 지금 시작해도 되는지(`STOP`, 숙제, 창, 끝날 어림)를 본다.
 
+    window는 계산 창이 열린 때다. 한 창에 실행기가 여러 번 돌아도 툴의 검사와 실패한 열은 한 번만 한다.
     is_recorded는 그 제안의 시도가 이미 기록에 있는지 본다. 한 일은 report에 남는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
@@ -129,12 +146,14 @@ class ToolNight:
     deadline: Callable[[], dt.datetime]
     can_run: Callable[[str], bool]
     is_recorded: Callable[[Proposal], bool]
+    window: dt.datetime
     read_versions: Callable[[], ToolVersions] = lambda: make_versions(read_runner_code(), image_id(), cpu_name())
     report: dict[str, Any] = field(default_factory=dict)
     # 제안에 실패를 돌려준 수. 자식을 부르지 않았어도 다음 제안으로 가게 한다.
     failures: int = 0
     _versions: ToolVersions | None = None
     _tried: set[str] = field(default_factory=set)
+    _has_read_checks: bool = False
     _columns: dict[str, Mapping[str, Any]] = field(default_factory=dict)
     _failed: dict[str, str] = field(default_factory=dict)
     _ready: dict[int, Any] = field(default_factory=dict)
@@ -142,15 +161,16 @@ class ToolNight:
     def check_new(self) -> None:
         """집은 카드의 지금 툴 가운데 검사를 기다리는 것을 오래된 차례로 검사한다. NEW_TOOLS_TIME을 쓰면 멈춘다."""
         began = self.now()
-        for tool in self._waiting(is_new=True):
+        for tool in self._waiting("new"):
             if self.now() - began >= NEW_TOOLS_TIME or not self._check(tool.tool_id):
                 return
 
     def check_rest(self) -> None:
-        """check_new에서 남은 것, 판이 바뀐 옛 합격 툴, 사람이 다시 검사해 달라고 한 툴을 검사한다."""
-        for tool in (*self._waiting(is_new=True), *self._waiting(is_new=False)):
-            if not self._check(tool.tool_id):
-                return
+        """check_new에서 남은 것, 사람이 다시 검사해 달라고 한 툴, 판이 바뀐 옛 합격 툴의 차례로 검사한다."""
+        for group in ("new", "asked", "old"):
+            for tool in self._waiting(group):
+                if not self._check(tool.tool_id):
+                    return
 
     def prepare(self, proposal: Proposal) -> str | None:
         """제안이 쓰는 툴을 검사하고 열을 만든다. 돌려도 되면 None, 이번에 넘어갈 것이면 까닭이다.
@@ -240,7 +260,15 @@ class ToolNight:
         key = f"{today.year}Q{(today.month - 1) // 3 + 1}:{tool_id}:{number}:{universe}"
         if key in self._columns:
             return self._columns[key]
-        if key in self._failed:
+        column = {"tool": tool_id, "example": number, "universe": universe, "calculation": self._compute_version()}
+        if self._failed.get(key) == BROKEN_COLUMN:
+            return BROKEN_COLUMN
+        failures = self._failures(column)
+        if failures is None:
+            return "tool_failed_tonight"
+        if len({line["window"] for line in failures if line["counted"]}) >= COLUMN_FAILURES_TO_CLOSE:
+            raise ProposalRefused("column_failed", recorded=False)
+        if key in self._failed or any(line["window"] == self._window for line in failures):
             return "tool_failed_tonight"
         if self._is_unavailable():
             return "sandbox_unavailable"
@@ -263,13 +291,76 @@ class ToolNight:
         part = answer.get("part")
         if status in ("made", "reused") and child.returncode == 0 and isinstance(part, Mapping):
             self._columns[key] = part
+            if failures:
+                self._note(COLUMN_FAILURES_FILE, {**column, "reason": None})
             return part
+        if str(reason).partition(":")[0] == BROKEN_COLUMN:
+            # 사람이 파일을 봐야 풀린다. 열이나 제안의 실패로 세지 않는다.
+            self._failed[key] = BROKEN_COLUMN
+            return BROKEN_COLUMN
         self._failed[key] = str(reason)
+        if child.returncode == _EXIT_REFUSED and child.killed is None:
+            return "tool_failed_tonight"
+        is_counted = answer.get("status") == "failed" or child.killed in _LIMITS
+        self._note(COLUMN_FAILURES_FILE, {**column, "reason": str(reason), "counted": is_counted})
+        if not is_counted:
+            # 시세를 열지 못했거나 우리 코드의 잘못이다. 열과 제안의 실패로 세지 않고 이 창만 넘어간다.
+            return "tool_failed_tonight"
+        if len({line["window"] for line in failures if line["counted"]} | {self._window}) >= COLUMN_FAILURES_TO_CLOSE:
+            raise ProposalRefused("column_failed", recorded=False)
         return ToolColumnFailed(str(reason))
 
+    def _compute_version(self) -> str | None:
+        return None if self._versions is None else self._versions.compute
+
+    @property
+    def _window(self) -> str:
+        return self.window.isoformat()
+
+    def _note(self, name: str, row: Mapping[str, Any]) -> None:
+        path = self.paths.runs_dir("execute") / name
+        trim_unfinished_line(path)
+        append_line(path, {**row, "window": self._window, "at": self.now().isoformat()})
+
+    def _lines(self, name: str) -> Sequence[Mapping[str, Any]] | None:
+        try:
+            return read_lines(self.paths.runs_dir("execute") / name, _MAX_LINES_BYTES)
+        except AgentFileError:
+            self.report["unreadable"] = name
+            return None
+
+    def _failures(self, column: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+        """그 열을 마지막으로 만든 뒤, COLUMN_FAILURES_KEPT 안에 만들지 못한 줄. 파일을 읽을 수 없으면 None."""
+        lines = self._lines(COLUMN_FAILURES_FILE)
+        if lines is None:
+            return None
+        found: list[Mapping[str, Any]] = []
+        for line in lines:
+            if any(line.get(name) != value for name, value in column.items()):
+                continue
+            if line.get("reason") is None:
+                found = []
+                continue
+            try:
+                is_kept = self.now() - dt.datetime.fromisoformat(line["at"]) <= COLUMN_FAILURES_KEPT
+            except (KeyError, TypeError, ValueError):
+                continue
+            if is_kept and isinstance(line.get("window"), str) and isinstance(line.get("counted"), bool):
+                found.append(line)
+        return found
+
+    def _was_checked(self, tool_id: str) -> bool:
+        """이 실행이나 같은 창의 앞 실행에서 검사했는가."""
+        if not self._has_read_checks:
+            self._has_read_checks = True
+            for line in self._lines(TOOL_CHECKS_FILE) or ():
+                if line.get("window") == self._window:
+                    self._tried.add(str(line.get("tool")))
+        return tool_id in self._tried
+
     def _check(self, tool_id: str) -> bool:
-        """툴 하나를 검사한다. 이 밤에 이미 했으면 넘어간다. 지금 검사를 시작할 수 없으면 거짓."""
-        if tool_id in self._tried:
+        """툴 하나를 검사한다. 이 창에 이미 했으면 넘어간다. 지금 검사를 시작할 수 없으면 거짓."""
+        if self._was_checked(tool_id):
             return True
         if self._is_unavailable() or not self.can_run("tool_check"):
             return False
@@ -280,6 +371,8 @@ class ToolNight:
         if child.returncode == EXIT_UNAVAILABLE and child.killed is None:
             self._note_unavailable("the check command had no sandbox")
             return False
+        if child.returncode != _EXIT_REFUSED or child.killed is not None:
+            self._note(TOOL_CHECKS_FILE, {"tool": tool_id})
         self.report.setdefault("checks", []).append({
             "tool": tool_id, "status": answer.get("status", "failed"),
             "reason": answer.get("reason") if answer else _death(child)})
@@ -311,8 +404,8 @@ class ToolNight:
     def _note_unavailable(self, reason: str) -> None:
         self.report["unavailable"] = reason[:200]
 
-    def _waiting(self, *, is_new: bool) -> list[_Tool]:
-        """검사할 툴. is_new면 집은 카드의 지금 툴이고, 아니면 나머지 가운데 옛 합격과 사람이 부탁한 것이다."""
+    def _waiting(self, group: str) -> list[_Tool]:
+        """검사할 툴. group은 집은 카드의 지금 툴(new), 사람이 부탁한 것(asked), 옛 합격(old) 가운데 하나다."""
         tools = _read_tools(self.paths)
         if not tools:
             return []
@@ -323,32 +416,33 @@ class ToolNight:
         repaired = {tool.repair_of for tool in tools}
         found = []
         for tool in tools:
-            if tool.tool_id in self._tried or closed & set(tool.card_ids):
-                continue
-            is_current = tool.tool_id not in repaired and bool(set(tool.card_ids[:1]) & taken)
-            if is_current is not is_new:
+            if self._was_checked(tool.tool_id) or closed & set(tool.card_ids):
                 continue
             status = self._status(tool.tool_id)
             if status is None:
                 return []
-            if self._wants_check(tool.tool_id, status, is_new):
+            is_current = tool.tool_id not in repaired and bool(set(tool.card_ids[:1]) & taken)
+            if self._group(tool.tool_id, status, is_current) == group:
                 found.append(tool)
         return found
 
-    def _wants_check(self, tool_id: str, status: ToolStatus, is_new: bool) -> bool:
+    def _group(self, tool_id: str, status: ToolStatus, is_current: bool) -> str | None:
+        """그 툴을 검사할 차례. 검사하지 않을 것이면 None."""
         if status not in (ToolStatus.NEEDS_CHECK, ToolStatus.REJECTED):
-            return False
-        if is_new and status is ToolStatus.NEEDS_CHECK:
-            return True
+            return None
         try:
             records = read_records(self.paths, tool_id)
         except AgentFileError:
-            return False
+            return None
         if recheck_requested(self.paths, tool_id, records):
-            return True
+            return "asked"
+        if status is ToolStatus.REJECTED:
+            return None
+        if is_current:
+            return "new"
         # 옛 합격을 다시 검사하다 시간이 넘은 것도 다음 밤에 잇는다.
         verdicts = [record["result"] for record in records if record["result"] != CheckResult.OVER_TIME]
-        return status is ToolStatus.NEEDS_CHECK and verdicts[-1:] == [CheckResult.PASSED]
+        return "old" if verdicts[-1:] == [CheckResult.PASSED] else None
 
 
 def _read_tools(paths: AgentPaths) -> list[_Tool]:

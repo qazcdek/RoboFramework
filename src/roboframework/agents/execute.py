@@ -109,7 +109,8 @@ _RECORD_MAX_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 2.0
 # 코드 툴 때문에 이번에 넘어간 까닭(19.8.1). 바퀴마다 다시 보므로 한 번만 적는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
-TOOL_SKIPS = ("window_end", "sandbox_unavailable", "tool_needs_check", "tool_failed_tonight", "code_tools_off")
+TOOL_SKIPS = ("window_end", "sandbox_unavailable", "tool_needs_check", "tool_failed_tonight", "code_tools_off",
+              "broken_column")
 # 숙제 때문에 창을 열지 못한 까닭(`homework_lock_missing`, `homework_lock_unusable`, `homework_wanted`)을 적는 파일
 # (`runs/execute/` 안, 시각과 까닭만). 숙제가 쥐고 있는 것(`homework_busy`)은 보통이라 적지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
@@ -874,6 +875,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS), can_run,
             lambda proposal: find_attempt(places.screening_dir if proposal.kind is ProposalKind.SCREENING
                                           else places.journal_dir, proposal_tag(proposal)) is not None,
+            window.start,
         ) if settings.code_tools else None
 
         def prepare(proposal: Proposal) -> str | None:

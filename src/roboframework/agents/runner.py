@@ -124,7 +124,8 @@ class ItemFailure(Exception):
 
 @dataclass(frozen=True)
 class WorkItem:
-    """할 일 하나: ID(파일 이름에 쓸 수 있는 글자), 입력의 지문, 출처의 묶음(같은 주소의 연속 실패를 셈).
+    """할 일 하나: ID(파일 이름에 쓸 수 있는 글자), 입력의 지문, 출처의 묶음(같은 주소의 연속 실패를 셈), 밀려도
+    잇는 것인지(resumes. 앞서 시작한 일의 나머지).
 
     @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
     """
@@ -132,6 +133,7 @@ class WorkItem:
     item_id: str
     fingerprint: str
     source: str | None = None
+    resumes: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.item_id, str) or not _ITEM_ID.fullmatch(self.item_id):
@@ -163,7 +165,8 @@ class SpendSource(Protocol):
 
 
 class AgentTask(Protocol):
-    """에이전트 하나가 채우는 것.
+    """에이전트 하나가 채우는 것. 클래스에 `resumes = True`를 두면 밀렸을 때에도 items를 불러 WorkItem.resumes가 참인
+    할 일을 잇는다. 두지 않으면 밀렸을 때 items를 부르지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
     """
@@ -173,7 +176,7 @@ class AgentTask(Protocol):
     schema_sha256: str
 
     def backlog(self, context: "RunContext", *, paused: bool) -> bool:
-        """다음 단계가 밀려 이번에는 하지 않는가(3.4.2). paused는 앞 실행이 backlog로 끝났는지."""
+        """다음 단계가 밀려 이번에는 새 일을 하지 않는가(3.4.2). paused는 앞 실행이 밀려서 쉬었는지."""
         ...
 
     def items(self, context: "RunContext") -> Sequence[WorkItem]:
@@ -214,6 +217,8 @@ class RunContext:
     limit: str | None = None
     free_calls: int = 0
     paid_calls: int = 0
+    # 밀려서 새 할 일을 쉬는가(result.json에 적음). 밀림을 보기 앞에는 앞 실행의 값이다.
+    paused: bool = False
 
     def complete(
         self,
@@ -514,13 +519,13 @@ class AgentRunner:
         if self._ended_today(runs):
             return RunResult(None, EndReason.BUDGET)
         history = self._history(runs)
-        paused = self._last_reason(runs) == EndReason.BACKLOG
+        paused = self._was_paused(runs)
         number, run_dir = self._new_run(runs)
         started = self._monotonic()
         items_limit = self._settings.items_per_run[agent]
         context = RunContext(agent, self._paths, self._settings, run_dir, self._spend, self._limits, self._clock,
                              call_limit=items_limit * self._settings.calls_per_item, monotonic=self._monotonic,
-                             sleep=self._sleep)
+                             sleep=self._sleep, paused=paused)
         write_json(run_dir / "run.json", {
             "agent": agent, "runner_version": RUNNER_VERSION, "prompt_sha256": task.prompt_sha256,
             "schema_sha256": task.schema_sha256, "started_at": self._clock().isoformat(),
@@ -529,20 +534,21 @@ class AgentRunner:
         })
         counts: dict[str, int] = {}
         try:
-            reason = self._work(task, context, history, paused, items_limit, started, counts, run_dir)
+            reason = self._work(task, context, history, items_limit, started, counts, run_dir)
         except Exception:
             self._finish(run_dir, EndReason.ERROR, counts, started, context)
             raise
         self._finish(run_dir, reason, counts, started, context)
         return RunResult(number, reason, counts)
 
-    def _work(self, task: AgentTask, context: RunContext, history: _History, paused: bool, items_limit: int,
-              started: float, counts: dict[str, int], run_dir: Path) -> EndReason:
-        if task.backlog(context, paused=paused):
+    def _work(self, task: AgentTask, context: RunContext, history: _History, items_limit: int, started: float,
+              counts: dict[str, int], run_dir: Path) -> EndReason:
+        context.paused = task.backlog(context, paused=context.paused)
+        if context.paused and not getattr(task, "resumes", False):
             return EndReason.BACKLOG
-        candidates = [item for item in task.items(context) if item.item_id not in history.finished]
-        if not candidates:
-            return EndReason.IDLE
+        done_reason = EndReason.BACKLOG if context.paused else EndReason.IDLE
+        candidates = [item for item in task.items(context)
+                      if item.item_id not in history.finished and (item.resumes or not context.paused)]
         llm_streak = 0
         unexpected_streak = 0
         source_streak: dict[str, int] = {}
@@ -608,7 +614,7 @@ class AgentRunner:
             if item.source is not None:
                 source_streak[item.source] = 0
             self._line(run_dir, item, result.status, None, counts, outputs=result.outputs)
-        return EndReason.IDLE
+        return done_reason
 
     def _line(self, run_dir: Path, item: WorkItem, status: str, kind: FailureKind | None, counts: dict[str, int],
               detail: str | None = None, outputs: Sequence[str] = ()) -> None:
@@ -631,7 +637,7 @@ class AgentRunner:
             money = None
         write_json(run_dir / "result.json", {
             "reason": str(reason), "counts": dict(counts), "spent": money, "finished_at": now.isoformat(),
-            "seconds": round(self._monotonic() - started, 3), "limit": context.limit,
+            "seconds": round(self._monotonic() - started, 3), "limit": context.limit, "paused": context.paused,
             "calls": {"free": context.free_calls, "paid": context.paid_calls},
         })
 
@@ -655,15 +661,17 @@ class AgentRunner:
     def _history(self, runs: Path) -> _History:
         return item_history(runs)
 
-    def _last_reason(self, runs: Path) -> str | None:
+    def _was_paused(self, runs: Path) -> bool:
         for run_dir in reversed(self._run_dirs(runs)):
             try:
                 result = read_json(run_dir / "result.json", 1024 * 1024)
             except AgentFileError:
                 continue
             if isinstance(result, dict):
-                return result.get("reason")
-        return None
+                paused = result.get("paused")
+                # 칸이 없는 옛 기록은 끝난 까닭으로 본다.
+                return paused if isinstance(paused, bool) else result.get("reason") == EndReason.BACKLOG
+        return False
 
     def _new_run(self, runs: Path) -> tuple[int, Path]:
         runs.mkdir(mode=0o700, parents=True, exist_ok=True)

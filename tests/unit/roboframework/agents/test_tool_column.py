@@ -544,8 +544,43 @@ def test_a_broken_earlier_file_is_not_skipped(maker: Maker) -> None:
     path = maker.folder / f"{made.part['params']['sha256']}.jsonl"
     path.write_bytes(path.read_bytes()[:-5])
     outcome = maker.make(tool_id, make_market(41), honest)
-    assert (outcome.status, outcome.reason) == ("failed", "broken_column")
+    assert (outcome.status, outcome.reason) == ("failed", f"broken_column:{path.stem}")
     assert maker.status(tool_id) is ToolStatus.REGISTERED and len(maker.files()) == 1
+
+
+def _change_header(**changes: Any) -> Callable[[bytes], bytes]:
+    def change(raw: bytes) -> bytes:
+        head, _, body = raw.partition(b"\n")
+        header = {name: value for name, value in (json.loads(head) | changes).items() if value != "gone"}
+        return json.dumps(header).encode() + b"\n" + body
+
+    return change
+
+
+@pytest.mark.parametrize("change", [
+    lambda raw: raw[5:], lambda raw: b"", lambda raw: b"[]\n" + raw, lambda raw: b"\xff" + raw,
+    _change_header(format="other"), _change_header(format_version=2), _change_header(tool="0" * 64),
+    _change_header(calculation="0" * 64), _change_header(params={"days": 6}), _change_header(params=3),
+    _change_header(universe="gone"), _change_header(universe=3), _change_header(market="US"), _change_header(key="0" * 64),
+], ids=["cut", "empty", "list", "not_text", "format", "version", "tool", "calculation", "params", "params_number", "no_universe",
+        "universe_number", "market", "key"])
+def test_a_file_with_a_broken_header_stops_every_column(maker: Maker, change: Callable[[bytes], bytes]) -> None:
+    """머리를 읽을 수 없거나 칸이 열쇠와 맞지 않으면 조용히 빼지 않고 멈춘다. 어느 툴의 것인지 몰라 다른 툴도 멈추고, 시세도 열지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    tool_id = maker.add()
+    made = maker.make(tool_id, make_market(40), honest)
+    assert made.part is not None
+    path = maker.folder / f"{made.part['params']['sha256']}.jsonl"
+    whole = path.read_bytes()
+    path.write_bytes(change(whole))
+    for tool in (tool_id, maker.add(MOMENTUM + "# other\n")):
+        outcome = maker.make(tool, None, honest)  # type: ignore[arg-type]
+        assert (outcome.status, outcome.reason) == ("failed", f"broken_column:{path.stem}")
+        assert maker.asked == [] and maker.status(tool) is ToolStatus.REGISTERED and len(maker.files()) == 1
+    path.write_bytes(whole)
+    assert maker.make(tool_id, make_market(41), honest).status == "made"
 
 
 # 실패

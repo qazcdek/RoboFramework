@@ -62,7 +62,7 @@ from roboframework.features import (
 from roboframework.features.selected import universe_candidates
 from roboframework.features.sequence import FeatureValue, FloatSequence
 from roboframework.features.series import Calendar, align_all
-from roboframework.features.tool_columns import FORMAT, ToolColumn
+from roboframework.features.tool_columns import FORMAT, FORMAT_VERSION, ToolColumn
 from roboframework.isolation import (
     SandboxCrashed,
     SandboxLimits,
@@ -92,6 +92,9 @@ COLUMN_LIMITS = SandboxLimits(
     file_mb=16,
     stdout_kb=64,
 )
+# 앞선 열 파일이 깨졌을 때의 까닭. 뒤에 `:<파일 이름>`이 붙는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+BROKEN_COLUMN = "broken_column"
 # 종목군 크기의 몇 배까지 물을지.
 _ASKED_TIMES = 2
 _EXIT_REFUSED = 2
@@ -241,6 +244,10 @@ def make_column(
         needs_scaling=example.length is not None,
     )
     folder.mkdir(parents=True, exist_ok=True)
+    try:
+        files = _earlier_files(folder, info)
+    except _Failed as error:
+        return ColumnOutcome(tool_id, number, "failed", str(error))
     lines = _Lines(tool_id, example, load_market(example.external_inputs), universe)
     start: int | None = None
     with tempfile.TemporaryDirectory(prefix="tool-column-") as inside:
@@ -256,7 +263,6 @@ def make_column(
         try:
             if not lines.full:
                 raise _Failed("no_days")
-            files = _earlier_files(folder, info)
             newest = next((sha for sha, key in files if key == info.key), None)
             days = {} if newest is None else _kept_days(_read(folder, newest), lines)
             fresh = [position for position in range(len(lines.days)) if position not in days]
@@ -434,15 +440,38 @@ def _read_universe(text: str | None) -> PartChoice:
 
 
 def _earlier_files(folder: Path, info: ToolColumnInfo) -> list[tuple[str, str]]:
-    """툴, 설정값, 계산 판이 같은 파일의 (해시, 열쇠). 새것부터다."""
+    """툴, 설정값, 계산 판이 같은 파일의 (해시, 열쇠). 새것부터다. 머리를 읽을 수 없는 파일이 있으면 _Failed."""
     wanted = info.to_document()
     names = ("tool", "params", "calculation", "market")
     found = []
     for path in folder.glob("*.jsonl"):
         header = column_header(folder, path.stem)
-        if header is not None and all(_text(header.get(name)) == _text(wanted[name]) for name in names):
+        if header is None or not _is_whole(header):
+            # 어느 툴의 것인지 모르는 채로 빼면 견줄 파일을 조용히 놓친다.
+            raise _Failed(f"{BROKEN_COLUMN}:{path.stem[:64]}")
+        if all(_text(header.get(name)) == _text(wanted[name]) for name in names):
             found.append((path.stat().st_mtime_ns, path.stem, str(header.get("key"))))
     return [(sha, key) for _, sha, key in sorted(found, reverse=True)]
+
+
+def _is_whole(header: Mapping[str, Any]) -> bool:
+    """머리의 칸이 모두 있고, 칸에서 셈한 열쇠가 적힌 열쇠와 같은가."""
+    try:
+        universe = header["universe"]
+        info = ToolColumnInfo(
+            tool=header["tool"],
+            params=header["params"],
+            calculation=header["calculation"],
+            universe=PartChoice(universe["name"], universe["params"]),
+            universe_revision=header["universe_revision"],
+            market=Market(header["market"]),
+            window=header["window"],
+            length=header["length"],
+            needs_scaling=header["needs_scaling"],
+        )
+        return header["format_version"] == FORMAT_VERSION and info.key == header["key"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
 
 
 def _read(folder: Path, sha256: str) -> ToolColumn:
@@ -450,7 +479,7 @@ def _read(folder: Path, sha256: str) -> ToolColumn:
         return read_tool_column(folder, sha256)
     except ToolColumnError:
         # 견줄 수 없는 채로 새로 뽑지 않는다. 사람이 보게 한다.
-        raise _Failed("broken_column") from None
+        raise _Failed(f"{BROKEN_COLUMN}:{sha256}") from None
 
 
 def _kept_days(column: ToolColumn, lines: _Lines) -> dict[int, ToolColumnDay]:

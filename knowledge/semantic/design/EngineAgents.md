@@ -158,7 +158,7 @@
 - 2.5의 `budget`·`ledger`·연속 실패(`llm`, `unexpected`)·`SandboxUnavailable`.
 - 2.6의 실행 한도.
 - 할 일이 없음(`idle`).
-- 다음 단계가 밀림(`backlog`, 3.4.2): 변환은 검사를 기다리는 툴이, 수집은 변환을 기다리는 카드가 정한 수를 넘으면 시작하지 않는다.
+- 다음 단계가 밀림(`backlog`, 3.4.2): 변환은 검사를 기다리는 툴이, 수집은 변환을 기다리는 카드가 정한 수를 넘으면 새 일을 시작하지 않는다. 변환은 이미 집은 카드만 잇는다.
 - 같은 에이전트의 잠금을 얻지 못함(이미 도는 중, 시작하지 않음).
 
 멈춘 실행의 할 일은 다음 실행이 이어서 고른다. 끝나지 않은 할 일은 `items.jsonl`의 줄이 없으므로 다시 고른다(받기와 LLM은 다시 할 수 있다. 쓴 파일은 ID가 내용에서 나오므로 겹쳐 생기지 않는다).
@@ -295,7 +295,7 @@
 
 | 규칙(처음 값, `agents.toml`, 사람만 고침) | 하는 일 |
 | --- | --- |
-| 검사를 기다리는 툴(`converted`이고 검사 제안이 처리되지 않음)이 **60개**(한 주 상한의 두 배)를 넘음 | 변환이 새 카드를 집지 않는다(`backlog`로 끝냄). **30개** 아래로 내려가면 다시 집는다(오르내림에 틈을 두어 날마다 켜졌다 꺼지지 않게) |
+| 검사를 기다리는 툴(`converted`이고 검사 제안이 처리되지 않음)이 **60개**(한 주 상한의 두 배)를 넘음 | 변환이 새 카드를 집지 않는다(이미 집은 `taken` 카드만 잇고 `backlog`로 끝냄). **30개** 아래로 내려가면 다시 집는다(오르내림에 틈을 두어 날마다 켜졌다 꺼지지 않게) |
 | 변환을 기다리는 카드(`ready`·`approved`이고 아직 집지 않음)가 **40개**(변환의 이틀치)를 넘음 | 수집이 시작하지 않는다(`backlog`). **20개** 아래로 내려가면 다시 돈다 |
 | 검사를 기다린 지 **8주**가 지난 툴 | 그 툴과 카드를 `expired`로 닫는다(3.2). 검사 제안은 처리 표시에 `expired`를 적고 돌리지 않는다 |
 | 변환을 기다린 지 **4주**가 지난 카드 | `expired`로 닫는다 |
@@ -663,7 +663,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 [backlog](../../../src/roboframework/agents/backlog.py)의 순수 함수다.
 
-- [should_pause](../../../src/roboframework/agents/backlog.py#should_pause)`(waiting, *, stop_above, resume_below, paused)`: 멈추지 않았으면 `stop_above`를 넘을 때 멈추고, 멈춘 뒤에는 `resume_below` 아래로 내려가야 다시 돈다. [convert_paused](../../../src/roboframework/agents/backlog.py#convert_paused)(툴 60/30), [collect_paused](../../../src/roboframework/agents/backlog.py#collect_paused)(카드 40/20)가 설정의 값으로 부른다. 앞 실행이 `backlog`로 끝났는지가 `paused`다(실행기가 마지막 `result.json`에서 읽음).
+- [should_pause](../../../src/roboframework/agents/backlog.py#should_pause)`(waiting, *, stop_above, resume_below, paused)`: 멈추지 않았으면 `stop_above`를 넘을 때 멈추고, 멈춘 뒤에는 `resume_below` 아래로 내려가야 다시 돈다. [convert_paused](../../../src/roboframework/agents/backlog.py#convert_paused)(툴 60/30), [collect_paused](../../../src/roboframework/agents/backlog.py#collect_paused)(카드 40/20)가 설정의 값으로 부른다. 앞 실행이 밀려서 쉬었는지가 `paused`다(실행기가 마지막 `result.json`의 `paused`에서 읽음, 13.8의 6).
 - [waiting_cards](../../../src/roboframework/agents/backlog.py#waiting_cards)`(scan)`은 변환을 기다리는 카드로, 사람의 결정을 반영한 상태가 `ready`나 `approved`인 것이다. 사람이 거절하거나 미룬 카드와 결정이 깨진 카드는 세지 않는다(그것이 쌓여 수집이 영영 멈추지 않게). [overdue](../../../src/roboframework/agents/backlog.py#overdue)와 [overdue_cards](../../../src/roboframework/agents/backlog.py#overdue_cards)`(scan, now, settings)`는 그 가운데 오래 밀린 것이다.
 - **코드가 필요한 카드.** 식이 없는 `ready` 카드(`calculation.kind`가 `code_needed`, [needs_code](../../../src/roboframework/agents/backlog.py#needs_code))는 8단계(격리 안의 코드 툴) 전에는 변환이 집지 않고 기다린다. 그래서 수집의 밀림(카드 40/20)은 식이 있는 기다리는 카드([formula_waiting_cards](../../../src/roboframework/agents/backlog.py#formula_waiting_cards))로 세고, 코드가 필요한 것은 [code_waiting_cards](../../../src/roboframework/agents/backlog.py#code_waiting_cards)로 따로 센다(상태 보기의 `waiting_code`). 변환이 집을 카드는 [takeable_cards](../../../src/roboframework/agents/backlog.py#takeable_cards)`(scan, *, code_tools=False)`이고, 8단계가 생기면 `code_tools`를 참으로 부른다. 코드 카드가 오래 기다려도 수집을 막지 않고, 오래 밀린 것은 위의 `overdue_cards`가 똑같이 닫는다.
 - [screening_order](../../../src/roboframework/agents/backlog.py#screening_order)`(candidates, screened, *, per_source, source_used)`: [ScreeningCandidate](../../../src/roboframework/agents/backlog.py#ScreeningCandidate)를 근거의 차례, [novelty](../../../src/roboframework/agents/backlog.py#novelty)(큰 것 먼저, [formula_symbols](../../../src/roboframework/agents/backlog.py#formula_symbols)로 센 이름 모임의 자카드 닮음), 기다리기 시작한 때, 툴 ID로 세운다. 출처마다 한 주 `per_source`를 넘는 것은 맨 뒤에 `deferred="per_source"`로 둔다. 결과는 [ScreeningPick](../../../src/roboframework/agents/backlog.py#ScreeningPick)이고 그 값을 처리 표시에 적는다.
@@ -677,11 +677,12 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 [AgentRunner.run](../../../src/roboframework/agents/runner.py#AgentRunner.run)`(task)`가 2.1의 차례다([AgentRunner](../../../src/roboframework/agents/runner.py#AgentRunner)). 에이전트마다 다른 것은 [AgentTask](../../../src/roboframework/agents/runner.py#AgentTask)(`backlog`, `items`, `handle`, 프롬프트와 스키마의 해시)가 채운다.
 
 1. 그 에이전트의 잠금을 기다리지 않고 잡는다. 못 잡으면 `busy`, 시작 전에 `STOP`이 있으면 `stopped`이고 둘 다 실행 기록을 만들지 않는다([RunResult](../../../src/roboframework/agents/runner.py#RunResult)의 번호가 `None`).
-2. 실행 폴더를 없을 때만 만들고 `run.json`(판 [RUNNER_VERSION](../../../src/roboframework/agents/runner.py#RUNNER_VERSION), 해시, 한도)을 쓴다. `task.backlog`가 참이면 `backlog`로 끝난다.
+2. 실행 폴더를 없을 때만 만들고 `run.json`(판 [RUNNER_VERSION](../../../src/roboframework/agents/runner.py#RUNNER_VERSION), 해시, 한도)을 쓴다. `task.backlog`가 참이면(밀림) 새 할 일을 하지 않는다. 잇는 할 일을 쓰지 않는 에이전트는 `items`를 부르지 않고 바로 `backlog`로 끝난다. 쓰는 에이전트(`AgentTask`의 `resumes`가 참. 지금은 변환뿐)는 할 일 가운데 [WorkItem](../../../src/roboframework/agents/runner.py#WorkItem)의 `resumes`가 참인 것만 3~5대로 하고, 다 하면 `backlog`로 끝난다. 할 일이 없어도 `backlog`다. `STOP`이나 한도로 끝나면 그 까닭을 적는다.
 3. 앞 실행들의 `items.jsonl`에서 끝난 할 일(상태가 `failed`나 `skipped`가 아닌 것)을 빼고, `failed`가 [ITEM_FAILURES_TO_GIVE_UP](../../../src/roboframework/agents/runner.py#ITEM_FAILURES_TO_GIVE_UP)(3)번인 것은 `given_up`으로 적고 넘어간다. 줄이 없는 할 일(멈추거나 죽음)은 다시 고른다. 쓴 자료는 ID가 내용에서 나오므로(카드는 `create`, 제안은 처리 표시) 다시 해도 겹치지 않는다.
-4. 할 일마다 `STOP`, 할 일 수, 벽시계를 본다. [WorkItem](../../../src/roboframework/agents/runner.py#WorkItem)을 `task.handle`에 넘기고 [ItemResult](../../../src/roboframework/agents/runner.py#ItemResult)를 `items.jsonl`에 적는다.
+4. 할 일마다 `STOP`, 할 일 수, 벽시계를 본다. 할 일을 `task.handle`에 넘기고 [ItemResult](../../../src/roboframework/agents/runner.py#ItemResult)를 `items.jsonl`에 적는다.
 5. 실패([FailureKind](../../../src/roboframework/agents/runner.py#FailureKind), 2.5): 할 일이 낸 [ItemFailure](../../../src/roboframework/agents/runner.py#ItemFailure)는 그 할 일만 `failed`(검사 거절이면 그 까닭이 상태), 같은 출처의 `source` 실패가 [SOURCE_FAILURES_TO_SKIP](../../../src/roboframework/agents/runner.py#SOURCE_FAILURES_TO_SKIP)(3)번 이어지면 그 출처의 나머지를 `skipped`, 다시 부른 뒤에도 남은 `LLMError`는 `failed`이고 [LLM_FAILURES_TO_STOP](../../../src/roboframework/agents/runner.py#LLM_FAILURES_TO_STOP)(5)번 이어지면 `llm`으로 멈춤, `SandboxUnavailable`은 `sandbox`로 멈춤, 그 밖의 `SandboxError`는 그 할 일만 `failed`. 몫이 찼거나 `budget`·`ledger`이면 그 할 일은 줄 없이 남기고 멈춘다. 할 일 안의 `AgentFileError`는 그 할 일의 `input` 실패다. 할 일이 낸 그 밖의 뜻밖의 예외(코드의 잘못, 처음 보는 입력)는 그 할 일만 `failed`(종류 `unexpected`, 까닭은 예외의 이름뿐)로 적고 다음 할 일로 간다. 연속 [UNEXPECTED_FAILURES_TO_STOP](../../../src/roboframework/agents/runner.py#UNEXPECTED_FAILURES_TO_STOP)(5)번이면 `unexpected`로 멈춘다. 다시 고르지 않는 할 일은 [given_up_items](../../../src/roboframework/agents/runner.py#given_up_items)가 내고 [revive_item](../../../src/roboframework/agents/runner.py#revive_item)이 살린다(실패 수는 [item_history](../../../src/roboframework/agents/runner.py#item_history), 기록은 [REVIVED_FILE](../../../src/roboframework/agents/runner.py#REVIVED_FILE), 그 파일이 깨졌는지는 [revived_broken](../../../src/roboframework/agents/runner.py#revived_broken)). 세 번이면 `given_up`이라, 같은 할 일이 실행마다 다시 뽑혀 실행 전체를 끝내는 일이 없다. 디스크와 에이전트 폴더의 문제(`OSError`, `AgentError`)와 할 일 밖에서 난 예외는 `error`를 적고 다시 낸다.
 6. `result.json`에 까닭([EndReason](../../../src/roboframework/agents/runner.py#EndReason)), 상태마다의 수, `agent.` 무리가 쓴 원화, 걸린 시간을 쓴다. 실행을 끝낸 한도의 종류 `limit`과, 답을 받은 호출의 무료·유료 수 `calls`(`{"free": n, "paid": m}`)도 쓴다.
+   - 밀려서 새 할 일을 쉬었는지를 `paused`(참, 거짓)로 **어느 에이전트의 결과에나** 적는다. 다음 실행은 끝난 까닭이 아니라 이 칸을 보고 멈춤을 잇는다. 잇는 일을 하다 `STOP`이나 한도로 끝나도 60/30의 틈이 끊기지 않게 하기 위해서다. 밀림을 보기 앞에 실패했으면 앞 실행의 값을 그대로 적는다. 칸이 없는 옛 기록은 끝난 까닭이 `backlog`인지로 본다.
 
 - **한도는 LLM의 실패가 아니다**(M5-T4 (마)). `LLMError.limit`이 있는 실패는 연속 `llm` 실패로 세지 않고, 그 할 일도 `failed`로 적지 않는다. 그래서 다음 실행이 그 할 일을 다시 고른다.
   - `minute`: [MINUTE_LIMIT_PAUSE_SECONDS](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSE_SECONDS)(60초) 쉬고 같은 호출을 이어 한다. 쉬는 동안에도 [STOP_CHECK_SECONDS](../../../src/roboframework/agents/runner.py#STOP_CHECK_SECONDS)(5초)마다 `STOP`을 보아, 있으면 바로 `stopped`로 끝낸다. [MINUTE_LIMIT_PAUSES](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSES)(3)번 쉬어도 걸리면 실행을 `minute_limit`으로 끝내고, 다음 실행이 이어 한다.
@@ -874,9 +875,10 @@ python -m roboframework.agents stop|resume
 
 [ConvertTask](../../../src/roboframework/agents/convert.py#ConvertTask)는 13.8의 실행기 위에서 돈다(카드 하나가 할 일 하나, 실행 하나에 `items_per_run.convert` 20개까지).
 
-1. **앞 실행이 집고 끝내지 못한 카드**(`taken`)를 먼저 잇는다. 이미 그 카드의 검사 제안이 있으면 LLM을 부르지 않고 `converted`로 바꾸기만 한다(제안을 쓴 뒤 상태를 바꾸기 전에 죽은 것).
+1. **앞 실행이 집고 끝내지 못한 카드**(`taken`)를 먼저 잇는다. 이미 그 카드의 검사 제안이 있으면 LLM을 부르지 않고 `converted`로 바꾸기만 한다(제안을 쓴 뒤 상태를 바꾸기 전에 죽은 것). 이 할 일은 "잇는 것"(`resumes`, 13.8의 2)이라 밀려도 한다.
+   - **제안이 있는지를 툴의 상태보다 먼저 본다.** 제안을 쓰고 죽은 사이에 툴이 떨어지거나 판이 바뀌었어도 카드는 `converted`로만 바꾼다. 고치지도 다시 묻지도 않는다. 그 제안을 닫고 카드를 `failed`로 두는 것은 밤의 제안 실행기다(19.8의 "시작 바로 앞에 다시 본다"). 코드 카드(7단계)도 같다. 그래서 제안이 있는 코드 카드는 툴이 `needs_check`여도 할 일로 낸다.
 2. 그다음 **집을 수 있는 식 카드**(13.6의 `takeable_cards`: `ready`이고 `calculation.kind`가 `formula`이며 사람이 거절·보류하지 않음)를 지금 상태가 된 때가 이른 차례로(같으면 ID 차례) 고른다. 할 일 ID는 카드 ID에 카드 내용의 지문을 붙인 것이라, 사람이 다시 연 카드는 끝난 할 일로 걸러지지 않는다.
-3. **밀림 막기.** 검사를 기다리는 툴(변환의 검사 제안 가운데 표시가 없거나 `started`인 것, [waiting_tools](../../../src/roboframework/agents/convert.py#waiting_tools))이 `tools_stop`(60)에 이르면 새 카드를 집지 않고 `tools_resume`(30) 아래로 내려가면 다시 집는다(3.4.2, 13.6의 `convert_paused`).
+3. **밀림 막기.** 검사를 기다리는 툴(변환의 검사 제안 가운데 표시가 없거나 `started`인 것, [waiting_tools](../../../src/roboframework/agents/convert.py#waiting_tools))이 `tools_stop`(60)을 넘으면 새 카드를 집지 않고 1만 한다. `tools_resume`(30) 아래로 내려가면 다시 집는다(3.4.2, 13.6의 `convert_paused`).
 4. 카드를 집는 것은 `CardStore.take`(`ready` → `taken`, 잠금 안에서 사람의 결정을 다시 봄)다. 결정 5의 `first_weeks`면 변환의 첫 실행(`runs/convert/000001/run.json`)부터 센다.
 5. 식의 열쇠([formula_key](../../../src/roboframework/agents/collect.py#formula_key), 검사 기록의 `feature_key`와 같은 글)가 이미 검사 기록에 있으면 제안하지 않고 카드를 `failed`로 둔다(할 일의 상태 `already_screened`). 다른 카드가 같은 툴을 이미 냈으면 같은 까닭으로 `failed`다(`same_tool`). 수집의 겹침 거르기(4.6)가 대부분 먼저 거른다.
 
@@ -1999,7 +2001,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   1. 없는 날과 지문이 달라진 날을 이른 날부터 물어 채운다(첫 번째 셈).
   2. 구간의 **모든 날**을 시작을 달리해 다시 묻는다(두 번째 셈).
   3. 지문이 같은 옛 날은 **앞서 적은 값**과, 1에서 채운 날은 1의 값과 견준다. 다르면 `unstable`이다. 날이 바뀌면 다른 답을 내는 부품이 여기서 걸린다.
-  4. 잇는 것은 열쇠가 같은 가장 새 파일이지만, 쓰기 앞에 **툴, 설정값, 계산 판이 같은 앞선 파일 모두**와 지문이 같은 날의 값을 견준다. 비트까지 같지 않으면(`-0.0`과 `0.0`도 다름) 새 파일을 쓰지 않고 `unstable`이다. 상자의 셈이 돌 때마다 달라 "다시 뽑기"가 되는 것을 막는다. 시세가 바로잡혀 지문이 달라진 날은 값이 달라도 된다. 계산 판이 다른 파일과는 견주지 않는다. 이미지나 CPU가 바뀌면 끝자리가 달라질 수 있어 부품 탓이 아니다.
+  4. 잇는 것은 열쇠가 같은 가장 새 파일이지만, 쓰기 앞에 **툴, 설정값, 계산 판이 같은 앞선 파일 모두**와 지문이 같은 날의 값을 견준다. 비트까지 같지 않으면(`-0.0`과 `0.0`도 다름) 새 파일을 쓰지 않고 `unstable`이다. 폴더에 **머리를 읽을 수 없는 열 파일이 하나라도 있으면** 멈춘다(`broken_column`). 어느 툴의 것인지 몰라, 빼고 세면 견줄 파일을 조용히 놓친다. 머리의 칸이 빠졌거나 칸에서 셈한 열쇠가 적힌 열쇠와 다른 것도 읽을 수 없는 것이다. 이것은 시세를 열기 앞에 본다. 상자의 셈이 돌 때마다 달라 "다시 뽑기"가 되는 것을 막는다. 시세가 바로잡혀 지문이 달라진 날은 값이 달라도 된다. 계산 판이 다른 파일과는 견주지 않는다. 이미지나 CPU가 바뀌면 끝자리가 달라질 수 있어 부품 탓이 아니다.
   5. 모든 날의 지문이 가장 새 파일과 같으면 새로 만들지 않고 그 파일을 쓴다. 컨테이너도 띄우지 않는다.
 - 시세나 분할이 바로잡히면 그날의 줄이 달라져 지문이 다르다. 그때 값이 바뀌는 것은 당연하므로 `unstable`로 보지 않는다. **입력이 바이트까지 같은데 답이 다를 때만** 부품 탓이다.
 - 바뀌거나 이은 열은 새 파일로 쓰고 옛 파일을 지우지 않는다. 앞의 실험이 어느 값을 읽었는지 파일의 SHA-256으로 남긴다.
@@ -2007,9 +2009,14 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **만드는 명령**([main](../../../src/roboframework/agents/tool_column.py#main), [make_column](../../../src/roboframework/agents/tool_column.py#make_column)): `python -m roboframework.agents.tool_column <툴 ID> <설정값의 차례> [--universe <JSON>] --data-dir --settings --tool-columns-dir`. 종목군을 주지 않으면(검사 제안) 기본 종목군이다. 제안 실행기가 자식으로 부르고, 환경은 검사와 같다(19.5). 자료의 자리는 환경이 아니라 인자로 받는다. 툴이 `registered`가 아니면 만들지 않는다. JSON 한 줄([ColumnOutcome](../../../src/roboframework/agents/tool_column.py#ColumnOutcome): `tool`, `example`, `status`, `reason`, `part`, `asked`, `start`)을 찍는다. `status`는 `made`, `reused`, `unstable`, `not_registered`, `failed`이고 `part`는 실험 파일에 적을 통계량이다. 종료 코드는 `failed`가 1, 거절이 2, 기계 탓이 75, 그 밖은 0이다.
 - **제안에 적는 꼴**([TOOL_PART](../../../src/roboframework/agents/tool_night.py#TOOL_PART)). 제안을 쓸 때는 열 파일이 아직 없어 SHA-256을 적을 수 없다. 그래서 통계량의 자리에 `{"name": "code_tool", "params": {"tool": <툴 ID>, "example": <0부터의 설정값의 차례>}}`를 적는다. 등록된 부품이 아니라, 풀지 않고 실험 명령에 넘기면 거절된다. 실행기가 자식을 부르기 앞에 열을 만들고 그 자리를 `tool_column`이나 `tool_path`로 바꾼 임시 파일을 넘긴다([replace_tool_parts](../../../src/roboframework/agents/tool_night.py#replace_tool_parts)). 제안의 파일과 지문은 그대로다.
   - 이미 푼 꼴(`tool_column`, `tool_path`)이 든 제안도 받는다(모델 에이전트가 앞 실험의 통계량을 그대로 쓴 때). 그 파일의 머리([column_header](../../../src/roboframework/agents/tool_column.py#column_header))에서 툴과 설정값을 읽어 같은 길로 다시 만든다. 날이 늘었거나 시세가 바로잡혔으면 새 파일로 바뀐다. 머리를 읽을 수 없으면 `tool_not_registered`로 닫는다.
+- **열 파일의 판([Features.md 13.1](Features.md#131-열-파일)의 `format_version`)을 올릴 때**: 옛 판의 머리는 읽을 수 없는 것이 되어 코드 툴의 열이 모두 `broken_column`으로 멈춘다. 그러니 같은 커밋에서 옛 판의 파일을 견주기에서 빼게 고치고, 계산 판도 함께 바뀌게 해 새 열로 시작한다. 옛 파일은 끝난 실험이 읽은 값이므로 지우거나 옮기지 않는다.
 - **흐름**의 `needs_scaling`은 늘 참으로 적는다. 값의 크기를 부품의 말로 정하지 않는다. 흐름의 값은 받는 대로 단정밀도로 맞춰 적고 견준다. 열을 읽는 쪽이 단정밀도로 담으므로, 받은 값 그대로 견주면 날을 이을 때마다 멀쩡한 부품이 어긋난다. 단정밀도를 넘는 값은 `bad_value`다.
 - **한도와 끝날 어림**: 두 번 셈하기까지 더해 열 하나에 **30분**이다(세션마다 벽시계 15분). 16.6의 끝날 어림에 종류 `column` 30분을 더하고, 열 하나를 일 하나로 쳐 30분이 창 안에 들 때만 시작한다. 제안은 쓰는 열이 다 있을 때 제 어림(검사 15분, 실험 25분)으로 시작한다. 만든 열은 남으므로, 열이 많은 제안은 다음 창에서 이어 만든다. 실제로는 열 하나가 몇 분이라 넉넉한 어림이 막는 것은 창의 끝뿐이다. 시간을 넘기거나 죽으면 그 제안의 다시 할 수 있는 실패(13.5, 세 번까지)이고 툴의 상태는 바꾸지 않는다.
-- **실패**([ToolColumnFailed](../../../src/roboframework/agents/tool_night.py#ToolColumnFailed), `failed`의 까닭): `timeout`, `memory`, `crashed`, `bad_answer`, `bad_value`, `too_much_output`, `describe_mismatch`, `no_days`(창이 찬 날이 없음), `broken_column`(앞선 파일이 깨져 견줄 수 없음). 앞의 몇은 검사에서 부품 탓이지만 여기서는 툴에 적지 않는다. 부품이 다르게 답했다는 증거가 아니기 때문이다. 같은 밤에는 그 열을 다시 만들지 않는다. 바쁜 밤 하나가 세 번을 다 쓰지 않게 하기 위해서다. 한도는 [COLUMN_LIMITS](../../../src/roboframework/agents/tool_column.py#COLUMN_LIMITS)다.
+- **실패**([ToolColumnFailed](../../../src/roboframework/agents/tool_night.py#ToolColumnFailed), `failed`의 까닭): `timeout`, `memory`, `crashed`, `bad_answer`, `bad_value`, `too_much_output`, `describe_mismatch`, `no_days`(창이 찬 날이 없음), `broken_column:<파일 이름>`(앞선 파일의 머리나 몸이 깨져 견줄 수 없음). 앞의 몇은 검사에서 부품 탓이지만 여기서는 툴에 적지 않는다. 부품이 다르게 답했다는 증거가 아니기 때문이다. **한 계산 창에는 한 번만 해 본다.** 예약은 실행기를 한 창에 여러 번 부르므로([컨테이너 배치 설계 18절](Deploy.md#18-에이전트-예약)), 이 창에서 만들지 못한 열은 뒤의 실행도 만들지 않고 그 제안을 표시 없이 `skipped`(`tool_failed_tonight`)로 넘긴다. 바쁜 밤 하나가 세 번을 다 쓰지 않게 하기 위해서다. 어느 창이었는지는 아래 파일의 `window`(창이 열린 때)로 안다.
+  - **열마다 센다.** 같은 열(툴, 설정값의 차례, 종목군, 계산 판)이 [COLUMN_FAILURES_KEPT](../../../src/roboframework/agents/tool_night.py#COLUMN_FAILURES_KEPT)(30일) 안의 **서로 다른 창** [COLUMN_FAILURES_TO_CLOSE](../../../src/roboframework/agents/tool_night.py#COLUMN_FAILURES_TO_CLOSE)(3)개에서 실패하면 그 열을 쓰는 제안을 그 밤에 모두 `refused`(`column_failed`)로 닫고, 뒤에 낸 제안도 자식을 부르지 않고 닫는다. 제안마다만 세면 제안 하나가 닫힐 때까지 다른 것은 세지 않아, 제안 열 개가 30밤을 되풀이한다. 센 것은 `runs/execute/column_failures.jsonl`([COLUMN_FAILURES_FILE](../../../src/roboframework/agents/tool_night.py#COLUMN_FAILURES_FILE))에 있다. 만들어지면 처음부터 다시 세고, 계산 판이 바뀌어도 새 열이라 다시 센다. 30일이 지난 실패를 버리는 것은, 기계가 며칠 바빠 실패한 열이 영영 막히지 않게 하기 위해서다. 툴의 상태는 그대로다. 이 파일이 깨져 읽을 수 없으면 창마다 한 번을 지킬 수 없으므로, 코드 툴의 열을 만들지 않고 넘어간다(실행 기록의 `tools`의 `unreadable`).
+  - **세는 것은 답(JSON)이 있는 `failed`와, 시간이나 메모리의 한도로 죽은 것뿐이다.** 답 없이 끝난 것(시세를 열지 못함, 디스크가 참, 우리 코드의 잘못)은 열의 탓이 아니므로 세지 않고(`counted`가 거짓인 줄) 제안의 표시도 바꾸지 않는다. 그 창에는 다시 하지 않는다. 시작을 거절한 것(종료 코드 2. `STOP` 따위)은 줄도 남기지 않아, 같은 창의 다음 실행이 다시 해 본다.
+  - **`broken_column`([BROKEN_COLUMN](../../../src/roboframework/agents/tool_column.py#BROKEN_COLUMN))은 세지 않는다.** 열이나 제안의 탓이 아니라 사람이 파일을 봐야 풀린다. 세면 깨진 파일 하나가 세 밤 만에 코드 툴이 든 제안을 모두 닫는다. 제안은 표시 없이 `skipped`(`broken_column`)로 남아 파일을 고치거나 치운 뒤 이어진다. 파일의 이름은 실행 기록의 `tools`에 있다.
+  - 한도는 [COLUMN_LIMITS](../../../src/roboframework/agents/tool_column.py#COLUMN_LIMITS)다.
 - **잠긴 구간**: 제안 실행기는 열린 구간의 날만 보낸다. 홀드아웃과 확인은 사람이 부르는 그 명령이 **새 세션**으로 따로 계산하고, 그 열은 `tool_columns/`에 두지 않으며 정답을 보내지 않는다([격리 실행 설계 5절](Isolation.md#5-미래-자료-막기와-잠긴-구간)). 그 길을 만들기 전에는 코드 툴이 든 모델을 확인에 올리면 거절한다.
 - **시간의 어림.** infra가 진짜 상자와 가짜 시세로 재니 종목 408개의 하루 한 줄이 창 41일에 30ms, 147일에 95ms였다. 1,000거래일을 두 번이면 약 1분에서 3분 남짓이다. 아래는 앞서 호스트에서 종목 200개로 잰 것이다. 종목 200개의 하루치를 만들고 읽고 계산하는 데 창 41일이면 약 30ms, 147일이면 약 95ms다(호스트에서 재었고, 하루 한 줄이 각각 0.45MB와 1.6MB. 파이프를 오가는 시간은 뺌). 곧 한 번에 1,000거래일당 약 30초에서 1분 반이고, 두 번 셈하므로 **약 1분에서 3분**이다. 한 번 만들면 다시 쓰므로 실험마다 드는 값이 아니다. 부품의 계산이 무거우면 는다. 메모리는 2,048MB로 시작한다.
 - 흐름을 내는 부품은 종목 수와 길이의 곱을 60,000까지로 둔다. 400종목에 물으면 길이 150이다. 답 한 줄의 한도(2MB)를 넘지 않게 하기 위해서다.
@@ -2096,7 +2103,7 @@ tools/<툴 ID>/
 | `unstable`, `broken` | `<카드 ID>:<지문>:<툴 ID 앞 12자>:unusable` | 고치지 않고 `failed` |
 
 - 고치면 지금 툴이 바뀌므로 다음 저녁의 ID가 저절로 다르다. 같은 ID가 두 번 일하지 않고, 실패도 단계마다 따로 세어(13.8의 `given_up`) 앞 단계의 실패가 뒤 단계를 막지 않는다.
-- **중간에 죽으면** 줄이 없어 다시 고른다. 툴을 쓴 뒤였으면 지금 툴이 `needs_check`라 LLM을 다시 부르지 않는다. 제안을 쓴 뒤였으면 지금처럼 그 제안을 보고 `converted`로만 바꾼다. LLM의 답을 받고 툴을 쓰기 앞이었으면 다시 묻는다.
+- **중간에 죽으면** 줄이 없어 다시 고른다. 툴을 쓴 뒤였으면 지금 툴이 `needs_check`라 LLM을 다시 부르지 않는다. 제안을 쓴 뒤였으면 지금처럼 그 제안을 보고 `converted`로만 바꾼다. 툴의 지금 상태는 보지 않으며(16.1의 1), 할 일 ID는 제안을 쓴 단계의 것(`:passed`)이다. LLM의 답을 받고 툴을 쓰기 앞이었으면 다시 묻는다.
 - LLM이 연달아 실패해 `given_up`이 되면 카드는 `taken`으로 남고 `status`에 보인다. 지금의 식 카드와 같고, 사람이 `revive`로 살린다.
 
 **쓸 수 없는 답.** 코드 카드에는 식 카드처럼 돌아갈 "카드의 식"이 없다. 아래의 실패는 모두 끝난 할 일(`check` 실패)로 적고, 다음 저녁에 되풀이하지 않는다.
@@ -2120,9 +2127,9 @@ tools/<툴 ID>/
 
 고칠 때는 카드의 칸, 앞의 코드, 까닭마다 고정한 글을 보낸다. 앞의 코드는 문법 나무에서 다시 쓴 것(주석과 설명 글을 뗌)을 경계 글 안의 자료로 보낸다. 문법으로 읽지 못한 코드는 보내지 않는다.
 
-**밀렸을 때.** 지금의 실행기는 `backlog`가 참이면 할 일을 하나도 보지 않고 끝난다. 그러면 밀린 동안 합격한 툴의 제안도, 고치기도 멈춘다. 그래서 `taken`은 밀려도 잇는다.
+**밀렸을 때.** 할 일을 하나도 보지 않고 끝내면 밀린 동안 합격한 툴의 제안도, 고치기도 멈춘다. 그래서 `taken`은 밀려도 잇는다. 실행기의 몫(아래의 앞 둘)과 식 카드에 쓰는 것은 만들었고(13.8의 2와 6, 16.1의 1), 코드 카드의 할 일과 세는 것은 7단계다.
 
-- [할 일](#138-실행기)에 "잇는 것"(`resumes`) 칸을 더한다. 변환은 `taken` 카드의 할 일에 참을 적는다(식 카드도). 밀렸으면 실행기는 이것만 하고, 새 카드는 집지 않은 채 `backlog`로 끝난다. 이 칸을 쓰지 않는 에이전트는 지금과 같다.
+- [할 일](#138-실행기)에 "잇는 것"(`resumes`) 칸이 있다. 변환은 `taken` 카드의 할 일에 참을 적는다(식 카드도). 밀렸으면 실행기는 이것만 하고, 새 카드는 집지 않은 채 `backlog`로 끝난다. 이 칸을 쓰지 않는 에이전트는 지금과 같다.
 - 멈춤과 다시 돎의 틈(60/30)은 앞 실행이 `backlog`로 끝났는지로 이어진다. 잇는 일을 하다 다른 까닭(`STOP`, 한도)으로 끝나면 그것이 끊기므로, `result.json`에 `paused`를 따로 적고 그것을 읽는다. 칸이 없는 옛 기록은 지금처럼 끝난 까닭으로 본다.
 - **세는 것**: 기다리는 검사 제안(지금과 같음)과, `taken` 카드의 지금 툴 가운데 `needs_check`인 것.
 - **세지 않는 것**: 합격이나 거절로 저녁을 기다리는 툴(다음 저녁에 풀림), 판이 바뀌어 `needs_check`가 된 옛 툴(그것을 쓰는 제안이 기다리면 제안으로 이미 셈), 사람이 거절하거나 보류한 카드의 툴. 뒤의 둘을 세면 판을 한 번 바꾸거나 카드를 많이 거절한 것만으로 변환이 멈춘다.
@@ -2131,20 +2138,22 @@ tools/<툴 ID>/
 
 1. **새 툴과 고친 툴의 검사.** `taken` 카드의 지금 툴을 오래된 차례로 한다. 쓴 시간이 **30분**([NEW_TOOLS_TIME](../../../src/roboframework/agents/tool_night.py#NEW_TOOLS_TIME))이 되면 새로 시작하지 않는다. 하루에 카드가 20개쯤이고 툴 하나가 10~30초라 보통 3~10분이다. 짧고, 늦으면 저녁 하루를 통째로 잃으므로 먼저 한다.
 2. **제안.** 16.5의 차례대로 하나씩. 쓰는 툴이 `needs_check`면 그 툴을 먼저 검사하고, 없는 열을 만들고, 제안을 돌린다.
-3. 제안이 더 없거나 남은 창에 들지 않으면, 1에서 남은 툴, 이어 판이 바뀐 옛 툴 가운데 합격했던 것을 검사한다.
+3. 제안이 더 없거나 남은 창에 들지 않으면 1에서 남은 툴, 사람이 다시 검사해 달라고 한 툴(19.8), 판이 바뀐 옛 툴 가운데 합격했던 것의 차례로 검사한다. 저마다 오래된 것부터다.
 
-3에는 사람이 다시 검사해 달라고 한 툴(19.8)도 든다.
+사람이 부탁한 것은 `taken` 카드의 지금 툴이어도 1이 아니라 3에서 한다. 1의 30분은 저녁을 기다리는 새 툴의 몫이다. 옛 툴보다 앞에 두는 것은, 판이 바뀐 밤에는 옛 툴이 수십 개라 사람이 며칠을 기다릴 수 있기 때문이다.
 
 코드는 [ToolNight](../../../src/roboframework/agents/tool_night.py#ToolNight)이고, 설정 `[enable] code_tools`를 켰을 때만 만든다. 검사와 열은 저마다 자식 하나다.
 
 - 1과 3은 [check_new](../../../src/roboframework/agents/tool_night.py#ToolNight.check_new)와 [check_rest](../../../src/roboframework/agents/tool_night.py#ToolNight.check_rest)다. 휴장일의 일(17.11)은 3 뒤에 한다.
-- 2의 준비는 [prepare](../../../src/roboframework/agents/tool_night.py#ToolNight.prepare)이고, 13.5의 `prepare` 자리에서 started 표시를 쓰기 앞에 부른다. 창이 모자라거나(`window_end`) 상자를 쓸 수 없거나(`sandbox_unavailable`) 검사가 판정에 이르지 못했거나(`tool_needs_check`) 이 밤에 이미 실패했으면(`tool_failed_tonight`) 표시 없이 `skipped`로 남긴다. 설정이 꺼져 있으면 `code_tools_off`다. 이미 돌린 시도가 기록에 있으면 준비하지 않고 그 결과로 닫는다. 이 까닭들([TOOL_SKIPS](../../../src/roboframework/agents/execute.py#TOOL_SKIPS))은 한 실행에 한 번만 적는다.
+- 2의 준비는 [prepare](../../../src/roboframework/agents/tool_night.py#ToolNight.prepare)이고, 13.5의 `prepare` 자리에서 started 표시를 쓰기 앞에 부른다. 창이 모자라거나(`window_end`) 상자를 쓸 수 없거나(`sandbox_unavailable`) 검사가 판정에 이르지 못했거나(`tool_needs_check`) 이 밤에 이미 실패했거나(`tool_failed_tonight`) 앞선 열 파일이 깨졌으면(`broken_column`) 표시 없이 `skipped`로 남긴다. 설정이 꺼져 있으면 `code_tools_off`다. 이미 돌린 시도가 기록에 있으면 준비하지 않고 그 결과로 닫는다. 이 까닭들([TOOL_SKIPS](../../../src/roboframework/agents/execute.py#TOOL_SKIPS))은 한 실행에 한 번만 적는다.
 - 이 밤에 만들거나 확인한 열은 외워 두고 다른 제안에도 쓴다. 외운 것은 서울 날짜의 분기가 바뀌면 버린다(열린 구간의 끝이 바뀜).
 - 한 밤에 툴 하나는 한 번만 검사한다. `over_time`은 다음 창에 한 번 더 한다(19.6).
 - 코드 툴의 알파는 검사 기록에 있든 없든 새 후보로 센다(열쇠는 열을 만들어야 안다). 한 주 상한을 넘기지 않는 쪽의 어림이다.
 - 한 일은 실행 기록 `result.json`의 `tools`에 적는다: `checks`(툴, 상태, 까닭), `columns`(툴, 설정값의 차례, 상태, 까닭, 두 번째 셈의 시작), `unavailable`(까닭). 한 일이 없으면 칸도 없다.
 
 사람이 거절하거나 보류한 카드의 툴은 1과 3에서 검사하지 않는다. 보류를 풀면 다시 든다. `SandboxUnavailable`이면 1과 3, 그리고 코드 툴이 든 제안만 그 밤에 건너뛰고 까닭을 실행 기록에 남긴다. 식만 쓰는 제안은 그대로 돈다.
+
+**한 창에 한 번.** 예약은 실행기를 한 창에 여러 번 부른다([컨테이너 배치 설계 18절](Deploy.md#18-에이전트-예약)). 툴의 검사도 열처럼 창마다 한 번이다. 끝난 검사(합격, 거절, `over_time`, 답 없이 죽은 것)는 `runs/execute/tool_checks.jsonl`([TOOL_CHECKS_FILE](../../../src/roboframework/agents/tool_night.py#TOOL_CHECKS_FILE))에 창과 함께 적고, 같은 창의 뒤 실행은 그 툴을 넘어간다. 그러지 않으면 `over_time`인 툴이 한 밤에 두 번 돌아 "다음 밤에 한 번 더"(19.6)가 되지 않고 바로 떨어진다. 상자를 쓸 수 없었거나 시작을 거절한 것(종료 코드 2)은 적지 않아 뒤 실행이 다시 해 본다. 검사를 마친 창에 사람이 다시 검사를 부탁하면 다음 창에 한다.
 
 ### 19.9 처음에 다루지 않는 것
 
@@ -2162,7 +2171,7 @@ tools/<툴 ID>/
 | 4 | 진짜 컨테이너로 하는 시험. 부품 하나의 시간을 잼 | engine(시험의 부품), infra(`tests/integration`) | 아래의 나쁜 부품을 진짜 이미지로 |
 | 5 | 열 파일의 모양(쓰고 읽는 함수), 그것을 읽는 부품 모양과 설정 파일의 칸, 알파 검사와 실험이 그것을 받기 | models, backtest | **격리도 6단계도 없이** 한다. 시험이 지어낸 시세로 우리 기본 부품의 값을 호스트에서 계산해 열 파일로 쓰고, 그것을 읽은 검사와 실험의 결과가 본래 부품과 같음. 빠진 날, 깨진 파일, 다른 해시는 거절 |
 | 6 | 열 만들기, 두 번 셈하기, 잇기를 제안 실행기에 잇기. 밤의 툴 검사와 그 차례, 시작 앞의 툴 상태 보기, `tool_check`와 `column`의 끝날 어림, `tools recheck`. 목표와 확인 명령의 거절 | engine, backtest | 아래 |
-| 7 | 변환이 코드를 쓰게 하기(부르는 이름, 스키마, 몫, 작성 규칙의 글, 한 번 고치기). 실행기의 `resumes`와 `paused`. 13.8과 16.1을 먼저 고침. 그때 함께 적을 것: `resumes`를 쓰지 않는 에이전트는 밀렸을 때 `items()`를 부르지 않음, 제안을 쓴 뒤 죽고 툴의 상태가 바뀌었을 때 무엇을 먼저 볼지, `paused`는 어느 에이전트의 결과에나 적음 | engine, connectors | 변환이 제안에 적는 꼴은 19.7의 `code_tool`이다. 툴의 지금 상태를 `status`와 카드의 일지에 보이는 것(19.8)도 이때 한다. 가짜 LLM으로. 안의 오류 글이 LLM에게 가지 않음. 변환은 컨테이너를 띄우지 않음. 나머지는 아래 |
+| 7 | 변환이 코드를 쓰게 하기(부르는 이름, 스키마, 몫, 작성 규칙의 글, 한 번 고치기). 실행기의 `resumes`와 `paused`, 13.8과 16.1의 고침은 먼저 했다 | engine, connectors | 변환이 제안에 적는 꼴은 19.7의 `code_tool`이다. 툴의 지금 상태를 `status`와 카드의 일지에 보이는 것(19.8)도 이때 한다. 가짜 LLM으로. 안의 오류 글이 LLM에게 가지 않음. 변환은 컨테이너를 띄우지 않음. 나머지는 아래 |
 
 1과 2는 함께 할 수 있다. 3은 1과 2 뒤다. **에이전트가 쓴 코드를 처음 실행하는 것은 7이다.** 4까지는 우리가 지어낸 부품만 돌린다.
 
@@ -2204,6 +2213,10 @@ tools/<툴 ID>/
 - 제안을 낸 뒤 툴이 떨어지거나 파일이 바뀌면 자식을 부르지 않는다. 19.8의 표의 카드마다 적힌 상태가 된다.
 - 코드 툴이 든 모델은 목표와 확인 명령이 거절한다.
 - 밤의 차례(19.8.1): 새 툴이 제안보다 먼저이고 30분에서 멈춘다. 제안이 쓰는 툴은 제안 앞에 검사한다. 거절한 카드의 툴은 검사하지 않는다. docker가 없어도 식만 쓰는 제안은 돈다.
+- 사람이 부탁한 다시 검사는 집은 카드의 툴이어도 제안 뒤에, 남은 새 툴 다음, 옛 툴 앞에 한다.
+- 머리가 깨진 열 파일이 하나 있으면 다른 툴의 열도 `broken_column`이고 시세를 열지 않는다. 몇 밤이 지나도 제안은 닫히지 않고, 파일을 고치면 이어진다.
+- 한 창에 실행기를 네 번 불러도 실패한 열과 끝난 검사는 한 번이고 한 번만 센다. 창이 바뀌면 다시 한다. 답 없이 끝난 열은 몇 밤이 지나도 세지 않는다.
+- 세 창에서 실패한 열을 쓰는 제안은 그 밤에 모두 닫히고, 뒤에 낸 것도 닫힌다. 설정값, 종목군, 계산 판이 다르면 따로 센다. 만들어지거나 30일이 지나면 다시 센다.
 
 6단계의 시험은 [agents/test_tool_column](../../../tests/unit/roboframework/agents/test_tool_column.py)(열 만들기)과 [agents/test_tool_night](../../../tests/unit/roboframework/agents/test_tool_night.py)(밤의 차례와 실행기)에 있다. 상자는 가짜다. 목표와 확인 명령의 거절은 backtest의 시험이 본다. 또 코드 툴이 없으면 설정을 켜든 끄든 명령, 기록, 차례가 같은 것과, 변환의 뒷일([follow_up](../../../src/roboframework/agents/convert.py#follow_up))이 쓸 만하다고 본 코드 툴을 같은 꼴로 실험 제안에 옮기는 것을 본다.
 
