@@ -149,10 +149,10 @@ def test_naming_live_reaches_no_broker(make_world, targets, monkeypatch, capsys:
     before = world.journal()
     for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
         assert world.run(*command, own_broker=False, inputs=False) == 1
-        assert "there is no live permit" in capsys.readouterr().err
+        assert "쓸 수 있는 실전 허가가 없어" in capsys.readouterr().err
     for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
         assert world.run(*command, own_broker=False, now=NOW + timedelta(minutes=5)) == 1
-        assert "there is no live permit" in capsys.readouterr().err
+        assert "쓸 수 있는 실전 허가가 없어" in capsys.readouterr().err
     assert made == [] and world.journal() == before and world.broker.placed == []
 
 

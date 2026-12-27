@@ -460,7 +460,7 @@
 **화면이 꼭 지킬 것**
 
 - **`next`가 비었다고 "할 일 없음"으로 보이지 않는다. `unreadable`과 `blocked`를 먼저 본다.** 읽지 못한 쪽에 기대는 일은 `next`에서 빠지고, 읽었지만 지금 할 수 없는 일은 까닭과 함께 `blocked`에 있다. 그래서 `unreadable`이 비지 않았으면 "읽지 못한 자료가 있어 할 일을 모두 알 수 없음"과 그 이름을 함께 보인다. `blocked`가 비지 않았으면 그 일과 까닭을 보인다. "할 일 없음"은 `next`, `blocked`, `unreadable`이 **셋 다** `[]`일 때만이다. 그때도 이 자료가 아는 일이 없다는 뜻이다. 2층의 새 후보를 확인하는 일처럼 처음부터 싣지 않는 일이 있다(Experiments.md 5.7.1의 끝).
-- **`slots`의 칸, 층, 관문의 `status`, `stage`의 `null`은 "모름"이다.** "없음"이나 0, "자리 남음"이 아니다. 다른 칸의 `null`은 칸마다 뜻이 다르다(Experiments.md 5.7.1). `now.live`의 `null`만은 실전을 아직 켜지 않은 것이다. `now.paper`의 `null`은 `unreadable`에 `targets`가 있으면 모름이고, 없으면 목표 파일이 아직 없는 것이다.
+- **`slots`의 칸, 층, 관문의 `status`, `stage`의 `null`은 "모름"이다.** "없음"이나 0, "자리 남음"이 아니다. 다른 칸의 `null`은 칸마다 뜻이 다르다(Experiments.md 5.7.1). `now.live`는 지금 늘 `null`이다. 이 API가 실전 장부를 읽지 않기 때문이다. 읽게 되면([2.31.5](#2315-앞의-주소에서-달라지는-것)) `null`은 `unreadable`에 `live`가 있으면 모름이다. 없어도 `GET /v1/accounts`에서 실전의 `setup`이 `not_given`이거나 그 주소가 404(옛 엔진)면 역시 모름이다. 둘 다 아닐 때만 들어간 실전 묶음이 없는 것이다. 화면은 처음부터 이렇게 읽는다. `now.paper`의 `null`은 `unreadable`에 `targets`가 있으면 모름이고, 없으면 목표 파일이 아직 없는 것이다.
 - **줄이 모두 후보는 아니다.** 지금 쓰는 것은 후보가 아니어도 `stage`가 `in_use`(시험 중이면 `trying`)인 줄로 나온다(예 4).
   - 1층에는 견줄 대상인 시도 33이, 2층에는 확인한 적 없는 처음의 세 전략이 나올 수 있다. 그런 줄은 `next_gate`가 `null`이고 `chosen_count`에 들지 않는다. 그래서 후보의 수는 줄을 세지 말고 `chosen_count`로 보인다. 두 수가 달라도 오류가 아니다.
   - 확인한 적 없는 2층의 줄은 `candidate_id`가 `null`이다. 화면은 줄의 열쇠로 `candidate_id`를 쓰지 않고 층과 `name`과 `candidate_id`를 함께 쓴다.
@@ -934,6 +934,277 @@
 - 정지(2.7)는 이 확인을 기다리지 않는다. 확인이 도는 동안에도 다른 경로는 막히지 않는다. 화면은 이 경로만 요청 제한을 60초보다 길게 잡는다.
 - 새 경로가 는 것뿐이라 `api_version`은 1 그대로다. 옛 엔진 API는 404이고, 화면은 그것을 "확인하지 못함"으로 보인다.
 - 모의투자의 매매 컨테이너만 본다. 실전의 정지가 닿는다는 뜻이 아니다.
+
+### 2.31 계좌를 고르는 경로(초안, 아직 없음)
+
+실전 계좌가 생기면 화면이 두 계좌를 따로 보게 하는 설계다([실전 절차 설계 8.1](EngineLive.md#81-10단계-계좌를-나누는-자리)). **코드는 아직 없다.** 만들기 앞에 앱 담당에게 알린다. 아래의 주소, 칸, 함수 이름은 모두 초안이다.
+
+**정한 것**
+
+- **앞의 주소(2.2~2.30)는 모의의 것으로 둔다.** 계좌를 주지 않은 것이 곧 모의다. 실전의 자리를 주지 않은 엔진에서는 모든 답이 앞과 바이트까지 같다. **예외는 둘이다**: 앞의 주소에 `account` 인자를 준 요청(아래, 400)과, 실전의 매매 컨테이너가 있는데 자리를 받지 않은 때의 `engine-check`(`live_not_given`, 2.31.5). 자리를 준 뒤에 달라지는 것은 2.31.5의 넷뿐이다.
+- **계좌는 주소에 적는다**: `/v1/accounts/{account}/…`, `account`는 `paper`나 `live`다. `?account=live` 같은 인자로 하지 않는다. 옛 엔진은 모르는 인자를 무시하고 **모의의 답을 준다.** 화면이 그것을 실전으로 보일 수 있다. 주소로 하면 옛 엔진은 404라 섞이지 않는다. 앞의 주소에 `account` 인자를 주면 400 `bad_request`로 거절한다(지금 앱은 보내지 않는다).
+- **아래 경로의 답에는 모두 `account` 칸이 있다.** 화면은 고른 계좌와 다르면 보이지 않는다.
+- **모름은 모름이다.** 실전의 상태를 모르는데 꺼짐, 없음, 정상으로 답하지 않는다.
+- 앱에서 실전은 **보기와 멈추기만** 된다.
+
+#### 2.31.1 경로
+
+| 경로 | 답 | 앞의 것과 다른 점 |
+| --- | --- | --- |
+| `GET /v1/accounts` | 두 계좌의 목록(2.31.2) | 새것 |
+| `GET /v1/accounts/{account}/balance` | 2.2의 모양 | |
+| `GET /v1/accounts/{account}/targets/latest` | 2.3의 모양 | 실전은 목표 폴더가 아니라 실전 계좌 폴더의 사본(`service/targets`)이다. 주문에 쓰는 바로 그 파일이고, 매매 서비스가 목표를 받기 앞에는 앞 거래일의 것이다. `day`를 꼭 보인다 |
+| `GET /v1/accounts/{account}/orders`, `…/history` | 2.4, 2.5의 모양과 인자 | |
+| `GET /v1/accounts/{account}/safety` | 2.6의 모양 | 실전의 정지와 한도(2.31.3) |
+| `GET /v1/accounts/{account}/auto-trading` | 2.19의 모양 | 실전은 파일이 없으면 **꺼짐**이다. `enabled`가 `null`(모름)일 수 있다(2.31.2) |
+| `PUT /v1/accounts/{account}/auto-trading` | 2.20의 본문과 모양 | 실전을 켜는 요청은 늘 409 `live_account`다. 끄기는 받는다. 그 계좌만 바꾼다 |
+| `GET /v1/accounts/{account}/fill-compare/day`, `…/month` | 2.28의 모양과 인자 | |
+| `GET /v1/accounts/live/today` | 오늘의 물음, 스스로 잠근 것, 허가(2.31.4) | 새것. 모의에는 없다(404 `not_found`) |
+
+- `paper`의 답은 앞 주소의 답에 `"account": "paper"`를 더한 것이다. 같은 함수가 만들고 계좌의 자리만 다르게 받는다.
+- **계좌마다 나누지 않는 것**: 2.1 health, 2.8~2.12 로그인(투자 이력은 모의만 올린다), 2.13~2.16 키, 2.17의 시도 목록과 상세, 2.21~2.25 Docker 정리, 2.26 에이전트(실전을 보지 않는다). 2.17의 `current`는 모의의 목표에서 읽은 것이고, 실전의 묶음은 2.17.1의 `now.live`로 본다.
+
+#### 2.31.2 계좌의 목록
+
+```json
+{"accounts": [
+  {"account": "paper", "setup": "ready", "missing": []},
+  {"account": "live", "setup": "partial", "missing": ["ROBOFRAMEWORK_LIVE_RISK_SETTINGS"]}
+]}
+```
+
+| `setup` | 뜻 | 화면 |
+| --- | --- | --- |
+| `ready` | 아래 표의 자리를 모두 받았고, 있어야 할 폴더가 있다 | 계좌를 고를 수 있다 |
+| `partial` | 하나 이상 받았지만 모자라거나, 틀렸거나(상대 경로, 없는 폴더), 정지 폴더가 모의의 정지 파일과 같은 곳이다. `missing`은 그 변수의 이름뿐이다 | 고를 수 있다. 모자란 칸은 모름이다 |
+| `not_given` | 하나도 받지 않았다 | "이 엔진은 실전 계좌의 자리를 받지 않았다." **"실전이 꺼져 있다"고 하지 않는다.** 엔진 API는 다른 곳에서 실전이 도는지 모른다 |
+
+실전의 자리는 이미 정한 이름([설정 확인](Deploy.md#1314-두-계좌의-설정-확인live-check))을 `engine-api run`이 환경 변수 파일에서 넘긴다.
+
+| 변수 | 쓰는 곳 | 없으면 |
+| --- | --- | --- |
+| `ROBOFRAMEWORK_LIVE_TRADING_DIR` | 실전 계좌 폴더. 잔고, 주문, 이력, 목표, 스위치, 잠금, 오늘 | 그 경로가 503 `account_not_configured`(`safety`는 아니다, 아래)이고 자동 투자 끄기가 실전에 닿지 않는다. **꼭 있어야 한다** |
+| `ROBOFRAMEWORK_LIVE_HALT_DIR` | 정지 파일 `HALT`의 폴더 | `halted`가 `null`이고 긴급 정지가 실전에 닿지 않는다(2.31.5). **꼭 있어야 한다** |
+| `ROBOFRAMEWORK_LIVE_RISK_SETTINGS`(새 이름) | 실전의 한도 파일. 읽기만 | `limits`가 `null` |
+| `ROBOFRAMEWORK_LIVE_TELEGRAM_DIR` | 승인의 답. 읽기만 | 물음의 `state`가 `null` |
+| `ROBOFRAMEWORK_LIVE_PERMIT_DIR` | 허가. 읽기만 | 허가의 `state`가 `null` |
+| `ROBOFRAMEWORK_LIVE_LEDGER_DIR` | 2.17.1의 `now.live` | `now.live`가 `null`이고 `unreadable`에 `live`(`not_given`)가 있다 |
+
+- **계좌 폴더의 변수만 받지 않았을 때도 `safety`는 200으로 답한다.** 정지는 다른 폴더에서 보기 때문이다. 정지 폴더를 받았으면 `halted`와 `halt`는 본 값, 한도 파일을 받았으면 `limits`도 본 값이고, `used`는 `null`, `status`는 `broken`, `problem`은 `ROBOFRAMEWORK_LIVE_TRADING_DIR is not set`이다. 503은 실전의 변수를 하나도 받지 않은 때(`not_given`)뿐이다.
+- 이 변수가 틀려도(상대 경로, 없는 폴더) API는 뜬다. 모의의 긴급 정지를 거는 API가 꺼지면 안 되기 때문이다. 폴더를 만들지 않는다.
+- **모자란 채로 두지 않는다.** 하나라도 받았는데 정지 폴더나 계좌 폴더가 없거나 틀렸으면 앱의 정지나 끄기가 누를 때마다 실패한다. 늘 나오는 경고는 곧 읽지 않게 된다. 그래서 `engine-api check`가 종료 코드 5와 `findings`(`live_halt_missing`은 `no`, 계좌 폴더의 `live_trading_missing`은 `null`)로 실패를 알린다. 띄우는 명령(`run`)은 이 까닭으로는 멈추지 않는다. 떠 있는 앱에서는 `engine-check`가 `different`나 `unknown`이 되어 알린다. 고치는 길은 빠진 것을 채우거나 실전의 자리를 모두 빼는 것이다.
+- **폴더가 정말 실전의 것인지 본다.** 실전 경로는 `account.json`이 있고 주문 기록의 마지막 받아들이기가 실전일 때만 값을 준다. 받아들인 기록이 아직 없으면(`account.json`만 있는 것도) `empty`다. 받아들인 기록이 모의의 것이거나 `account.json`이 없으면 `broken`이고 `problem`은 `the folder is not the live account's`다. 변수를 모의의 폴더로 잘못 적었을 때 모의의 잔고를 실전으로 보이지 않기 위해서다.
+
+실전의 `status`가 뜻하는 것이다. `balance`, `targets/latest`, `orders`, `history`에 듣는다. `safety`는 2.31.3, `today`는 2.31.4에 있다.
+
+| `status` | 뜻 | 화면 |
+| --- | --- | --- |
+| `ok` | 실전의 폴더이고 읽었다 | 값을 보인다 |
+| `empty` | 실전의 폴더인데 계좌를 아직 받아들이지 않았거나, 그 자료가 아직 없다(목표를 받지 않음, 기간 안에 없음). `problem`은 `null`이고 금액 칸은 0이 아니라 `null`이다 | "아직 자료 없음". 잔고가 0원이라고 하지 않는다 |
+| `broken` | 폴더가 없거나 볼 수 없음, 실전의 것이 아님, 기록이나 목표가 깨졌거나 목표의 `account`가 `live`가 아님. `problem`에 까닭이 있고 값의 칸은 비어 있다 | "읽을 수 없음"과 `problem` |
+
+`status`가 없는 둘은 아래와 같다.
+
+| 실전 계좌 폴더 | `GET …/auto-trading` | `PUT …/auto-trading`의 끄기 | `GET …/fill-compare/…` |
+| --- | --- | --- | --- |
+| 변수를 받지 않음 | 503 `account_not_configured` | 같음 | 같음 |
+| 폴더가 없음, 볼 수 없음, 실전의 것이 아님 | 200, `enabled`가 **`null`**, `problem`에 까닭, 나머지는 `null`. 모의의 폴더에는 파일이 없는 것이 켜짐이라 그대로 읽으면 켜짐이나 꺼짐을 지어내게 된다 | 쓰지 않고 500 `auto_trading_unwritable`(2.31.5의 `accounts`에서는 `account_folder_wrong`으로 가른다) | 500 `account_folder_wrong`(새것) |
+| 받아들이기 앞(폴더는 있고 기록이 없음) | 실전의 규칙으로 읽음. 파일이 없으면 `enabled: false` | 이미 꺼짐이면 쓰지 않고 200, 켜짐이면 씀 | 200의 빈 문서(`missing`이 `no_run`) |
+| 실전의 것인데 기록이 깨짐 | 파일을 그대로 읽음 | 받는다 | 500 `fill_compare_unreadable`(지금과 같음) |
+| 실전의 것 | 파일을 그대로 읽음. 스위치 파일이 망가졌으면 `enabled: false`와 `problem`(매매도 꺼짐으로 봄) | 받는다 | 2.28 |
+
+#### 2.31.3 실전의 안전
+
+2.6과 같은 칸이다. 아래만 다르다.
+
+- **정지 파일은 `ROBOFRAMEWORK_LIVE_HALT_DIR`의 `HALT`다.** 한도 파일의 `halt_file`로 찾지 않는다. 실전의 그 값은 컨테이너 안의 자리(`halt/HALT`)라, 이 컴퓨터에서 풀면 아무도 보지 않는 다른 파일이 된다. 그래서 한도 파일이 망가져도 `halted`는 실제로 본 값이다. 2.6처럼 참으로 채우지 않는다.
+- **정지 폴더를 먼저 본다.** 변수를 받지 않았거나, 폴더가 없거나, 폴더가 아니면 `halted`와 `halt`는 `null`이고 **`status`는 `broken`**, `problem`은 `ROBOFRAMEWORK_LIVE_HALT_DIR`의 문제라고 적는다. 정지를 모르는데 `ok`로 답하지 않는다. `settings_ok`, `limits`, `used`는 따로 읽은 그대로다. 까닭이 여럿이면 `problem`은 정지의 것이 먼저다. 지금의 [halt_state](EngineRisk.md#51-파일)는 폴더가 없어도 "정지 파일이 없음"으로 보아 `false`를 준다. 모의의 동작은 바꾸지 않고, 실전의 경로가 폴더를 먼저 확인한다. 정지 파일이 모의의 것과 같은 파일이면 본 값을 주되 `status`가 `broken`이고 `problem`에 그렇게 적는다.
+- `limits`에 `max_account_value`(한도 파일의 것)가 하나 더 있다. 한도 파일의 이름이 실전이 아니거나 한도가 하나라도 빠졌으면 `settings_ok`가 거짓이고 `limits`가 `null`이다. 이 값은 엔진이 굴려도 되는 총자산의 위쪽 끝(원, 글자)이고, 넘으면 사지 않는다. 허가에도 같은 이름의 값이 있고(2.31.4) 둘 가운데 작은 것이 듣는다.
+- `status`: 정지를 모르거나, 한도 파일을 읽지 못했거나, 실전의 폴더가 아니거나, 기록이 깨졌거나, 정지 파일이 모의와 같으면 `broken`이다. 그때도 `halted`는 정지 폴더에서 본 값이라 따로 보인다. 받아들이기 앞이면 2.6처럼 `ok`이고 `used`의 평가액이 `null`이다. `empty`는 없다.
+
+```json
+{"account": "live", "status": "ok", "as_of": "2027-03-05T00:10:00+00:00", "problem": null, "halted": false, "halt": null,
+ "settings_ok": true, "today": "2027-03-05",
+ "limits": {"max_daily_loss": "0.03", "max_total_loss": "0.10", "max_order_value": "600000", "max_daily_order_value": "3000000",
+            "max_position_weight": "0.2", "max_daily_order_count": 20, "max_price_deviation": "0.05", "max_account_value": "3600000"},
+ "used": {"ordered_value_today": "0", "order_count_today": 0, "day_start_equity": null, "baseline_equity": "3000000"}}
+```
+
+#### 2.31.4 오늘의 물음, 스스로 잠근 것, 허가
+
+```json
+{"account": "live", "status": "ok", "as_of": "2027-03-04T23:12:00+00:00", "problem": null, "day": "2027-03-05",
+ "question": {"state": "waiting", "asked_at": "2027-03-04T23:05:10+00:00", "expires_at": "2027-03-05T00:00:00+00:00"},
+ "order": {"state": "not_yet", "detail": null},
+ "lock": {"state": "open", "since": null, "cause": null, "message": null},
+ "permit": {"state": "valid", "level": "ask", "from": "2027-02-25", "until": "2027-04-10", "max_account_value": "3600000"}}
+```
+
+이상으로 잠긴 날의 `lock`이다. 둘째는 잠금 파일은 있는데 읽지 못한 것이고, **이것도 잠긴 것이다.**
+
+```json
+{"state": "locked", "since": "2027-03-05T00:01:12+00:00", "cause": "place_failed", "message": "order 20270305-daily-001 failed: KisBrokerError"}
+```
+
+```json
+{"state": "locked", "since": null, "cause": "unreadable", "message": null}
+```
+
+| 칸 | 값 | 모를 때 |
+| --- | --- | --- |
+| `question.state` | `not_asked`(오늘 아직 묻지 않음), `not_needed`(묻지 않는 날), `waiting`, `approved`, `rejected`, `expired` | `null` |
+| `order.state` | `not_yet`, `started`(시작했고 끝을 모름), `done`(회차가 끝남. 성공이라는 뜻이 아니다. 결과는 `lock`과 주문 목록으로 본다), `skipped`(주문하지 않음. `detail`이 까닭의 이름) | `null` |
+| `lock.state` | `open`, `running`(회차나 체결 적기가 도는 중이거나 끝나지 않음), `locked` | `null` |
+| `permit.state` | `valid`, `none`, `not_yet`, `expired` | `null`(읽지 못함, 주인이나 권한이 틀림, 허가의 번호가 이 API의 코드와 다름) |
+| `permit.level` | `read`(조회와 시험 회차만), `ask`(날마다 승인한 날만 주문), `run`(목록을 보내고 주문), `sell`(팔기만) | `null`(`state`가 `none`이거나 모름) |
+
+- `lock`은 실전 계좌 폴더의 `stopped.json`이다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 파일은 있는데 읽을 수 없으면 `open`이 아니라 `locked`이고 `cause`가 `unreadable`이다. 매매도 그렇게 본다. 폴더를 볼 수 없으면 `null`이다. 도는 중인지 보려고 주문 기록의 잠금을 잡아 보지 않는다. 30초마다 읽는 화면이 회차의 잠금과 부딪칠 수 있다.
+- **"지금 주문이 나간다"는 칸은 두지 않는다.** 코드의 스위치, 키, 장부, 거래일은 이 API가 다 볼 수 없다. 화면이 네 칸을 보고 "주문할 수 있음"이라고 지어내지 않는다.
+- **계좌 폴더가 실전의 것이 아니거나, 없거나, 볼 수 없으면** `status`가 `broken`이고 `problem`은 `the folder is not the live account's` 같은 까닭이다. 그 폴더에서 읽는 셋, 곧 `question`, `order`, `lock`의 `state`는 모두 `null`이다. 모의의 폴더에는 잠금 파일이 없어 그대로 읽으면 `open`을 지어내게 된다. `permit`은 다른 폴더에서 읽으므로 그대로 준다.
+- 그 밖에 `status`는 하루 상태 파일의 것이다. 파일이 아직 없으면 `empty`이고 `lock`과 `permit`은 그대로 준다. 깨졌으면 `broken`이고 `question`과 `order`의 `state`가 `null`이다.
+- 모르는 이름의 `cause`와 `detail`은 받은 글 그대로 보인다. 판을 올리지 않고 늘 수 있다.
+
+#### 2.31.5 앞의 주소에서 달라지는 것
+
+실전의 자리를 하나라도 받은 엔진에서만 그렇다.
+
+| 주소 | 달라지는 것 |
+| --- | --- |
+| `POST /v1/safety/stop`(2.7) | **두 계좌를 함께 멈춘다.** 계좌를 고르는 칸은 없다. 본문의 다른 칸은 지금처럼 무시한다. 답에 `accounts`가 는다(아래) |
+| `PUT /v1/auto-trading`(2.20) | **끄기는 두 계좌를 함께 끈다**(텔레그램의 `/auto off`와 같다). 켜기는 모의만이다. 200의 앞 칸은 모의의 것이고 `accounts`가 는다(아래). `GET`의 답은 바뀌지 않는다 |
+| `GET /v1/models/candidates`(2.17.1) | `now.live`에 묶음이 들어온다. `null`은 `unreadable`에 `live`가 있으면 모름, 없으면 들어간 묶음이 없음이다. **실전의 `setup`이 `not_given`인 엔진에서는 `unreadable`에 `live`가 없어도 모름이다**(그 답은 앞과 바이트까지 같아야 해서 까닭을 더하지 않는다). 다른 실전 자리를 받고 장부의 폴더만 받지 않았으면 API의 자식이 `unreadable`에 `{"name": "live", "why": "not_given", "count": null}`을 더한다. 명령 `catalog candidates`는 더하지 않으므로 이때만 둘이 다르다. 묶음이 있어도 `targets_day`, `unqualified`, `portfolios`의 `name`과 `status`는 늘 `null`이고, `prediction`의 `number`와 `is_full_history`는 모를 때 `null`이다. `unqualified`의 `null`은 "자격 있음"이 아니라 보지 않았다는 뜻이다. `prediction`과 `policy`가 `null`이고 `portfolios`가 `[]`이면 현금이다 |
+| `GET /v1/engine-check`(2.30) | `same`은 **두 계좌의 정지가 모두 닿을 때만**이다. 실전의 까닭은 `live_`로 시작하는 `code`로 `findings`에 든다(`live_halt_missing`, 모의와 같은 정지 파일인 `live_halt_shared` 등). 실전의 폴더 경로는 `settings`에도 `problems`에도 싣지 않고 변수의 이름으로 말한다. 실전의 자리를 받지 않았는데 실전의 매매 컨테이너가 있으면 `live_not_given`(`no`)이다. 이것 하나는 자리를 받지 않은 엔진에서도 본다. 지금 앱은 모르는 `code`도 `status`로 알리므로 고칠 것이 없다 |
+
+**긴급 정지의 답.** 위의 칸들은 모의의 것이고 `accounts`가 는다.
+
+```json
+{"status": "ok", "stopped": true, "already_halted": false, "halt": {"halted_at": "2027-03-05T00:20:00+00:00", "reason": "desktop: 화면에서 정지"},
+ "accounts": {"paper": {"stopped": true, "already_halted": false, "code": null},
+              "live": {"stopped": true, "already_halted": false, "code": null}}}
+```
+
+- 200은 **두 계좌가 모두 멈춘 것을 확인했을 때만**이다. 한쪽이 실패해도 다른 쪽은 멈춘다. 쓴 뒤 정지 파일이 정말 있는지 다시 본 것만 멈춘 것이다.
+- 하나라도 아니면 500이고, `error` 옆에 `accounts`가 함께 있다. **모의가 멈추지 못한 것과 실전만 멈추지 못한 것은 코드가 다르다.** 지금 앱은 `stop_not_applied`에 모의를 멈추는 명령을 안내하므로, 실전만 실패한 때 그 코드를 주면 이미 멈춘 모의를 다시 멈추라고 하게 된다. 새 코드는 지금 앱이 "정지되지 않았을 수 있다"로 보인다. 개발용 앱은 엔진의 글을 덧붙이지만 **설치한 앱은 글 없이 코드만 보인다.**
+
+| 모의 | 실전 | `error.code` | `accounts.live.stopped` |
+| --- | --- | --- | --- |
+| 멈춤 | 멈춤 | 없음(200) | `true` |
+| 멈춤 | 정지 파일을 쓰지 못함, 모의와 같은 정지 파일 | `stop_live_not_applied`(새것) | `false` |
+| 멈춤 | 정지의 자리를 모름(변수가 없거나 틀림, 폴더가 없음) | `stop_live_unknown`(새것) | **`null`** |
+| 멈춤 | 3초 안에 끝나지 않음 | `stop_unconfirmed`(새것) | `null` |
+| 정지 파일을 쓰지 못함, 자리를 모름 | 무엇이든 | `stop_not_applied`(지금 그대로) | 실전의 결과 |
+| 설정이 망가짐 | 멈춤 | `stop_failed_settings_broken`(지금 그대로) | `true` |
+| 설정이 망가짐 | 그 밖 | `stop_not_applied`. 앞의 코드는 "주문이 거부되고 있다"는 뜻인데 실전은 그렇지 않다 | 실전의 결과 |
+| 3초 안에 끝나지 않음 | 무엇이든 | `stop_unconfirmed`. 모의의 `stopped`가 `null`이다 | 실전의 결과 |
+
+```json
+{"error": {"code": "stop_live_not_applied", "message": "모의는 멈췄지만 실전은 멈추지 못했다. 실전의 주문이 나갈 수 있다. 텔레그램에서 /halt를 보내거나 증권사 앱에서 막는다."},
+ "accounts": {"paper": {"stopped": true, "already_halted": false, "code": null},
+              "live": {"stopped": false, "already_halted": null, "code": "stop_live_not_applied"}}}
+```
+
+- **전부터 있던 `stop_not_applied`와 `stop_failed_settings_broken`에도 `accounts`가 붙는다.** 이 둘은 늘 **모의가** 멈추지 못했다는 뜻이고, 실전이 멈췄는지는 `accounts.live`로 본다. 아래는 모의만 실패한 답이다.
+
+```json
+{"error": {"code": "stop_not_applied", "message": "모의를 멈추지 못했다. 모의의 주문이 나갈 수 있다. 실전은 멈췄다."},
+ "accounts": {"paper": {"stopped": false, "already_halted": null, "code": "stop_not_applied"},
+              "live": {"stopped": true, "already_halted": false, "code": null}}}
+```
+
+- `accounts`의 `code`는 그 계좌만의 까닭이다. `error.message`는 그대로 보일 수 있는 쉬운 한국어다.
+
+| `accounts.*.code` | 계좌 | `stopped` | 뜻 |
+| --- | --- | --- | --- |
+| `null` | 둘 다 | `true` | 멈춤을 확인함 |
+| `stop_not_applied` | 모의 | `false` | 정지 파일을 쓰지 못했거나 그 자리를 모름 |
+| `stop_failed_settings_broken` | 모의 | `false` | 한도 파일이 망가져 정지 파일의 자리를 모름 |
+| `stop_live_not_applied` | 실전 | `false` | 정지 파일을 쓰지 못함 |
+| `halt_file_shared` | 실전 | `false` | 두 계좌의 정지 파일이 같은 파일 |
+| `stop_live_unknown` | 실전 | `null` | 정지 폴더의 변수를 받지 않았거나, 틀렸거나, 폴더가 없음 |
+| `stop_unconfirmed` | 둘 다 | `null` | 3초 안에 끝나지 않음 |
+
+- **두 정지 파일이 링크를 풀어 같은 파일이면** 한 번만 쓰고, 모의는 `true`, 실전은 `false`와 `halt_file_shared`, 전체는 `stop_live_not_applied`다. 지금은 함께 멈추지만 모의를 풀 때 실전도 함께 풀리기 때문이다. 텔레그램의 답([14.9](Deploy.md#149-실전의-창구켤-때만))과 같다.
+- **정지는 다른 경로와 스레드를 나눠 쓰지 않는다.** 계좌마다 정지만 하는 스레드를 하나씩 둔다. 느린 읽기가 공용 스레드를 다 차지해도 정지는 바로 시작하고, 정지가 디스크에서 멈춰도 다른 경로와 다른 계좌의 정지는 돈다. 누른 때부터 3초까지 기다린다(앱의 요청 제한이 5초다).
+- **늦은 정지는 쌓이지 않는다.** 앞의 정지가 아직 끝나지 않았는데 또 누르면 스레드를 더 만들지 않고, 앞의 것이 끝난 뒤 **새로 한 번** 할 것을 하나만 걸어 둔다. 기다리는 요청은 모두 그 하나의 결과를 받는다. 앞의 결과를 이번 답으로 쓰지 않는 까닭은 그 사이에 누가 풀었을 수 있어서다. 답한 뒤 늦게 끝난 결과는 로그에 남고 `safety`의 `halted`로 보인다.
+- 실전의 정지는 `HALT` 하나만 쓴다. 한도 파일을 읽지 않으므로 그것이 망가져도 건다.
+- **답에 `accounts`가 없으면**(옛 엔진이거나 실전의 자리를 받지 않음) 이 엔진은 실전을 건드리지 않았다. **200이면** 모의만 멈춘 것이다. **500이면 모의도 멈추지 못한 것이다**(`stop_not_applied`, `stop_failed_settings_broken`). 그 밖의 코드(`internal` 등)는 모의도 멈췄는지 모른다. 새 화면은 셋을 다르게 말한다.
+
+**자동 투자를 끈 답.** 200은 끄려던 계좌가 모두 꺼진 것을 확인했을 때만이다. 켜기의 200에도 `accounts`가 있고 실전은 지금 상태다(켜지지 않는다). 첫째는 끄기, 둘째는 켜기의 200이다.
+
+```json
+{"enabled": false, "changed_at": "2027-03-05T00:20:00+00:00", "changed_by": "app", "reason": null, "problem": null,
+ "accounts": {"paper": {"enabled": false, "code": null}, "live": {"enabled": false, "code": null}}}
+```
+
+```json
+{"enabled": true, "changed_at": "2027-03-05T06:40:00+00:00", "changed_by": "app", "reason": null, "problem": null,
+ "accounts": {"paper": {"enabled": true, "code": null}, "live": {"enabled": false, "code": null}}}
+```
+
+실전만 끄지 못한 답이다.
+
+```json
+{"error": {"code": "auto_trading_partial", "message": "모의는 껐지만 실전은 끄지 못했다. 텔레그램에서 /auto off 실전을 보낸다."},
+ "accounts": {"paper": {"enabled": false, "code": null}, "live": {"enabled": true, "code": "auto_trading_unwritable"}}}
+```
+
+| 모의 | 실전 | 답 |
+| --- | --- | --- |
+| 꺼짐 | 꺼짐 | 200 |
+| 꺼짐 | 쓰지 못함, 폴더를 모르거나 실전의 것이 아님 | 500 **`auto_trading_partial`**(새것)과 `accounts`. 실전의 `enabled`는 읽은 값이고 모르면 `null`이다 |
+| 쓰지 못함 | 무엇이든 | 500 `auto_trading_unwritable`(지금 그대로)과 `accounts`. 이 코드는 늘 **모의의** 실패이고, 실전이 꺼졌는지는 `accounts.live`로 본다 |
+
+| `accounts.*.code` | 계좌 | `enabled` | 뜻 |
+| --- | --- | --- | --- |
+| `null` | 둘 다 | 참, 거짓 | 탈 없음. 켜기의 답에서 실전은 읽은 값이다 |
+| `auto_trading_unwritable` | 둘 다 | 읽은 값, 모르면 `null` | 스위치 파일을 쓰지 못함 |
+| `account_not_configured` | 실전 | `null` | 실전 계좌 폴더의 변수를 받지 않음(다른 실전 변수만 받음) |
+| `account_folder_wrong` | 실전 | `null` | 폴더가 없거나, 볼 수 없거나, 실전의 것이 아님 |
+
+- 켜기는 실전을 바꾸지 않으므로 실전의 `code`가 있어도 200이다. 409와 400에는 `accounts`가 없다. 아무것도 바꾸지 않았다. 끄기의 답에 `accounts`가 없으면 실전은 건드리지 않은 것이다.
+
+- 실전만 실패한 것을 `auto_trading_unwritable`로 답하지 않는다. 지금 앱은 그 코드를 "켜지 않았다. 상태는 그대로다"로 바꿔 보이는데, 모의는 이미 꺼졌다. 모르는 코드면 "자동 투자를 바꾸지 못했다(코드)"를 보이고 상태를 다시 읽는다.
+- **지금 앱의 한계: 모의가 이미 꺼져 있으면 지금 앱으로는 실전을 끌 수 없다.** 모의의 상태만 보고 켜기 단추만 내기 때문이다. 그때는 텔레그램의 `/auto off 실전`이나 컴퓨터의 `auto off`로 끈다. 새 화면은 2.31.1의 계좌별 주소로 끈다. 그래서 실전의 자리를 주기 앞에 앱을 먼저 고친다(2.31.8).
+
+#### 2.31.6 거절하는 것
+
+| 요청 | 답 |
+| --- | --- |
+| 실전의 자동 투자 켜기 | 409 `live_account`. 계좌 폴더의 자리가 없거나 기록이 깨져도 먼저 이 답이다 |
+| 주문, 취소, 승인의 답, 정지 풀기, 스스로 잠근 것 풀기, 허가 만들기와 없애기, 한도 고치기, 묶음 바꾸기 | 경로가 없다(404 `not_found`, 읽는 주소에 다른 방법으로 부르면 405) |
+| 실전 주문용 키(`KIS_LIVE_ORDER_*`)의 넣기, 바꾸기, 지우기 | 404 `unknown_key`(2.16, 지금 그대로) |
+| 모르는 계좌의 이름 | 404 `unknown_account` |
+| 실전 계좌 폴더의 변수를 받지 않음(`safety`는 변수를 하나도 받지 않은 때만) | 503 `account_not_configured`. 글은 변수의 이름만 |
+
+- 시험이 앱의 경로를 모두 훑어, 바꾸는 방법(`POST`, `PUT`, `DELETE`)의 목록이 정한 것과 같은지 본다. 새 쓰기 경로가 슬쩍 늘면 실패한다.
+- **키 화면은 바꾸지 않는다.** 실전 주문용 키가 들어 있는지도 보이지 않는다. 목록에 더하면 지금 앱이 `mode`가 `live`인 키를 "실전 키 · 시세에만 씀" 묶음에 보이고 넣기 단추까지 단다. [SPLIT_FILES](../../../src/roboframework/api/keys.py#SPLIT_FILES)에도 실전 매매의 파일을 더하지 않는다. 더하면 키를 바꾼 답의 명령이 기존 보관소에서 실전의 키를 옮기라고 말하게 된다. 그 키는 기존 보관소에 있으면 안 된다. 두 곳에 `KIS_LIVE_ORDER_`가 없음을 시험으로 둔다.
+- **싣지 않는 것**: 계좌번호와 그 끝자리, 키, 토큰, 허가의 `account_check`·`image`·`confirmed`·`reason`. `lock.message`, 실전의 `halt.reason`과 스위치의 `reason`은 계좌번호와 키 꼴을 가린 뒤에([clean_line](Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음)) 준다. 로그에는 계좌의 이름과 코드만 적는다.
+- **실전의 답에는 폴더와 파일의 전체 경로를 싣지 않는다.** 파일의 이름이나 변수의 이름만 쓴다. 한도 파일을 읽지 못한 오류([load_settings](EngineRisk.md#33-설정-읽기))의 글에는 경로가 들어 있으므로 그대로 옮기지 않고 까닭의 종류만 적는다. 모의의 답에는 지금 경로가 나오는 곳이 있고(2.6의 `problem`, 2.14의 `reaches`의 명령, 2.30의 `settings`와 `problems`) 이 설계에서는 바꾸지 않는다.
+
+#### 2.31.7 화면
+
+| 꼭 보일 것 | 두지 않을 것 | 앱 담당이 정할 것 |
+| --- | --- | --- |
+| 지금 보는 계좌. 답의 `account`가 고른 것과 다르면 보이지 않음 | 실전의 켜기, 주문, 승인 단추(엔진에 길이 없음) | 계좌를 고르는 칸의 모양과 자리, 처음에 보일 계좌, 둘을 나란히 볼지 |
+| 스스로 잠긴 때와 까닭, "컴퓨터의 `live clear`로만 풀린다" | 정지 풀기, 잠금 풀기, 허가 만들기와 없애기 | 색과 크기, 잠기지 않은 날에 그 칸을 보일지 |
+| 오늘의 물음과 만료되는 때, "답은 텔레그램에서만 한다" | 앱에서 답하는 칸 | 남은 때를 세는 법, 메뉴의 표시 |
+| 모름은 모름으로. `null`을 꺼짐, 0, 정상으로 바꾸지 않음 | "지금 주문할 수 있음", "안전함" 같은 말 | 모름의 글과 색 |
+| 정지와 자동 투자 끄기를 누르기 앞에 "두 계좌 모두", 결과는 계좌마다 | 정지할 계좌를 고르는 칸 | 확인 칸의 배치, 한 계좌만 끄는 단추를 둘지 |
+| 엔진이 받지 않은 실전(`not_given`)은 "이 엔진은 실전을 모른다" | "실전이 꺼져 있다", 실전 주문용 키를 넣는 칸 | 실전의 설정이 없을 때 고르는 칸을 숨길지 |
+
+#### 2.31.8 판과 차례
+
+`api_version`은 **1 그대로다.** 새 화면은 `GET /v1/accounts`가 404이면 옛 엔진으로 보고 모의만 보인다.
+
+| 판을 올리지 않는 것(이 설계의 모두) | 올려야 하는 것(하지 않는다) |
+| --- | --- |
+| 새 경로, 답에 칸을 더하기, 지금 앱이 "그 밖"으로 다루는 새 `code`(`stop_live_not_applied`, `stop_live_unknown`, `stop_unconfirmed`, `auto_trading_partial`), 전부터 적어 둔 모양으로 `now.live`를 채우기 | 계좌를 주지 않은 주소의 뜻을 바꾸기, 칸을 빼거나 이름을 바꾸기, 한쪽만 멈춘 정지를 200으로 답하기, 실전을 켜는 길을 여는 것 |
+
+1. 엔진을 먼저 배포한다. 실전의 자리는 주지 않는다. 지금 앱에는 아무 일도 없다.
+2. 앱이 새 주소를 쓰게 고친다.
+3. 실전을 준비할 때 자리를 준다. 옛 앱이 붙어도 깨지지 않지만 실전을 보여 주지 않고, 모의가 꺼져 있으면 실전을 끌 수 없으므로 2를 먼저 한다. 자리는 여섯을 함께 준다.
+
+**시험할 것**: 자리를 주지 않은 앱의 답이 경로마다 앞의 파일과 바이트까지 같음(정지와 스위치의 결과 파일도), 자리를 하나씩 빼고 틀리게 하고 모의의 폴더를 가리키게 함, 정지와 끄기의 표의 줄마다 하나, 느린 정지를 열 번 눌러도 스레드가 계좌마다 하나이고 다른 경로가 바로 답함, 두 정지 파일이 같은 파일일 때, 정지 폴더가 없을 때의 `halted`, 한도 파일이 망가진 실전의 정지, 잠금 파일의 네 상태, 답과 로그에 지어낸 계좌번호·키·확인값과 실전의 폴더 경로가 없음.
 
 ## 3. 공통 규칙
 

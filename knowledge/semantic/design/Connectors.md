@@ -798,6 +798,112 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 주문체결조회의 거래소 칸이 `KRX`로 오는지. 문서에 `excg_id_dvsn_Cd`로 적혀 있어 대소문자를 가리지 않고 읽는다.
 - 일부 체결된 주문의 취소 수량이 잔여 수량이 맞는지.
 
+### 5.7 연습용 가짜 증권사와 가짜 텔레그램
+
+실전의 연습(M7-T4 11단계)에서 진짜 증권사와 텔레그램 대신 답하는 서버 둘이다. [tests/rehearsal/](../../../tests/rehearsal/fake_kis.py)에 있고 이미지에는 들지 않는다. 우리 실전 연결([5.6](#56-한국투자증권-실전-계좌))과 텔레그램 봇([8](#8-텔레그램-봇))의 코드를 고치지 않고, 이름(`openapi.koreainvestment.com`의 9443 문, `api.telegram.org`의 443 문)이 이 서버를 가리키게 하고 연습용 인증서만 믿게 해서 붙인다. **연습을 지났다는 것은 진짜 응답을 읽을 수 있다는 뜻이 아니다.** 답은 공식 문서의 예로 만든 고정 응답과 칸이 같을 뿐이다.
+
+| 파일 | 하는 일 |
+| --- | --- |
+| [practice_http.py](../../../tests/rehearsal/practice_http.py) | 두 서버가 함께 쓰는 HTTPS 서버([PracticeServer](../../../tests/rehearsal/practice_http.py#PracticeServer)), 장부([Ledger](../../../tests/rehearsal/practice_http.py#Ledger)), 고장의 차례([Schedule](../../../tests/rehearsal/practice_http.py#Schedule)) |
+| [fake_kis.py](../../../tests/rehearsal/fake_kis.py) | 가짜 증권사([FakeKis](../../../tests/rehearsal/fake_kis.py#FakeKis)). 계좌 하나의 현금, 보유, 주문, 체결을 스스로 센다 |
+| [fake_telegram.py](../../../tests/rehearsal/fake_telegram.py) | 가짜 텔레그램([FakeTelegram](../../../tests/rehearsal/fake_telegram.py#FakeTelegram)). 봇이 보낸 글을 적고, 정한 때에 사용자처럼 글과 버튼을 보낸다 |
+| [practice_setup.py](../../../tests/rehearsal/practice_setup.py) | 시작하는 쪽이 쓰는 준비: 인증서([make_certificates](../../../tests/rehearsal/practice_setup.py#make_certificates))와 주문의 거래 코드([order_codes](../../../tests/rehearsal/practice_setup.py#order_codes)) |
+| [drive_engine.py](../../../tests/rehearsal/drive_engine.py) | 시험이 우리 연결을 두 서버에 붙여 보는 프로세스 |
+
+앞의 셋은 표준 라이브러리만 쓰고 밖으로 연결하는 코드가 없다. 그래서 이 폴더만 붙인 컨테이너에서 돈다. `practice_setup.py`는 `cryptography`와 우리 코드를 쓰므로 시작하는 쪽에서 돌린다.
+
+```text
+python fake_kis.py --config <설정> --folder <기록 폴더> --certificate <인증서> --key <개인 키> --host 0.0.0.0 --port 9443
+python fake_telegram.py (같은 인자) --port 443
+```
+
+- 받을 준비가 되면 `{"ready": true, "port": <문>}` 한 줄을 찍는다. `--host`의 기본은 `127.0.0.1`이고 `--port 0`이면 빈 문을 고른다. SIGTERM이면 0으로 끝난다. 설정이 틀리면 2, 모르는 요청이 와서 멈추면 3, 서버 안의 오류면 4다.
+- **모르는 요청이 오면 멈춘다.** 표에 없는 길·거래 코드·방법, 칸이 우리 연결과 다른 요청, 서버의 이름이 다른 요청이면 장부에 적고 404를 답한 뒤 끝난다. 같은 폴더로는 다시 시작하지 못한다. 잘못된 키, 토큰, 계좌번호는 모르는 요청이 아니라 거절이다.
+- 받는 것: 증권사는 토큰, 조회 셋, 주문 셋([5.6.2](#562-조회와-주문의-표)), 휴장일조회(`CTCA0903R`). 텔레그램은 우리가 쓰는 메서드 넷([8](#8-텔레그램-봇)). 휴장일조회는 우리 코드가 아직 부르지 않는다. 그래서 장부에 `holiday`가 있으면 코드가 바뀐 것이다.
+- **인증서**는 시작할 때마다 새로 만든다. 발급 기관의 개인 키는 파일로 남기지 않고, 서버의 개인 키는 `0600`이다. 지금(또는 `around`)의 앞뒤 한 해 동안 맞아 시계를 옮겨도 쓸 수 있다. 엔진 쪽은 `SSL_CERT_FILE`에 `authority`, `SSL_CERT_DIR`에 `empty`를 준다.
+- **진짜 것으로는 시작하지 않는다.** 앱키, 시크릿, 봇 토큰에 `PRACTICE`가 들어 있고 계좌번호가 `0000`으로 시작해야 한다.
+- 실전 주문의 거래 코드는 저장소에서 `broker/kis_live.py`에만 적으므로([5.6.2](#562-조회와-주문의-표)), 서버의 소스에 적지 않고 설정의 `order_codes`로 받는다. 그래서 **코드의 값이 틀렸는지는 이 서버로 찾지 못한다.**
+
+**설정**(JSON). 모르는 칸이나 틀린 값이 있으면 시작하지 않는다.
+
+- 증권사: `app_key`, `app_secret`, `account_number`(8자리), `order_codes`, `cash`(원), `prices`(종목마다 가격, 또는 날짜마다의 가격. 오늘까지의 가장 새것을 쓴다)는 꼭 있어야 한다. `product_code`, `holdings`(`{"005930": {"quantity": 10, "average_price": 70000}}`), `names`, `page_rows`(`balance` 50, `orders` 100), `holidays`, `fee_rate`와 `sell_tax_rate`(숫자의 글, 기본 0), `other_account`는 없어도 된다.
+- 텔레그램: `bot_token`, `chat_id`.
+- 둘 다 `faults`(고장의 차례).
+
+**계좌의 셈.** 시장가와, 가격이 맞는 지정가는 바로 모두 체결된다. 맞지 않는 지정가는 열린 채 남는다. 지정가 주문은 고장으로 체결시켜도 지정가보다 나쁜 값에 체결되지 않는다. 산 돈과 수수료는 곧바로 D+2 예수금(`prvs_rcdl_excc_amt`)에서 빠지고, 열린 매수는 그 돈과 수수료만큼 주문 가능 금액(`nrcvb_buy_amt`)만 줄인다. 돈이나 주식이 모자라면 거절하므로 받아들인 주문이 체결돼 현금이 음수가 되지는 않는다. 고장으로 넣은 것(`overfilled`, `app_order`, 줄이는 `cash`)은 음수를 만들 수 있다. 주문 시각과 휴장일은 보지 않는다(장부로 판정한다). 설정, 시각, 요청의 차례가 같으면 답이 바이트까지 같다. 같은 **주문**을 두 번 보내면 진짜처럼 주문이 둘이다.
+
+**장부**(`<기록 폴더>/kis-ledger.jsonl`, `telegram-ledger.jsonl`)는 답하기 **앞에** 디스크에 쓴다. 쓰지 못하면 답하지 않고 멈춘다(종료 코드 4). 줄마다 `at`(서버의 시계, 한국 시각)과 `event`가 있다.
+
+| `event` | 다른 칸 |
+| --- | --- |
+| `request` | `seq`, `method`, `path`, `tr_id`, `call`(아래의 이름), `key`·`token`·`account`(`match`, `other`, `absent` 등 같은지만), `page`, `order`(종목, 매수·매도, 시장가·지정가, 수량, 가격, 받았으면 `order_id`와 `result`), 텔레그램은 `message`(글, 버튼, 번호)와 `updates`, `answer`(`kind`, `status`, `code`, `applied`), `faults`(이번에 낸 고장의 이름), 모르는 요청이면 `unexpected` |
+| `change` | 시작할 때 넣은 고장의 이름 |
+| `incomplete` | 보내다 끊긴 요청. 셈하지 않는다 |
+| `start`, `stop` | 이어서 시작했는지, 종료 코드와 **한 번도 내지 않은 고장**(`unused_faults`) |
+
+- 주문이 나갔는지는 `call`이 `buy`, `sell`, `cancel`인 줄로 본다. `answer.applied`는 그 요청이 계좌에 들어갔는지다. 답이 끊겨도 바르게 적힌다.
+- 키, 토큰, 계좌번호의 값은 적지 않는다. 모르는 경로는 긴 숫자와 긴 글자를 가리고, 정한 꼴이 아닌 칸은 `(이상함)`이다. 텔레그램에 보낸 글은 그대로 적으므로, 하이픈이 있는 계좌번호(`12345678-01`)와 봇의 토큰만 가린다.
+- 가짜 증권사는 **판정이 읽는 장부** `requests.jsonl`도 같은 때에 적는다([FakeKis.judged](../../../tests/rehearsal/fake_kis.py#FakeKis.judged)). 칸과 갈래의 이름은 [연습의 판정](../../../src/roboframework/trading/rehearsal.py#ANSWERS)이 정한 것이고, 요청의 줄만 있다. 옮기는 규칙: 받아들이고 답을 끊은 주문은 `order_cut`, 둘째 쪽부터 끊긴 조회는 `page_cut`, 거절한 주문과 취소는 `order_rejected`, 키나 토큰의 거절은 `token_refused`, `outcome`의 `rejected`는 `order_dead`, `overfilled`는 그 주문의 줄에 `fills_over`, 그 밖의 조회 거절은 `server_error`다. 주문의 길에 알아볼 수 없는 본문이 오면 `order`가 비어 판정이 장부를 깨진 것으로 본다(지나지 못한다).
+- **바퀴마다 엔진 쪽에 앞 바퀴의 토큰 파일이 없어야 한다.** 새 기록 폴더로 시작하는 바퀴면 엔진의 토큰 파일(`token_path`)을 먼저 지운다. 새 서버는 그 토큰을 준 적이 없어 거절하고, 장부에 `same_key`가 거짓으로 남아 그 줄이 지나지 못한다. 텔레그램 봇의 상태 파일도 같이 지운다. 남기면 앞 바퀴의 위치부터 물어 새 서버의 단추와 글을 받지 못한다. 같은 폴더로 이어서 시작할 때는 둘 다 지우지 않는다.
+- 계좌와 고장의 차례는 `<이름>-state.json`에 남아, 같은 설정과 폴더로 다시 띄우면 이어진다. 설정이 바뀌었으면 시작하지 않는다.
+
+**고장의 차례.** 하나는 `{"name": <이름>, "when": <언제>, "do": <무엇>, …}`이다.
+
+- `when.call`(꼭): 증권사는 `any`, `token`, `query`, `balance`, `buyable`, `orders`, `holiday`, `order`(매수와 매도), `buy`, `sell`, `cancel`. 텔레그램은 `any`와 메서드의 이름. 요청 없이 처음에 넣을 것은 `start`다.
+- 더 좁히기: `page`(몇째 쪽), `date`(`YYYY-MM-DD`)와 `not_before`(`HH:MM`, 한국 시각), `after`(`{"call": "order", "count": 2}`: 그런 요청이 둘 지나간 뒤), `prefix`(텔레그램의 요청 번호의 앞). **조건이 모두 맞은 요청만 세어** `nth`째(기본 1)부터 `times`번(기본 1, `"always"`면 늘) 낸다.
+- 답을 바꾸는 고장은 요청 하나에 하나만 난다. 몇째인지는 고장마다 따로 세므로 서로 영향을 주지 않는다. 같은 요청에 둘이 겹치면 앞에 적은 것만 나고, 끝내 나지 못한 것은 `unused_faults`에 남는다.
+
+| `do` | 하는 일 | 인자 |
+| --- | --- | --- |
+| `no_answer` | 답 없이 기다리다 끊음 | `seconds`(기본 90), `apply` |
+| `late` | 바른 답을 늦게 보냄 | `seconds`(기본 2) |
+| `cut` | 답의 본문을 절반만 보내고 끊음 | `apply` |
+| `accepted_then_cut` | 요청을 받아들이고 한 바이트도 답하지 않고 끊음 | |
+| `http_error` | 빈 5xx | `status`(기본 500), `apply` |
+| `broken_json` | 반쪽짜리 JSON | `apply` |
+| `rate_limit` | 한도 초과(`EGW00201`, 텔레그램은 429) | |
+| `token_rejected` | 지금 토큰을 버림(`EGW00123`, 텔레그램은 401) | |
+| `refuse` | 정한 코드로 거절 | `code`, `message`, `status`(기본 200) |
+| `outcome`(증권사) | 받은 주문의 끝 | `result`: `filled`, `partial`, `open`, `rejected`(번호를 받고 거부된 상태), `overfilled`(주문보다 많이 체결). `quantity`: 일부 체결의 수, 넘친 수 |
+| `account_change`(증권사) | 답하기 앞에 계좌를 바꿈. 하나만 | `app_order`(앱에서 낸 주문. `result`는 `filled`, `open`, `cancelled`, `modified`), `holding`(`symbol`, `delta`), `cash`, `fill_open`(열린 주문을 모두 체결), `revoke_key`(앱키를 없앰) |
+| `drop_field`(증권사) | 답에서 칸 하나를 뺌 | `field` |
+| `other_account`(증권사) | 설정의 `other_account`의 잔고로 답함 | |
+| `say`(텔레그램) | 사용자가 글을 씀. `getUpdates` 때 | `text`, `after_seconds`, `other_chat` |
+| `press`(텔레그램) | 사용자가 버튼을 누름. 그런 버튼이 올 때까지 기다림 | `choice`(`approve`, `reject`), `request`(요청 번호의 앞. `live-`, `trade-`), `after_seconds` |
+
+`apply`(기본 거짓)가 참이면 주문이나 보내기를 받아들인 뒤에 그 고장을 낸다. 계좌를 바꾸는 고장도 맞는 요청이 와야 들어간다. 시각만 되었다고 저절로 들어가지 않는다.
+
+**연습의 고장과 짝.** 서버가 내는 것만 적는다. 계좌 폴더, 정지 파일, 엔진의 주문 기록, 엔진에 줄 키는 연습을 돌리는 쪽이 바꾼다.
+
+| 연습의 고장 | 적는 법 |
+| --- | --- |
+| 주문을 증권사가 거절 | `order`에 `refuse` |
+| 주문을 받고 답 없이 끊음 | `order`에 `accepted_then_cut` |
+| 받자마자 거부 상태 | `order`에 `outcome`의 `rejected` |
+| 첫 조회 뒤, 둘째 주문 앞에서 컨테이너를 죽임 | `query`나 첫 `order`에 `late`(넉넉한 `seconds`). 장부에 그 줄이 생기면 밖에서 죽인다 |
+| 보유가 하나 많음, 적음 | `account_change`의 `holding` |
+| 기록에 없는 오늘 주문(체결, 취소, 정정) | `account_change`의 `app_order` |
+| 회차 뒤의 조회가 실패, 그 뒤에 모르는 주문 | `orders`에 `after`를 붙인 `http_error`, 이어서 `app_order` |
+| 장 마감 앞에 앱에서 낸 주문 | `not_before`를 붙인 `app_order` |
+| 저녁의 체결 조회가 실패 뒤 됨 | `orders`에 `not_before`를 붙인 `http_error`와 `times` |
+| 체결 수량이 주문보다 많음 | `outcome`의 `overfilled` |
+| 둘째 쪽이 끊김, 칸이 빠짐 | `page_rows`를 작게 하고 `page` 2에 `cut`, 또는 `drop_field` |
+| 앱키를 없앤 뒤 모든 요청이 거절 | `account_change`의 `revoke_key` |
+| 승인, 거절, 늦은 답, 모의의 단추, `/halt` | `press`(`after_seconds`나 `not_before`), `say` |
+
+**흉내이고 확인하지 못한 것.** [5.6.7](#567-확인하지-못한-것)에 적은 것은 모두 여기서도 추정이다. 더해서 아래도 추정이거나 지어낸 것이다.
+
+- **토큰**: 거절하는 까닭이 무엇이든(만료, 버림, 발급한 적 없음, 헤더 없음) `EGW00123`과 HTTP 500으로 답한다. 진짜는 `EGW00121`, `EGW00122`로 나눌 수 있다. 앱키가 없으면 `EGW00102`, 다르거나 없앤 것이면 `EGW00103`, 시크릿이 다르면 `EGW00105`이고 HTTP는 403, 글은 모두 같다. 없앤 앱키의 진짜 코드는 모른다. 만료 앞에 다시 발급하면 같은 토큰과 같은 만료 시각을 준다. 엔진은 코드의 갈래([코드표](#한국투자증권-코드표))로 움직이므로, 그 갈래가 진짜와 다르면 연습과 다르게 움직인다.
+- **그 밖의 거절**: `PRACTICE1`~`PRACTICE4`는 지어낸 것이고 진짜의 코드를 모른다. 계좌번호가 틀릴 때의 `OPSQ2000`, 조회의 `msg_cd`와 `msg1`, 코드마다의 HTTP 상태도 추정이다. 거절한 주문은 주문 목록에 줄이 없다고 두었다.
+- **휴장일조회**: 고정 응답이 없어 공식 문서의 예만 보고 만들었다. 한 번에 24일, `ctx_area_nk`는 다음 날짜, `ctx_area_fk`는 물은 날짜(둘 다 20자로 채움), `msg_cd`는 `KIOK0500`, `tr_cont` 헤더는 없음, `tr_day_yn`은 늘 `Y`, `bzdy_yn`·`opnd_yn`·`sttl_day_yn`은 늘 서로 같음으로 두었다. 진짜는 셋이 다른 날이 있을 수 있다.
+- **이어보기**: 앞쪽의 `tr_cont`는 늘 `M`(진짜는 `F`일 수 있다), 마지막 쪽은 늘 `D`, `ctx_area_nk100`은 다음 줄의 번호로 두었다. 둘째 쪽과 견준 `balance_page2.json`은 우리가 첫 쪽을 고쳐 만든 것이지 공식 문서의 예가 아니다. 잔고의 둘째 쪽에도 `output2`가 오고 그 값이 첫 쪽과 같다는 것은 추정이다. 주문의 둘째 쪽은 고정 응답도 없다.
+- **주문의 줄**: 주문 번호는 `0005000001`부터 하나씩 커진다(가린 계좌번호와 겹치지 않게 고른 값이다). `tot_ord_qty`는 취소와 정정의 요청을 뺀 모든 쪽의 합, 취소 요청의 줄은 원주문의 번호와 취소한 수량을 가지고, 정정된 원주문은 잔여가 0이 되고 새 번호의 줄이 남은 수량을 갖는다고 두었다. 조직 번호는 늘 `06010`이다.
+- **잔고**: 체결이 보유에 바로 보이고, 모두 판 종목의 줄은 바로 사라진다고 두었다. 진짜는 수량 0인 줄이 그날 남을 수 있다. 평가액, 전일·금일 금액, 결제일에 따른 예수금의 나뉨처럼 우리 코드가 읽지 않는 칸은 채워만 둔다. 매매의 결제(D+2)를 흉내 내지 않는다.
+- **돈**: 주문 가능 금액에서 열린 매수의 수수료까지 빼는지는 모른다. 수수료와 세금은 주문마다 모아 원 단위로 반올림한다.
+- **체결**: 지정가가 시세보다 좋으면 시세에, 아니면 지정가에 체결된다. 호가의 단위와 상·하한가는 보지 않는다.
+- 토큰을 1분에 한 번만 주는 제한, 초당 거래건수, 장이 끝난 뒤의 미체결 주문, 상한가로 잡는 시장가의 증거금은 흉내 내지 않는다. 앞의 둘은 `refuse`와 `rate_limit`으로 낸다.
+- 텔레그램은 두 곳에서 함께 받을 때의 409, MarkdownV2의 문법 오류를 흉내 내지 않는다. 실패의 글(`description`)도 추정이다.
+
 ## 6. 시장 데이터 연결
 
 [roboframework.marketdata.source](../../../src/roboframework/marketdata/source.py)에 있다. 종목 정보, 일봉, 분봉을 국내와 미국 시장에서 함께 다룬다. 시세 조회에 증권사 API를 쓰는 구현도 이 클래스를 따로 상속하며, 주문 기능은 갖지 않는다.
@@ -1846,6 +1952,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
 | [broker/test_kis_live](../../../tests/unit/roboframework/broker/test_kis_live.py) | [5.6 실전 계좌](#56-한국투자증권-실전-계좌)와 [5.5.10 하루의 주문](#5510-하루의-주문을-모두-읽기): `allow_live`가 거짓이면 토큰도 받지 않음, 지금의 코드로 주문·취소는 아무것도 보내지 않음, 나간 조회가 허용 표와 같음, 표를 넓혀도 막힘, 같은 응답을 모의와 똑같이 읽음, 하루의 주문의 모든 상태·여러 쪽·0건, "모름"이 되는 꼴마다(모의와 실전), 정정된 주문, 비밀이 글·로그·자취에 없음, 키 이름, 다른 연결의 토큰 파일을 거절, 진짜 서버를 막는 [막기](../../../tests/unit/roboframework/broker/kis_guard.py). 가짜 HTTP만 쓴다. |
 | [broker/test_kis_live_orders](../../../tests/unit/roboframework/broker/test_kis_live_orders.py) | [5.6.6 주문의 자물쇠](#566-주문의-자물쇠)와 [5.6.5](#565-실전의-주문과-취소): 상수가 정확히 `True`가 아니거나 읽지 못하면 요청 0건, 환경 변수와 인자로 풀리지 않음, 상수를 바꾸는 코드가 `src`에 없음, 허가가 없음·예외·단계마다, 주문마다 다시 물음, 토큰을 받거나 기다리는 사이에 잠김, 연결을 바로 불러도 막힘, 꾸민 주소와 다른 서버로는 조회·주문·토큰 발급이 모두 나가지 않음, 표에 없는 요청과 모의 코드, 모의는 실전 코드를 보내지 않음, KRX인지 모르는 남의 주문, 모름인 주문은 한 번만. 상수는 시험 안에서만 풀고 가짜 HTTP만 쓴다. |
+| [rehearsal/test_practice_servers](../../../tests/rehearsal/test_practice_servers.py) | [5.7](#57-연습용-가짜-증권사와-가짜-텔레그램): 체결·일부 체결·미체결·거부·취소와 현금·보유, 지정가의 체결 값, 장부의 주문 번호와 체결의 짝, 열린 매수가 잡은 수수료, 고정 응답과 같은 칸, 같은 요청에 같은 답, 장부의 칸과 비밀 가림, 판정하는 코드가 장부를 읽음, 고장마다의 답과 계좌, 고장의 차례, 모르는 요청이면 멈춤, 이어서 시작, 틀린 설정과 진짜일 수 있는 키로는 시작하지 않음, 정한 때의 버튼과 글, 따로 뜬 두 서버에 우리 연결을 고치지 않고 붙여 조회부터 상수에 막힌 주문까지, 표준 라이브러리만 씀. 이 컴퓨터 안의 서버만 부른다 |
 | [marketdata/test_kis_allowed](../../../tests/unit/roboframework/marketdata/test_kis_allowed.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격)의 허용 표: 공개 메서드를 모두 불러 나간 요청이 표와 정확히 같음(새 메서드를 더하면 시험에도 더해야 지나감), 표에 없는 코드·짝이 틀린 경로·`POST`는 토큰도 받지 않고 끝남, 실전 연결의 표를 넓힐 수 없음, 부를 때도 다시 봄, 예외의 코드, 모의 계좌의 표, `src`의 한국투자증권 경로와 거래 ID가 모두 표에 있음, 주소와 `domain`·`http`를 쓰는 자리가 정한 곳뿐임, 실전 주문 코드가 저장소 어디에도 없음. 조회도 자기 환경의 정해진 서버로만 감. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사, 요청 하나의 전체 한도(로컬 서버의 느린 머리글·느린 본문·압축 본문·정상, 늦게 이어진 연결로는 보내지 않음, 키가 글과 로그에 없음), 받는 중의 멈춤(느린 본문을 받는 프로세스가 SIGTERM에 곧 끝남, 이미 멈추는 중이면 보내지 않음, 요청은 한 번, 다 받은 답은 그대로), redirect를 따라가지 않음(로컬 서버 둘, 다섯 코드를 GET과 POST로, 둘째 서버가 요청을 받지 않음), 3xx는 `UNKNOWN`이고 Location이 글과 로그에 없음. 느린 로컬 서버(`llm/test_gemini`에도 같은 것이 있음)는 닫을 때 스스로 붙어 `accept`를 깨운다. 듣는 소켓의 `shutdown`에 기대지 않아 Linux와 macOS에서 모두 스레드가 곧 끝난다 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |

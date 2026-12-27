@@ -407,7 +407,12 @@ class OrderRunner:
             )
         if not view.adopted:
             return RunResult(status=RunStatus.NOT_ADOPTED, message="adopt the account first")
+        release = {}
         if live is not None and not self._dry_run:
+            # 실전은 어느 번호의 주문 코드로 돌았는지 남긴다. 모의의 줄은 앞과 같다.
+            from roboframework.trading.live_release import LIVE_RELEASE
+
+            release = {"release": LIVE_RELEASE}
             # 끝나지 않으면 잠긴 채 남도록 먼저 적는다. 적지 못하면 시작하지 않는다.
             from roboframework.trading.live_guard import LivePermitError
 
@@ -415,7 +420,7 @@ class OrderRunner:
                 live.is_armed = live.guard.stop.arm(run_id, self._now(), is_ordering=True)
             except LivePermitError as error:
                 return RunResult(status=RunStatus.LIVE_REFUSED, message=f"live trading cannot be locked first: {error}")
-        self._write("run_started", run=run_id, day=day.isoformat())
+        self._write("run_started", run=run_id, day=day.isoformat(), **release)
         progress = _Progress(run_id, live)
         try:
             self._steps(progress, view, target, prices, run_name, day, adjust)
@@ -486,11 +491,15 @@ class OrderRunner:
         else:
             cap = progress.live.guard.account_cap()
             if cap is None:
-                raise _Stop(RunStatus.LIVE_REFUSED, "there is no live permit")
+                from roboframework.trading.live_guard import NO_PERMIT
+
+                raise _Stop(RunStatus.LIVE_REFUSED, NO_PERMIT)
             decisions = self._gate.review(state, orders, account_cap=cap)
         progress.decisions = decisions
         if self._gate.is_halted():
             progress.status, progress.message = RunStatus.HALTED, "emergency halt is on"
+            if progress.live is not None and (unseen := self._gate.live_halt().problem) is not None:
+                progress.message = f"긴급 정지를 볼 수 없어 켜진 것으로 보고 주문하지 않았다: {unseen}"
         for decision in decisions:
             self._write(
                 "decision",

@@ -113,8 +113,10 @@ class _Real:
         live_ledger.enter_change(self.ledger, line.number, at=at)
         return None if found is None else found["fingerprint"]
 
-    def press(self, name: str, action: str, month: str, start: str) -> None:
-        (self.requests / f"{name}.json").write_text(json.dumps({"action": action, "month": month, "fingerprint": start}))
+    def press(self, name: str, action: str, month: str, start: str, at: dt.datetime | None = None) -> None:
+        asked_at = (at or _at(LATER, dt.time(18, 30))).isoformat()
+        (self.requests / f"{name}.json").write_text(
+            json.dumps({"action": action, "month": month, "fingerprint": start, "asked_at": asked_at}))
 
     def answer(self, at: dt.datetime) -> list[tuple[str, str]]:
         """고리가 부르는 것처럼 답을 받고, 끝난 요청은 지운다."""
@@ -140,7 +142,7 @@ def real(live: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Real:
     """
     live.places.root.chmod(0o700)
     monkeypatch.setattr(live_buttons, "_require_ready_account", lambda desk: None)
-    monkeypatch.setattr(live_buttons, "_require_qualified", lambda *_: None)
+    monkeypatch.setattr(live_buttons, "require_qualified", lambda *_, **__: None)
     made = _Real(live, tmp_path / "real")
     made.patch = monkeypatch
     return made
@@ -555,7 +557,7 @@ def test_the_button_puts_the_winner_in(real: _Real) -> None:
     assert live.now_used.fingerprint == new
     # 되돌리기는 실전만 바꾸고, 한 번뿐이고, 되돌린 모델은 그 버튼으로 다시 들어오지 않는다.
     month, start = live_buttons.rollback_button(real.env, lambda: _at(MORNING_AFTER))
-    real.press("b", "rollback", month, start)
+    real.press("b", "rollback", month, start, at=_at(MORNING_AFTER))
     assert real.answer(_at(MORNING_AFTER, dt.time(19))) == [("b", "rolled_back")] and real.now == base
     assert live.now_used.fingerprint == new and live_buttons.rollback_button(real.env, lambda: _at(MORNING_AFTER)) is None
     real.press("c", "enter", NEXT, new[:16])
@@ -784,7 +786,7 @@ def _base_with(real: _Real, **changes: Any) -> None:
 
 
 def _refuse(name: str) -> Any:
-    def refuse(*_: Any) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
         raise live_change.NotChanged(f"no {name}")
 
     return lambda real: real.patch.setattr(live_buttons, name, refuse)
@@ -892,6 +894,88 @@ def test_a_request_while_leaving_is_refused(real: _Real) -> None:
     assert live_change.finish_leave(real.env, lambda: at) is True and real.now is None
 
 
+@pytest.mark.parametrize("action", ["enter", "rollback"])
+@pytest.mark.parametrize("cut", ["entered", "answer"])
+def test_a_finished_change_while_leaving_says_it_is_soon_cash(real: _Real, monkeypatch: pytest.MonkeyPatch, action: str, cut: str) -> None:
+    """파일까지 바꾼 뒤나 답을 적기 앞에 끊긴 채 물러나기를 요청했으면, 답에 곧 현금이 된다고 덧붙인다. 물러나는 중이 아니면 말하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    _, new = _won(real)
+    at, code = _at(LATER, dt.time(19)), "entered" if action == "enter" else "rolled_back"
+    real.press("a", "enter", NEXT, new[:16])
+    if action == "rollback":
+        assert real.answer(at) == [("a", "entered")]
+        real.press("a", "rollback", *live_buttons.rollback_button(real.env, lambda: at))
+    _cut(monkeypatch, live_change, "enter_change", "before" if cut == "entered" else "after")
+    with pytest.raises(_Dead):
+        real.answer(at)
+    request, soon = real.ledger / "leave.request.json", "실전은 곧 현금이 된다"
+    request.write_text("{}")
+    assert real.answer(at) == [("a", "failed" if cut == "entered" else code)] and real.told[-1].endswith(soon)
+    if cut == "entered":
+        request.unlink()
+        assert real.answer(at) == [("a", code)] and soon not in real.told[-1]
+
+
+def test_a_leave_cut_at_night_is_told_too(real: _Real) -> None:
+    """요청 파일 없이 끝맺지 않은 현금도 물러나는 중이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    _, new = _won(real)
+    at = _at(LATER, dt.time(19))
+    live_ledger.plan_change(real.ledger, bundle=None, first_day=OCTOBER[1], pointer="a" * 64, by="leave", reason="그만", at=at)
+    real.press("a", "enter", NEXT, new[:16])
+    assert real.answer(at) == [("a", "failed")] and real.told[-1].endswith("실전은 곧 현금이 된다")
+
+
+@pytest.mark.parametrize(("ahead", "time", "code"), [
+    (5, dt.time(23, 50), "rolled_back"), (6, dt.time(0, 10), "stale"), (12, EVENING, "stale"), (None, EVENING, "stale")])
+def test_an_old_rollback_is_not_done_when_the_ledger_is_mended(real: _Real, ahead: int | None, time: dt.time, code: str) -> None:
+    """장부가 끊겨 남은 되돌리기는 누른 날 뒤의 다섯째 거래일까지만 된다. 누른 때가 지금보다 뒤면 모르는 것이라 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    base, new = _won(real)
+    at = _at(LATER, dt.time(19))
+    real.press("a", "enter", NEXT, new[:16])
+    assert real.answer(at) == [("a", "entered")]
+    month, start = live_buttons.rollback_button(real.env, lambda: at)
+    real.press("b", "rollback", month, start, at=at if ahead is not None else _at(OCTOBER[3]))
+    book = real.ledger / "bundles.jsonl"
+    with book.open("ab") as stream:
+        stream.write(b'{"at"')
+    assert real.answer(at) == [("b", "failed")]
+    then = _at(OCTOBER[1 if ahead is None else ahead], time)
+    live_ledger.repair_ledger(real.ledger)
+    assert real.answer(then) == [("b", code)] and real.now == (base if code == "rolled_back" else new)
+    if code == "stale":  # 다시 누르면 된다.
+        real.press("c", "rollback", month, start, at=then)
+        assert "다시 누른다" in real.told[-1] and real.answer(then) == [("c", "rolled_back")]
+
+
+def test_an_old_rollback_already_begun_is_finished(real: _Real, monkeypatch: pytest.MonkeyPatch) -> None:
+    """기한 앞에 파일까지 바꾼 되돌리기는 기한이 지나도 끝맺고 했다고 답한다. 거래일을 모르면 새로 시작하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    base, new = _won(real)
+    at, late = _at(LATER, dt.time(19)), _at(OCTOBER[12])
+    real.press("a", "enter", NEXT, new[:16])
+    assert real.answer(at) == [("a", "entered")]
+    month, start = live_buttons.rollback_button(real.env, lambda: at)
+    real.press("b", "rollback", month, start, at=at)
+    holidays = real.env.pop("ROBOFRAMEWORK_MARKET_HOLIDAYS")
+    assert real.answer(at) == [("b", "refused")] and real.now == new
+    real.env["ROBOFRAMEWORK_MARKET_HOLIDAYS"] = holidays
+    real.press("b", "rollback", month, start, at=at)
+    _cut(monkeypatch, live_change, "enter_change", "before")
+    with pytest.raises(_Dead):
+        real.answer(at)
+    assert real.answer(late) == [("b", "rolled_back")] and real.now == base
+
+
 @pytest.mark.parametrize("is_readable", [True, False])
 def test_a_done_button_is_not_refused_when_the_pointer_is_wrong(real: _Real, is_readable: bool) -> None:
     """들어간 뒤 답을 적기 앞에 가리키는 파일이 깨지거나 다른 것이 됐으면 거절이라 하지 않고 요청을 남긴다. 고쳐지면 했다고 답한다.
@@ -926,7 +1010,7 @@ def _other_live(real: _Real) -> None:
 
 @pytest.mark.parametrize(("spoil", "told"), [
     (_refuse("_require_ready_account"), "no _require_ready"),
-    (_refuse("_require_qualified"), "no _require_qualified"),
+    (_refuse("require_qualified"), "no require_qualified"),
     (lambda real: _base_with(real, experiment_id="d" * 64), "1층이나 운용 설정"),
     (lambda real: _base_with(real, settings_id="d" * 64), "1층이나 운용 설정"),
     (lambda real: _base_with(real, attempt=99), "1층이나 운용 설정"),
@@ -967,7 +1051,8 @@ def test_old_and_broken_requests(real: _Real) -> None:
     real.press("a", "enter", MONTH, new[:16])
     real.press("b", "enter", NEXT, base[:16])
     real.press("c", "rollback", NEXT, base[:16])
-    (real.requests / "d.json").write_text(json.dumps({"action": "enter", "month": NEXT, "fingerprint": new[:16], "x": 1}))
+    (real.requests / "d.json").write_text(json.dumps({"action": "enter", "month": NEXT, "fingerprint": new[:16],
+                                                    "asked_at": at.isoformat(), "x": 1}))
     (real.requests / "e.json").symlink_to(real.requests / "a.json")
     (real.requests / "not a request.json").write_text("{}")
     assert real.answer(at) == [("a", "stale"), ("b", "stale"), ("c", "stale"), ("d", "broken"), ("e", "broken")]

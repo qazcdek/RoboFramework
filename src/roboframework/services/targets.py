@@ -54,12 +54,20 @@ POLICY_POINTER_ENV = "ROBOFRAMEWORK_POLICY_POINTER"
 _POINTER_FILE = "current.json"
 _POINTER_OVERLAY = "deploy/compose.trading.policy-pointer.yaml"
 _DEPLOYED = "deployed"
+# 실전의 가리키는 파일의 kind(실험 쪽 PointerKind와 같은 글).
+_CASH = "cash"
+_LIVE_KINDS = ("policy", "rule", _CASH)
 _MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 
 # 이 서비스의 계좌. 비면 이름을 적지 않고 모의로 본다. 주문 명령과 목표 명령도 같은 변수를 읽는다.
 # @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
 ACCOUNT_ENV = "ROBOFRAMEWORK_ACCOUNT"
 PAPER, LIVE = "paper", "live"
+# 실전의 가리키는 파일의 폴더와 장부의 폴더(실전 주문 명령과 같은 이름).
+# @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+LIVE_POINTER_ENV = "ROBOFRAMEWORK_LIVE_POLICY_POINTER"
+# @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+LIVE_LEDGER_ENV = "ROBOFRAMEWORK_LIVE_LEDGER_DIR"
 
 TARGETS_TIME = time(7, 30)
 # 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 매매 서비스의 건너뛰기 기준과 같다.
@@ -103,6 +111,8 @@ class TargetsServiceSettings:
     full_history: "FullHistorySettings | None" = None
     # 계좌의 이름(PAPER, LIVE). None이면 명령에도 파일에도 적지 않는다(13.7.6).
     account: str | None = None
+    # 실전의 목표를 만드는 길. 실전일 때만 있다.
+    live: "LiveTargetsSettings | None" = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -117,6 +127,10 @@ class TargetsServiceSettings:
             if raw_targets
             else journal_dir.parent / "targets"
         )
+        account = chosen_account(environ)
+        if account == LIVE and not raw_targets:
+            raise ValueError(f"{TARGETS_DIR_ENV} is required; the default folder is of the {PAPER} account")
+        live = LiveTargetsSettings.from_env(environ, targets_dir) if account == LIVE else None
         attempt = layer1_attempt(environ)
         return cls(
             data_dir=existing_path(environ, DATA_DIR_ENV, folder=True),
@@ -128,8 +142,71 @@ class TargetsServiceSettings:
             allocation=None if attempt == NO_LAYER1 else AllocationSettings.from_env(environ, journal_dir),
             attempt=attempt,
             full_history=FullHistorySettings.from_env(environ, attempt),
-            account=chosen_account(environ),
+            account=account,
+            live=live,
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveTargetsSettings:
+    """실전 목표의 설정. 1층과 3층은 실전의 가리키는 파일만 정한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+
+    pointer: Path
+    allocation_dir: Path
+    models_dir: Path
+    confirmation_dir: Path
+    holdout_dir: Path
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], targets_dir: Path) -> "LiveTargetsSettings":
+        """모자란 폴더, 가리키는 파일 말고 1층이나 3층을 정하는 변수, 모의의 목표 폴더는 ValueError다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+        """
+        from roboframework.services.live_start import targets_problem
+
+        others = (ATTEMPT_ENV, ALLOCATION_TRIAL_ENV, ALLOCATION_START_ENV, POLICY_POINTER_ENV, FULL_HISTORY_ENV)
+        if given := [name for name in others if environ.get(name, "").strip()]:
+            raise ValueError(
+                f"{', '.join(given)} cannot be used for the {LIVE} account; only {LIVE_POINTER_ENV} says what it holds"
+                " -> 실전의 설정에서 그 줄을 비우세요"
+            )
+        if (problem := targets_problem(targets_dir)) is not None:
+            raise ValueError(problem)
+        existing_path(environ, LIVE_LEDGER_ENV, folder=True)  # 목표 명령이 환경에서 읽는다
+        return cls(
+            pointer=existing_path(environ, LIVE_POINTER_ENV, folder=True),
+            allocation_dir=existing_path(environ, ALLOCATION_DIR_ENV, folder=True),
+            models_dir=existing_path(environ, MODELS_DIR_ENV, folder=True),
+            confirmation_dir=existing_path(environ, CONFIRMATION_DIR_ENV, folder=True),
+            holdout_dir=existing_path(environ, HOLDOUT_DIR_ENV, folder=True),
+        )
+
+    def args(self) -> list[str]:
+        """목표 명령에 더할 인자.
+
+        @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+        """
+        return [
+            "--live", str(self.pointer),
+            "--allocation-dir", str(self.allocation_dir),
+            "--models-dir", str(self.models_dir),
+            "--confirmation-dir", str(self.confirmation_dir),
+            "--holdout-dir", str(self.holdout_dir),
+        ]  # fmt: skip
+
+    def shown(self) -> str:
+        """시작 로그에 적을, 가리키는 것의 종류. 맞는지는 목표 명령이 날마다 본다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+        """
+        path = self.pointer / _POINTER_FILE
+        if not path.exists():
+            return "nothing yet; no targets are made until live enter"
+        return _live_kind(_content(path)) or "unreadable"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -492,6 +569,8 @@ class TargetsLoop:
             args += settings.allocation.args()
         if settings.full_history is not None:
             args += settings.full_history.args()
+        if settings.live is not None:
+            args += settings.live.args()
         _LOG.info("making the targets of %s", day)
         # 명령이 도는 동안 종가가 와도 놓치지 않게 부르기 전에 읽는다.
         mark = stored_data_mark(settings.data_dir, day)
@@ -520,6 +599,8 @@ class TargetsLoop:
                 chosen = "the top of the ranking" if settings.attempt is None else f"fixed by {ATTEMPT_ENV}"
                 if _pointer(settings) is not None:
                     chosen = f"the policy pointer, policy of {used.month}"
+                if settings.live is not None:
+                    chosen = f"the live pointer, {used.live_kind}"
                 if used.has_no_layer1:
                     chosen += ", only cash"
                 _LOG.info("targets of %s are %s, layer 1 attempt %s (%s)", day, name, used.attempt, chosen)
@@ -551,7 +632,7 @@ class TargetsLoop:
                 # 다시 할 수 있는 거부였지만 마지막 시각이 지났다.
                 detail = _gave_up(detail, retry_until, attempts, str(refusal_reason(result)))
             record |= {"status": "failed", "detail": detail}
-            if _pointer(settings) is not None and refusal_reason(result) == NO_POLICY:
+            if (_pointer(settings) is not None or settings.live is not None) and refusal_reason(result) == NO_POLICY:
                 # 다시 배운 정책의 거부다. 매매 서비스가 알림에 되돌리기 버튼을 달게 한다(14.8.4).
                 record["reason"] = NO_POLICY
             _LOG.error("targets of %s failed: %s", day, record["detail"])
@@ -586,6 +667,8 @@ class UsedAttempt:
     # 가리키는 파일의 다시 배운 정책으로 만든 목표인가(allocation.source)와, 그 정책의 달(YYYY-MM, 모르면 None).
     is_deployed: bool = False
     month: str | None = None
+    # 실전의 가리키는 파일로 만든 목표면 그 종류(policy, rule, cash).
+    live_kind: str | None = None
 
     @property
     def differs(self) -> bool:
@@ -624,7 +707,13 @@ def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
         has_allocation=allocation is not None,
         is_deployed=is_deployed,
         month=_month_text(deployed.get("month")) if isinstance(deployed, Mapping) else None,
+        live_kind=_live_kind(content.get("pointer")),
     )
+
+
+def _live_kind(pointer: object) -> str | None:
+    kind = pointer.get("kind") if isinstance(pointer, Mapping) else None
+    return kind if isinstance(kind, str) and kind in _LIVE_KINDS else None
 
 
 def _content(target: Path | Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -682,6 +771,11 @@ def _pointer(settings: TargetsServiceSettings) -> Path | None:
 
 def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
     """목표 파일이 설정대로 만들어졌는가. 현금을 고르지 않았는데 현금 목표면 거짓이다(그대로 쓰면 보유를 모두 판다)."""
+    if settings.live is not None:
+        # 지금의 가리키는 파일로 만든 것인지는 목표 명령이 본다. 여기서는 종류와 내용이 맞는지만 본다.
+        if used.live_kind == _CASH:
+            return used.is_cash
+        return used.live_kind is not None and used.attempt is not None and not used.has_no_layer1
     if settings.attempt == NO_LAYER1:
         return used.is_cash
     if used.has_no_layer1 or used.is_deployed != (_pointer(settings) is not None):
@@ -697,6 +791,8 @@ def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
 
 
 def _another_targets(settings: TargetsServiceSettings, used: UsedAttempt) -> str:
+    if settings.live is not None:
+        return "실전의 가리키는 파일로 만들지 않았거나 종류와 내용이 다른 목표"
     if settings.attempt == NO_LAYER1:
         if used.has_no_layer1:
             return "1층이 없다고 적혔는데 시도 번호나 종목이 남은 깨진 목표"
@@ -739,6 +835,8 @@ def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | 
     found = used_attempt(path)
     if _follows(settings, found):
         return None
+    if settings.live is not None:
+        return f"the targets of {day} were not made by the live pointer; they are not used. Move {path} away"
     if found.has_no_layer1 and settings.attempt != NO_LAYER1:
         wanted = "the top of the ranking" if settings.attempt is None else settings.attempt
         if _pointer(settings) is not None:

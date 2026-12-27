@@ -174,21 +174,7 @@ class LiveAccess:
 
         @doc: knowledge/semantic/design/EngineLive.md#72-되돌리기와-물러나기
         """
-        folder = self._environ.get(LEDGER_DIR_ENV, "").strip()
-        if not folder:
-            return f"whether a leave request is waiting is unknown: {LEDGER_DIR_ENV} is not set"
-        try:
-            # 폴더가 없는 것은 요청이 없는 것이 아니다.
-            place = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.stat(LEAVE_REQUEST_FILE, dir_fd=place, follow_symlinks=False)
-            except FileNotFoundError:
-                return None
-            finally:
-                os.close(place)
-        except OSError as error:
-            return f"whether a leave request is waiting is unknown: {type(error).__name__}"
-        return f"the leave request ({LEAVE_REQUEST_FILE}) is not finished, so nothing is bought"
+        return leave_problem(self._environ)
 
     def _change(self) -> LiveChange:
         folder = self._environ.get(LEDGER_DIR_ENV, "").strip()
@@ -223,3 +209,25 @@ class LiveAccess:
         if same_bundle(found, change.bundle) is not True:
             return "the targets are not of the bundle in the live ledger"
         return None
+
+
+def leave_problem(environ: Mapping[str, str]) -> str | None:
+    """물러나기의 요청이 장부의 폴더에 남아 있거나, 있는지 볼 수 없으면 까닭.
+
+    @doc: knowledge/semantic/design/EngineLive.md#72-되돌리기와-물러나기
+    """
+    folder = environ.get(LEDGER_DIR_ENV, "").strip()
+    if not folder:
+        return f"whether a leave request is waiting is unknown: {LEDGER_DIR_ENV} is not set"
+    try:
+        # 폴더가 없는 것은 요청이 없는 것이 아니다.
+        place = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.stat(LEAVE_REQUEST_FILE, dir_fd=place, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        finally:
+            os.close(place)
+    except OSError as error:
+        return f"whether a leave request is waiting is unknown: {type(error).__name__}"
+    return f"the leave request ({LEAVE_REQUEST_FILE}) is not finished, so nothing is bought"

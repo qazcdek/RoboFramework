@@ -11,7 +11,8 @@ from pathlib import Path
 
 from roboframework.broker import AccountMode, OrderRequest
 from roboframework.risk.emergency import halt_state, is_halted
-from roboframework.risk.limits import SETTINGS_ENV, RiskLimits, RiskSettingsError, load_settings
+from roboframework.risk.limits import SETTINGS_ENV, RiskLimits, RiskSettings, RiskSettingsError, load_settings
+from roboframework.risk.live_halt import LIVE_HALT_DIR_ENV, LiveHalt, look_at_live_halt
 from roboframework.risk.review import (
     AccountState,
     RejectReason,
@@ -29,16 +30,21 @@ _logger = logging.getLogger(LOGGER_NAME)
 class RiskGate:
     """설정 파일 하나를 보는 위험 관리 단계. 판정할 때마다 설정을 새로 읽는다.
 
+    live_halt_dir는 실전의 정지 파일의 폴더다. 실전인데 없으면 정지를 볼 수 없어 막는다. 모의에는 쓰지 않는다.
+
     @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
     """
 
-    def __init__(self, settings_path: Path, account: AccountMode = AccountMode.PAPER) -> None:
+    def __init__(
+        self, settings_path: Path, account: AccountMode = AccountMode.PAPER, *, live_halt_dir: str | None = None
+    ) -> None:
         if not isinstance(settings_path, Path):
             raise TypeError(f"settings_path must be Path, got {type(settings_path).__name__}")
         if not isinstance(account, AccountMode):
             raise TypeError(f"account must be AccountMode, got {type(account).__name__}")
         self._settings_path = settings_path
         self._account = account
+        self._live_halt_dir = live_halt_dir
 
     @property
     def account(self) -> AccountMode:
@@ -57,7 +63,7 @@ class RiskGate:
         value = environ.get(SETTINGS_ENV, "").strip()
         if not value:
             raise RiskSettingsError(f"{SETTINGS_ENV} is not set")
-        return cls(Path(value), account)
+        return cls(Path(value), account, live_halt_dir=environ.get(LIVE_HALT_DIR_ENV))
 
     def review(
         self, state: AccountState, orders: Iterable[OrderRequest], *, account_cap: Decimal | None = None
@@ -79,7 +85,7 @@ class RiskGate:
                 own = limits.max_account_value
                 limits = replace(limits, max_account_value=account_cap if own is None else min(own, account_cap))
             decisions = review_orders(
-                limits, state, orders, halted=is_halted(settings.halt_file)
+                limits, state, orders, halted=self._is_halted(settings)
             )
         _log(decisions)
         return decisions
@@ -114,6 +120,11 @@ class RiskGate:
             settings = load_settings(self._settings_path, self._account)
         except RiskSettingsError:
             return True
+        return self._is_halted(settings)
+
+    def _is_halted(self, settings: RiskSettings) -> bool:
+        if self._account is AccountMode.LIVE:
+            return look_at_live_halt(self._live_halt_dir, settings.halt_file).state is not False
         return is_halted(settings.halt_file)
 
     def halt_state(self) -> bool | None:
@@ -121,11 +132,24 @@ class RiskGate:
 
         @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
         """
+        if self._account is AccountMode.LIVE:
+            return self.live_halt().state
         try:
             settings = load_settings(self._settings_path, self._account)
         except RiskSettingsError:
             return True
         return halt_state(settings.halt_file)
+
+    def live_halt(self) -> LiveHalt:
+        """실전의 긴급 정지와, 모르면 그 까닭. 한도 파일이 망가졌어도 정지 파일의 폴더는 본다.
+
+        @doc: knowledge/semantic/design/EngineRisk.md#54-실전의-정지를-보는-자리
+        """
+        try:
+            halt_file = load_settings(self._settings_path, self._account).halt_file
+        except (RiskSettingsError, RecursionError):
+            halt_file = None
+        return look_at_live_halt(self._live_halt_dir, halt_file)
 
 
 def _log(decisions: tuple[RiskDecision, ...]) -> None:

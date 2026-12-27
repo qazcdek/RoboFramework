@@ -95,6 +95,8 @@ def main(
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
+        if account is AccountMode.LIVE and args.command == "auto" and args.action == "on":
+            return live_commands.turn_on(paths, args.reason, env, now)
         live = access = None
         if account is AccountMode.PAPER:
             if args.command in ("adopt", "run", "fills", "transfer") or (args.command, getattr(args, "action", None)) == ("auto", "on"):
@@ -154,7 +156,7 @@ def main(
             live=live,
         )
         if args.command == "adopt":
-            return _adopt(runner, paths, market, args, account)
+            return _adopt(runner, paths, market, args, account, now())
         return _run(runner, paths, market, args, now, cost_model, named, live)
     except WrongAccountError as error:
         print(f"stopped: {error}", file=sys.stderr)
@@ -162,7 +164,10 @@ def main(
     except (_UsageError, TargetsError, AdjustError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    except (StalePricesError, BrokerError, JournalError, JournalLockedError, LivePermitError, _LiveRefused) as error:
+    except _LiveRefused as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return EXIT_STOPPED
+    except (StalePricesError, BrokerError, JournalError, JournalLockedError, LivePermitError) as error:
         print(f"stopped: {type(error).__name__.lstrip('_')}: {error}", file=sys.stderr)
         return EXIT_STOPPED
 
@@ -333,19 +338,49 @@ def _data_dir(env: Mapping[str, str]) -> Path:
         raise _UsageError(str(error)) from None
 
 
-def _adopt(runner: OrderRunner, paths: AccountPaths, market: MarketView, args: argparse.Namespace, account: AccountMode) -> int:
+def _adopt(
+    runner: OrderRunner, paths: AccountPaths, market: MarketView, args: argparse.Namespace, account: AccountMode, now: datetime
+) -> int:
     baseline = None if args.baseline is None else _amount(args.baseline, "--baseline")
     confirm = _confirm_sale if account is AccountMode.LIVE else None
+    is_first = account is AccountMode.LIVE and _is_first_live(paths)
+    if is_first and not _turn_off_left_switch(paths, now):
+        return EXIT_STOPPED
     try:
         snapshot = runner.adopt(prices=market.prices, baseline_equity=baseline, note=args.note, confirm=confirm)
     except ValueError as error:
         print(f"stopped: adopt refused: {error}", file=sys.stderr)
         return EXIT_STOPPED
+    # 받아들이는 사이에 켜졌을 수 있다. 이제 account.json이 있어 다른 길로는 켜지지 않는다.
+    is_off = not is_first or _turn_off_left_switch(paths, now)
     cash = sum((b.cash for b in snapshot.balances if b.currency is Currency.KRW), Decimal(0))
     view = OrderJournal(paths.folder).view()
     print(f"adopted: {len(snapshot.positions)} holdings, KRW cash {cash}")
     print(f"baseline equity: {view.baseline_equity}")
-    return EXIT_OK
+    return EXIT_OK if is_off else EXIT_STOPPED
+
+
+def _is_first_live(paths: AccountPaths) -> bool:
+    """실전의 첫 받아들이기인지. 받아들인 줄이 있거나 다른 계좌의 폴더면 아니다(그때의 거절은 회차 쪽이 한다)."""
+    return not any(record["type"] == "adopted" for record in OrderJournal(paths.folder).records())
+
+
+def _turn_off_left_switch(paths: AccountPaths, now: datetime) -> bool:
+    """앞서 남은 스위치 파일이 켜져 있거나 읽을 수 없으면 끄고 말한다. 끄지 못하면 거짓이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    left = read_auto_switch(paths, AccountMode.LIVE)
+    if not left.enabled and left.problem is None:
+        return True
+    was = "켜져 있던" if left.enabled else "읽을 수 없던"
+    try:
+        set_auto_switch(paths, enabled=False, by="command", reason=f"첫 adopt가 앞서 남은({was}) 스위치를 껐다", at=now, account=AccountMode.LIVE)
+    except AutoSwitchError as error:
+        print(f"stopped: 앞서 남은 자동 투자 스위치를 끄지 못했다: {error}", file=sys.stderr)
+        return False
+    print(f"앞서 이 폴더에 남아 {was} 자동 투자 스위치를 껐다. 켜려면 auto on을 다시 친다.")
+    return True
 
 
 def _confirm_sale(instrument: Instrument, held: Decimal, recorded: Decimal) -> bool:
@@ -477,7 +512,10 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: A
     account = named or AccountMode.PAPER
     value, count = view.ordered_today(today)
     try:
-        halted = {True: "yes", False: "no", None: "unknown"}[RiskGate.from_env(env, account).halt_state()]
+        gate = RiskGate.from_env(env, account)
+        halted = {True: "yes", False: "no", None: "unknown"}[gate.halt_state()]
+        if account is AccountMode.LIVE and (unseen := gate.live_halt().detail) is not None:
+            halted = f"unknown ({unseen})"
     except RiskSettingsError:
         halted = "unknown"
     last_status = None if view.last_run is None else view.runs.get(view.last_run)

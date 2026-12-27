@@ -156,8 +156,8 @@ def test_only_a_plain_file_of_mine_is_read(folder: Path, tmp_path: Path, monkeyp
             read_permit(place, now=AT)
 
     path.rename(kept)
-    refused("does not exist")
-    refused("does not exist", tmp_path / "none")
+    refused("이 없다")
+    refused("이 없다", tmp_path / "none")
     path.symlink_to(kept)
     refused("cannot be read")
     path.unlink()
@@ -268,6 +268,10 @@ def desk(make_world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleN
                            key=load_key(secrets.key_file), folders=folders)  # fmt: skip
 
 
+def _no_image() -> int:
+    raise AssertionError("the image must not be started")
+
+
 @pytest.mark.parametrize("level", PermitLevel)
 def test_no_permit_can_be_made_now(desk, level: PermitLevel, capsys) -> None:
     """연습을 보는 코드가 없으므로 어느 단계도 만들지 않는다. 이미지를 띄우거나 사람에게 묻지도 않는다.
@@ -276,7 +280,7 @@ def test_no_permit_can_be_made_now(desk, level: PermitLevel, capsys) -> None:
     """
     record_account(desk.world.paths.account_file, account_check("98765432", desk.key))
     assert "rehearsal" in live_commands.NOT_BUILT
-    first = live_commands.conditions(level, desk.world.env)[0]
+    first = live_commands.conditions(level, desk.world.env, AT, _no_image)[0]
     assert "연습" in first.text and first.problem is not None
     assert desk.permit(level.value) == 1
     assert "허가를 만들지 않았다" in capsys.readouterr().out
@@ -292,7 +296,7 @@ def test_what_the_machine_can_see(desk) -> None:
 
     def wrong(level: PermitLevel, environ: dict[str, str]) -> list[str]:
         known = {text for text in live_commands.NOT_BUILT.values()}
-        return [item.text[:5] for item in live_commands.conditions(level, environ) if item.problem and item.text not in known]
+        return [item.text[:5] for item in live_commands.conditions(level, environ, AT, _no_image) if item.problem and item.text not in known]
 
     assert wrong(PermitLevel.READ, env) == [] and wrong(PermitLevel.SELL, env) == ["첫 받아들"]
     assert wrong(PermitLevel.READ, env | {"ROBOFRAMEWORK_LIVE_LEDGER_DIR": ""}) == ["실전 장부"]
@@ -387,7 +391,7 @@ def test_the_real_live_check_refuses_without_the_paper_settings(make_world, tmp_
     """
     environ = make_world("live", "live").env | {"HOME": str(tmp_path)}
     environ.pop(live_check.PAPER_ENV_FILE_ENV, None)
-    found = [item for item in live_commands.conditions(PermitLevel.READ, environ) if "live-check" in item.text]
+    found = [item for item in live_commands.conditions(PermitLevel.READ, environ, AT, _no_image) if "live-check" in item.text]
     assert len(found) == 1 and found[0].problem == live_check.live_check_problem(environ) and found[0].problem
 
 
@@ -406,7 +410,7 @@ def test_a_permit_when_every_condition_is_seen(desk, monkeypatch, capsys) -> Non
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
-    monkeypatch.setattr(live_commands, "conditions", lambda level, environ: ())
+    monkeypatch.setattr(live_commands, "conditions", lambda *_: ())
     for number in range(len(desk.good)):
         desk.answers[:] = [*desk.good[:number], "", *desk.good[number + 1 :]]
         assert desk.permit() == 1 and not desk.file.exists()
@@ -431,7 +435,7 @@ def test_only_in_a_terminal_and_only_for_live(desk, monkeypatch) -> None:
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
-    monkeypatch.setattr(live_commands, "conditions", lambda level, environ: ())
+    monkeypatch.setattr(live_commands, "conditions", lambda *_: ())
     desk.answers[:] = desk.good
     desk.world.env["ROBOFRAMEWORK_ACCOUNT"] = "paper"
     assert desk.permit() == 1
@@ -503,7 +507,7 @@ def test_the_release_is_read_from_the_image() -> None:
     assert started[started.index("--network") + 1] == "none" and started[started.index("--pull") + 1] == "never"
     assert not {"-v", "--volume", "--mount", "-e", "--env", "--env-file"} & set(started)
     failed = subprocess.CalledProcessError(1, "docker")
-    for outputs in ((failed,), ("robo:1",), (IMAGE, failed), (IMAGE, ""), (IMAGE, "1\n2"), (IMAGE, "0"), (IMAGE, "True"), (OSError(),)):
+    for outputs in ((failed,), ("robo:1",), (IMAGE, failed), (IMAGE, ""), (IMAGE, "1\n2"), (IMAGE, "0"), (IMAGE, "900001"), (IMAGE, "True"), (OSError(),)):
         with pytest.raises(LivePermitError):
             live_commands.read_image_release("robo:1", call=docker(*outputs))
     for name in ("", "--privileged"):

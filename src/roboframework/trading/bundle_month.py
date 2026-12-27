@@ -29,6 +29,7 @@ _SEOUL = ZoneInfo("Asia/Seoul")
 # 사용자에게 묻는 셋(R79)의 지금 값. EngineEvolution.md 7.4의 표와 같아야 하고, 답이 다르면 그 표와 이 셋만 바꾼다.
 # 1. 처음 실제 돈의 자격에 "시도 33을 바꾸는 조건"도 보는가. 거짓이면 합격만 본다.
 # @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+# @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 FIRST_NEEDS_REPLACEMENT = True
 # 2. 한 달의 순수익 견줌으로 정하는 바뀜(BundleChange의 값). 나머지는 탈 없이 도는지만 본다.
 # @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
@@ -1293,11 +1294,9 @@ def _qualified(sources: MonthSources, days: Sequence[BundleDay], change: BundleC
         if found is None:
             unknown.append(f"day:{item.day.isoformat()}")
             continue
+        if not needs_replacement:
+            found = without_replacement(found)
         reasons, is_qualified = tuple(found.reasons), found.is_qualified
-        if not needs_replacement and is_qualified is False and REPLACEMENT_REASON in reasons:
-            reasons = tuple(reason for reason in reasons if reason != REPLACEMENT_REASON)
-            # 그것만 모자랐어도 읽지 못한 쪽이 있으면 자격이 있는 것이 아니라 모름이다.
-            is_qualified = False if reasons else None if found.unknown else True
         if is_qualified is False:
             return Condition(name=name, is_met=False, reasons=(f"day:{item.day.isoformat()}", *reasons))
         if is_qualified is not True:
@@ -1305,6 +1304,18 @@ def _qualified(sources: MonthSources, days: Sequence[BundleDay], change: BundleC
     if not known:
         unknown.append("no_bundle")
     return Condition(name=name, is_met=None if unknown else True, reasons=tuple(dict.fromkeys(unknown)))
+
+
+def without_replacement(found: Qualification) -> Qualification:
+    """시도 33을 바꾸는 조건을 보지 않는 때(FIRST_NEEDS_REPLACEMENT가 거짓인 첫 묶음)의 자격.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    if found.is_qualified is not False or REPLACEMENT_REASON not in found.reasons:
+        return found
+    reasons = tuple(reason for reason in found.reasons if reason != REPLACEMENT_REASON)
+    # 그것만 모자랐어도 읽지 못한 쪽이 있으면 자격이 있는 것이 아니라 모름이다.
+    return replace(found, reasons=reasons, is_qualified=False if reasons else None if found.unknown else True)
 
 
 def _policy_allowed(bundle: Bundle | None) -> Condition:

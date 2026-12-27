@@ -671,6 +671,26 @@ def _reaches_bundle_month(code: str, module: str) -> list[str]:
     return found
 
 
+def _ledger_names(code: str) -> set[str]:
+    """장부(`ledger`)에서 읽는 이름. 장부를 통째로 다른 이름에 담거나 넘기면 `ledger` 자체가 든다."""
+    tree = ast.parse(code)
+    read = {id(node.value): node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    return {read.get(id(node), "ledger") for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id == "ledger" and isinstance(node.ctx, ast.Load)}
+
+
+@pytest.mark.parametrize("line", ["ledger.entered", "ledger.month_bundle('2027-01', None)", "getattr(ledger, 'entered')", "x = ledger"])
+def test_the_wall_check_sees_what_is_read_from_the_ledger(line: str) -> None:
+    """실전 장부에서 지금 것 밖의 것(앞서 들어간 묶음들)을 읽는 줄을 더하면 벽의 검사가 걸린다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    from roboframework.agents import retrain_live
+
+    code = Path(retrain_live.__file__).read_text(encoding="utf-8")
+    assert _ledger_names(code) == {"pending", "current"} != _ledger_names(f"{code}\n{line}\n")
+
+
 @pytest.mark.parametrize("code", [
     "from roboframework.trading.bundle_month import count_month", "from roboframework import trading",
     "from ..trading import bundle_month", "from .. import trading", "import roboframework.trading.bundle_month as b",
@@ -714,6 +734,7 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
                 "from roboframework.trading.live_offer import LiveOffer",
                 "from roboframework.trading.live_offer import OFFER_DAYS, LiveOffer",
                 "if places.live_ledger is None:", "ledger = read_ledger(places.live_ledger)", "return places.live_ledger is None and places.live_pointer is None"]
+            assert _ledger_names(code) == {"pending", "current"}  # 지금 든 것과 끝맺지 않은 것만 읽는다.
         if file.name == "retrain_judge.py":
             assert found == ["from roboframework.trading.accounts import AccountPaths",
                              "from roboframework.trading.records import decode_instrument, decode_snapshot",

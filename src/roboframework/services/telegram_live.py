@@ -9,7 +9,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,7 @@ from roboframework.notify.live import LIVE_HEAD, PAPER_HEAD, account_of_request,
 from roboframework.risk.emergency import halt
 from roboframework.risk.limits import DEFAULT_HALT_FILE_NAME, SETTINGS_ENV
 from roboframework.services.halt_place import halt_file_of, is_same_file
+from roboframework.services.live_start import write_watch
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (
     AutoRequest,
@@ -45,6 +46,7 @@ STOP_PAPER = "docker stop roboframework-trading-trading-1"
 _STOP_NOTE = "도는 회차가 있으면 끝나기를 기다려요. 멈춘 뒤 증권사 앱에서 주문을 확인하세요."
 # 한 번에 보낼 것으로 고를 실전의 파일 수이자, 종류를 알려고 새로 읽는 파일 수. 파일이 끝없이 쌓여도 모의의 일이 늦지 않게 한다.
 _ITEMS_LIMIT = 100
+_WATCH_EVERY = timedelta(minutes=1)
 HELP_LINES = (
     "계좌가 둘이에요. /halt 와 /auto off 는 두 계좌 모두에 들어요.\n"
     "/resume 모의, /auto off 모의, /auto off 실전 처럼 계좌를 적을 수 있어요.\n"
@@ -136,6 +138,8 @@ class LiveDesk:
         self._done: set[str] = set()
         # 이번 바퀴에 준 실전의 파일. 두 폴더가 같은 곳이어도 모의의 것을 실전의 것으로 다루지 않는다.
         self._mine: set[Path] = set()
+        # 보고 있다고 마지막으로 적은 때(13.15.1).
+        self._watched_at: datetime | None = None
         # 보낼 함의 파일 이름마다 확인 요청인지. 읽지 못했으면 None이고 뒤에 다시 읽는다.
         self._asks: dict[str, bool | None] = {}
 
@@ -167,6 +171,18 @@ class LiveDesk:
             for name, problem in found.items()
             if problem is not None and name not in told
         ]
+
+    def mark_watching(self, now: datetime) -> None:
+        """두 폴더를 모두 쓸 수 있으면 보고 있다고 1분에 한 번 적는다. 실전 매매 서비스가 뜨기 앞에 본다(13.15.1)."""
+        if self._watched_at is not None and timedelta(0) <= now - self._watched_at < _WATCH_EVERY:
+            return
+        if self._telegram_dir is None or self._halt_dir is None or not self.ready() or self._halts_problem() is not None:
+            return
+        self._watched_at = now  # 쓰지 못해도 1분 뒤에 다시 한다
+        try:
+            write_watch(self._telegram_dir, self._halt_dir, now)
+        except OSError as error:
+            _LOG.error("cannot note that the live folders are watched: %s", type(error).__name__)
 
     def ready(self) -> bool:
         """지금 실전의 보낼 함을 읽고 답을 쓸 수 있는가."""

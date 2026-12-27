@@ -88,6 +88,14 @@ KNOWN_NAMES = frozenset(
     | {name for names in (*_PAPER_FOLDERS.values(), *_LIVE_FOLDERS.values()) for name in names}
 )
 _BASES = ("XDG_DATA_HOME", "XDG_CONFIG_HOME")
+# 실전 매매 컨테이너에 통째로 붙는 자격의 폴더. 이 안에 데이터 폴더가 있으면 가려 둔 시세용 접근 토큰이 다른 자리에서 보인다.
+_QUALIFYING = (
+    _RETRAIN, "ROBOFRAMEWORK_JOURNAL_DIR", "ROBOFRAMEWORK_ALLOCATION_DIR", "ROBOFRAMEWORK_CONFIRMATION_DIR",
+    "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR", "ROBOFRAMEWORK_HOLDOUT_DIR",
+)  # fmt: skip
+# 연습의 상자(Deploy.md 13.16)에서만 쓰는 것. 진짜 실전에 있으면 가짜 시계와 가짜 증권사를 믿게 된다.
+_PRACTICE_NAMES = ("LD_PRELOAD", "SSL_CERT_", "FAKETIME", "ROBOFRAMEWORK_PRACTICE_")
+_PRACTICE_PLACE = "/practice"
 # 이 끝을 가진 모르는 이름은 새 경로 변수일 수 있다.
 _LOOKS_LIKE_A_PLACE = re.compile(r"ROBOFRAMEWORK_\w*_(DIR|FILE|FOLDER|PATH|ROOT|POINTER|SESSION|SETTINGS)")
 # Compose와 똑같이 읽는다고 믿는 줄(빈 줄과 `#` 줄 밖). 따옴표는 그 줄에서 닫혀야 한다.
@@ -356,6 +364,7 @@ class _Comparison:
             for other in extra:
                 self._compare(place, other)
         self._check_pointed(live)
+        self._check_qualifying(live_shared)
         for place in owned:
             self._check_owned(place)
         self._check_risk_file(live.get(_RISK))
@@ -598,6 +607,15 @@ class _Comparison:
             if place is not None and label in live and _relation(place, live[label]) != _SAME:
                 self._report.problems.append(f"모의의 {name}가 실전의 {label}와 다른 곳이다: {place.shown}, {live[label].shown}")
 
+    def _check_qualifying(self, shared: Iterable[_Place]) -> None:
+        """자격의 폴더가 데이터 폴더이거나 그것을 품지 않는지. 매매 컨테이너에 데이터 폴더의 접근 토큰이 보이지 않게 한다."""
+        places = {place.label: place for place in shared}
+        data = places.get("ROBOFRAMEWORK_DATA_DIR")
+        for name in _QUALIFYING:
+            place = places.get(name)
+            if data is not None and place is not None and _relation(place, data) in (_SAME, _AROUND):
+                self._report.problems.append(f"{place.name} 안에 데이터 폴더가 있어 시세용 접근 토큰이 보인다: {place.shown}")
+
     def _check_links(self, live: Iterable[_Place], others: Iterable[_Place], owned: Sequence[_Place]) -> None:
         """실전의 폴더 안의 링크와 하드 링크, 모의의 폴더와 함께 쓰는 폴더 안에서 실전의 자리로 이어진 링크."""
         for place in live:
@@ -671,8 +689,14 @@ class _Comparison:
             for name in sorted(settings.names if settings is not None else ()):
                 if name.startswith(_ORDER_KEY_PREFIX):
                     report.problems.append(f"{side}의 환경 변수에 실전 주문용 키의 이름이 있다: {name}")
+                elif settings is self._live and name.startswith(_PRACTICE_NAMES):
+                    report.problems.append(f"실전의 설정에 연습에서만 쓰는 {name}가 있다. 지운다")
                 elif name not in KNOWN_NAMES and _LOOKS_LIKE_A_PLACE.fullmatch(name):
                     report.unknowns.append(f"{side}의 {name}은 이 확인이 모르는 자리다")
+
+        for name, value in sorted(self._live.values.items()):
+            if value == _PRACTICE_PLACE or value.startswith(f"{_PRACTICE_PLACE}/"):
+                report.problems.append(f"실전의 {name}가 연습의 자리({_PRACTICE_PLACE})를 가리킨다")
 
     def _check_projects(self) -> tuple[str, ...]:
         """두 구성의 이름. 우리의 다른 구성과도 견준다."""
@@ -700,6 +724,8 @@ class _Comparison:
         others = {name for file, name in names.items() if file != LIVE_COMPOSE_FILE}
         if live and (live == paper or live in others):
             self._report.problems.append(f"실전의 구성의 이름({_PROJECT}나 deploy/{LIVE_COMPOSE_FILE})이 다른 구성과 같다")
+        elif live and LIVE_COMPOSE_FILE in names and live != names[LIVE_COMPOSE_FILE]:
+            self._report.problems.append(f"실전의 {_PROJECT}가 deploy/{LIVE_COMPOSE_FILE}의 이름과 다르다. 그 줄을 지운다")
         # 구성 파일에 없는 이름은 잘못 붙인 값일 수 있어 적지 않는다.
         return tuple(name if name in ours or not name else f"({_PROJECT}의 값, 구성 파일에 없음)" for name in found)
 

@@ -1020,6 +1020,11 @@ def test_the_account_is_named_like_the_order_command(tmp_path: Path, value: str,
 
     assert ACCOUNT_ENV == ORDER_ENV
     environ = _environ(tmp_path, Setup(tmp_path)) | {ACCOUNT_ENV: value}
+    if value.strip() == "live":  # 실전만의 자리가 더 있어야 뜬다(test_live_start가 하나씩 본다)
+        with pytest.raises(ValueError, match="live account|is required"):
+            TargetsServiceSettings.from_env(environ)
+        assert main(["run", "targets"], environ=environ, stop=_stopped()) == 2
+        return
     caplog.set_level(logging.INFO)
     try:
         named = named_account(environ)

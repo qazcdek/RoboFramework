@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +27,7 @@ from roboframework.notify.telegram import TelegramBot
 from roboframework.risk.cli import main as risk_main
 from roboframework.services import telegram_folder, telegram_live, telegram_service
 from roboframework.services.commands import CommandResult
+from roboframework.services.live_start import write_watch
 from roboframework.services.targets import result_path
 from roboframework.services.telegram_folder import AnswerFileError, TelegramFolder, read_small_text
 from roboframework.services.telegram_live import LiveDesk
@@ -914,7 +915,8 @@ def test_the_overlay_gives_only_two_folders_to_the_bot() -> None:
     files = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "deploy").glob("*.yaml")}
     name = "compose.trading.live-telegram.yaml"
     wanted = {"ROBOFRAMEWORK_LIVE_TELEGRAM_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR"}
-    assert [file for file, text in files.items() if any(word in text for word in wanted)] == [name]
+    others = {file for file, text in files.items() if any(word in text for word in wanted)} - {name}
+    assert others == {"compose.trading-live.yaml"}  # 실전 매매 서비스의 구성. 정지 파일의 폴더를 읽기만 한다
     text = files[name]
     assert [line for line in text.splitlines() if line.startswith("  ") and not line.startswith("   ")] == ["  telegram:"]
     assert text.count("type: bind") == text.count("create_host_path: false") == 2 and "read_only" not in text
@@ -1437,10 +1439,12 @@ def test_the_leftover_file_is_told_even_after_another_trouble(tmp_path: Path, mo
     """
     live = Leaving(tmp_path)
     live.ask()
-    troubles = ["다른 까닭", "현금으로 바꿨지만 지우지 못했다", "다른 까닭", "현금으로 바꿨지만 지우지 못했다"]
+    other = live_change.NotChanged("현금으로 바꿨지만 이라고 시작하는 다른 까닭")
+    leftover = live_change.LeaveRequestLeft("지우지 못했다")
+    troubles = [other, leftover, other, leftover]  # 글이 아니라 예외의 종류로 가른다
 
     def fail(*_: Any) -> bool:
-        raise live_change.NotChanged(troubles.pop(0))
+        raise troubles.pop(0)
 
     monkeypatch.setattr(live_change, "finish_leave", fail)
     for minutes in (10, 40, 70, 100):
@@ -1715,7 +1719,7 @@ def _environ(root: Path, trading: Trading) -> dict[str, str]:
 
 
 def test_live_does_not_start_and_says_every_reason(tmp_path: Path) -> None:
-    """실전은 언제나 뜨지 않는다. 피드백 따위를 켰거나 봇의 정지 파일을 보지 않으면 그 까닭도 말한다.
+    """피드백 따위를 켰거나, 봇이 보고 있지 않거나, 봇의 정지 파일을 보지 않으면 뜨지 않고 까닭을 모두 말한다. 맞으면 뜬다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
@@ -1723,11 +1727,13 @@ def test_live_does_not_start_and_says_every_reason(tmp_path: Path) -> None:
     environ = _environ(tmp_path, trading) | {"ROBOFRAMEWORK_ACCOUNT": "live"}
 
     def why(**more: str) -> str:
-        with pytest.raises(ValueError, match="no broker for a live account") as raised:
+        with pytest.raises(ValueError, match=" -> ") as raised:
             TradingServiceSettings.from_env(environ | more)
         return str(raised.value)
 
-    assert ";" not in why()  # 정지 파일이 맞으면 남는 까닭은 구현이 없다는 것뿐이다
+    assert "the bot has not said" in why() and ";" not in why()
+    write_watch(trading.settings.telegram_dir, tmp_path, datetime.now(UTC))
+    assert TradingServiceSettings.from_env(environ).account == "live"
     assert "ROBOFRAMEWORK_TELEGRAM_FEEDBACK is on" in why(ROBOFRAMEWORK_TELEGRAM_FEEDBACK="on")
     assert "ROBOFRAMEWORK_SYNC_ALIAS" in why(ROBOFRAMEWORK_SYNC_ALIAS="a")
     assert "not HALT of" in why(ROBOFRAMEWORK_LIVE_HALT_DIR=str(tmp_path / "other"))

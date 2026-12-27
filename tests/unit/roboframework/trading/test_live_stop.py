@@ -237,6 +237,34 @@ def test_a_stop_by_a_person_or_a_rule_is_not_a_trouble(live, why: str) -> None:
     assert live.stop.refusal() is None and live.broker.placed == []
 
 
+@pytest.mark.parametrize("halt", ["on", "unset", "gone"])
+def test_a_halt_of_the_bot_is_seen_outside_the_container(live, halt: str, tmp_path, capsys) -> None:
+    """한도 파일이 가리키는 자리가 비어 있어도 봇의 정지를 보고 멈춘다. 볼 자리를 모르면 모른다고 말하고, 켜진 것으로 보고 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    halts = tmp_path / "halts"
+    halts.mkdir()
+    live.env["ROBOFRAMEWORK_LIVE_HALT_DIR"] = "" if halt == "unset" else str(halts)
+    if halt == "on":
+        (halts / "HALT").touch()
+    elif halt == "gone":
+        halts.rmdir()
+    told = {"unset": "ROBOFRAMEWORK_LIVE_HALT_DIR", "gone": f"정지 파일이나 그 폴더를 볼 수 없다: {halts}"}.get(halt, "")
+    assert live.run("status") == 0
+    out = capsys.readouterr().out
+    assert ("emergency halt: yes" in out) if halt == "on" else (f"emergency halt: unknown ({told}" in out)
+    assert live.go() != 0 and live.broker.placed == [] and live.stop.refusal() is None
+    last = live.last()
+    assert last["status"] == "halted"
+    assert last["message"] == "emergency halt is on" if halt == "on" else "볼 수 없어" in last["message"]
+    assert "/" not in last["message"]  # 텔레그램으로 가는 글이다
+    capsys.readouterr()
+    live.stop.lock("x", "place_failed", "까닭", OPEN)
+    assert live.run("live", "clear", "--reason", "봄") == 0
+    assert ("긴급 정지가 켜져 있다" if halt == "on" else f"긴급 정지를 볼 수 없다: {told}") in capsys.readouterr().out
+
+
 def test_a_dry_run_never_locks(live) -> None:
     """시험 회차는 이상을 말하지만 아무것도 쓰지 않는다.
 

@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,6 +13,7 @@ from typing import Any
 from roboframework.broker import AccountMode
 from roboframework.market import require_aware
 from roboframework.marketdata.files import write_private_file
+from roboframework.trading import terminal
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.journal import JournalError, OrderJournal
 
@@ -95,7 +97,7 @@ def set_auto_switch(
     at: datetime,
     account: AccountMode = AccountMode.PAPER,
 ) -> AutoSwitch:
-    """스위치를 원자적으로 쓴다. 이미 그 상태면 쓰지 않는다. 실전 계좌에서 켜기는 거부한다.
+    """스위치를 원자적으로 쓴다. 이미 그 상태면 쓰지 않는다. 실전 계좌에서 켜기는 늘 거부한다(turn_on_live_switch).
 
     @doc: knowledge/semantic/design/EngineTrading.md#63-자동-투자-스위치
     """
@@ -110,8 +112,28 @@ def set_auto_switch(
             mode = account_mode(paths)
         except JournalError as error:
             raise AutoSwitchError("unwritable", f"the order journal cannot be read, so not turned on: {error}") from None
-        if account is not AccountMode.PAPER or mode not in (None, "paper"):
+        # account.json은 실전의 폴더에만 있다. 기록에 받아들인 줄이 아직 없어도 켜지 않는다.
+        is_live = account is not AccountMode.PAPER or os.path.lexists(paths.account_file)
+        if is_live or mode not in (None, "paper"):
             raise AutoSwitchError("live_account", "refusing to turn on auto trading for a live account")
+    return _switch(paths, account, enabled=enabled, by=by, reason=reason, at=at)
+
+
+def turn_on_live_switch(paths: AccountPaths, *, reason: str | None, at: datetime) -> AutoSwitch:
+    """실전의 스위치를 켠다. 조건을 모두 본 `auto on` 명령만 부른다. 터미널이 아니면 여기서도 거부한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    if not terminal.is_terminal():
+        raise AutoSwitchError("live_account", "refusing to turn on auto trading for a live account without a terminal")
+    require_reason(reason)
+    require_aware(at, "at")
+    return _switch(paths, AccountMode.LIVE, enabled=True, by="command", reason=reason, at=at)
+
+
+def _switch(
+    paths: AccountPaths, account: AccountMode, *, enabled: bool, by: str, reason: str | None, at: datetime
+) -> AutoSwitch:
     current = read_auto_switch(paths, account)
     if current.problem is None and current.enabled == enabled:
         return current

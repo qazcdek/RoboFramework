@@ -1588,7 +1588,7 @@ def test_settings_are_read_from_the_environment(tmp_path: Path) -> None:
     assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_APPROVAL_DAYS": "0"}).approval_days == 0
     assert read.account is None
     assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_ACCOUNT": "paper"}).account == "paper"
-    for wrong, why in (("live", "no broker for a live account"), ("real", "must be paper or live")):
+    for wrong, why in (("live", "LIVE_LEDGER_DIR is not a folder"), ("real", "must be paper or live")):
         with pytest.raises(ValueError, match=why):
             TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_ACCOUNT": wrong})
         stop = threading.Event()
@@ -3059,3 +3059,19 @@ def test_order_round_auto_off_on_an_approval_day_is_unchanged(tmp_path: Path) ->
     world.at(kst(DAY, 9, 1))
     assert "오늘은 다시 켜도" not in world.texts()[-1]
     assert world.texts()[-1].startswith("[모의매매] 2027-01-04 자동 투자가 꺼져 남은 주문을 내지 않았다.\n")
+
+
+def test_a_live_refusal_reads_as_a_sentence_and_the_paper_one_is_unchanged() -> None:
+    """실전에서는 명령의 머리말과 종료 코드 1을 떼고 까닭만 말한다. 다른 코드는 뒤에 적는다. 모의의 글은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.trading import _command_failure
+    from roboframework.trading.live_guard import NO_PERMIT
+
+    for head in ("stopped: ", "stopped: LiveRefused: "):
+        refused = CommandResult(1, "", f"warning\n{head}{NO_PERMIT}\n")
+        assert _command_failure(refused, is_live=True) == NO_PERMIT
+        assert _command_failure(refused) == f"종료 코드 1, {head}{NO_PERMIT}"
+    assert _command_failure(CommandResult(2, "", "stopped: bad settings\n"), is_live=True) == "bad settings (종료 코드 2)"
+    assert _command_failure(CommandResult(1, "", ""), is_live=True) == "종료 코드 1"

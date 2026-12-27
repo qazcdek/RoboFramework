@@ -624,7 +624,7 @@ class ExperimentHomework:
         """그 회차의 할 일을 run_week로 돌린다. 예약 회차는 끝(ends_at)을 넘긴다."""
         import functools
 
-        from roboframework.backtest import StoredDailyMarketData, require_stored_indexes
+        from roboframework.backtest import StoredDailyMarketData, require_stored_indexes, stored_trading_days
         from roboframework.experiments.homework import run_week
         from roboframework.experiments.runner import ExperimentRunner
 
@@ -636,6 +636,7 @@ class ExperimentHomework:
             load_data=functools.partial(StoredDailyMarketData, data_dir, end=today),
             screenings=self._screenings,
             require_indexes=functools.partial(require_stored_indexes, data_dir, end=today),
+            trading_days=functools.partial(stored_trading_days, data_dir, end=today),
         )
         extra: dict[str, Any] = {} if ends_at is None else {"ends_at": ends_at}
         return run_week(

@@ -969,3 +969,31 @@ def test_plan_success_does_not_forgive_a_run_that_always_fails(tmp_path: Path) -
     assert tried and not any(tried)  # 실행기가 쥔 동안에는 돌리지 않는다
     assert [held for _, held, _ in seen] == [False] * 6 + [True] * 54
     executor.release()
+
+
+def test_the_runner_reads_trading_days_without_opening_the_prices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """숙제의 실행기는 실험 명령처럼 저장된 날의 목록으로 거래일을 안다. 오늘 뒤의 날은 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#123-차례와-이어-하기
+    """
+    from types import SimpleNamespace
+
+    from roboframework.experiments import homework as experiments_homework
+    from roboframework.experiments import runner as experiments_runner
+    from roboframework.market import AssetClass, Instrument
+    from roboframework.services.homework import ExperimentHomework
+    from roboframework.storage import RawDailyBarStore
+
+    given: dict[str, Any] = {}
+    monkeypatch.setattr(experiments_runner, "ExperimentRunner", lambda **options: given.update(options))
+    monkeypatch.setattr(experiments_homework, "run_week", lambda *args, **options: "done")
+    days = [datetime(2026, 12, day).date() for day in (21, 22, 28)]
+    stock = Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK)
+    for day in days:
+        RawDailyBarStore(tmp_path).replace_day(Market.KR, day, [], [stock], listed_shares={stock: 1})
+    work = ExperimentHomework.__new__(ExperimentHomework)
+    work.book = work._journal = work._research = work._screenings = None  # type: ignore[assignment]
+    work._settings = SimpleNamespace(data_dir=tmp_path)  # type: ignore[assignment]
+    work._clock = lambda: datetime(2026, 12, 27, 3, tzinfo=UTC)
+    assert work.run("2026-W52", lambda: False) == "done"
+    assert list(given["trading_days"]()) == days[:2]

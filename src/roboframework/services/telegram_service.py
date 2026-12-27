@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from roboframework.services.telegram_agents_bot import AgentsReceiver
     from roboframework.services.telegram_feedback import FeedbackDesk
     from roboframework.services.telegram_live import LiveDesk
+    from roboframework.services.telegram_live_buttons import LiveButtons
     from roboframework.services.telegram_retrain import RetrainDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -137,6 +138,14 @@ class Bot(Protocol):
     ) -> tuple[object, ...]: ...
 
 
+# 실전의 단추를 이만큼 적지 못하면 글만 보낸다.
+# @doc: knowledge/semantic/design/Deploy.md#1412-실전의-단추켤-때만
+MARK_TRIES = 3
+_NO_LIVE_BUTTON = (
+    "\n(단추를 적어 두지 못해 달지 못했어요. 봇이 실전 텔레그램 폴더의 buttons 폴더에 쓸 수 있는지, 디스크가 찼는지 봐 주세요.)"
+)
+
+
 @dataclass(slots=True)
 class _Tries:
     """보낼 함의 파일 하나를 보내 본 기록(메모리에만 둔다, 14.2)."""
@@ -147,6 +156,7 @@ class _Tries:
     polls_at_attempt: int | None = None  # 앞 시도 때까지 받기가 성공한 수
     pieces: list[str] | None = None  # 나눈 조각(처음 보낼 때 정한다)
     pieces_done: int = 0  # 보낸 조각의 수
+    unmarked: int = 0  # 실전의 단추를 적지 못한 수(14.12)
     rotated: bool = False
     not_before: float | None = None
     is_slow_halt: bool = False  # 한 시간이나 하루마다로 늦춘 긴급 정지의 글(14.11)
@@ -323,12 +333,15 @@ class BotLoop:
         account: str | None = None,
         live: "LiveDesk | None" = None,
         halts: "HaltWatch | None" = None,
+        live_buttons: "LiveButtons | None" = None,
     ) -> None:
         self._bot = bot
         # 정지 파일을 보고 켜짐과 풀림을 알린다(14.11). None이면 보지 않는다.
         self._halts = halts
         # 실전의 창구(14.9). None이면(끈 때) 이 기능 전과 같다.
         self._live = live
+        # 실전의 단추(14.12). 실전의 창구가 있을 때만 있다.
+        self._live_buttons = live_buttons
         # 아직 끝나지 않았을 수 있는 실전의 정지: 하는 스레드와 그 결과(14.9).
         self._live_stops = _LiveStops()
         self._late_stops: list[_LiveStop] = []  # 아직 확인하지 못했다고 답한 것
@@ -374,6 +387,8 @@ class BotLoop:
             self.halt_round()
             if self._agents is not None and not wait:
                 self.agents_round()
+            if self._live_buttons is not None:
+                self.live_buttons_round()
             if self._retrain is not None:
                 self.retrain_round()
             if wait:
@@ -467,6 +482,7 @@ class BotLoop:
                 self._folder.post_text(text)
             except OSError as error:
                 _LOG.error("cannot leave the notice of the live folders: %s", type(error).__name__)
+        self._live.mark_watching(self._clock())
 
     def _is_paper_answer(self, request_id: str) -> bool:
         """이 답을 모의의 폴더에 쓸 것인가. 실전의 창구가 없으면 실전 이름의 답만 거른다(14.9)."""
@@ -801,6 +817,26 @@ class BotLoop:
             self._ask_retrain("show_notice", None)
         self._ask_retrain("post_new", None)
 
+    def live_buttons_round(self) -> None:
+        """실전의 단추의 일: 누른 것을 다루고 짧은 알림을 띄우고 새 제안의 글을 둔다. 어떤 실패도 고리를 멈추지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1412-실전의-단추켤-때만
+        """
+        self._ask_live_buttons("answer_presses")
+        if not self._receiving_down and not self._sending_blocked():
+            self._ask_live_buttons("show_notice")
+        self._ask_live_buttons("post_offer")
+
+    def _ask_live_buttons(self, name: str, *given: object) -> bool:
+        """실전의 단추를 부르는 한 자리. 없거나 예외를 내면 거짓이다. 긴급 정지와 승인이 단추에 묶이지 않는다."""
+        if self._live_buttons is None:
+            return False
+        try:
+            return bool(getattr(self._live_buttons, name)(*given))
+        except Exception as failure:  # noqa: BLE001 - 단추가 망가져도 고리는 그대로 돈다(14.12).
+            _LOG.error("the live buttons failed in %s: %s", name, type(failure).__name__)
+            return False
+
     def _ask_retrain(self, name: str, otherwise: Any, *given: object) -> Any:
         """창구를 부르는 한 자리. 끈 때와 창구의 어떤 예외에도 otherwise를 준다. 긴급 정지와 승인이 창구에 묶이지 않는다."""
         if self._retrain is None:
@@ -881,6 +917,8 @@ class BotLoop:
 
         if self._agents is not None and self._agents.take(event):
             # 에이전트 창구의 버튼과 명령은 줄에 넣기만 한다. 답은 창구가 뒤에 보낸다(14.7.2).
+            return None
+        if self._ask_live_buttons("take", event):
             return None
         if self._ask_retrain("take", False, event):
             return None
@@ -1190,10 +1228,20 @@ class BotLoop:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("malformed text")
         if content["kind"] == "text":
+            line, rows = "", []
+            if self._live_buttons is not None and "live_button" in content:
+                try:
+                    line, rows = self._live_buttons.rows(content, _posted_at(item))
+                except OSError as error:  # 보인 단추를 적지 못하면 눌러도 듣지 못한다. 뒤에 다시 보낸다.
+                    tries.unmarked += 1
+                    if tries.unmarked < MARK_TRIES:
+                        raise _CannotMark(type(error).__name__) from None
+                    _LOG.error("cannot mark the live button of %s: %s; sent without it", item.path.name, type(error).__name__)
+                    line = _NO_LIVE_BUTTON
             if tries.pieces is None or tries.pieces_done == 0:
-                pieces = _pieces([text + self._late_note(item)])
+                pieces = _pieces([text + line + self._late_note(item)])
                 tries.pieces = [piece if piece.startswith(LIVE_HEAD) else f"{LIVE_HEAD} {piece}" for piece in pieces]
-            self._send_pieces(tries.pieces, tries, started, timeout)
+            self._send_pieces(tries.pieces, tries, started, timeout, rows)
             return None
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")

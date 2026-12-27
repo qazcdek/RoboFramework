@@ -438,10 +438,10 @@ class TargetsBook:
             raise ValueError(f"{path} already exists")
         self._directory.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(
-            json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        # 앞서 멈춘 쓰기가 남긴 것은 지우고 새 파일로만 연다. 그 이름의 링크를 따라 다른 파일을 덮지 않는다.
+        temporary.unlink(missing_ok=True)
+        with temporary.open("x", encoding="utf-8") as writer:
+            writer.write(json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
         os.replace(temporary, path)
 
 

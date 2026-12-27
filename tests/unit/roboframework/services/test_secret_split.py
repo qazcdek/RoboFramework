@@ -214,7 +214,7 @@ def test_live_order_keys_change_in_one_replacement(
 
 
 def test_no_compose_file_uses_the_live_store() -> None:
-    """구성 파일과 설치 스크립트는 실전 매매용 저장 파일과 실전 주문용 키를 아직 쓰지 않는다.
+    """실전 매매용 저장 파일을 말하는 구성은 실전의 것 하나뿐이고, 실전 주문용 키의 이름은 어디에도 없다.
 
     @doc: knowledge/semantic/design/Deploy.md#412-서비스마다-나눈-키-저장소
     """
@@ -223,4 +223,5 @@ def test_no_compose_file_uses_the_live_store() -> None:
     assert any(path.name == "compose.trading.secrets.yaml" for path in files)
     for path in files:
         content = path.read_bytes()
-        assert b"KIS_LIVE_ORDER" not in content and LIVE_STORE_NAME.encode() not in content
+        assert b"KIS_LIVE_ORDER" not in content
+        assert (LIVE_STORE_NAME.encode() in content) == (path.name == "compose.trading-live.yaml")

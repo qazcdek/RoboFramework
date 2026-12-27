@@ -23,6 +23,8 @@ from roboframework.market import AssetClass, Instrument, Market
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.secrets import LIVE_ORDER_NAMES, SecretPaths, SecretStore, load_key
 from roboframework.trading import OrderJournal, live_ledger
+from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.auto_switch import CHANGED_BY, AutoSwitchError, set_auto_switch, turn_on_live_switch
 from roboframework.trading.bundle_sources import read_target_bundle
 from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.live_access import LiveAccess
@@ -155,7 +157,7 @@ def test_without_a_permit_the_keys_are_not_read(live, capsys, monkeypatch) -> No
     def refused() -> None:
         for command in (("adopt",), ("fills",), ("run", "--targets", live.day, "--dry-run")):
             assert live.go(*command) == 1
-            assert "there is no live permit" in capsys.readouterr().err
+            assert "쓸 수 있는 실전 허가가 없어" in capsys.readouterr().err
 
     place.write_text("{", encoding="utf-8")
     refused()
@@ -680,6 +682,292 @@ def test_the_constant_alone_stops_a_permitted_order(ordering, monkeypatch: pytes
         with pytest.raises(LiveOrderRefusedError, match="not released"):
             action()
     assert ordering.requests == [] and not ordering.live.paths.live_orders_file.exists()
+
+
+# ---- 실전의 자동 투자 켜기 ---------------------------------------------------------------
+
+
+@pytest.fixture
+def switch(live, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """받아들인 실전 계좌, read 허가, 꺼진 스위치, 끝 네 자리를 치는 사람.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    assert live.go("adopt") == 0
+    live.paths.auto_trading_file.unlink()
+    person = SimpleNamespace(answer="5432", asked=[], meanwhile=lambda: None)
+
+    def ask(question: str) -> str:
+        person.asked.append(question)
+        person.meanwhile()
+        return person.answer
+
+    monkeypatch.setattr("roboframework.trading.terminal.is_terminal", lambda: True)
+    monkeypatch.setattr("roboframework.trading.terminal.ask", ask)
+    return SimpleNamespace(live=live, person=person, file=live.paths.auto_trading_file, on=lambda *more: live.go("auto", "on", *more))
+
+
+@pytest.mark.parametrize("level", PermitLevel)
+def test_a_person_turns_the_live_switch_on(switch, level: PermitLevel, capsys) -> None:
+    """어느 단계의 허가로도 켜지고 뜻을 말한다. 스위치 말고는 바꾸지 않고, 두 번 치면 그대로다. 끄기는 묻지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    live = switch.live
+    live.permit(level)
+    permit, journal = (live.folders["permit"] / "live-permit.json").read_bytes(), live.journal()
+    capsys.readouterr()
+    assert switch.on("--reason", "시험 회차") == 0
+    shown = "".join(capsys.readouterr())
+    assert f"허가가 {level.value}" in shown and "켰다" in shown and "98765432" not in shown
+    assert ("주문할 수 있는 허가가 없다" in shown) is (level is PermitLevel.READ)
+    first = switch.file.read_bytes()
+    saved = json.loads(first)
+    assert (saved["enabled"], saved["changed_by"], saved["reason"]) == (True, "command", "시험 회차")
+    assert switch.file.stat().st_mode & 0o777 == 0o600
+    assert switch.on() == 0 and "이미 켜져 있다" in capsys.readouterr().out and switch.file.read_bytes() == first
+    assert (live.folders["permit"] / "live-permit.json").read_bytes() == permit and live.journal() == journal
+    assert not live.paths.live_stop_file.exists()
+    asked = len(switch.person.asked)
+    assert live.go("auto", "off") == 0 and len(switch.person.asked) == asked
+    assert json.loads(switch.file.read_text(encoding="utf-8"))["enabled"] is False
+
+
+def _no_permit(live) -> None:
+    (live.folders["permit"] / "live-permit.json").unlink()
+
+
+def _late(live) -> None:
+    live.go = lambda *command: live.run(*command, now=datetime(2027, 1, 21, tzinfo=UTC), own_broker=False, inputs=False)
+
+
+def _locked(live) -> None:
+    LiveStop(live.paths).lock("2026-12-23-daily", "place_failed", "지어낸 까닭", MADE)
+
+
+def _paper_journal(live) -> None:
+    live.paths.journal_file.write_bytes(live.journal().replace(b'"live"', b'"paper"'))
+
+
+TROUBLES: dict[str, Callable] = {
+    "no permit": _no_permit,
+    "broken permit": lambda live: (live.folders["permit"] / "live-permit.json").write_text("{", encoding="utf-8"),
+    "late": _late,
+    "permit of another account": lambda live: live.permit(number="12345678-01"),
+    "keys of another account": lambda live: live.keys("12345678-01"),
+    "no keys": lambda live: Path(live.env["ROBOFRAMEWORK_SECRETS_FILE"]).unlink(),
+    "no account.json": lambda live: live.paths.account_file.unlink(),
+    "broken account.json": lambda live: live.paths.account_file.write_text("{}", encoding="utf-8"),
+    "locked": _locked,
+    "unfinished": lambda live: LiveStop(live.paths).arm("2026-12-23-daily", MADE),
+    "unfinished in the journal": lambda live: OrderJournal(live.paths.folder).append(
+        "run_started", at=MADE, run="2026-12-23-daily", day="2026-12-23"
+    ),
+    "unreadable lock": lambda live: live.paths.live_stop_file.write_text("{", encoding="utf-8"),
+    "not adopted": lambda live: live.paths.journal_file.unlink(),
+    "broken journal": lambda live: live.paths.journal_file.write_bytes(live.journal() + b"{"),
+    "paper journal": _paper_journal,
+}
+
+
+@pytest.mark.parametrize("when", ["before", "while asked"])
+@pytest.mark.parametrize("name", list(TROUBLES))
+def test_the_live_switch_stays_off_when_anything_is_unknown(switch, name: str, when: str, capsys) -> None:
+    """조건이 하나라도 어긋나면 묻지도 켜지도 않는다. 사람이 답하는 사이에 어긋나도 켜지 않는다. 끄기는 뚜렷한 모의의 폴더 말고는 된다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    live = switch.live
+    if when == "before":
+        TROUBLES[name](live)
+    elif name == "late":
+        switch.person.meanwhile = lambda: setattr(live.clock, "now", datetime(2027, 1, 21, tzinfo=UTC))
+    else:
+        switch.person.meanwhile = lambda: TROUBLES[name](live)
+    capsys.readouterr()
+    assert switch.on() == 1
+    shown = "".join(capsys.readouterr())
+    assert "멈춤:" in shown and "켰다" not in shown and "98765432" not in shown and "12345678" not in shown
+    assert not switch.file.exists() and len(switch.person.asked) == (when == "while asked")
+    assert live.go("auto", "off") == (1 if name == "paper journal" else 0)
+
+
+@pytest.mark.parametrize("why", ["terminal", "number", "level", "busy", "reason", "unwritable", "lock file"])
+def test_the_live_switch_needs_a_person(switch, why: str, monkeypatch, capsys) -> None:
+    """터미널이 아님, 틀린 끝 네 자리, 답하는 사이에 바뀐 허가, 도는 회차, 틀린 까닭, 쓸 수 없는 폴더면 켜지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    live, lock, more = switch.live, OrderJournal(switch.live.paths.folder).lock(), ()
+    if why == "terminal":
+        monkeypatch.setattr("roboframework.trading.terminal.is_terminal", lambda: False)
+        with pytest.raises(AutoSwitchError):  # 함수를 바로 불러도 같다
+            turn_on_live_switch(live.paths, reason=None, at=MADE)
+    elif why == "number":
+        switch.person.answer = "8765"
+    elif why == "level":
+        switch.person.meanwhile = lambda: live.permit(PermitLevel.RUN)
+    elif why == "reason":
+        more = ("--reason", "가" * 201)
+    elif why == "lock file":
+        live.paths.lock_file.unlink()
+        live.paths.lock_file.mkdir()
+    elif why == "unwritable":
+
+        def fail(*_: object) -> None:
+            raise PermissionError(13, "x", str(live.paths.folder))
+
+        monkeypatch.setattr("roboframework.trading.auto_switch.write_private_file", fail)
+    else:
+        lock.__enter__()
+    capsys.readouterr()
+    assert switch.on(*more) == (2 if why == "reason" else 1)
+    if why == "busy":
+        lock.__exit__(None, None, None)
+    if why != "busy":
+        assert str(live.paths.folder) not in "".join(capsys.readouterr())
+    assert not switch.file.exists() and len(switch.person.asked) == (why not in ("terminal", "reason"))
+
+
+def test_a_live_switch_that_is_on_places_no_order(switch, ordering, monkeypatch) -> None:
+    """켜도 read 허가는 시험 회차까지고, run 허가여도 상수가 거짓이면 증권사로 나가는 주문 요청이 0건이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    live = switch.live
+    monkeypatch.setattr(CONSTANT, LIVE_ORDERS_RELEASED)
+    assert live.run("run", "--targets", live.day, "--dry-run") == 4  # 꺼져 있으면 시험 회차도 하지 않는다
+    assert switch.on() == 0
+    assert live.run("run", "--targets", live.day, "--dry-run") == 0
+    live.live.permit = replace(live.live.permit, level=PermitLevel.READ)
+    assert live.run("run", "--targets", live.day) == 1 and live.last()["status"] == "live_refused"
+    assert live.broker.placed == [] and ordering.sent() == []
+    live.permit(PermitLevel.RUN)
+    live.live.permit = replace(live.live.permit, level=PermitLevel.RUN)
+    refused: list[str] = []
+
+    def place(request: OrderRequest) -> None:
+        try:
+            ordering.connect().place_order(request)
+        except LiveOrderRefusedError as error:
+            refused.append(str(error))
+            raise
+
+    live.broker.on_place = place
+    assert live.run("run", "--targets", live.day) == 1 and live.last()["status"] == "place_failed"
+    assert len(refused) == 1 and "not released" in refused[0] and ordering.sent() == []
+
+
+def test_only_a_live_run_records_its_release(live, make_world, targets) -> None:
+    """실전의 회차는 첫 줄에 주문 코드의 번호를 남긴다. 모의의 줄은 앞과 같은 칸뿐이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#33-기록-종류
+    """
+
+    def first(world) -> dict[str, object]:
+        lines = [json.loads(text) for text in world.journal().decode().splitlines()]
+        return next(line for line in lines if line["type"] == "run_started")
+
+    assert live.go("adopt") == 0
+    live.permit(PermitLevel.RUN)
+    live.live.permit = replace(live.live.permit, level=PermitLevel.RUN)
+    assert live.run("run", "--targets", live.day) == 0
+    assert first(live)["release"] == LIVE_RELEASE
+    paper = make_world("paper")
+    paper.begin()
+    assert paper.run("run", "--targets", targets()) == 0
+    assert set(first(paper)) == {"type", "at", "run", "day"}
+
+
+@pytest.mark.parametrize("by", CHANGED_BY)
+def test_the_shared_switch_function_always_refuses_live(switch, by: str, tmp_path: Path) -> None:
+    """허가와 터미널이 모두 있어도 API, 텔레그램, 서비스가 부르는 함수는 실전을 켜지 않는다. 계좌를 모의로 잘못 넘겨도 같다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    for account in AccountMode:
+        with pytest.raises(AutoSwitchError) as caught:
+            set_auto_switch(switch.live.paths, enabled=True, by=by, reason=None, at=MADE, account=account)
+        assert caught.value.code == "live_account"
+    # 받아들인 줄이 없어도 account.json이 있으면 실전의 폴더다. 둘 다 없는 폴더라도 실전으로 켜라는 말은 듣지 않는다.
+    switch.live.paths.journal_file.unlink()
+    for is_link in (False, True):
+        if is_link:  # 끊긴 링크여도 없는 것으로 보지 않는다
+            switch.live.paths.account_file.unlink()
+            switch.live.paths.account_file.symlink_to(tmp_path / "gone")
+        for account in AccountMode:
+            with pytest.raises(AutoSwitchError, match="live account"):
+                set_auto_switch(switch.live.paths, enabled=True, by=by, reason=None, at=MADE, account=account)
+    empty = AccountPaths(tmp_path / "empty")
+    with pytest.raises(AutoSwitchError, match="live account"):
+        set_auto_switch(empty, enabled=True, by=by, reason=None, at=MADE, account=AccountMode.LIVE)
+    assert not switch.file.exists() and not empty.folder.exists()
+    assert set_auto_switch(empty, enabled=True, by=by, reason=None, at=MADE).enabled  # 모의는 앞과 같다
+
+
+@pytest.mark.parametrize("left", ["on", "broken", "off", "none"])
+def test_the_first_adoption_turns_a_left_switch_off(live, left: str, capsys) -> None:
+    """앞서 남은 스위치가 켜져 있거나 읽을 수 없으면 첫 받아들이기가 끄고 말한다. 그 뒤의 받아들이기는 건드리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    file, live.live.is_switched_on = live.paths.auto_trading_file, False
+    if left == "broken":
+        file.write_text("{", encoding="utf-8")
+    elif left == "off":
+        file.write_text(json.dumps(json.loads(file.read_text(encoding="utf-8")) | {"enabled": False}), encoding="utf-8")
+    elif left == "none":
+        file.unlink()
+    before = file.read_bytes() if file.exists() else None
+    assert live.go("adopt") == 0
+    shown = capsys.readouterr().out
+    if left in ("on", "broken"):
+        saved = json.loads(file.read_text(encoding="utf-8"))
+        assert (saved["enabled"], saved["changed_by"]) == (False, "command") and "첫 adopt" in saved["reason"]
+        assert "스위치를 껐다" in shown and ("켜져 있던" in shown) is (left == "on")
+    else:
+        assert "스위치를 껐다" not in shown and (file.read_bytes() if file.exists() else None) == before
+    live.live.is_switched_on = True
+    file.write_text(json.dumps({"enabled": True, "changed_at": MADE.isoformat(), "changed_by": "command", "reason": None}), encoding="utf-8")
+    kept = file.read_bytes()
+    live.live.is_switched_on = False
+    assert live.go("adopt") == 0 and file.read_bytes() == kept
+
+
+def test_a_left_switch_that_cannot_be_turned_off_stops_the_adoption(live, monkeypatch, capsys) -> None:
+    """끄지 못하면 증권사를 부르지도, 받아들이지도 않는다. 받아들이는 사이에 켜졌으면 다시 끄고, 그때 끄지 못하면 1로 끝난다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    live.live.is_switched_on = False
+
+    def fail(*_: object) -> None:
+        raise PermissionError(13, "x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("roboframework.trading.auto_switch.write_private_file", fail)
+        assert live.go("adopt") == 1 and "끄지 못했다" in capsys.readouterr().err
+    assert not live.journal() and not live.paths.account_file.exists()
+    answers = iter([True, False])
+    monkeypatch.setattr("roboframework.trading.cli._turn_off_left_switch", lambda *_: next(answers))
+    assert live.go("adopt") == 1 and live.journal()
+
+
+def test_only_the_command_can_turn_the_live_switch_on() -> None:
+    """실전을 켜는 함수의 이름은 명령의 두 모듈과 스위치 모듈에만 있다. API, 텔레그램, 에이전트, 서비스는 늘 거절하는 함수만 쓴다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    package = SOURCES / "roboframework"
+    found = {
+        name: {str(path.relative_to(package)) for path in package.rglob("*.py") if name in path.read_text(encoding="utf-8")}
+        for name in ("turn_on_live_switch", "live_commands.turn_on", "auto_trading_file")
+    }
+    assert found == {
+        "turn_on_live_switch": {"trading/auto_switch.py", "trading/live_commands.py"},
+        "live_commands.turn_on": {"trading/cli.py"},
+        "auto_trading_file": {"trading/accounts.py", "trading/auto_switch.py"},
+    }
 
 
 # ---- 소스 훑기 ---------------------------------------------------------------------------

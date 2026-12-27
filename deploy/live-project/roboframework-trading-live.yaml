@@ -1,0 +1,4 @@
+# 실전 구성의 이름을 지키는 빈 파일. 실전의 구성 파일이 "구성의 이름.yaml"로 이 폴더의 파일을 부른다.
+# 이름이 다르면(COMPOSE_PROJECT_NAME, -p) 그런 파일이 없어 Compose가 띄우지 못한다. 다른 이름의 파일을 더하지 않는다.
+# 설계: knowledge/semantic/design/Deploy.md 13.15.1절
+services: {}

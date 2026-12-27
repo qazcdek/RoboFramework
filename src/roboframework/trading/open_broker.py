@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from roboframework.broker import AccountMode, BrokerClient, BrokerError
 from roboframework.secrets import SecretError, SecretPaths, load_key, read_live_order_keys
 from roboframework.trading.accounts import AccountPaths, named_account
-from roboframework.trading.live_guard import LiveGuard, LivePermitError
+from roboframework.trading.live_guard import NO_PERMIT, LiveGuard, LivePermitError
 from roboframework.trading.live_permit import account_check
 from roboframework.trading.prices import MarketView
 
@@ -36,7 +36,7 @@ def open_broker(
             instrument_for=market.instrument_for,
         )
     if access is None:
-        raise LivePermitError("there is no live permit")
+        raise LivePermitError(NO_PERMIT)
     guard = LiveGuard.from_env(paths, access.inputs(), environ)
     refusal = guard.permit_refusal(access.today())
     if refusal is not None:

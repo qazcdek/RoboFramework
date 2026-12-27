@@ -1,4 +1,4 @@
-"""실전 매매 서비스의 글, 요청의 이름과 파일, 뜨면 안 되는 설정. 실전 서비스는 아직 뜨지 않는다.
+"""실전 매매 서비스의 글, 요청의 이름과 파일, 뜨면 안 되는 설정. 구성은 있지만 켜지 않았다.
 
 @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
 """
@@ -140,12 +140,16 @@ def locked_preview_text(day: date, refusal: str, trading_dir: Path | None = None
     )
 
 
+# 주문 명령이 까닭 앞에 붙이는 머리말. 실전의 거절은 까닭이 온전한 문장이다.
+_STOPPED = re.compile(r"^stopped: (?:Live\w+: )?")
+
+
 def clean_line(text: str) -> str:
-    """명령의 오류 줄이나 메시지를 계좌번호와 키 꼴을 가리고 자른 한 줄로 만든다.
+    """명령의 오류 줄이나 메시지를 계좌번호와 키 꼴을 가리고 자른 한 줄로 만든다. 명령이 멈췄다는 머리말은 뗀다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
-    return _cause(text)
+    return _cause(_STOPPED.sub("", text))
 
 
 def _locked_cause(message: str) -> str:
@@ -197,36 +201,54 @@ def _when(text: str) -> str:
         return "알 수 없는 때"
 
 
+# 거절의 글에 붙이는 할 일. 고칠 사람이 읽으므로 한국어로 적는다.
+_EMPTY_TODO = " -> 실전의 설정에서 그 줄을 비우세요"
+_HALT_TODO = " -> 실전의 한도 파일에 `halt_file = \"halt/HALT\"`라고 적으세요"
+
+
 def service_problems(settings: "TradingServiceSettings") -> list[str]:
     """실전 서비스가 켜면 안 되는 기능 가운데 켜진 것의 까닭.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
     found = {
-        "ROBOFRAMEWORK_TELEGRAM_FEEDBACK is on: texts must not change live orders": settings.feedback,
-        "ROBOFRAMEWORK_SYNC_ALIAS is set: the live history is not uploaded": settings.sync_alias is not None,
-        "ROBOFRAMEWORK_BUNDLE_SETTLE is on: that is for the paper account": settings.bundle_settle,
+        f"ROBOFRAMEWORK_TELEGRAM_FEEDBACK is on: texts must not change live orders{_EMPTY_TODO}": settings.feedback,
+        f"ROBOFRAMEWORK_SYNC_ALIAS is set: the live history is not uploaded{_EMPTY_TODO}": settings.sync_alias is not None,
+        f"ROBOFRAMEWORK_BUNDLE_SETTLE is on: that is for the paper account{_EMPTY_TODO}": settings.bundle_settle,
     }
     return [problem for problem, is_on in found.items() if is_on]
 
 
-def live_problems(settings: "TradingServiceSettings", environ: Mapping[str, str]) -> list[str]:
-    """실전 서비스가 뜨면 안 되는 까닭 모두: 켜면 안 되는 기능과, 봇의 정지 파일을 보지 않는 한도 파일.
+def live_problems(settings: "TradingServiceSettings", environ: Mapping[str, str], now: datetime) -> list[str]:
+    """실전 서비스가 뜨면 안 되는 까닭과 할 일 모두: 켜면 안 되는 기능, 모의의 자리, 실전을 보지 않는 봇, 어긋난 정지 파일.
 
-    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    @doc: knowledge/semantic/design/Deploy.md#13151-띄우기와-끄기
     """
-    problems = [*service_problems(settings), *_leave_problems(environ)]
+    from roboframework.services.live_start import account_problem, store_problem, targets_problem, watch_problem
+
+    places = (account_problem(settings.trading_dir), targets_problem(settings.targets_dir), store_problem(environ))
+    problems = [*service_problems(settings), *_leave_problems(environ), *(problem for problem in places if problem)]
     halts = environ.get(LIVE_HALT_DIR_ENV, "").strip()
     if not halts:
-        return [*problems, f"{LIVE_HALT_DIR_ENV} is not set, so /halt of the bot may not stop this account"]
+        return [
+            *problems,
+            f"{LIVE_HALT_DIR_ENV} is not set, so /halt of the bot may not stop this account"
+            " -> deploy/compose.trading-live.yaml로 띄우세요",
+        ]
+    if (problem := watch_problem(settings.telegram_dir, Path(halts), now)) is not None:
+        problems.append(problem)
     try:
         watched = load_settings(settings.risk_settings).halt_file
     except RiskSettingsError:
-        return [*problems, "the risk settings cannot be read, so the halt file is unknown"]
+        return [
+            *problems, "the risk settings cannot be read, so the halt file is unknown -> 실전의 한도 파일을 고치세요"
+        ]
     if watched != Path(halts) / DEFAULT_HALT_FILE_NAME:
-        problems.append(f"the halt file of the risk settings is not {DEFAULT_HALT_FILE_NAME} of {LIVE_HALT_DIR_ENV}")
+        problems.append(
+            f"the halt file of the risk settings is not {DEFAULT_HALT_FILE_NAME} of {LIVE_HALT_DIR_ENV}{_HALT_TODO}"
+        )
     if is_outside(settings.risk_settings):
-        problems.append("the halt file is outside the folder of the risk settings")
+        problems.append(f"the halt file is outside the folder of the risk settings{_HALT_TODO}")
     return problems
 
 
@@ -236,6 +258,7 @@ def _leave_problems(environ: Mapping[str, str]) -> list[str]:
     folders = {name: environ.get(name, "").strip() for name in (LEDGER_DIR_ENV, POINTER_DIR_ENV)}
     return [
         f"{name} is not a folder this service can write, so a leave asked during the day cannot be finished"
+        " -> 그 폴더가 있고, 주인이 ROBOFRAMEWORK_COLLECTION_USER이고, 쓰기로 붙었는지 보세요"
         for name, folder in folders.items()
         if not (os.path.isabs(folder) and os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK))
     ]
@@ -346,7 +369,7 @@ class LeaveWatch:
         if not self._note["is_open"]:
             # 끝맺은 뒤 알리기 전에 죽어도 다시 켠 서비스가 알리도록 먼저 적는다.
             self._keep(is_open=True)
-        from roboframework.trading.live_change import NotChanged, finish_leave
+        from roboframework.trading.live_change import LeaveRequestLeft, NotChanged, finish_leave
 
         try:
             if finish_leave(self._environ, self._clock):
@@ -355,7 +378,7 @@ class LeaveWatch:
             self._next = now + LEAVE_RETRY
             _LOG.error("cannot finish the leave: %s", type(error).__name__)
             why = str(error) if isinstance(error, NotChanged) else f"{type(error).__name__}: {error}"
-            self._tell_failure(why, now)
+            self._tell_failure(why, now, is_only_file=isinstance(error, LeaveRequestLeft))
 
     def _tell_done(self, now: datetime) -> None:
         """요청이 없어졌다. 장부가 현금이면 끝맺었다고 알린다. 사람이 요청을 지웠으면 말하지 않는다."""
@@ -371,9 +394,8 @@ class LeaveWatch:
         if not is_cash or self._post(text):
             self._keep(is_open=False)
 
-    def _tell_failure(self, why: str, now: datetime) -> None:
-        # 현금으로 바꾼 뒤 요청만 지우지 못한 때의 엔진의 글(trading/live_change.py).
-        is_only_file = why.startswith("현금으로 바꿨지만")
+    def _tell_failure(self, why: str, now: datetime, *, is_only_file: bool) -> None:
+        """그 밤에 한 번 알린다. is_only_file은 현금으로 바꿨고 요청 파일만 남았다는 것이다."""
         night = f"{(now.astimezone(Market.KR.timezone) - timedelta(hours=12)).date()}{' file' if is_only_file else ''}"
         if night in self._note["told"]:
             return

@@ -21,15 +21,17 @@ from zoneinfo import ZoneInfo
 
 from roboframework.broker import AccountMode
 from roboframework.risk import RiskGate, RiskSettingsError
+from roboframework.risk.live_halt import LIVE_HALT_DIR_ENV, LiveHalt, look_at_live_halt
 from roboframework.secrets import SecretError, SecretPaths, load_key, read_live_order_keys
 from roboframework.trading import terminal
 from roboframework.trading.accounts import AccountPaths, named_account
-from roboframework.trading.journal import JournalError, OrderJournal, other_account
+from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
 from roboframework.trading.live_permit import (
     CONFIRMATIONS,
     MAX_DAYS,
     PERMIT_FILE_NAME,
+    PRACTICE_RELEASE,
     account_check,
     permit_folder,
     previous_release,
@@ -47,10 +49,6 @@ if TYPE_CHECKING:
 # @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 NOT_BUILT: Mapping[str, str] = {
     "rehearsal": "가짜 증권사로 한 연습을 모두 지났다(11단계)",
-    "trial_runs": "read 허가로 시험 회차를 세 거래일 마쳤다",
-    "bundle_qualified": "장부의 묶음이 오늘도 자격이 있다(9단계)",
-    "approved_days": "승인해서 탈 없이 매매한 날이 정한 수를 채웠다",
-    "release_days": "그 가운데 지금의 번호로 매매한 날이 세 거래일 이상이다",
 }
 _CONDITIONS: Mapping[PermitLevel, tuple[str, ...]] = {
     PermitLevel.READ: ("rehearsal", "live_check", "keys", "ledger", "limits"),
@@ -66,6 +64,13 @@ _CONDITIONS: Mapping[PermitLevel, tuple[str, ...]] = {
 # 모두 파는 길은 설정이 어긋난 날에 가장 필요하므로 sell만 live-check를 사람이 넘길 수 있다.
 _CAN_OVERRIDE = {(PermitLevel.SELL, "live_check")}
 _SELL_ANYWAY = "sell anyway"
+# 허가의 단계마다 스위치를 켠 뒤에 되는 일.
+_ON_MEANS: Mapping[PermitLevel, str] = {
+    PermitLevel.READ: "허가가 read다. 켜면 아침마다 시험 회차까지만 하고 주문하지 않는다.",
+    PermitLevel.ASK: "허가가 ask다. 켜면 날마다 승인한 날만 주문한다.",
+    PermitLevel.RUN: "허가가 run이다. 켜면 승인을 묻지 않는 날에도 주문한다.",
+    PermitLevel.SELL: "허가가 sell이다. 켜면 승인 없이 모두 팔고, 사지는 않는다.",
+}
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _PRINT_RELEASE = "from roboframework.trading.live_release import LIVE_RELEASE; print(LIVE_RELEASE)"
 _DOCKER_SECONDS = 60
@@ -142,6 +147,70 @@ def run(args: argparse.Namespace, environ: Mapping[str, str], clock: Callable[[]
         print(f"멈춤: {error}")
         return 1
     return 0
+
+
+def turn_on(paths: AccountPaths, reason: str | None, environ: Mapping[str, str], clock: Callable[[], datetime]) -> int:
+    """실전의 `auto on`. 사람이 터미널에서 끝 네 자리를 쳐야 하고, 하나라도 모르면 켜지 않고 1이다.
+
+    조건은 묻기 앞에 한 번, 답을 받은 뒤 주문 기록의 잠금 안에서 다시 한 번 본다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#35-실전의-자동-투자-켜기
+    """
+    from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, require_reason, turn_on_live_switch
+
+    try:
+        if not terminal.is_terminal():
+            raise _NotMade("실전의 auto on은 터미널에서 사람이 친다")
+        require_reason(reason)
+        level, number = _switch_level(paths, environ, clock())
+        print(_ON_MEANS[level])
+        _ask_number(number, "스위치를 켜지 않았다")
+        with OrderJournal(paths.folder).lock():
+            again, _ = _switch_level(paths, environ, clock())
+            if again is not level:
+                raise _NotMade("그 사이에 허가가 바뀌었다. 다시 친다")
+            before = read_auto_switch(paths, AccountMode.LIVE)
+            switch = turn_on_live_switch(paths, reason=reason, at=clock())
+    except (_NotMade, LivePermitError, SecretError, JournalError, JournalLockedError, AutoSwitchError, OSError) as error:
+        # 운영 체제의 글에는 폴더의 경로가 있다.
+        print(f"멈춤: {type(error).__name__ if isinstance(error, OSError) else error}")
+        return 1
+    print("실전의 자동 투자는 이미 켜져 있다." if switch == before else "실전의 자동 투자 스위치를 켰다. 허가, 긴급 정지, 스스로 잠근 것은 바꾸지 않았다.")
+    for text in _still_blocking(paths, environ, clock()):
+        print(f"- 아직 막는 것: {text}")
+    return 0
+
+
+def _switch_level(paths: AccountPaths, environ: Mapping[str, str], now: datetime) -> tuple[PermitLevel, str]:
+    """켜도 되면 오늘 쓸 수 있는 허가의 단계와 계좌번호. 아니면 _NotMade나 LivePermitError다. 파일을 만들지 않는다."""
+    from roboframework.trading.live_stop import LiveStop
+
+    check = read_account(paths.account_file)
+    if check is None:
+        raise _NotMade("받아들인 실전 계좌의 폴더가 아니다(account.json이 없다)")
+    try:
+        journal = OrderJournal(paths.folder)
+        wrong, view = other_account(journal.records(), AccountMode.LIVE), journal.view()
+    except JournalError:
+        raise _NotMade("주문 기록을 읽을 수 없다") from None
+    if wrong is not None:
+        raise _NotMade(wrong)
+    if not view.adopted:
+        raise _NotMade("계좌를 아직 받아들이지 않았다. adopt를 먼저 한다")
+    if view.unfinished:
+        raise _NotMade("끝나지 않은 회차가 있다. 계좌를 다시 받아들인다(adopt)")
+    locked = LiveStop(paths).refusal()
+    if locked is not None:
+        raise _NotMade(locked)
+    file = read_permit(permit_folder(environ), now=now)
+    if not file.permit.first <= now.astimezone(_SEOUL).date() <= file.permit.until:
+        raise _NotMade("오늘 쓸 수 있는 허가가 없다")
+    if problem := _keys_problem(environ):
+        raise _NotMade(problem)
+    number = read_live_order_keys(environ).account_number
+    if not check == file.account_check == account_check(number, load_key(SecretPaths.from_env(environ).key_file)):
+        raise _NotMade("계좌 폴더, 허가, 저장된 키가 한 계좌의 것이 아니다")
+    return file.permit.level, number
 
 
 def _change_bundle(args: argparse.Namespace, environ: Mapping[str, str], clock: Callable[[], datetime]) -> int:
@@ -276,12 +345,9 @@ def _still_blocking(paths: AccountPaths, environ: Mapping[str, str], now: dateti
 
     locked = LiveStop(paths).refusal()
     found = [] if locked is None else [locked]
-    try:
-        halted = RiskGate.from_env(environ, AccountMode.LIVE).halt_state()
-    except RiskSettingsError:
-        halted = None
-    if halted is not False:
-        found.append("긴급 정지가 켜져 있다" if halted else "긴급 정지를 볼 수 없다")
+    halt = _live_halt(environ)
+    if halt.state is not False:
+        found.append("긴급 정지가 켜져 있다" if halt.state else f"긴급 정지를 볼 수 없다: {halt.detail}")
     if not read_auto_switch(paths, AccountMode.LIVE).enabled:
         found.append("자동 투자 스위치가 꺼져 있다")
     try:
@@ -293,19 +359,52 @@ def _still_blocking(paths: AccountPaths, environ: Mapping[str, str], now: dateti
     return found
 
 
-def conditions(level: PermitLevel, environ: Mapping[str, str]) -> tuple[Condition, ...]:
-    """그 단계의 허가에 앞서 기계가 보는 조건 모두.
+def _live_halt(environ: Mapping[str, str]) -> LiveHalt:
+    try:
+        return RiskGate.from_env(environ, AccountMode.LIVE).live_halt()
+    except RiskSettingsError:
+        return look_at_live_halt(environ.get(LIVE_HALT_DIR_ENV), None)
+
+
+def _halt_text(environ: Mapping[str, str]) -> str:
+    halt = _live_halt(environ)
+    if halt.state is None:
+        return f"긴급 정지: 모름({halt.detail}). 텔레그램 /status로 확인한다"
+    return "긴급 정지: 켜짐. 풀기 앞에는 이 허가로도 주문하지 않는다" if halt.state else "긴급 정지: 꺼짐"
+
+
+def conditions(
+    level: PermitLevel, environ: Mapping[str, str], now: datetime, read_release: Callable[[], int]
+) -> tuple[Condition, ...]:
+    """그 단계의 허가에 앞서 기계가 보는 조건 모두. read_release는 띄울 이미지의 번호를 읽는다. 앞의 조건을 모두 지났을 때만 부른다.
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
+    # 모의 명령은 실전의 날을 세는 모듈을 올리지 않는다.
+    from roboframework.trading import live_days
+
+    def release_problem(environ: Mapping[str, str]) -> str | None:
+        if any(item.problem is not None for item in found):
+            return "앞의 조건을 지나야 본다"
+        try:
+            return live_days.release_problem(environ, now, read_release())
+        except LivePermitError as error:
+            return f"이미지의 번호를 알 수 없다: {error}"
+
     checks: Mapping[str, tuple[str, Callable[[Mapping[str, str]], str | None]]] = {
         "live_check": ("모의와 실전의 설정이 겹치지 않는다(live-check)", _live_check_problem),
         "keys": ("실전 주문용 키 셋을 읽고 계좌의 확인값을 셈할 수 있다", _keys_problem),
         "ledger": ("실전 장부가 열려 있다", _ledger_problem),
         "limits": ("실전 한도 파일에 빠진 것이 없다", _limits_problem),
         "adopted": ("첫 받아들이기를 마쳤다", _adopted_problem),
-    }
-    found = []
+        "trial_runs": ("시험 회차를 세 거래일 마쳤다", lambda environ: live_days.trial_problem(environ, now)),
+        "bundle_qualified": ("장부의 묶음이 오늘도 자격이 있다", lambda environ: live_days.qualified_problem(environ, now)),
+        "approved_days": (
+            "승인해서 탈 없이 매매한 날이 정한 수를 채웠다", lambda environ: live_days.approved_problem(environ, now),
+        ),
+        "release_days": ("그 가운데 지금의 번호로 매매한 날이 세 거래일 이상이다", release_problem),
+    }  # fmt: skip
+    found: list[Condition] = []
     for name in _CONDITIONS[level]:
         if name in NOT_BUILT:
             found.append(Condition(NOT_BUILT[name], "아직 볼 수 없어 모른다"))
@@ -342,6 +441,8 @@ def read_image_release(
     )  # fmt: skip
     if not re.fullmatch(r"[1-9][0-9]{0,5}", printed):
         raise LivePermitError("the image did not print its release")
+    if int(printed) >= PRACTICE_RELEASE:
+        raise LivePermitError("the image has the release of the rehearsal")
     return found, int(printed)
 
 
@@ -349,17 +450,27 @@ def _make(args: argparse.Namespace, environ: Mapping[str, str], now: datetime, *
     if named_account(environ) is not AccountMode.LIVE:
         raise _NotMade("ROBOFRAMEWORK_ACCOUNT가 live일 때만 만든다")
     level, amount, until = PermitLevel(args.level), _amount(args.max_account_value), _until(args.until)
-    found = conditions(level, environ)
+    read: list[tuple[str, int]] = []
+
+    def read_release() -> int:
+        if not read:
+            read.append(read_image_release(args.image))
+        return read[0][1]
+
+    found = conditions(level, environ, now, read_release)
     for item in found:
         print(f"[{'지남' if item.problem is None else '안 됨'}] {item.text}" + (f": {item.problem}" if item.problem else ""))
     failed = [item for item in found if item.problem is not None]
     if any(not item.can_override for item in failed):
         raise _NotMade("지나지 못했거나 모르는 조건이 있어 허가를 만들지 않았다")
+    print(_switch_text(environ, level))
+    print(_halt_text(environ))
     if failed and terminal.ask(f"위의 문제를 두고도 모두 팔려면 '{_SELL_ANYWAY}'라고 친다: ") != _SELL_ANYWAY:
         raise _NotMade("문제를 두고 팔겠다고 하지 않아 허가를 만들지 않았다")
     folder = permit_folder(environ)
     previous = previous_release(folder)
-    image, release = read_image_release(args.image)
+    read_release()
+    image, release = read[0]
     print(f"이미지의 주문 코드 번호: {release}. 앞 허가의 번호: {'없거나 읽을 수 없음' if previous is None else previous}")
     keys = read_live_order_keys(environ)
     check = account_check(keys.account_number, load_key(SecretPaths.from_env(environ).key_file))
@@ -372,6 +483,27 @@ def _make(args: argparse.Namespace, environ: Mapping[str, str], now: datetime, *
         release=release, image=image, confirmed=confirmed, reason=args.reason, at=now,
     )  # fmt: skip
     print(f"실전 허가({level.value})를 만들었다.")
+    print(_switch_text(environ, level))
+    print(_halt_text(environ))
+
+
+def _switch_text(environ: Mapping[str, str], level: PermitLevel) -> str:
+    """이 허가를 만들 때의 자동 투자 스위치. 물러난 뒤 켜진 채 남은 것을 모르고 허가하지 않게 묻기 앞과 끝에 말한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    from roboframework.trading.auto_switch import read_auto_switch
+
+    try:
+        switch = read_auto_switch(AccountPaths.from_env(environ), AccountMode.LIVE)
+    except ValueError as error:
+        return f"자동 투자 스위치: 모름({error})"
+    if switch.problem is not None:
+        return f"자동 투자 스위치: 모름({switch.problem}). 회차는 꺼진 것으로 본다. auto off로 다시 쓴다"
+    if not switch.enabled:
+        return "자동 투자 스위치: 꺼짐. 이 허가를 만들어도 auto on을 치기 앞에는 돌지 않는다"
+    since = "언제 켰는지 모름" if switch.changed_at is None else f"{switch.changed_at.astimezone(_SEOUL):%Y-%m-%d %H:%M}에 켬"
+    return f"자동 투자 스위치: 켜짐({since}, 까닭: {switch.reason or '적지 않음'}). 이 허가를 만들면 바로 이어서 돈다. {_ON_MEANS[level]}"
 
 
 def _confirm_each(questions: Mapping[str, str], now: datetime) -> Sequence[Mapping[str, str]]:

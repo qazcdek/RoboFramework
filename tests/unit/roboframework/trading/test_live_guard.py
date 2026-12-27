@@ -120,7 +120,7 @@ def test_name_and_adjust_are_refused(live, tmp_path: Path) -> None:
 def test_read_permit_only_tries(live) -> None:
     """@doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것"""
     live.level(PermitLevel.READ)
-    assert "only allows reading" in live.refused()
+    assert "보기만 하는 것(read)" in live.refused()
     assert live.run("run", "--targets", live.day, "--dry-run") == 0
     assert live.broker.placed == [] and live.journal() == live.lines
 
@@ -235,7 +235,7 @@ def test_sell_permit_sells_without_asking(live, targets) -> None:
     """
     live.level(PermitLevel.SELL)
     live.live.since = None
-    assert "only allows selling" in live.refused()
+    assert "팔기만 하는 것(sell)" in live.refused()
     live.day = targets(account="live", target={"weights": [], "cash": "1"})
     assert live.run("run", "--targets", live.day) == 0
     assert [order.side for order in live.broker.placed] == [OrderSide.SELL]
@@ -250,7 +250,7 @@ def test_buys_are_refused_under_a_sell_permit(live) -> None:
     guard = LiveGuard.from_env(live.paths, live.answers(), live.env)
     asked = {"now": OPEN, "targets_sha256": None, "cash_only": True, "dry_run": False}
     assert guard.refusal(**asked, placing=OrderSide.SELL) is None
-    assert "selling" in guard.refusal(**asked, placing=OrderSide.BUY)
+    assert "팔기만" in guard.refusal(**asked, placing=OrderSide.BUY)
 
 
 @pytest.mark.parametrize("level", [PermitLevel.ASK, PermitLevel.RUN])

@@ -150,9 +150,14 @@ def _live_files(tmp_path: Path, env: dict[str, str], paths: AccountPaths) -> Non
     (files / "risk.toml").write_text(LIVE_LIMITS, encoding="utf-8")
     (files / "holidays.json").write_text(json.dumps({"2026": ["2026-12-25"]}), encoding="utf-8")
     env["ROBOFRAMEWORK_RISK_SETTINGS"] = str(files / "risk.toml")
+    env["ROBOFRAMEWORK_LIVE_HALT_DIR"] = str(files)
     env["ROBOFRAMEWORK_MARKET_HOLIDAYS"] = str(files / "holidays.json")
     env["ROBOFRAMEWORK_TELEGRAM_DIR"] = str(files / "telegram")
     paths.folder.mkdir(mode=0o700, exist_ok=True)
+    _switch_on(paths)
+
+
+def _switch_on(paths: AccountPaths) -> None:
     switch = {"enabled": True, "changed_at": "2026-12-23T00:00:00+00:00", "changed_by": "command", "reason": None}
     paths.auto_trading_file.write_text(json.dumps(switch), encoding="utf-8")
 
@@ -207,6 +212,7 @@ def make_world(tmp_path: Path, broker_class):
             wrong_targets=None,
             leaving=None,
             recorded=0,
+            is_switched_on=True,  # 첫 받아들이기가 스위치를 끈 뒤 사람이 바로 다시 켠 것으로 한다
         )  # fmt: skip
         if name == "live":
             _live_files(tmp_path, env, paths)
@@ -231,7 +237,10 @@ def make_world(tmp_path: Path, broker_class):
             clock.now = now or NOW
             factory = (lambda paths, market: broker) if own_broker else None
             given = answers() if inputs else None
-            return main(list(argv), environ=env, clock=lambda: clock.now, broker_factory=factory, live_inputs=given)
+            code = main(list(argv), environ=env, clock=lambda: clock.now, broker_factory=factory, live_inputs=given)
+            if name == "live" and argv[0] == "adopt" and code == 0 and live.is_switched_on:
+                _switch_on(paths)
+            return code
 
         def begin() -> None:
             """주식이 든 계좌를 받아들인다. 실전이면 빈 계좌를 처음 받아들인 뒤, 사람이 확인한 것으로 하고 다시 받아들인다."""

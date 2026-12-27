@@ -1259,12 +1259,14 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "numpy" },
     { name = "pyarrow" },
 ]
 
 [package.optional-dependencies]
 api = [
     { name = "fastapi" },
+    { name = "starlette" },
     { name = "uvicorn" },
 ]
 cnn = [
@@ -1301,10 +1303,12 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=51.0" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.168" },
+    { name = "numpy", specifier = ">=2.5.5" },
     { name = "pyarrow", specifier = ">=26.0" },
     { name = "roboframework-native", marker = "extra == 'native'", directory = "rust" },
     { name = "safetensors", marker = "extra == 'cnn'", specifier = ">=0.8.0" },
     { name = "safetensors", marker = "extra == 'cnn-cpu'", specifier = ">=0.8.0" },
+    { name = "starlette", marker = "extra == 'api'", specifier = ">=1.11.2" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'cnn-cpu'", specifier = ">=2.15.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "roboframework", extra = "cnn-cpu" } },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'cnn-cpu'", specifier = ">=2.15.0" },
     { name = "torch", marker = "extra == 'cnn'", specifier = ">=2.15.0" },

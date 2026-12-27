@@ -46,7 +46,8 @@ def qualified(live, monkeypatch) -> SimpleNamespace:  # noqa: F811
         return None if found.answer is None else dict.fromkeys(files, found.answer)
 
     found.copy = copy
-    found.check = lambda: live_buttons._require_qualified(live_change.open_desk(live.env, lambda: NIGHT), bundle, 9, "c" * 64)
+    found.check = lambda: live_buttons.require_qualified(live_change.open_desk(live.env, lambda: NIGHT), bundle, 9, "c" * 64,
+                                                          day=date(2027, 4, 6))  # fmt: skip
     monkeypatch.setattr(live_buttons, "month_sources", lambda *_: SimpleNamespace(qualify=qualify))
     monkeypatch.setattr(live_buttons, "read_target_bundle", lambda *_: found.made)
     return found
@@ -100,7 +101,7 @@ def test_a_rule_or_no_permit_never_enters_by_the_button(live, monkeypatch, tmp_p
     requests = tmp_path / "requests"
     requests.mkdir()
     _put(live, EXP1)
-    (requests / "a.json").write_text(json.dumps({"action": "enter", "month": "2027-03", "fingerprint": "a" * 16}))
+    (requests / "a.json").write_text(json.dumps({"action": "enter", "month": "2027-03", "fingerprint": "a" * 16, "asked_at": NIGHT.isoformat()}))
     (found,) = live_buttons.answer_requests(live.env, lambda: NIGHT, requests, tmp_path)
     assert found.code == "refused" and "다시 배운 정책이 아니라서" in found.text
     live_buttons.forget_request(requests, "a")
@@ -116,10 +117,29 @@ def test_a_rule_or_no_permit_never_enters_by_the_button(live, monkeypatch, tmp_p
     assert live_buttons.rollback_button(live.env, lambda: NIGHT) is None  # 앞이 없다
     _put(live, EXP2)
     month, start = live_buttons.rollback_button(live.env, lambda: NIGHT)
-    (requests / "b.json").write_text(json.dumps({"action": "rollback", "month": month, "fingerprint": start}))
+    (requests / "b.json").write_text(json.dumps({"action": "rollback", "month": month, "fingerprint": start, "asked_at": NIGHT.isoformat()}))
     assert month == MONTH
     (found,) = live_buttons.answer_requests(live.env, lambda: NIGHT, requests, None)
     assert found.code == "rolled_back" and live.state()[1:] == (EXP1, True) and not permit.exists()
+
+
+@pytest.mark.parametrize("asked_at", [None, 3, "soon", "2027-04-05T19:00:00", "missing"])
+def test_a_request_without_its_time_is_broken(live, tmp_path, asked_at: object) -> None:  # noqa: F811
+    """언제 누른 것인지 알 수 없는 요청은 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    _put(live, EXP1)
+    _put(live, EXP2)
+    month, start = live_buttons.rollback_button(live.env, lambda: NIGHT)
+    asked = {"action": "rollback", "month": month, "fingerprint": start, "asked_at": asked_at}
+    if asked_at == "missing":
+        del asked["asked_at"]
+    requests = tmp_path / "requests"
+    requests.mkdir()
+    (requests / "a.json").write_text(json.dumps(asked))
+    (found,) = live_buttons.answer_requests(live.env, lambda: NIGHT, requests, None)
+    assert found.code == "broken" and live.state()[1:] == (EXP2, True)
 
 
 def test_the_offer_file(tmp_path) -> None:

@@ -42,6 +42,7 @@ src/roboframework/backtest/
 ├── running_stats.py        # 이어 셈하는 평균, 표준편차, 묶음 오차
 ├── alpha_screening.py      # 알파 검사의 기간과 입력
 ├── feature_correlation.py  # 통계량끼리의 순위 상관
+├── input_gaps.py           # 시세 밖의 입력이 빈 비율과 까닭
 ├── allocation_run.py       # 여러 포트폴리오를 한 계좌에서 함께 굴리기(운용 층)
 ├── allocation_state.py     # 운용 층의 시장 상태와 놀람
 ├── allocation_baselines.py # GRPO의 기준값 후보(B0~B6)
@@ -1173,6 +1174,36 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 
 시험은 [experiments/test_tool_columns](../../../tests/unit/roboframework/experiments/test_tool_columns.py)에 있다.
 
+### 6.20 시세 밖의 입력이 빈 비율
+
+[알파 검사](#614-알파-검사의-기간과-입력) 앞에 입력마다 값이 얼마나 비어 있는지 잰다([Features.md 11.5](Features.md#115-시험의-차례)의 3). [roboframework.backtest.input_gaps](../../../src/roboframework/backtest/input_gaps.py)에 있고, 부르는 명령은 [실험 실행기](Experiments.md#541-새-자료의-입력이-빈-비율)에 있다. 앞으로의 수익률을 계산하지 않고, 저장된 자료를 읽기만 한다.
+
+[measure_input_gaps](../../../src/roboframework/backtest/input_gaps.py#measure_input_gaps)`(data_dir, start, end, *, inputs=MEASURED_INPUTS, accept_survivors_only=False, on_progress=None) -> InputGaps`
+
+- **입력.** [MEASURED_INPUTS](../../../src/roboframework/backtest/input_gaps.py#MEASURED_INPUTS): 막은 입력(공매도)을 뺀 일곱. 그래서 공매도 금지 구간은 까닭에 나오지 않는다.
+- **종목군.** 날마다의 [기본 종목군](#69-기본-종목군과-겹치는-비율)(`find_base_universes`, 거래대금 상위 200종목)이다. 검사의 종목군은 알파를 계산할 수 없는 종목을 건너뛰고 다음 종목으로 200을 채우므로, 여기서는 알파를 넣지 않고 고른다. 넣으면 빈 종목이 재기 앞에 빠진다. 창이 모자라 종목군이 없는 날은 재지 않고 `days_without_universe`에 적는다.
+- **값.** 검사와 같은 [PastMarketData.daily_series](#43-pastmarketdata)`(external=[이름])`가 준 그날의 값이 `None`이면 빈 것이다. 늦춤, 거래정지, 폐지, 정한 시각에 알던 판의 규칙을 여기서 다시 셈하지 않는다. 메모리를 줄이려고 해마다, 입력마다, 그해 종목군에 든 적이 있는 종목만 읽는다. 자리마다의 값이 `count`와 다른 종목에 매이지 않으므로 한 번에 읽은 것과 같다.
+- **날.** `start`가 2020-01-02부터면 그 앞의 시세를 읽지 않는다(검사와 같다). 그래서 2020년 앞쪽은 창이 차지 않아 종목군이 없다. 더 앞이면 [2020년 앞의 날](#441-2020년-앞의-날)의 조건을 따른다.
+- **비율.** 날마다 `빈 종목 수 ÷ 그날 종목군의 수`이고, 기간과 해의 값은 그 비율의 평균이다.
+
+**까닭** [GapReason](../../../src/roboframework/backtest/input_gaps.py#GapReason). 빈 자리마다 위에서부터 먼저 맞는 것 하나다. 기준일은 쓰는 날에서 늦춤만큼 앞의 거래일이다.
+
+| 까닭 | 뜻 |
+| --- | --- |
+| `before_start` | 기준일이 시세의 첫날이나 자료의 첫날(2016-01-04)보다 앞 |
+| `halted` | 기준일에 그 종목의 거래가 없었다(거래정지) |
+| `late` | 줄과 값이 있지만 정한 시각 뒤에 왔다(날마다 모은 구간만) |
+| `empty_value` | 줄은 있는데 공급원이 그 칸을 비웠다 |
+| `not_collected` | 줄이 없고, 그 기준일을 아직 묻지 않았다(받은 기간 밖). 없는지 모른다 |
+| `no_row_ever` | 물었는데 그 종목의 줄이 자료에 한 번도 없다 |
+| `missing_day` | 물었는데 그날의 줄만 없다 |
+
+- 어느 것도 0으로 보지 않는다. 대차에 줄이 없는 종목도 "잔고 0"이 아니라 빈값이다.
+- 까닭은 비율이 정해진 뒤에 `FlowStore.read_table`과 받은 기간(`FlowProgressLog`)으로만 가른다. 비율을 바꾸지 않는다. `no_row_ever`는 재는 기간 밖의 줄까지 본다.
+- 결과: [InputGaps](../../../src/roboframework/backtest/input_gaps.py#InputGaps)(`universe_sizes`, `days_without_universe`, `inputs`, `early_data`), 입력마다 [InputGap](../../../src/roboframework/backtest/input_gaps.py#InputGap)(`total`, `years`, `days`, `without_any_row`: 줄이 한 번도 없던 종목), [GapShare](../../../src/roboframework/backtest/input_gaps.py#GapShare)(`share`, `reasons`: 더하면 `share`).
+- **시간과 메모리.** 지어낸 자료(2,700종목, 2016-01-04~2026-12-18, 입력 일곱)로 137초, 가장 많이 쓴 메모리 2.3GB였다.
+- 기간이 거꾸로거나, 시세가 없거나, 잴 날이 하나도 없거나, 한 번도 모으지 않은 자료의 입력이면 `ValueError`다. 모으지 않은 자료는 시세를 읽기 앞에 본다.
+
 ## 7. 홀드아웃 잠금
 
 [roboframework.backtest.holdout](../../../src/roboframework/backtest/holdout.py)에 있다. 평가는 사용자가 고른 것만 하고, 분기마다 모두 합쳐 3번까지다(E310).
@@ -1286,6 +1317,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_alpha_screening](../../../tests/unit/roboframework/backtest/test_alpha_screening.py) | [6.14 알파 검사의 기간과 입력](#614-알파-검사의-기간과-입력): 비교 기간 앞에 A일을 띄운 기간, 비교 기간과 잠긴 기간을 읽지 않고 그 뒤를 바꿔도 같은 결과, 잘못된 알파, 비교용 알파(따로 계산해 후보의 결과가 같음, 같은 알파는 상관 1, 쌍, 창이 길어 계산할 수 없음, 계산하지 못한 열의 오류의 글), 시세 밖의 입력을 읽는 알파(원천에서 그 열을 받아 검사, 그런 알파가 없으면 원천을 읽지 않고 결과가 같음, 원천이 없으면 거부, 비교용 알파만 그 입력을 읽으면 후보의 결과는 그대로이고 원천이 없으면 그 알파만 계산할 수 없음) |
 | [backtest/test_index_closes](../../../tests/unit/roboframework/backtest/test_index_closes.py) | 지수 종가: 마지막 날까지만 주고 그 뒤는 원본을 부르지 않음, 워크포워드의 학습과 예측이 잠긴 기간의 종가를 읽지 않고 그것을 바꿔도 결과가 같음, 지수를 쓰지 않는 실험은 지수를 묻지 않음, 알파 검사, 없는 지수, 저장소의 확인 |
 | [backtest/test_external](../../../tests/unit/roboframework/backtest/test_external.py) | [4.3](#43-pastmarketdata)의 시세 밖의 입력: 입력마다 늦춤(1, 3거래일)과 열, 잔고율은 비율이고 맞추지 않음, 분할한 날과 그 뒤 `L`일 동안 수량이 쓰는 날의 주식 수, `count`를 바꿔도 같은 날의 값이 같음, 기준일에 거래가 없으면 빈값, 공매도 금지 구간의 `short_volume`은 빈값, 모으기 시작한 날의 앞(마지막 판)과 뒤(정한 시각에 알던 판), 늦게 온 줄은 그 자리에서 빈값, 고쳐진 줄은 고치기 전의 자리에서 앞 값, 원천이 없거나 자료를 받지 않았거나 모르는 이름이나 분기 재무의 이름이면 `ValueError`, 입력을 주지 않으면 지금과 같음, 감싼 시세가 원본의 원천을 줌, 저장소(`FlowStore`)를 읽는 원천, 학습과 예측이 실험이 쓰는 입력만 넘김 |
+| [backtest/test_input_gaps](../../../tests/unit/roboframework/backtest/test_input_gaps.py) | [6.20 시세 밖의 입력이 빈 비율](#620-시세-밖의-입력이-빈-비율): 검사의 길로 한 번에 읽은 값과 빈 자리가 같음, 까닭 일곱과 그 합, 해마다의 값, 종목군이 없는 날, 줄이 없는 것은 0이 아님, 기간 뒤의 시세를 바꿔도 같음, 2020년 앞의 기간, 읽기만 하고 다시 재면 같음, 거절 |
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |
 | [backtest/test_allocation_training](../../../tests/unit/roboframework/backtest/test_allocation_training.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리): 검증으로 멈춤과 최선 바퀴, 바퀴의 기록 읽고 쓰기(씨앗이 없는 기록은 거부), 틀린 인자. PyTorch가 있으면 [allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py)를 새 프로세스에서 돌린다 |
 | [backtest/test_allocation_baselines](../../../tests/unit/roboframework/backtest/test_allocation_baselines.py) | [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 이어 굴리기와 기준값 후보: 할인 합이 날마다 보상으로 손으로 계산한 것과 같음, 보상 기간이 없으면 `replay`와 같음, 계좌의 마지막 날에서 멈춤, 다음 결정 시점부터 `follow`가 정함, 날마다의 종목 비중·지수 수익률·무위험, B0·B1·B2와 B3·B4·B5·B6·B6_0을 손으로 계산한 값, 지수 상수를 모두에게서 뺀 B5가 B0과 같음, `c_t`가 그날 뒤의 지수를 보지 않음, 내리는 지수에 하루 1.5%의 초과수익을 심은 가짜 시세에서 B4(λ=1)가 그 초과수익을 찾고 B0은 지수에 끌림, `w_t`가 시가의 매매 뒤 비중(첫날 0.5, 그 뒤는 전날 장 마감의 비중), `+B1` 짝이 바꾼 보상의 B1과 같음, 겹친 보상 기간의 신호 없는 난수에서 `snr`이 결정 주기 1·5와 보상 기간 5·20·60에 관계없이 약 0.7, 심은 신호는 큼, 같은 날을 두 번 넣어도 같음, 묶음이 모자라면 `None`, 묶음이 4·10·30개일 때 신호 없는 기준값의 가운데값이 줄고(약 0.87·0.78·0.68) 95% 자리가 그보다 크며 같은 씨앗이면 같은 값이고 묶음 수를 셈, 상태 판 2의 정책일 때만 계좌 금액·실제 현금 비중·못 산 비중을 채우고(판 1과 단순 규칙은 `None`) 돈이 모자라 못 산 몫이 `unbought`에 듦, 스냅숏이 결정 시점의 값을 그대로 냄 |

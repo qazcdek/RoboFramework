@@ -674,13 +674,20 @@ def test_no_failure_of_the_desk_leaves_its_place(tmp_path: Path, monkeypatch: py
 def test_a_flood_does_not_hold_the_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junk: str) -> None:
     """새 알릴 일 3,000줄이나 16MB의 쓰레기가 있어도 한 고리는 2초 안에 끝나고, 매매의 알림이 밀리지 않으며, 뒤의 것은 이어서 간다.
 
-    바쁜 디스크에 흔들리지 않게 CPU 시간으로 재고, 거기에 보이지 않는 기다림은 디스크에 내리는 수와 잠으로 본다.
+    바쁜 디스크에 흔들리지 않게 CPU 시간으로 재고, 거기에 보이지 않는 기다림은 디스크에 내리는 수와 잠으로 본다. 잠금이나 자식
+    프로세스를 기다리는 늦음은 벽시계에서 디스크에 내린 시간을 뺀 값에 넉넉한 한도를 두어 본다.
 
     @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
     """
     world = World(tmp_path)
     syncs, sync = [], os.fsync
-    monkeypatch.setattr(os, "fsync", lambda number: (syncs.append(number), sync(number)))
+
+    def timed(number: int) -> None:
+        began = time.monotonic()
+        sync(number)
+        syncs.append(time.monotonic() - began)
+
+    monkeypatch.setattr(os, "fsync", timed)
     monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("the loop slept"))
     good = "".join(json.dumps({"key": f"error:{number}", "code": "x", "at": NOW.isoformat()}) + "\n" for number in range(3000))
     size = 16 * 1024 * 1024
@@ -690,10 +697,11 @@ def test_a_flood_does_not_hold_the_halt(tmp_path: Path, monkeypatch: pytest.Monk
     (world.root / "notices.jsonl").write_text(text)
     slowest = 0.0
     for number in range(4):
-        started = time.process_time()
+        started, began = time.process_time(), time.monotonic()
         syncs.clear()
         world.turn(halt(100 + number))  # 고리 둘
         slowest = max(slowest, time.process_time() - started)
+        assert time.monotonic() - began - sum(syncs) < 15
         assert len(syncs) <= 60  # 고리 둘에 알릴 일 열을 옮기면 마흔둘이다
         assert len(world.commands) == number + 1
         assert len(list(world.folder.outbox())) <= telegram_retrain.OUTBOX_ROOM

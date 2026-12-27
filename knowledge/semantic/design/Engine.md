@@ -20,9 +20,11 @@
 | 의존성 | 구분 | 하한 | 쓰는 곳 | 이유 |
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
+| `numpy` | 실행(`dependencies`) | 2.5.5 | `roboframework.storage`의 일봉 읽기, `roboframework.backtest`, `roboframework.models`, `roboframework.experiments` | 일봉을 열로 읽어 검사한다. 주문 미리 보기도 이 길로 가격을 읽으므로 수집·매매·봇 이미지에도 있어야 한다. |
 | `cryptography` | 실행(`dependencies`) | 51.0 | `roboframework.secrets`만 | 키 값을 AES-256-GCM으로 암호화한다([키 보관 설계 3.3절](EngineSecrets.md#33-저장-파일)). 표준 라이브러리에는 인증 암호화가 없다. |
 | `fastapi` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.168 | `roboframework.api`만 | 데스크톱 화면이 부르는 로컬 HTTP API(R67, [엔진 API 설계](EngineApi.md)). 매매 컨테이너에는 설치하지 않으려고 선택 묶음으로 둔다. |
 | `uvicorn` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.58 | `roboframework.api`만 | 엔진 API를 띄우는 ASGI 서버(R67) |
+| `starlette` | 선택(`api` 묶음) | 1.11.2 | `roboframework.api`만 | FastAPI의 바탕이다. 요청과 응답의 타입을 바로 가져오므로 따로 적는다. |
 | `httpx` | 개발(`dev` 그룹) | 0.29 | 테스트만 | FastAPI의 `TestClient`가 쓴다. |
 | `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `torch` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹, macOS만) | 2.15.0 | `roboframework.models`의 CNN 구조만 | CNN을 학습하고 예측한다(E340, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
@@ -33,10 +35,10 @@
 | `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
 - `cryptography`는 `roboframework.secrets` 안에서만 가져온다.
-- `fastapi`와 `uvicorn`은 `roboframework.api` 안에서만 가져온다. 켜려면 `uv run --extra api python -m roboframework.api`다.
+- `fastapi`, `starlette`, `uvicorn`은 `roboframework.api` 안에서만 가져온다. 켜려면 `uv run --extra api python -m roboframework.api`다.
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
 - 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
-- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
+- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. `numpy`는 우리 코드가 바로 쓰므로 실행 의존성에 따로 적는다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
 - 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
 - `roboframework-native`는 `dev` 그룹에 있어 개발 환경의 `uv sync`가 Rust로 빌드한다. `--no-dev`로 설치하는 컨테이너는 `--extra native`를 더한다. Rust가 없는 곳에서는 `uv sync --no-install-package roboframework-native`로 빼고 설치한다([Rust 확장 모듈 설계 3.4절](Native.md#34-rust-도구가-없을-때)).
 
@@ -90,6 +92,16 @@ macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** 
 - 오류 메시지가 알려 주는 `KMP_DUPLICATE_LIB_OK=TRUE`는 쓰지 않는다. 메시지 스스로 죽거나 조용히 틀린 결과가 나올 수 있다고 적는다.
 - 프로세스를 시작하기 전에 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib`를 주면 OpenMP가 하나만 올라와 둘 다 학습됐다. 설정을 빠뜨리면 다시 죽고 PyTorch가 시험한 것과 다른 OpenMP를 쓰게 되므로 기본으로 삼지 않는다.
 - Linux에서는 확인하지 않았다. 같은 규칙을 지킨다.
+
+### 1.4 가져오는 패키지와 설치 묶음
+
+개발 환경에는 모든 패키지가 깔려 있어, 의존성에 적지 않은 패키지를 가져와도 단위 시험은 지나고 새로 만든 이미지에서만 `ModuleNotFoundError`가 난다(I100). [test_package](../../../tests/unit/roboframework/test_package.py)가 이것을 막는다.
+
+- 소스가 가져오는 바깥 패키지는 함수 안의 것과 타입 검사용까지 모두 기본 의존성이나 선택 묶음에 있어야 한다. 다른 패키지에 딸려 오는 것에 기대지 않는다.
+- 기본 이미지(수집, 매매, 봇)가 쓰는 폴더(`storage`, `collector`, `trading`, `services`, `risk`, `broker`, `notify`, `feedback`, `marketdata`, `secrets`)는 선택 묶음의 패키지를 가져오지 않는다. 예외는 시험의 목록에 까닭과 함께 적는다. 지금은 GPU 확인(`services/gpu_check.py`)뿐이다.
+- 어느 묶음에도 없는 것은 밖의 예측 모델을 부르는 실험(`models/index_foundation.py`, `models/index_finetune.py`)뿐이고 같은 시험의 목록에 있다. 그 모델의 환경에서만 돌며, 없으면 무엇을 깔라고 말하고 끝난다.
+- 시험은 기본 의존성(잠금 파일의 것) 밖의 패키지를 없는 것으로 만든 프로세스에서 위 폴더의 모듈을 모두 가져오고 일봉을 읽어 본다.
+- 이름을 변수로 만들어 가져오는 것은 훑기로 찾지 못한다.
 
 ## 2. 패키지 구조
 
@@ -165,4 +177,4 @@ src/roboframework/
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [test_package](../../../tests/unit/roboframework/test_package.py) | [3. 버전 조회](#3-버전-조회): 설치된 버전이 `pyproject.toml`의 `version`과 같음(정상), 메타데이터가 없으면 `PackageNotFoundError`(실패) |
+| [test_package](../../../tests/unit/roboframework/test_package.py) | [3. 버전 조회](#3-버전-조회): 설치된 버전이 `pyproject.toml`의 `version`과 같음(정상), 메타데이터가 없으면 `PackageNotFoundError`(실패). [1.4](#14-가져오는-패키지와-설치-묶음): 가져오는 패키지가 모두 묶음에 있음, `numpy` 따위를 빼거나 선택 묶음에만 두면 짐, 가져오기를 찾는 법, 기본 의존성만 있는 것처럼 해도 기본 이미지의 모듈이 가져와지고 일봉이 읽힘 |

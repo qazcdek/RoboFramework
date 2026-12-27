@@ -221,7 +221,7 @@ class TradingServiceSettings:
     bundle_settle: bool = False
     # 굳히기 앞에 있는지 볼 기록의 폴더들(bundle_settle의 RecordFolders). 켰을 때만 있다.
     bundle_records: Any = None
-    # 계좌의 이름. None이면 모의로 본다(13.7.6). 실전은 아직 구현이 없어 from_env가 거절한다.
+    # 계좌의 이름. None이면 모의로 본다(13.7.6). 실전은 from_env가 뜨면 안 되는 까닭을 모두 본다(13.15.1).
     account: str | None = None
 
     @classmethod
@@ -245,22 +245,14 @@ class TradingServiceSettings:
             account=chosen_account(environ),
         )
         if settings.account == LIVE:
-            _refuse_live(settings, environ)
+            from roboframework.services.trading_live import live_problems
+
+            if problems := live_problems(settings, environ, datetime.now(UTC)):
+                raise ValueError("; ".join(problems))
         elif os.path.lexists(marker := AccountPaths(settings.trading_dir).account_file):
             # 실전 계좌 폴더에만 있는 파일이다. 모의가 그 폴더에 그날의 상태를 적으면 실전의 그날을 건너뛸 수 있다.
             raise ValueError(f"{TRADING_DIR_ENV} has {marker.name}, so it is the folder of a live account, not of {PAPER}")
         return settings
-
-
-def _refuse_live(settings: "TradingServiceSettings", environ: Mapping[str, str]) -> None:
-    """실전 서비스는 아직 뜨지 않는다. 구현이 생겨 이 거절을 풀 때에도 `live_problems`의 검사는 남긴다(13.15)."""
-    from roboframework.services.trading_live import live_problems
-
-    problems = [
-        f"{ACCOUNT_ENV}={LIVE}: there is no broker for a live account yet, so trading does not start",
-        *live_problems(settings, environ),
-    ]
-    raise ValueError("; ".join(problems))
 
 
 def _feedback(environ: Mapping[str, str]) -> bool:
@@ -604,6 +596,14 @@ class TradingLoop:
             self._leaving = LeaveWatch(
                 os.environ if environ is None else environ, self._now, self._post, settings.trading_dir
             )
+        # 텔레그램의 실전 단추의 요청(13.15). 실전에서만 가져온다.
+        self._live_requests = None
+        if settings.account == LIVE:
+            from roboframework.services.live_requests import LiveRequests
+
+            self._live_requests = LiveRequests(
+                os.environ if environ is None else environ, self._now, self._post, settings.telegram_dir, settings.trading_dir
+            )
         # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
         self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
         # 회원 로그인 확인(13.9). 올리기가 켜졌을 때만 한다. 아침 확인은 따로 된 스레드에서 한다.
@@ -655,6 +655,11 @@ class TradingLoop:
                 self._leaving.tick()
             except Exception:  # noqa: BLE001 - 물러나기의 실패가 매매 고리를 멈추면 안 된다(13.15).
                 _LOG.exception("the leave watch failed")
+        if self._live_requests is not None:
+            try:
+                self._live_requests.tick()
+            except Exception as error:  # noqa: BLE001 - 단추의 실패가 매매 고리를 멈추면 안 된다(13.15).
+                _LOG.error("the live requests failed: %s", type(error).__name__)
         if local.time() < TARGETS_TIME:
             return
         try:
@@ -849,6 +854,11 @@ class TradingLoop:
         # 다시 배운 정책이 거부된 날이면 봇이 되돌리기 버튼을 단다(14.8.4). 그 밖의 알림은 앞과 같다.
         offer = {"offer": "rollback"} if result.get("reason") == NO_POLICY else {}
         self._post(f"[매매] {day} 목표를 만들지 못해 오늘은 주문하지 않는다: {detail}", **offer)
+        if offer and self._live_requests is not None:
+            self._live_requests.offer_rollback(
+                f"[매매] {day} 실전의 모델로 목표를 만들지 못했어요. 이어지면 아래 단추로 실전을 이전 모델로 되돌릴 수 있어요. "
+                "누르면 한 번 더 물어요. 누르지 않으면 실전은 그대로예요."
+            )
         state = replace(state, targets={"status": "failed", "detail": detail, "at": now})
         self._days.write(state)
         _LOG.error("targets of %s failed: %s", day, detail)
@@ -1781,8 +1791,8 @@ class TradingLoop:
 
     # ---- 도움 ----
 
-    def _post(self, text: str, **offer: str) -> bool:
-        """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다. offer는 봇이 달 버튼의 이름이다(14.8.4)."""
+    def _post(self, text: str, **offer: Any) -> bool:
+        """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다. offer는 봇이 달 버튼이다(14.8.4, 14.12)."""
         if self._is_live:
             text = self._live_text(text)
         elif text.startswith(f"{LIVE_TAG} "):
@@ -2047,6 +2057,7 @@ def _command_failure(result: CommandResult, *, is_live: bool = False) -> str:
         from roboframework.services.trading_live import clean_line
 
         line = clean_line(line)
+        return line if result.code == 1 else f"{line} (종료 코드 {result.code})"
     return f"종료 코드 {result.code}" + (f", {line}" if line else "")
 
 

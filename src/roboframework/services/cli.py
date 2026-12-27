@@ -347,7 +347,9 @@ def _run_targets(
     _logger.info("targets folder %s", targets.targets_dir)
     if targets.account is not None:
         _logger.info("the targets are for the account %s", targets.account)
-    if targets.allocation is not None and targets.allocation.pointer is not None:
+    if targets.live is not None:
+        _logger.info("what the live account holds: the live pointer (%s)", targets.live.shown())
+    elif targets.allocation is not None and targets.allocation.pointer is not None:
         pointed = pointed_text(targets.allocation.pointer)
         _logger.info("layer 1 and the policy: the policy pointer (%s)", pointed)
     elif targets.attempt is None:
@@ -443,7 +445,8 @@ def _run_telegram(
                     TroubleTeller(folder, clock=_utc_now).tell(f"설정이 틀려 창구를 껐다: {error}")
                 except OSError as failure:
                     _logger.error("cannot leave the retraining setting notice: %s", type(failure).__name__)
-        if retrain is not None:
+        has_live = any(environ.get(name, "").strip() for name in ("ROBOFRAMEWORK_LIVE_TELEGRAM_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR"))
+        if retrain is not None or has_live:
             from roboframework.services.retrain_notices import PREFIX
 
             extra["button_prefixes"] = (*extra.get("button_prefixes", ()), PREFIX)  # type: ignore[misc]
@@ -451,19 +454,28 @@ def _run_telegram(
         bot = TelegramBot.from_env(
             state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0, **extra
         )
-        retrain_desk = None
-        if retrain is not None:
-            from roboframework.services.telegram_retrain import RetrainDesk, RetrainReceiver
-
-            retrain_desk = RetrainDesk(retrain, folder, bot, clock=_utc_now)
-            bot = RetrainReceiver(bot)  # type: ignore[assignment]
-            _logger.info("retraining desk is on (folder %s)", retrain.root)
-        live = None
-        if any(environ.get(name, "").strip() for name in ("ROBOFRAMEWORK_LIVE_TELEGRAM_DIR", "ROBOFRAMEWORK_LIVE_HALT_DIR")):
+        live = live_buttons = None
+        if has_live:
             from roboframework.services.telegram_live import LiveDesk
+            from roboframework.services.telegram_live_buttons import LiveButtons
 
             live = LiveDesk.from_env(environ, folder)
+            assert live is not None
+            # 실전의 단추 둘(Deploy.md 14.12). 요청 파일만 쓴다.
+            live_buttons = LiveButtons(
+                live, bot, retrain=None if retrain is None else retrain.root, clock=_utc_now, takes_all=retrain is None
+            )
             _logger.info("the live folders (outbox, answers, halt file) are watched too")
+        retrain_desk = None
+        if retrain is not None:
+            from roboframework.services.telegram_retrain import RetrainDesk
+
+            retrain_desk = RetrainDesk(retrain, folder, bot, clock=_utc_now, has_live=live is not None)
+            _logger.info("retraining desk is on (folder %s)", retrain.root)
+        if retrain is not None or has_live:
+            from roboframework.services.telegram_retrain import RetrainReceiver
+
+            bot = RetrainReceiver(bot)  # type: ignore[assignment]
         with TelegramLock(folder):
             warn_if_outside(environ, folder)
             desk = None
@@ -486,6 +498,7 @@ def _run_telegram(
                 account=environ.get("ROBOFRAMEWORK_ACCOUNT"),
                 live=live,
                 halts=halts,
+                live_buttons=live_buttons,
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]

@@ -550,8 +550,47 @@ def test_project_names(world: World) -> None:
         assert any("구성의 이름" in problem for problem in world.check().problems)
     world.live["COMPOSE_PROJECT_NAME"] = "roboframework-trading-live"
     assert world.check().state is State.PASSED
+    world.live["COMPOSE_PROJECT_NAME"] = "another"  # 구성 파일이 받지 않는 이름
+    assert any("그 줄을 지운다" in problem for problem in world.check().problems)
+    world.live["COMPOSE_PROJECT_NAME"] = "roboframework-trading-live"
     world.paper["COMPOSE_PROJECT_NAME"] = "roboframework-trading-live"
     assert world.check().state is State.PROBLEM
+
+
+@needs_mounts
+def test_the_practice_does_not_reach_the_real_side(world: World) -> None:
+    """연습에서만 쓰는 이름이나 자리가 실전의 설정에 있으면 하나씩 문제다. 모의의 설정에 있는 것은 여기서 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+    good = dict(world.live)
+    for name, value in (("LD_PRELOAD", "/x.so"), ("SSL_CERT_FILE", "/x.pem"), ("SSL_CERT_DIR", "/x"), ("FAKETIME_NO_CACHE", "1"),
+                        ("ROBOFRAMEWORK_PRACTICE_BOX", "/x"), ("ROBOFRAMEWORK_MARKET_HOLIDAYS", "/practice/holidays.json")):  # fmt: skip
+        world.live = good | {name: value}
+        assert any(name in problem and "연습" in problem for problem in world.check().problems), name
+        path = world.write("live.env", world.live)
+        found = check_live_settings(world.paper_file(), path, {"HOME": good["HOME"]}, deploy_dir=world.deploy)
+        assert any(name in problem and "연습" in problem for problem in found.problems), name
+    world.live = good
+    world.paper["LD_PRELOAD"] = "/x.so"
+    assert world.check().state is State.PASSED
+
+
+@needs_mounts
+@pytest.mark.parametrize("name", ["RETRAIN", "JOURNAL", "ALLOCATION", "CONFIRMATION", "PORTFOLIO_CONFIRMATION", "HOLDOUT"])
+def test_a_qualifying_folder_does_not_hold_the_data(world: World, name: str) -> None:
+    """자격의 폴더가 데이터 폴더이거나 그 윗폴더면(링크도) 문제이고, 그 안이면 괜찮다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13151-띄우기와-끄기
+    """
+    for side in (world.live, world.paper):
+        side["ROBOFRAMEWORK_DATA_DIR"] = world.folder("market/data")
+    link = world.root / "link"
+    link.symlink_to(world.root / "market")
+    for place, is_fine in ((world.folder("market/data"), False), (world.folder("market"), False), (str(link), False),
+                           (world.folder("market/data/inner"), True)):  # fmt: skip
+        world.live[f"ROBOFRAMEWORK_{name}_DIR"] = place
+        assert any("접근 토큰" in problem for problem in world.check().problems) is not is_fine, place
 
 
 @needs_mounts

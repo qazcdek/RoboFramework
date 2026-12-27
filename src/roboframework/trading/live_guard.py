@@ -30,6 +30,9 @@ ORDER_WITHIN = timedelta(minutes=45)
 # 묶음이나 정책이 바뀐 뒤 `run` 허가도 승인을 받는 거래일 수.
 # @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
 ASK_DAYS_AFTER_CHANGE = 3
+# 허가 때문에 멈춘 글. 텔레그램에 그대로 가므로 할 일까지 적는다. 까닭은 뒤에 붙는다.
+# @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+NO_PERMIT = "쓸 수 있는 실전 허가가 없어 멈췄어요. 이어 가려면 컴퓨터의 터미널에서 `live permit`으로 허가를 만드세요"
 _REQUEST_FORMAT = ("roboframework.live-request", 1)
 
 
@@ -186,7 +189,7 @@ class LiveGuard:
         try:
             return self._inputs.permit(), None
         except LivePermitError as error:
-            return None, f"there is no live permit: {error}"
+            return None, f"{NO_PERMIT}. 까닭: {error}"
 
     def refusal(
         self,
@@ -210,9 +213,9 @@ class LiveGuard:
         if wrong is not None:
             return wrong
         if permit.level is PermitLevel.READ and not dry_run:
-            return "the live permit only allows reading"
+            return "지금 실전 허가는 보기만 하는 것(read)이라 주문하지 않아요. 주문하려면 컴퓨터의 터미널에서 `live permit`으로 새로 만드세요"
         if permit.level is PermitLevel.SELL and (not cash_only or placing is OrderSide.BUY):
-            return "the live permit only allows selling everything"
+            return "지금 실전 허가는 모두 팔기만 하는 것(sell)이라 이 주문은 하지 않아요. 다시 사려면 `live permit`으로 새로 만드세요"
         is_buying = placing is OrderSide.BUY or (placing is None and not cash_only)
         if is_buying and permit.level is not PermitLevel.SELL and not dry_run:
             leaving = self._inputs.leaving()
@@ -289,9 +292,11 @@ def live_request_id(day: date, targets_sha256: str) -> str:
 
 def _period_refusal(permit: LivePermit | None, day: date) -> str | None:
     if permit is None:
-        return "there is no live permit"
-    if not permit.first <= day <= permit.until:
-        return f"the live permit is for {permit.first} to {permit.until}, not {day}"
+        return NO_PERMIT
+    if day > permit.until:
+        return f"실전 허가의 기간이 {permit.until}에 끝나 멈췄어요. 이어 가려면 컴퓨터의 터미널에서 `live permit`으로 다시 만드세요"
+    if day < permit.first:
+        return f"실전 허가는 {permit.first}부터라 멈췄어요. 그날까지 기다리거나 `live permit`으로 다시 만드세요"
     return None
 
 

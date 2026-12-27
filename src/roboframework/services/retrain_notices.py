@@ -112,6 +112,42 @@ _REASONS = {
     "stale_quotes": "결정하는 날의 원주가를 아직 받지 못함",
     "stale_adjusted": "마지막 날의 수정주가가 아직 모자람",
     "no_policy": "쓰는 정책을 읽을 수 없음",
+    "live_unknown": "지금 실전의 모델을 알 수 없음",
+    "live_changed": "판정한 뒤 실전의 모델이 달라짐",
+}
+# 실전의 모델을 모르는 까닭(EngineRetrain.md 9.8)마다의 우리말과 할 일.
+_LIVE_UNKNOWN = {
+    "unset": (
+        "다시 학습의 예약에 실전의 자리가 빠져 있다",
+        "`.env`에 ROBOFRAMEWORK_LIVE_LEDGER_DIR(실전 장부의 폴더)과 ROBOFRAMEWORK_LIVE_POLICY_POINTER(실전의 가리키는 파일의 "
+        "폴더)를 둘 다 적고 예약을 다시 깐다(`agents install`)",
+    ),
+    "unfinished": (
+        "실전의 모델을 바꾸다가 끝맺지 못했다",
+        "텔레그램의 단추로 바꾸던 것이면 실전 매매 서비스가 저녁과 밤에 다시 한다. 다음 날에도 풀리지 않거나 명령으로 바꾸던 것이면 "
+        "18:00 뒤에 컴퓨터의 터미널에서 실전의 `live repair`를 친다",
+    ),
+    "cut": ("실전 장부의 마지막 줄이 쓰다가 끊겼다", "18:00 뒤에 컴퓨터의 터미널에서 실전의 `live repair`를 친다"),
+    "ledger": (
+        "실전 장부가 없거나 깨졌다",
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR이 실전 장부의 폴더가 맞는지, 읽을 수 있는지 본다. 자리가 맞으면 장부를 손으로 고치지 말고 "
+        "백업과 견준다",
+    ),
+    "pointer": (
+        "실전의 가리키는 파일이 깨졌거나 장부와 다르다", "18:00 뒤에 컴퓨터의 터미널에서 실전의 `live repair`를 친다",
+    ),
+    "policy": (
+        "실전에 든 모델의 파일을 읽을 수 없다",
+        "실전의 가리키는 파일의 폴더 안 `policies/`가 그대로 있고 읽히는지 본다. 되살릴 수 없으면 18:00 뒤에 컴퓨터의 터미널에서 "
+        "실전의 `live rollback`으로 앞 모델로 되돌린다",
+    ),
+}  # fmt: skip
+_LIVE_OFFERS = {
+    "entered": "이긴 모델이 실전에 들어갔다. 모의는 그대로다.",
+    "expired": "실전에 넣을 수 있는 날이 지나 닫았다. 실전은 쓰던 모델 그대로다. 모의가 그 모델을 돌려 보고 있었으면 지금 실전의 "
+               "모델로 돌아간다.",
+    "closed": "실전이 다른 모델로 바뀌었거나 물러나 닫았다. 이 제안으로 실전에 들어간 것은 없다. 모의가 그 모델을 돌려 보고 있었고 "
+              "실전에 다른 모델이 있으면 모의는 그 모델로 돌아간다.",
 }
 _STAGES = ("asking", "judged", "applied", "blocked", "held", "dropped")
 _FLAGS = {"wide_seeds": "씨앗마다 답이 많이 갈린다", "big_change": "비중이 많이 바뀐다"}
@@ -350,8 +386,8 @@ def is_early(notice: Notice, root: Path) -> bool:
     return parts[0] == "judged" and _report_of(root, parts) is None
 
 
-def write_up(notice: Notice, root: Path, *, is_auto: bool) -> tuple[str, Rows]:
-    """알릴 일 하나의 글과 버튼. 모르는 것도 이름 그대로 보인다(잃지 않게).
+def write_up(notice: Notice, root: Path, *, is_auto: bool, has_live: bool = False) -> tuple[str, Rows]:
+    """알릴 일 하나의 글과 버튼. 모르는 것도 이름 그대로 보인다(잃지 않게). has_live는 봇에 실전의 창구가 있는가다.
 
     @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
     """
@@ -360,7 +396,7 @@ def write_up(notice: Notice, root: Path, *, is_auto: bool) -> tuple[str, Rows]:
     why, row = reason_text(code), rollback_row(root)
     back: Rows = [] if row is None else [row]
     if kind == "judged":
-        return _judged(parts, code, root, is_auto=is_auto, back=back)
+        return _judged(parts, code, root, is_auto=is_auto, back=back, has_live=has_live)
     if kind == "applied":
         pointed = read_pointed(root)
         used = "" if pointed is None else f" 지금 모델은 {pointed.policy}다."
@@ -390,6 +426,13 @@ def write_up(notice: Notice, root: Path, *, is_auto: bool) -> tuple[str, Rows]:
         "shadow": "견줄 모델을 함께 굴리는 일이 다시 된다." if code == "ok" else
                   f"견줄 모델을 함께 굴리지 못하고 있다: {'명령이 거절됨' if code == 'refused' else why}. 매매는 그대로다. "
                   "빠진 날이 많으면 달 끝에 새 모델을 더하지 않는다.",
+        "live": _live_text(code),
+        "live_offer": f"{about}의 실전에 넣기: {_LIVE_OFFERS.get(code, why)}",
+        "live_offer_file": "실전에 넣자는 제안 파일을 다시 읽을 수 있다." if code == "ok" else
+                           "실전에 넣자는 제안 파일(live-offer.json)을 읽을 수 없다. 그동안 '실전에 넣기' 단추는 듣지 않는다. "
+                           "실전도 모의도 그대로다. 할 일: 다시 학습 폴더의 그 파일과 폴더의 주인과 권한(700)을 본다. 파일이 "
+                           "깨졌으면 옆으로 옮긴다. 다음 판정이 새로 쓴다.",
+        "settled_live": f"모의에서 돌려 보던 모델 {about}가 실전에 들어가, 모의에서도 판정 없이 굳혔다. 실전도 모의도 이 모델을 쓴다.",
         "untold_broken": "적어 두었던 답 가운데 읽을 수 없는 줄이 있어 옆(untold.broken.jsonl)에 치웠다. 누른 버튼의 답이 "
                          "빠졌을 수 있다. " + _now_used(root),
         "unit": retrain_failure_text(about, code),
@@ -398,6 +441,31 @@ def write_up(notice: Notice, root: Path, *, is_auto: bool) -> tuple[str, Rows]:
     if kind in plain:
         return f"{_TAG} {plain[kind]}", []
     return f"{_TAG} {about}: {why}." if kind in (code, "") else f"{_TAG} {notice.key}: {why}", []
+
+
+def _live_text(code: str) -> str:
+    """실전의 모델을 모르게 되었거나 다시 알게 된 글."""
+    if code == "ok":
+        return "지금 실전의 모델을 다시 알게 되었다. 미루던 판정과 모의의 저절로 바꾸기를 이어서 한다. 실전도 모의도 바뀐 것은 없다."
+    why, todo = _LIVE_UNKNOWN.get(code.removeprefix("live_unknown:"), (f"까닭 {code}", "서버의 저널을 본다"))
+    return (f"지금 실전의 모델을 알 수 없다: {why}. 실전의 모델과 견줘야 하므로 그동안 판정과 모의의 저절로 바꾸기를 미룬다. "
+            f"모의는 쓰던 모델을 그대로 쓴다.\n할 일: {todo}.")
+
+
+def _live_offer_line(month: str, root: Path, *, has_live: bool) -> list[str]:
+    """그달의 제안이 열려 있으면, 실전에 넣는 것은 다른 글의 단추라는 말."""
+    from roboframework.trading.live_offer import read_offer
+
+    lines = ["이 견줌의 이전 모델은 판정한 때 실전에 들어 있던 모델이다. 이 글의 단추는 모의의 것이고 실전은 바꾸지 않는다."]
+    try:
+        offer = read_offer(root)
+    except ValueError:
+        return lines
+    if offer is not None and offer.is_open and offer.month == month:
+        lines.append(f"이긴 모델 {offer.policy}: " + (
+            f"실전에 넣을지는 따로 보내는 [실전매매] 글의 단추로 정한다({offer.until}까지)." if has_live else
+            "실전에 넣을 수 있지만 이 봇에 실전의 창구가 없어 단추를 보내지 못한다(Deploy.md 14.9)."))
+    return lines
 
 
 def _now_used(root: Path) -> str:
@@ -417,6 +485,8 @@ def reason_text(code: str) -> str:
     head, _, tail = code.partition(":")
     if head == "uncountable":
         return f"셈할 수 없음({_REASONS.get(tail, tail)})"
+    if head == "live_unknown":
+        return _LIVE_UNKNOWN[tail][0] if tail in _LIVE_UNKNOWN else code
     if head == "check":
         return f"검사를 지나지 못함({tail})"
     return code
@@ -443,7 +513,9 @@ def _report_of(root: Path, parts: Sequence[str]) -> Mapping[str, Any] | None:
     return report
 
 
-def _judged(parts: Sequence[str], code: str, root: Path, *, is_auto: bool, back: Rows) -> tuple[str, Rows]:
+def _judged(
+    parts: Sequence[str], code: str, root: Path, *, is_auto: bool, back: Rows, has_live: bool
+) -> tuple[str, Rows]:
     month, report = parts[1] if len(parts) > 1 else "", _report_of(root, parts)
     lines = [f"{_TAG} {month} 모의 계좌의 판정: {_ACTIONS.get(code, code)}."]
     rows: Rows = []
@@ -464,6 +536,8 @@ def _judged(parts: Sequence[str], code: str, root: Path, *, is_auto: bool, back:
             lines += _verdict(title, verdict)
     notes = report.get("notes")
     lines += _notes(notes if isinstance(notes, Mapping) else {})
+    if isinstance(notes, Mapping) and "live" in notes:  # 실전과 함께 도는 달에만 있다
+        lines += _live_offer_line(month, root, has_live=has_live)
     return "\n".join(lines), [*rows, *back]
 
 

@@ -215,8 +215,10 @@ class RetrainDesk:
     """
 
     def __init__(self, settings: RetrainBotSettings, folder: TelegramFolder, bot: Any, *,
-                 clock: Callable[[], datetime], monotonic: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], datetime], monotonic: Callable[[], float] = time.monotonic,
+                 has_live: bool = False) -> None:
         self._root, self._is_auto = settings.root, settings.is_auto
+        self._has_live = has_live  # 봇에 실전의 창구가 있는가(글에만 쓴다)
         self._monotonic = monotonic
         self._presses: deque[ButtonPress] = deque(maxlen=_MOST_PRESSES)
         self._reader = notices.NoticeReader(settings.root, monotonic=monotonic)
@@ -378,7 +380,7 @@ class RetrainDesk:
         try:
             if notices.is_early(notice, self._root) and timedelta(0) <= now - notice.at < REPORT_WAIT:
                 return None
-            text, rows = notices.write_up(notice, self._root, is_auto=self._is_auto)
+            text, rows = notices.write_up(notice, self._root, is_auto=self._is_auto, has_live=self._has_live)
             text.encode("utf-8")
         except Exception as error:  # noqa: BLE001 - 어떤 자료에도 다음 알릴 일이 가야 한다(14.8.6).
             _LOG.error("cannot write up a retraining notice: %s", type(error).__name__)

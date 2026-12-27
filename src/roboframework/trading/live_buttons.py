@@ -13,7 +13,7 @@ import stat
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -29,6 +29,7 @@ from roboframework.experiments.live_pointer import (
 )
 from roboframework.experiments.policy_pointer import DeployedPolicy, WrongAccount, read_deployed_policy
 from roboframework.services.market_days import MarketCalendarError
+from roboframework.trading import bundle_month
 from roboframework.trading.bundle_month import Bundle, same_bundle
 from roboframework.trading.bundle_sources import month_sources, read_target_bundle
 from roboframework.trading.live_change import (
@@ -47,6 +48,7 @@ from roboframework.trading.live_change import (
     _records,
     _require_ready_account,
     _settled,
+    _trading_day,
     open_desk,
 )
 from roboframework.trading.live_guard import LivePermitError
@@ -58,6 +60,9 @@ from roboframework.trading.live_stop import LiveStop
 # 버튼의 동작: 실전에 넣기, 실전을 앞 묶음으로 되돌리기.
 # @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
 LIVE_REQUESTS = ("enter", "rollback")
+# 되돌리기의 버튼을 듣는 거래일의 수. 누른 날 뒤의 이만큼째 거래일까지 듣는다. 넣기는 제안의 기한을 본다.
+# @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+ROLLBACK_DAYS = 5
 _DONE = {"enter": "entered", "rollback": "rolled_back"}
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _START = re.compile(r"[0-9a-f]{16}")
@@ -112,13 +117,13 @@ def answer_requests(
             found.append(LiveAnswer(name=path.stem, action=None, code="broken", text="읽을 수 없는 요청이라 아무것도 바꾸지 않았다"))
             continue
         desk = desk or open_desk(environ, clock)
-        action, month, start = asked
+        action, month, start, asked_at = asked
         try:
-            code, text = _do(desk, retrain, action, month, start)
+            code, text = _do(desk, retrain, action, month, start, asked_at)
         except LiveDeskBusy:
             continue  # 다른 명령이 바꾸는 중이다. 다음에 다시 본다.
-        except _Stale:
-            code, text = "stale", "지난 버튼이라 듣지 않는다. 실전은 그대로다"
+        except _Stale as error:
+            code, text = "stale", str(error) or "지난 버튼이라 듣지 않는다. 실전은 그대로다"
         except (NotChanged, LiveLedgerError, LivePermitError) as error:
             code, text = _outcome(desk, action, month, start, error)
         found.append(LiveAnswer(name=path.stem, action=action, code=code, text=text))
@@ -164,7 +169,7 @@ def _waiting(requests: Path) -> list[Path]:
     return sorted(found)[:_MOST_REQUESTS]
 
 
-def _read_request(path: Path) -> tuple[str, str, str] | None:
+def _read_request(path: Path) -> tuple[str, str, str, datetime] | None:
     try:
         with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -172,38 +177,49 @@ def _read_request(path: Path) -> tuple[str, str, str] | None:
             content = stream.read(_MAX_BYTES + 1)
         found = json.loads(content) if len(content) <= _MAX_BYTES else None
         action, month, start = found["action"], found["month"], found["fingerprint"]
-        if set(found) != {"action", "month", "fingerprint"} or action not in LIVE_REQUESTS:
+        if set(found) != {"action", "month", "fingerprint", "asked_at"} or action not in LIVE_REQUESTS:
             return None
-        return (action, month, start) if _MONTH.fullmatch(month) and _START.fullmatch(start) else None
-    except (OSError, KeyError, TypeError, ValueError, RecursionError):
+        asked_at = datetime.fromisoformat(found["asked_at"])
+        if asked_at.utcoffset() is None:
+            return None
+        return (action, month, start, asked_at) if _MONTH.fullmatch(month) and _START.fullmatch(start) else None
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
 
 
 def _outcome(desk: LiveDesk, action: str, month: str, start: str, error: Exception) -> tuple[str, str]:
+    """_reread의 답. 했거나 할 수 있다는 답인데 물러나는 중이면 곧 현금이 된다고 덧붙인다."""
+    code, text, is_leaving = _reread(desk, action, month, start, error)
+    if code != "refused" and (is_leaving or os.path.lexists(desk.ledger / LEAVE_REQUEST_FILE)):
+        text = f"{text}. 물러나는 중이라 실전은 곧 현금이 된다"
+    return code, text
+
+
+def _reread(desk: LiveDesk, action: str, month: str, start: str, error: Exception) -> tuple[str, str, bool]:
     """못 했다는 예외가 난 뒤의 답. 장부를 다시 읽어 정한다. 이미 바뀌었으면 했다는 답이고, 바뀌었는지 모르거나 끝맺지 않았으면
-    `failed`다. 바뀌지 않은 것이 확실할 때만 `refused`다. 거절이라 답한 요청이 뒤에 끝맺어지는 일이 없게 한다."""
+    `failed`다. 바뀌지 않은 것이 확실할 때만 `refused`다. 거절이라 답한 요청이 뒤에 끝맺어지는 일이 없게 한다. 마지막은 장부에 끝맺지 않은 현금이 있는가다."""
     try:
         ledger = read_ledger(desk.ledger)
     except LiveLedgerError as unread:
         return "failed", (
             "실전 장부를 읽을 수 없어 바뀌었는지 모른다. 그동안 주문하지 않는다. 컴퓨터의 터미널에서 live repair를 친다. "
             f"요청은 남아 있어 장부가 고쳐지면 이어서 한다: {unread}"
-        )
+        ), False
     if ledger.pending is not None:
         # 물러나는 중이면 현금으로 끝난다. 끝맺지 않은 묶음은 뒤에 들어갈 수 있다.
         if ledger.pending.bundle is None and os.path.lexists(desk.ledger / LEAVE_REQUEST_FILE):
-            return "refused", str(error)
-        return "failed", f"바꾸기를 끝맺지 못했다. 그동안 주문하지 않는다. 요청은 남아 있어 다시 해 본다: {error}"
+            return "refused", str(error), True
+        return "failed", f"바꾸기를 끝맺지 못했다. 그동안 주문하지 않는다. 요청은 남아 있어 다시 해 본다: {error}", ledger.pending.bundle is None
     try:
         told = _done(desk, ledger, action, month, start)
     except (NotChanged, OSError, ValueError, WrongAccount) as unread:
         return "failed", (
             "장부에는 버튼의 바꾸기가 들어 있는데 가리키는 파일을 확인할 수 없다. 그동안 주문하지 않는다. "
             f"컴퓨터의 터미널에서 live repair를 친다: {unread}"
-        )
+        ), False
     if told is not None:
-        return _DONE[action], told
-    return "refused", str(error)
+        return _DONE[action], told, False
+    return "refused", str(error), False
 
 
 def _done(desk: LiveDesk, ledger: LiveLedger, action: str, month: str, start: str) -> str | None:
@@ -227,12 +243,14 @@ def _done(desk: LiveDesk, ledger: LiveLedger, action: str, month: str, start: st
     return _told(now, policy) if policy is not None and policy.fingerprint[:16] == start else None
 
 
-def _do(desk: LiveDesk, retrain: Path | None, action: str, month: str, start: str) -> tuple[str, str]:
+def _do(
+    desk: LiveDesk, retrain: Path | None, action: str, month: str, start: str, asked_at: datetime
+) -> tuple[str, str]:
     _first_day(desk.clock())
     with _alone(desk):
         ledger = _whole(desk)
         if action == "rollback":
-            return _DONE[action], _roll_back(desk, ledger, month, start)
+            return _DONE[action], _roll_back(desk, ledger, month, start, asked_at)
         return _DONE[action], _enter(desk, ledger, retrain, month, start)
 
 
@@ -250,14 +268,30 @@ def _whole(desk: LiveDesk) -> LiveLedger:
     return ledger
 
 
-def _roll_back(desk: LiveDesk, ledger: LiveLedger, month: str, start: str) -> str:
+def _roll_back(desk: LiveDesk, ledger: LiveLedger, month: str, start: str, asked_at: datetime) -> str:
     entered = ledger.entered
     told = _done(desk, ledger, "rollback", month, start)  # 되돌린 바로 뒤에 끊긴 요청이다.
     if told is not None:
         return told
     if len(entered) < 2 or entered[-1].month != month or entered[-2].sha256[:16] != start:
         raise _Stale
+    _require_fresh(desk, asked_at)
     return _told_back(_go_back(desk, ledger))
+
+
+def _require_fresh(desk: LiveDesk, asked_at: datetime) -> None:
+    """되돌리기를 누른 날 뒤의 다섯째 거래일이 지나지 않았는지 본다. 장부를 고치느라 며칠 남은 요청이 뒤늦게 되지 않게 한다."""
+    now = desk.clock()
+    if asked_at > now:
+        raise _Stale("누른 때가 지금보다 뒤라 언제 누른 것인지 알 수 없어 듣지 않는다. 실전은 그대로다. 되돌리려면 다시 누른다")
+    try:
+        calendar, last = _calendar(desk.environ), asked_at.astimezone(_SEOUL).date()
+        for _ in range(ROLLBACK_DAYS):
+            last = _trading_day(calendar, last + timedelta(days=1))
+    except (MarketCalendarError, OverflowError) as error:
+        raise NotChanged(f"거래일을 알 수 없어 버튼의 기한을 볼 수 없다: {error}") from None
+    if now.astimezone(_SEOUL).date() > last:
+        raise _Stale(f"누른 지 오래되어({last}까지) 듣지 않는다. 실전은 그대로다. 되돌리려면 다시 누른다")
 
 
 def _told_back(now: LiveChange) -> str:
@@ -296,7 +330,7 @@ def _enter(desk: LiveDesk, ledger: LiveLedger, retrain: Path | None, month: str,
     assert retrain is not None
     source = retrain / "live" / POLICIES_FOLDER / offer.policy
     found, trial = _offered_policy(source, offer, pointer)
-    _require_qualified(desk, now.bundle, trial, offer.fingerprint)
+    require_qualified(desk, now.bundle, trial, offer.fingerprint, day=_first_day(desk.clock()))
     records = _records(desk.environ)
     _place(desk, source, found, offer)
     policy = LivePolicy(
@@ -350,8 +384,15 @@ def _learned_month(found: DeployedPolicy) -> str:
     return f"{datetime.fromisoformat(found.document['finished_at']).astimezone(_SEOUL):%Y-%m}"
 
 
-def _require_qualified(desk: LiveDesk, bundle: Bundle, trial: int, fingerprint: str) -> None:
-    """실전이 가장 최근에 쓴 목표가 지금 묶음의 것이고, 정책을 새 모델로 바꾼 그 묶음이 지금도 자격이 있는지 본다."""
+def require_qualified(desk: LiveDesk, bundle: Bundle, trial: int, fingerprint: str | None, *, day: date, is_first: bool = False) -> None:
+    """실전이 가장 최근에 쓴 목표가 지금 묶음의 것이고, 정책을 trial과 fingerprint의 모델로 둔 그 묶음이 day에 자격이 있는지 본다.
+
+    fingerprint가 None이면 배우지 않는 규칙이라 목표 파일의 것을 그대로 본다. is_first는 실전에 처음 든 묶음인지다. 자격이 없거나
+    모르면 NotChanged다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     folder = desk.paths.service_targets_dir
     try:
         newest = max(folder.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json"), default=None)
@@ -362,12 +403,14 @@ def _require_qualified(desk: LiveDesk, bundle: Bundle, trial: int, fingerprint: 
         if file["account"] != AccountMode.LIVE.value or \
                 same_bundle(read_target_bundle(file, desk.paths, calendar), bundle) is not True:
             raise NotChanged(f"실전의 마지막 목표({newest.stem})가 지금 묶음의 것이 아니라 자격을 볼 수 없다")
-        day = _first_day(desk.clock())
-        changed = {**file, "allocation": {**file["allocation"], "trial": trial, "fingerprint": fingerprint}}
+        shown = file["allocation"].get("fingerprint") if fingerprint is None else fingerprint
+        changed = {**file, "allocation": {**file["allocation"], "trial": trial, "fingerprint": shown}}
         answers = month_sources(desk.paths, calendar, desk.environ).qualify
         found = None if answers is None else (answers({day: changed}) or {}).get(day)
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError, MarketCalendarError) as error:
         raise NotChanged(f"묶음의 자격을 볼 수 없다: {type(error).__name__}: {error}") from None
+    if found is not None and is_first and not bundle_month.FIRST_NEEDS_REPLACEMENT:
+        found = bundle_month.without_replacement(found)
     if found is None or found.is_qualified is not True:
         why = "모름" if found is None else ", ".join((*found.reasons, *found.unknown)) or "모름"
         raise NotChanged(f"지금의 판으로 보니 묶음에 자격이 없다: {why}")

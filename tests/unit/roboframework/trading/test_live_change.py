@@ -198,7 +198,7 @@ def test_selling_starts_after_the_ledger_is_cash(live, monkeypatch, capsys) -> N
 
     @doc: knowledge/semantic/design/EngineLive.md#72-되돌리기와-물러나기
     """
-    monkeypatch.setattr(live_commands, "conditions", lambda level, environ: ())
+    monkeypatch.setattr(live_commands, "conditions", lambda *_: ())
     _put(live, EXP1)
     answers = ("5432", "확인", "모두 판다")
     assert live.run("leave", "--reason", "그만", answers=answers) == 0 and live.desk.answers == []

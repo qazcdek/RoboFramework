@@ -30,6 +30,9 @@ from roboframework.trading.live_release import LIVE_RELEASE
 PERMIT_DIR_ENV = "ROBOFRAMEWORK_LIVE_PERMIT_DIR"
 # @doc: knowledge/semantic/design/EngineLive.md#32-허가-파일
 PERMIT_FILE_NAME = "live-permit.json"
+# 주문의 스위치를 켠 연습(나)의 번호. 진짜 이미지의 번호는 여기까지 오르지 않는다.
+# @doc: knowledge/semantic/design/EngineLive.md#823-연습의-스위치가-진짜-키와-만나지-못하게
+PRACTICE_RELEASE = 900_001
 # 양 끝 날을 넣어 센 가장 긴 기간.
 # @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 MAX_DAYS = {PermitLevel.READ: 45, PermitLevel.ASK: 45, PermitLevel.RUN: 92, PermitLevel.SELL: 30}
@@ -113,7 +116,7 @@ def read_permit(folder: Path, *, now: datetime, release: int = LIVE_RELEASE) -> 
     """
     document = read_own_file(folder, PERMIT_FILE_NAME)
     if document is None:
-        raise LivePermitError(f"{PERMIT_FILE_NAME} does not exist")
+        raise LivePermitError(f"허가 파일({PERMIT_FILE_NAME})이 없다")
     return _permit(document, now, release)
 
 
@@ -190,7 +193,7 @@ def _permit(document: Mapping[str, Any], now: datetime, release: int) -> PermitF
             raise ValueError
         name = "release"
         if type(document[name]) is not int or document[name] != release:
-            raise LivePermitError(f"{PERMIT_FILE_NAME} is for another release of the order code")
+            raise LivePermitError(f"허가({PERMIT_FILE_NAME})를 만든 뒤 프로그램(이미지)의 주문 코드가 바뀌었다. 새 이미지로 다시 허가한다")
         name = "image"
         if not _IMAGE.fullmatch(_text(document[name])):
             raise ValueError
@@ -277,6 +280,24 @@ def read_own_file(folder: Path, name: str) -> dict[str, Any] | None:
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
+    content = read_own_bytes(folder, name, _MAX_BYTES)
+    if content is None:
+        return None
+    try:
+        document = json.loads(content.decode("utf-8"), object_pairs_hook=without_twins)
+    except (ValueError, RecursionError):
+        raise LivePermitError(f"{name} is not readable JSON") from None
+    if not isinstance(document, dict):
+        raise LivePermitError(f"{name} must be a JSON object")
+    return document
+
+
+def read_own_bytes(folder: Path, name: str, limit: int) -> bytes | None:
+    """폴더 안의 보통 파일의 내용. 링크를 따라가지 않는다. 폴더나 파일이 없으면 None, 주인이나 권한이 틀리거나 limit보다 크면
+    LivePermitError다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     try:
         place = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -292,22 +313,16 @@ def read_own_file(folder: Path, name: str) -> dict[str, Any] | None:
             if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
                 raise LivePermitError(f"{name} must be one plain file, not a link")
             _require_mine(found, name)
-            content = stream.read(_MAX_BYTES + 1)
+            content = stream.read(limit + 1)
     except FileNotFoundError:
         return None
     except OSError as error:
         raise LivePermitError(f"{name} cannot be read: {type(error).__name__}") from None
     finally:
         os.close(place)
-    if len(content) > _MAX_BYTES:
+    if len(content) > limit:
         raise LivePermitError(f"{name} is too large")
-    try:
-        document = json.loads(content.decode("utf-8"), object_pairs_hook=_without_twins)
-    except (ValueError, RecursionError):
-        raise LivePermitError(f"{name} is not readable JSON") from None
-    if not isinstance(document, dict):
-        raise LivePermitError(f"{name} must be a JSON object")
-    return document
+    return content
 
 
 def _require_mine(found: os.stat_result, name: str) -> None:
@@ -317,7 +332,11 @@ def _require_mine(found: os.stat_result, name: str) -> None:
         raise LivePermitError(f"{name} can be written by others; run chmod go-w")
 
 
-def _without_twins(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def without_twins(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON의 칸이 겹치면 ValueError다. json.loads의 object_pairs_hook으로 쓴다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     found = dict(pairs)
     if len(found) != len(pairs):
         raise ValueError("a field appears twice")
