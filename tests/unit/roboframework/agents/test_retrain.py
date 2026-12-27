@@ -870,6 +870,7 @@ def test_the_gate_and_the_copy_are_seen_again_before_the_call(bench: _Bench, mon
     assert len(bench.calls) == 1 and bench.state.reason == "gate_missing"
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="run_child measures memory in Linux's /proc and refuses without it")
 def test_run_child_ends_the_whole_group_when_asked() -> None:
     """비키라는 물음이 참이 되거나 시각을 넘기면 언 자식을 세션째 끝낸다.
 

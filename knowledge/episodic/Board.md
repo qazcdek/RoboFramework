@@ -35,20 +35,13 @@
 - 참고: EngineAgents.md 13.8, 16.1, 19.7, 19.8, 19.10
 - 고칠 점: (가) 열의 실패는 실행마다가 아니라 계산 창(밤)마다 한 번만 센다. 이 창의 실패가 `column_failures.jsonl`에 이미 있으면 같은 밤에는 다시 만들지 않는다. 예약은 실행기를 한 창에 여러 번 부른다(개장일 21:05, 22:05, 23:05, 00:05, 휴장일은 더). (나) 툴의 검사도 한 창에 한 번이다(19.8.1). (다) 답 없이 끝난 종료 코드 1(시세를 못 엶, 디스크 참, 우리 코드의 잘못)은 열의 실패로 세지 않는다. JSON의 답이 있는 `failed`와 시간·메모리로 죽은 것만 센다. (라) 한 창에 네 번 부르는 시험을 둔다. 창을 넘으면 새로 만든다. (마) 열 파일의 판을 올릴 때 할 일을 19.7에 한 줄 적는다.
 
-### M5-T2 → backtest
-
-- 목표: 미리 계산한 열을 고르는 규칙의 다듬기.
-- 범위: `src/roboframework/experiments/column_files.py`, 그 시험, Experiments.md 5.9
-- 완료 조건: 검사 기간을 다 담은 열 파일을 먼저 고른다. 뒤쪽 며칠만 든 파일이 마지막 날이 늦다는 까닭으로 뽑히지 않는다. 다 담은 것이 없을 때의 지금 동작(경고)은 그대로다.
-- 평가: 간단
-- 참고: Experiments.md 5.9
-
 ### M7-T5 → engine
 
-- 목표: 설치한 앱이 정지가 매매에 닿는지 묻는 `GET /v1/engine-check`를 만든다. `### M7-T4 → engine`의 (4)~(6)을 마친 뒤에 한다.
-- 범위: `src/roboframework/api/**`, 그 시험, EngineApi.md
-- 완료 조건: (1) 응답의 꼴과 `status`의 조건은 infra의 설계(Deploy.md 19.4, 읽을 수 없으면 아래 요약)를 따른다. (2) `same`은 `check`가 0, `state`가 `running`, `stop_reach`가 `yes`이고, `check`가 읽은 네 경로와 떠 있는 엔진 API의 네 경로가 같을 때만이다. 하나라도 모르면 `unknown`이다. (3) `different`는 `stop_reach`가 `no`이거나 떠 있는 엔진 API의 경로가 지금 `.env`와 다를 때(`stale_settings`)다. (4) 자식은 `engine-api check --json --env-file <ROBOFRAMEWORK_ENGINE_ENV_FILE>`이고, 자식에 `ROBOFRAMEWORK_*`를 하나도 넘기지 않는다. 제한은 60초, 도는 중에 또 물으면 같은 답을 함께 기다리며, 답을 담아 두지 않는다. 그 변수가 없으면 `unknown`(`not_started_by_run`)이다. (5) `api_version`은 1 그대로이고 다른 응답은 바뀌지 않는다. 키, 토큰, 계좌번호, `.env`의 다른 값은 싣지 않는다. (6) `check`의 새 칸 `findings`(`[{"code","reach"}]`)와 `stop_reach`는 infra가 만드는 중이다. 가짜 `check`로 시험하고, 칸이 없는 옛 `check`는 `unknown`(`check_failed`)이다. (7) I98: `tests/unit/roboframework/agents/test_retrain.py`의 `test_run_child_ends_the_whole_group_when_asked`는 `/proc`가 없는 Mac에서 실패한다. 다른 시험처럼 Linux에서만 돌게 하고 까닭을 적는다.
-- 참고: 응답의 칸: `status`(`same`, `different`, `unknown`), `reason`(없거나 `code`), `checked_at`, `container`, `settings`(`trading_dir`, `risk_settings`, `targets_dir`, `data_dir`), `findings`, `problems`, `warnings`. `reason`은 `different`면 `findings`에서 처음 나온 `no`의 `code`, `unknown`이면 `unknown`인 `code`나 `timeout`, `check_failed`, `not_started_by_run`이다. 목표 폴더만 다르면(`targets_differs`) `same`이 아니라 `unknown`이다. EngineApi.md 2.21, 2.24, 4. 2.24의 "작업 폴더는 저장소 루트"는 서비스로 뜨면 엔진 폴더이므로 고친다
+- 목표: `GET /v1/engine-check`의 다듬기 둘. `### M5-T2 → engine`을 마친 뒤에 한다.
+- 범위: `src/roboframework/api/engine_check.py`, 그 시험, EngineApi.md 2.30
+- 완료 조건: (1) `same`은 `risk_settings`가 `null`이 아니고, `container`가 `running`이나 `stopped`이고, `problems`가 비었을 때만이다. 스스로 어긋난 답은 `unknown`(`check_failed`)이다. `check`에 버그가 생겨도 같다고 하지 않는 마지막 막이다. `findings`가 목록이 아닌 답도 믿지 않는다. (2) `check`가 환경 변수 파일의 다른 변수 때문에 `2`로 끝나면, 값 없이 고칠 변수의 이름만 `problems`에 싣는다. 이름을 확실히 가려낼 수 없으면 싣지 않는다. 응답의 모양은 바꾸지 않는다.
+- 평가: 간단
+- 참고: EngineApi.md 2.30, Deploy.md 17.5, 19.4
 
 ### I99 → infra
 
@@ -73,10 +66,11 @@
 
 ### M7-T4 → backtest
 
-- 목표: 실전만의 목표 명령의 뒤 단계 준비.
+- 목표: 실전의 가리키는 파일의 작은 다듬기.
 - 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md 5.6.6
-- 완료 조건: (1) 가리키는 파일을 바꾸는 함수에 폴더의 잠금을 두어, 함께 바꿀 때 실패했다고 답한 쪽의 내용이 남지 않게 한다. 쓰기 바로 앞에 시각을 다시 본다(시계는 부르는 쪽이 주되 시험에서 바꿀 수 있게). (2) 실전의 `--targets-dir`에 다른 계좌의 목표가 있으면 아무것도 쓰지 않고 거절한다. 모의도 실전의 목표가 있는 폴더에서는 지금처럼 거절한다. (3) 장부를 정하지 않은 모의의 목표는 앞과 바이트까지 같다. 장부 읽기의 기다림에 한도를 두는 일은 engine이 한다.
-- 참고: Experiments.md 5.6.6, EngineLive.md 7.2, S79
+- 완료 조건: (1) `clock`의 값에 `require_aware`를 써서 시간대가 없는 시각을 거절한다. (2) 되돌리기도 실패하면 새 내용이 남았을 수 있다고 오류 글에 적는다. (3) 목표 폴더에서 날짜 이름이어도 보통 파일이 아니면(FIFO 등) 읽지 않고 건너뛴다. 모의의 목표는 앞과 바이트까지 같다.
+- 평가: 간단
+- 참고: Experiments.md 5.6.6
 
 ### M5-T4 → infra
 
