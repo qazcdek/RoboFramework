@@ -1,6 +1,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#88-설치-앱-구현
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +14,7 @@ import { createReleaseChecker } from "../../../../src/desktop/main/releases";
 const config = { endpoint: "http://127.0.0.1:8731", tokenFile: "/tmp/test-api-token" };
 const healthy = { status: "ok", api_version: 1, engine_version: "0.1.0" };
 const stopReply = { status: "ok", stopped: true, already_halted: false };
+const sameFolder = { status: "same", reason: null, findings: [], checked_at: "2027-01-10T04:30:02+00:00" };
 const directories: string[] = [];
 
 async function testDirectory(): Promise<string> {
@@ -48,9 +50,10 @@ describe("installed engine", () => {
     "interprets folder check HTTP %i and %s as %s",
     async (status, value, expected) => {
       const fetch = vi.fn(async (input: URL | RequestInfo) => new URL(String(input)).pathname === "/v1/health"
-        ? Response.json(healthy) : Response.json({ status: value }, { status }));
+        ? Response.json(healthy) : Response.json({ ...sameFolder, status: value }, { status }));
       const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture" });
-      expect(await engine.loadEngineFolders()).toBe(expected);
+      const id = (await engine.loadInstalledHealth()).connectionId!;
+      expect(await engine.loadEngineFolders(id)).toBe(expected);
     },
   );
 
@@ -60,11 +63,12 @@ describe("installed engine", () => {
       switch (new URL(String(input)).pathname) {
         case "/v1/health": return Response.json(healthy);
         case "/v1/safety/stop": return Response.json(stopReply);
-        default: return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ status: "same" })), 61000));
+        default: return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json(sameFolder)), 61000));
       }
     });
     const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture" });
-    const folders = engine.loadEngineFolders();
+    const id = (await engine.loadInstalledHealth()).connectionId!;
+    const folders = engine.loadEngineFolders(id);
     await vi.advanceTimersByTimeAsync(0);
     expect(await engine.stopTrading("")).toMatchObject({ outcome: "stopped" });
     await vi.advanceTimersByTimeAsync(61000);
@@ -72,7 +76,6 @@ describe("installed engine", () => {
   });
 
   it("rereads a replaced token and ignores a stale folder response on reconnect", async () => {
-    let settings = config;
     let tokenContents = "old-fixture";
     let answerOld: (result: Response) => void = () => undefined;
     let started: () => void = () => undefined;
@@ -86,17 +89,123 @@ describe("installed engine", () => {
       }
       return Response.json({ status: "different" });
     });
-    const engine = createEngineSource({}, { installedSettings: () => settings, fetch, readFile: async () => tokenContents });
-    const old = engine.loadEngineFolders();
+    const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => tokenContents });
+    const first = await engine.loadInstalledHealth();
+    const old = engine.loadEngineFolders(first.connectionId!);
     await oldRequestStarted;
     tokenContents = "new-fixture";
-    settings = { ...settings };
-    expect(await engine.loadEngineFolders()).toBe("different");
-    answerOld(Response.json({ status: "same" }));
+    const second = await engine.loadInstalledHealth();
+    expect(second.connectionId).toBeGreaterThan(first.connectionId!);
+    expect(second.credentialsId).not.toBe(first.credentialsId);
+    expect(JSON.stringify(second)).not.toContain("new-fixture");
+    expect(await engine.loadEngineFolders(second.connectionId!)).toBe("different");
+    answerOld(Response.json(sameFolder));
     expect(await old).toBe("unknown");
     const healthTokens = fetch.mock.calls.filter(([input]) => String(input).endsWith("/v1/health"))
       .map(([, init]) => new Headers(init?.headers).get("Authorization"));
     expect(healthTokens).toEqual(["Bearer old-fixture", "Bearer new-fixture"]);
+  });
+
+  it.each([
+    ["2027-01-10T04:30:02.123457+00:00", "same", 2],
+    ["2027-01-10T04:30:02.123455+00:00", "unknown", 2],
+    ["no timestamp", "unknown", 2],
+  ] as const)("retries an earlier check and handles second checked_at %s", async (secondCheck, expected, count) => {
+    let checks = 0;
+    const fetch = vi.fn(async (input: URL | RequestInfo) => {
+      switch (new URL(String(input)).pathname) {
+        case "/v1/health": return Response.json(healthy);
+        case "/v1/safety/stop": return Response.json({ ...stopReply, halt: { halted_at: "2027-01-10T04:30:02.123456+00:00" } });
+        default: return Response.json({ ...sameFolder, checked_at: ++checks === 1 ? "2027-01-10T04:30:02.123455+00:00" : secondCheck });
+      }
+    });
+    const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture" });
+    const id = (await engine.loadInstalledHealth()).connectionId!;
+    const stop = await engine.stopTrading("");
+    expect(stop.connectionId).toBe(id);
+    expect(await engine.loadEngineFolders(id, stop.folderCheckNotBefore)).toBe(expected);
+    expect(checks).toBe(count);
+  });
+
+  it("uses the server Date for an already active stop rather than the app clock or the old stop file", async () => {
+    let checks = 0;
+    const fetch = vi.fn(async (input: URL | RequestInfo) => {
+      switch (new URL(String(input)).pathname) {
+        case "/v1/health": return Response.json(healthy);
+        case "/v1/safety/stop": return Response.json({ ...stopReply, already_halted: true, halt: { halted_at: "2027-01-09T04:30:00Z" } }, {
+          headers: { Date: new Date("2027-01-10T04:30:02Z").toUTCString() },
+        });
+        default: return Response.json({ ...sameFolder, checked_at: `2027-01-10T04:30:0${++checks + 1}Z` });
+      }
+    });
+    const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture", now: () => new Date("2050-01-01") });
+    const id = (await engine.loadInstalledHealth()).connectionId!;
+    const stop = await engine.stopTrading("");
+    expect(await engine.loadEngineFolders(id, stop.folderCheckNotBefore)).toBe("same");
+    expect(checks).toBe(2);
+    expect(await engine.loadEngineFolders(id, null)).toBe("unknown");
+    expect(checks).toBe(2);
+  });
+
+  it.each([{ reason: "stale_settings" }, { findings: [{ code: "stale_settings" }] }, { findings: null }, { reason: undefined }])(
+    "rejects contradictory same response %j",
+    async (patch) => {
+      const fetch = vi.fn(async (input: URL | RequestInfo) => Response.json(String(input).endsWith("/v1/health") ? healthy : { ...sameFolder, ...patch }));
+      const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => "fixture" });
+      expect(await engine.loadEngineFolders((await engine.loadInstalledHealth()).connectionId!)).toBe("unknown");
+    },
+  );
+
+  it("does not send a stop when opening the token file times out", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: () => new Promise(() => undefined) });
+    const stop = engine.stopTrading("");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await stop).toMatchObject({ outcome: "not_stopped", message: expect.stringContaining("보내지 못했다") });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("bounds real token files and warns about group or other read access", async () => {
+    const directory = await testDirectory();
+    const tokenFile = join(directory, "token");
+    await writeFile(tokenFile, "fixture", { mode: 0o600 });
+    await chmod(tokenFile, 0o640);
+    const fetch = vi.fn(async () => Response.json(healthy));
+    let settings = { ...config, tokenFile };
+    const selected = createEngineSource({}, { installedSettings: () => settings, fetch });
+    expect((await selected.loadInstalledHealth()).tokenReadableByOthers).toBe(true);
+    const pipe = join(directory, "pipe");
+    execFileSync("mkfifo", [pipe]);
+    settings = { ...config, tokenFile: pipe };
+    expect(await selected.stopTrading("")).toMatchObject({ outcome: "not_stopped", message: expect.stringContaining("일반 파일") });
+    const long = join(directory, "long");
+    await writeFile(long, Buffer.alloc(4097));
+    settings = { ...config, tokenFile: long };
+    expect(await selected.stopTrading("")).toMatchObject({ outcome: "not_stopped", message: expect.stringContaining("일반 파일") });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("accepts an in-flight auto-on only with the same token after a failed read (rotate: %s)", async (rotate) => {
+    let tokenContents = "fixture";
+    let accept: (response: Response) => void = () => undefined;
+    let started: () => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => { accept = resolve; });
+    const putStarted = new Promise<void>((resolve) => { started = resolve; });
+    const fetch = vi.fn(async (input: URL | RequestInfo) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/health") return Response.json(healthy);
+      if (path === "/v1/auto-trading") { started(); return pending; }
+      throw new TypeError("fixture connection closed");
+    });
+    const engine = createEngineSource({}, { installedSettings: () => config, fetch, readFile: async () => tokenContents });
+    await engine.loadInstalledHealth();
+    const on = engine.setAutoTrading(true, "");
+    await putStarted;
+    await engine.loadSession();
+    if (rotate) tokenContents = "different fixture";
+    accept(Response.json({ enabled: true }));
+    expect(await on).toMatchObject(rotate ? { outcome: "unknown" } : { outcome: "changed", state: { enabled: true } });
   });
 });
 
@@ -127,7 +236,7 @@ describe("installed settings and updates", () => {
       draft: false, prerelease: false, tag_name, assets: [{ name }], html_url: "https://invalid.example/",
     }))));
     const open = vi.fn(async () => undefined);
-    const deps = { fetch, now: Date.now, platform: "darwin", arch: "arm64" } as const;
+    const deps = { fetch, now: Date.now, platform: "darwin", arch: "arm64", enabled: true } as const;
     const checker = await createReleaseChecker(directory, "0.1.0", open, deps);
     expect(await checker.check(false)).toMatchObject({ state: "available", version: "0.2.0" });
     expect(await (await createReleaseChecker(directory, "0.1.0", open, deps)).check(false)).toMatchObject({ state: "available" });
@@ -141,7 +250,7 @@ describe("installed settings and updates", () => {
     let now = Date.now();
     const fetch = vi.fn(async () => new Response("", { status: 429, headers: { "retry-after": "80" } }));
     const checker = await createReleaseChecker(directory, "0.1.0", async () => undefined, {
-      fetch, now: () => now, platform: "linux", arch: "x64",
+      fetch, now: () => now, platform: "linux", arch: "x64", enabled: true,
     });
     expect(await checker.check(false)).toMatchObject({ state: "rate_limited" });
     now += 70000;
@@ -149,6 +258,34 @@ describe("installed settings and updates", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     now += 12000;
     await checker.check(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not check or open releases before approval", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const open = vi.fn(async () => undefined);
+    const checker = await createReleaseChecker(await testDirectory(), "0.1.0", open, {
+      fetch, now: Date.now, platform: "linux", arch: "x64",
+    });
+    expect(await checker.check(false)).toEqual({ state: "disabled" });
+    expect(await checker.check(true)).toEqual({ state: "disabled" });
+    await checker.open();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(["retry-after", "x-ratelimit-reset"])("caps %s at one day", async (header) => {
+    const dir = await testDirectory();
+    let now = Date.parse("2027-01-01T00:00:00Z");
+    const fetch = vi.fn(async () => new Response("", { status: 429, headers: { [header]: "9999999999" } }));
+    const deps = { fetch, now: () => now, platform: "linux", arch: "x64", enabled: true } as const;
+    await (await createReleaseChecker(dir, "0.1.0", async () => undefined, deps)).check(true);
+    const restored = await createReleaseChecker(dir, "0.1.0", async () => undefined, deps);
+    now += 86399000;
+    await restored.check(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    now += 1000;
+    await restored.check(true);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

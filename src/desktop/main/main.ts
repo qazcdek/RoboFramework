@@ -47,7 +47,9 @@ if (settings !== null && connected !== null) {
     saveEndpoint: settings.saveEndpoint,
     async chooseTokenFile() {
       const result = await dialog.showOpenDialog({ title: "엔진 토큰 파일 선택", properties: ["openFile", "showHiddenFiles"] });
-      return !result.canceled && result.filePaths[0] !== undefined && await settings.saveTokenFile(result.filePaths[0]);
+      if (result.canceled) return "cancelled";
+      const path = result.filePaths[0];
+      return path !== undefined && await settings.saveTokenFile(path) ? "saved" : "failed";
     },
     async reconnect() { settings.reconnect(); },
     folders: connected.loadEngineFolders,

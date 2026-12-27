@@ -7,6 +7,7 @@ import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledStatus, type R
 const props = defineProps<{
   status: InstalledStatus | null;
   healthText: string;
+  saveError: string;
   folders: EngineFolders | "checking";
   release: ReleaseStatus | null;
   busy: boolean;
@@ -17,6 +18,7 @@ const endpoint = ref("http://127.0.0.1:8731");
 watch(() => props.status?.endpoint, (value) => { if (value !== undefined) endpoint.value = value; }, { immediate: true });
 
 const releaseText = {
+  disabled: "공개 배포가 승인되면 새 버전을 확인할 수 있습니다.",
   current: "현재 버전이 최신입니다.",
   none: "설치할 수 있는 공개 릴리스가 아직 없습니다.",
   unavailable: "새 버전을 확인하지 못했습니다.",
@@ -28,6 +30,7 @@ const releaseText = {
   <section class="installed" data-test="installed-panel">
     <h2>엔진 API 연결</h2>
     <p role="status" data-test="installed-health">{{ healthText }}</p>
+    <p v-if="saveError" role="alert" data-test="installed-save-error">{{ saveError }}</p>
     <form @submit.prevent="emit('save', endpoint)">
       <label for="engine-endpoint">로컬 주소</label>
       <div class="actions">
@@ -40,6 +43,9 @@ const releaseText = {
       <span>{{ status?.hasTokenFile ? '토큰 파일 선택됨' : '토큰 파일을 선택해 주세요.' }}</span>
       <button type="button" :disabled="busy" @click="emit('reconnect')">다시 연결</button>
     </div>
+    <p v-if="status?.health.tokenReadableByOthers" role="status" data-test="installed-token-permissions">
+      토큰 파일에 그룹 또는 다른 사용자의 읽기 권한이 있습니다. 파일 권한을 확인하세요.
+    </p>
     <p data-test="installed-folders" role="status">
       <template v-if="folders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
       <template v-else-if="folders === 'different'">엔진 API와 매매 서비스가 다른 폴더를 씁니다. 앱의 정지가 매매 서비스에 닿지 않을 수 있습니다. 텔레그램에서 <code>/halt</code>를 보내세요.</template>
@@ -53,7 +59,7 @@ const releaseText = {
       앱 {{ status.appVersion }} · 엔진 {{ status.health.engineVersion ?? '모름' }} · 받은 API {{ status.health.apiVersion ?? '모름' }} · 지원 API {{ SUPPORTED_API_VERSION }}
     </p>
     <div class="actions">
-      <button type="button" :disabled="checkingRelease" @click="emit('release')">새 버전 확인</button>
+      <button type="button" :disabled="checkingRelease || release === null || release.state === 'disabled'" @click="emit('release')">새 버전 확인</button>
       <span v-if="checkingRelease" role="status">확인 중</span>
       <template v-else-if="release?.state === 'available'">
         <span role="status">새 앱 버전 {{ release.version }} 사용 가능</span>

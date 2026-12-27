@@ -48,7 +48,7 @@ if (process.argv.includes("--roboframework-installed")) {
     saveEndpoint: (endpoint: string) => electron.ipcRenderer.invoke("installed:endpoint", endpoint),
     chooseTokenFile: () => electron.ipcRenderer.invoke("installed:token"),
     reconnect: () => electron.ipcRenderer.invoke("installed:reconnect"),
-    folders: () => electron.ipcRenderer.invoke("installed:folders"),
+    folders: (connectionId: number, notBefore?: number | null) => electron.ipcRenderer.invoke("installed:folders", connectionId, notBefore),
     release: (manual: boolean) => electron.ipcRenderer.invoke("installed:release", manual),
     openRelease: () => electron.ipcRenderer.invoke("installed:open-release"),
   });

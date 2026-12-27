@@ -37,14 +37,21 @@ export async function createReleaseChecker(
   directory: string,
   version: string,
   open: (url: string) => Promise<void>,
-  deps = { fetch, now: Date.now, platform: process.platform, arch: process.arch },
+  deps: { fetch: typeof fetch; now: () => number; platform: NodeJS.Platform; arch: NodeJS.Architecture; enabled?: boolean } =
+    { fetch, now: Date.now, platform: process.platform, arch: process.arch },
 ) {
+  if (deps.enabled !== true) {
+    return {
+      async check(_manual: boolean): Promise<ReleaseStatus> { return { state: "disabled" }; },
+      async open(): Promise<void> {},
+    };
+  }
   let saved = { at: 0, until: 0, versions: [] as string[], state: "unavailable" as ReleaseStatus["state"] };
   try {
     const data = JSON.parse(await readFile(join(directory, FILE), "utf8"));
     if (Number.isFinite(data.at) && Number.isFinite(data.until) && Array.isArray(data.versions) && data.version === version) {
       saved = {
-        at: data.at, until: data.until, versions: data.versions.filter(stableVersion),
+        at: data.at, until: Math.min(data.until, deps.now() + DAY, data.at + DAY), versions: data.versions.filter(stableVersion),
         state: data.state === "unavailable" || data.state === "rate_limited" ? data.state : "none",
       };
     }
@@ -64,7 +71,7 @@ export async function createReleaseChecker(
       if (response.status === 429 || (response.status === 403 && (retry !== null || response.headers.get("x-ratelimit-remaining") === "0"))) {
         const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
         const retryAt = retry === null ? 0 : /^\d+$/.test(retry) ? at + Number(retry) * 1000 : Date.parse(retry);
-        saved.until = Math.max(at + 60000, reset || 0, retryAt || 0, reset || retryAt ? 0 : at + DAY / 24);
+        saved.until = Math.min(at + DAY, Math.max(at + 60000, reset || 0, retryAt || 0, reset || retryAt ? 0 : at + DAY / 24));
         saved.state = "rate_limited";
       } else if (response.ok) {
         const feed: unknown = await response.json();

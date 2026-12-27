@@ -127,6 +127,8 @@ const confirming = ref(false);
 const reason = ref("");
 const stopping = ref(false);
 const stopResult = ref<StopResult | null>(null);
+const stopFromPrevious = ref(false);
+const settingsEpoch = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 const engine = ref<EngineStatus | null>(null);
 const engineBusy = ref(false);
@@ -138,7 +140,7 @@ const installedStatus = ref<InstalledStatus | null>(null);
 const installedBusy = ref(false);
 const installedError = ref("");
 const installedLocked = computed(() => installed !== null && (installedBusy.value || installedStatus.value?.health.state !== "compatible"));
-const installedHealth = computed(() => installedError.value || ({
+const installedHealth = computed(() => ({
   compatible: "엔진 API에 연결했습니다.",
   mismatch: "앱과 엔진 API 버전이 맞지 않습니다.",
   not_configured: "엔진 연결을 설정해 주세요.",
@@ -149,6 +151,8 @@ const installedHealth = computed(() => installedError.value || ({
 const folders = ref<EngineFolders | "checking">("unknown");
 let folderSeq = 0;
 let folderStarted = false;
+let postStopPending = false;
+let lastConnectionId: number | null = null;
 const release = ref<ReleaseStatus | null>(null);
 const checkingRelease = ref(false);
 const safetyCurrent = ref(false);
@@ -177,14 +181,15 @@ function resetFolders(): void {
   folders.value = "unknown";
 }
 
-async function loadFolders(): Promise<void> {
-  if (installed === null || installedLocked.value) {
+async function loadFolders(notBefore?: number | null): Promise<void> {
+  const connectionId = installedStatus.value?.health.connectionId;
+  if (installed === null || installedLocked.value || connectionId == null) {
     return;
   }
   const seq = ++folderSeq;
   folderStarted = true;
   folders.value = "checking";
-  const result = await installed.folders().catch(() => "unknown" as const);
+  const result = await installed.folders(connectionId, notBefore).catch(() => "unknown" as const);
   if (seq === folderSeq) {
     folders.value = result;
   }
@@ -195,23 +200,26 @@ async function changeInstalled(action: () => Promise<unknown>, failed: string): 
     return;
   }
   installedBusy.value = true;
+  const epoch = ++settingsEpoch.value;
   installedStatus.value = null;
   installedError.value = "";
   loadSeq += 1;
   resetFolders();
   state.value = initialState();
   stopResult.value = null;
+  stopFromPrevious.value = false;
   disconnect();
+  let error = "";
   try {
-    if (await action() === false) {
-      installedError.value = failed;
-    }
+    const result = await action();
+    if (result === false || result === "failed") error = failed;
   } catch {
-    installedError.value = failed;
+    error = failed;
   } finally {
     installedBusy.value = false;
   }
   await load();
+  if (settingsEpoch.value === epoch) installedError.value = error;
 }
 
 async function checkRelease(manual: boolean): Promise<void> {
@@ -373,13 +381,22 @@ async function load(refreshAuto = true): Promise<void> {
       return;
     }
     installedStatus.value = status;
+    const id = status?.health.connectionId ?? null;
+    if (id !== null && id !== lastConnectionId) {
+      lastConnectionId = id;
+      resetFolders();
+      state.value = initialState();
+      disconnect();
+      if (stopResult.value && stopResult.value.connectionId !== id) stopFromPrevious.value = true;
+    }
     if (installedLocked.value) {
       state.value = { ...initialState(), loading: false };
       resetFolders();
       disconnect();
       return;
     }
-    if (!folderStarted) {
+    installedError.value = "";
+    if (!folderStarted && !postStopPending) {
       void loadFolders();
     }
   }
@@ -422,7 +439,7 @@ async function load(refreshAuto = true): Promise<void> {
     }
   }
   safetyCurrent.value = !engineUnavailable.value && engineConnected.value && version === connectionVersion && state.value.failure === null;
-  if (result.failure !== null || stopResult.value === null) {
+  if (result.failure !== null || stopResult.value === null || stopFromPrevious.value) {
     return;
   }
   // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.
@@ -448,10 +465,18 @@ async function confirmStop(): Promise<void> {
   }
   stopping.value = true;
   stopReach.value = null;
+  const epoch = settingsEpoch.value;
+  const settingsInProgress = installedBusy.value;
+  if (installed !== null) {
+    postStopPending = true;
+    resetFolders();
+    folders.value = "checking";
+  }
+  let response: StopResult;
   try {
-    stopResult.value = await bridge.stopTrading(reason.value);
+    response = await bridge.stopTrading(reason.value);
   } catch {
-    stopResult.value = {
+    response = {
       outcome: "maybe",
       stopped: false,
       alreadyHalted: false,
@@ -462,7 +487,24 @@ async function confirmStop(): Promise<void> {
     stopping.value = false;
     confirming.value = false;
   }
-  await Promise.all([load(), installed === null ? recheckAfterStop() : loadFolders()]);
+  stopFromPrevious.value = installed !== null && (settingsInProgress || settingsEpoch.value !== epoch ||
+    (response.connectionId != null && lastConnectionId !== null && response.connectionId !== lastConnectionId));
+  stopResult.value = response;
+  if (installed === null) {
+    await Promise.all([load(), recheckAfterStop()]);
+    return;
+  }
+  await load();
+  postStopPending = false;
+  if (stopFromPrevious.value || settingsEpoch.value !== epoch) {
+    if (!folderStarted) void loadFolders();
+    return;
+  }
+  if (installedLocked.value) {
+    folders.value = "unknown";
+    return;
+  }
+  await loadFolders(response.folderCheckNotBefore ?? null);
 }
 
 function cancelStop(): void {
@@ -539,12 +581,12 @@ onUnmounted(() => {
           <button type="button" class="plain" data-test="stop-cancel" :disabled="stopping" @click="cancelStop">취소</button>
         </div>
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
-          <span v-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ stopOutcomeLine(stopResult) }}
+          <span v-if="stopFromPrevious">이전 연결의 정지 요청 응답. </span><span v-else-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ stopOutcomeLine(stopResult) }}
         </p>
         <p v-if="installed !== null && stopResult?.outcome !== undefined && stopResult.outcome !== 'stopped'" class="stop-reach stop-reach--danger">
           정지되지 않았을 수 있음. 텔레그램에서 <code>/halt</code>를 보내세요.
         </p>
-        <p v-if="installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
+        <p v-if="installed !== null && stopResult && !stopFromPrevious" class="stop-reach" data-test="installed-stop-reach">
           <template v-if="folders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
           <template v-else-if="folders === 'checking'">매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다.</template>
           <template v-else>{{ folders === 'different' ? '매매 서비스와 다른 폴더를 씁니다.' : '매매 서비스와 같은 폴더를 쓰는지 확인하지 못했습니다.' }} 매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.</template>
@@ -588,10 +630,10 @@ onUnmounted(() => {
     <SetupPanel v-if="launcher !== null && page === 'setup'" :launcher="launcher" :status="engine" :busy="engineBusy" @restart="restartEngine" />
     <InstalledPanel
       v-if="installed !== null && page === 'setup'"
-      :status="installedStatus" :health-text="installedHealth" :folders="folders" :release="release"
+      :status="installedStatus" :health-text="installedHealth" :save-error="installedError" :folders="folders" :release="release"
       :busy="installedBusy || stopping" :checking-release="checkingRelease"
       @save="(endpoint) => changeInstalled(() => installed!.saveEndpoint(endpoint), '로컬 주소를 저장하지 못했습니다.')"
-      @choose="changeInstalled(() => installed!.chooseTokenFile(), '')"
+      @choose="changeInstalled(() => installed!.chooseTokenFile(), '토큰 파일 위치를 저장하지 못했습니다.')"
       @reconnect="changeInstalled(() => installed!.reconnect(), '다시 연결하지 못했습니다.')"
       @release="checkRelease(true)" @open="openRelease"
     />
@@ -647,18 +689,24 @@ onUnmounted(() => {
       </section>
     </template>
     </template>
+    </template>
 
     <!-- 자동 투자 칸은 계좌 화면 밖에 두고 숨기기만 한다(5.6). 자리는 요약 칸 바로 아래 그대로다. -->
     <AutoTradingPanel
-      v-if="autoTrading !== null && data && accountOpened"
-      v-show="page === 'account'"
+      v-if="autoTrading !== null && accountOpened && (installed !== null || data)"
+      v-show="page === 'account' && ((!installedLocked && data !== null) || (installedLocked && autoResult?.state != null))"
+      :key="settingsEpoch"
       :source="autoTrading"
       :halted="halted"
       :refresh-key="autoRefresh"
       :active="page === 'account'"
+      :installed="installed !== null"
+      :locked="installedLocked"
+      :credentials-id="installedStatus?.health.credentialsId"
       @state="autoResult = $event"
     />
 
+    <template v-if="!installedLocked">
     <template v-if="page === 'account'">
     <template v-if="data">
       <section class="panel" data-test="chart">

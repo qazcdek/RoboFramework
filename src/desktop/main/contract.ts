@@ -184,6 +184,9 @@ export interface StopResult {
   alreadyHalted: boolean;
   haltedAt: string | null;
   message: string | null;
+  // 설치 앱의 응답에만 넣는 폴더 확인 기준 시각(Unix 마이크로초)과 연결 번호다.
+  folderCheckNotBefore?: number | null;
+  connectionId?: number | null;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양

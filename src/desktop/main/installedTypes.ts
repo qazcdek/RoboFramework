@@ -11,6 +11,9 @@ export interface InstalledHealth {
   state: "compatible" | "mismatch" | "not_configured" | "unreachable" | "token" | "unknown";
   apiVersion: number | null;
   engineVersion: string | null;
+  connectionId: number | null;
+  credentialsId: number | null;
+  tokenReadableByOthers: boolean;
 }
 
 export const SUPPORTED_API_VERSION = 1;
@@ -29,15 +32,15 @@ export interface InstalledStatus {
 // @doc: knowledge/semantic/design/Desktop.md#88-설치-앱-구현
 export type ReleaseStatus =
   | { state: "available"; version: string; page: string }
-  | { state: "current" | "none" | "unavailable" | "rate_limited" };
+  | { state: "current" | "none" | "unavailable" | "rate_limited" | "disabled" };
 
 // @doc: knowledge/semantic/design/Desktop.md#88-설치-앱-구현
 export interface InstalledBridge {
   status(): Promise<InstalledStatus>;
   saveEndpoint(endpoint: string): Promise<boolean>;
-  chooseTokenFile(): Promise<boolean>;
+  chooseTokenFile(): Promise<"saved" | "cancelled" | "failed">;
   reconnect(): Promise<void>;
-  folders(): Promise<EngineFolders>;
+  folders(connectionId: number, notBefore?: number | null): Promise<EngineFolders>;
   release(manual: boolean): Promise<ReleaseStatus>;
   openRelease(): Promise<void>;
 }

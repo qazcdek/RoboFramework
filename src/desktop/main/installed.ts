@@ -100,7 +100,12 @@ export function registerInstalledHandlers(ipc: Pick<IpcMain, "handle">, appUrl: 
   });
   ipc.handle("installed:token", (event) => { guard(event); return installed.chooseTokenFile(); });
   ipc.handle("installed:reconnect", (event) => { guard(event); return installed.reconnect(); });
-  ipc.handle("installed:folders", (event) => { guard(event); return installed.folders(); });
+  ipc.handle("installed:folders", (event, connectionId: unknown, notBefore: unknown) => {
+    guard(event);
+    if (typeof connectionId !== "number" || !Number.isSafeInteger(connectionId) || connectionId <= 0) return "unknown";
+    if (notBefore !== undefined && notBefore !== null && (typeof notBefore !== "number" || !Number.isSafeInteger(notBefore))) return "unknown";
+    return installed.folders(connectionId, notBefore);
+  });
   ipc.handle("installed:release", (event, manual: unknown) => { guard(event); return installed.release(manual === true); });
   ipc.handle("installed:open-release", (event) => { guard(event); return installed.openRelease(); });
 }

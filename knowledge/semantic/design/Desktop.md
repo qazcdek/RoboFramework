@@ -1027,11 +1027,11 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 
 호환이 확인되기 전에는 일반 상태 조회와 긴급 정지 이외의 변경 요청을 잠근다. 이전 연결의 상태와 늦게 도착한 응답은 버리고, 안전 상태는 ‘정지 여부 모름’으로 표시한다.
 
-**매매 서비스와 같은 폴더인지 확인한다.** API가 제공할 `GET /v1/engine-check`를 인증과 함께 부른다. 제한 시간은 65초로 둔다. 호환이 확인된 첫 연결과 다시 연결에서 요청하고, 긴급 정지를 보낸 뒤에도 독립적으로 다시 본다. 이전 연결의 응답은 사용하지 않는다.
+**매매 서비스와 같은 폴더인지 확인한다.** 인증된 [`GET /v1/engine-check`](EngineApi.md#230-get-v1engine-check)의 제한 시간은 65초다. 주 프로세스는 연결을 새로 확인할 때마다 늘어나는 번호를 화면에 보낸다. 화면은 그 번호가 바뀌면 폴더 상태와 진행 중이던 확인을 지우고 다시 묻는다. 긴급 정지 뒤에는 엔진에서 받은 시각과 `checked_at`을 견준다. 처음 정지를 걸었으면 새 정지 파일의 `halted_at`을 쓰고, 그 시각이 없거나 이미 정지해 있었으면 응답의 `Date`를 쓴다. `Date`는 초 단위이므로 그 초가 끝난 뒤 시작한 확인을 받는다. 앞서 시작한 확인이면 ‘확인하는 중’을 유지하며 한 번 더 묻고, 다시 앞서거나 시각을 확인할 수 없으면 ‘확인하지 못했습니다’를 보인다.
 
 | 응답 | 시작 화면과 정지 결과 옆의 표시 |
 | --- | --- |
-| `status: "same"` | ‘엔진 API와 매매 서비스가 같은 폴더를 씁니다.’ |
+| `status: "same"`, `reason: null`, 빈 `findings` 배열 | ‘엔진 API와 매매 서비스가 같은 폴더를 씁니다.’ `same`과 다른 칸이 어긋나면 확인하지 못한 것으로 표시한다. |
 | `status: "different"` | ‘엔진 API와 매매 서비스가 다른 폴더를 씁니다. 앱의 정지가 매매 서비스에 닿지 않을 수 있습니다.’와 텔레그램 `/halt` 안내. |
 | `status: "unknown"`, HTTP 404, 시간 초과, 연결 오류 또는 읽을 수 없는 응답 | ‘매매 서비스와 같은 폴더를 쓰는지 확인하지 못했습니다.’와 텔레그램 `/halt` 안내. 첫 응답을 기다리는 동안에도 폴더가 같다고 표시하지 않는다. |
 
@@ -1039,9 +1039,9 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 
 ### 8.5 새 버전 알림
 
-공개 배포가 승인된 뒤 설치 앱의 주 프로세스는 공식 GitHub 저장소의 공개 릴리스 목록을 인증 없이 읽는다. 앱 배포 태그는 `desktop-v<버전>`으로 고정한다. 정식 앱 릴리스 중 현재 OS·아키텍처의 패키지가 있고 설치한 앱보다 SemVer가 높은 최신 판만 알린다. 앱 버전 확인은 계좌나 엔진 연결과 독립이다. 지금은 가짜 릴리스 응답으로 동작을 설계·시험한다. [GitHub 릴리스 목록 API](https://docs.github.com/en/rest/releases/releases#list-releases), [node-semver](https://github.com/npm/node-semver)
+공개 배포가 승인된 뒤 설치 앱의 주 프로세스는 공식 GitHub 저장소의 공개 릴리스 목록을 인증 없이 읽는다. 승인 전 빌드에서는 자동 확인과 수동 확인 모두 꺼 둔다. 앱 배포 태그는 `desktop-v<버전>`으로 고정한다. 정식 앱 릴리스 중 현재 OS·아키텍처의 패키지가 있고 설치한 앱보다 SemVer가 높은 최신 판만 알린다. 앱 버전 확인은 계좌나 엔진 연결과 독립이다. 지금은 가짜 릴리스 응답으로 동작을 시험한다. [GitHub 릴리스 목록 API](https://docs.github.com/en/rest/releases/releases#list-releases), [node-semver](https://github.com/npm/node-semver)
 
-앱을 켰을 때 하루 한 번 확인하고 정보 화면의 ‘새 버전 확인’으로도 읽을 수 있게 한다. 검사에는 제한 시간을 두고, 요청 한도를 넘겼으면 다시 확인할 수 있는 시각까지 기다린다. “새 앱 버전 … 사용 가능”과 ‘릴리스 보기’를 제공한다. 릴리스 보기는 확인한 공식 저장소의 페이지를 시스템 브라우저에서 연다. 사용자가 설치 파일을 골라 직접 설치한다. 응답 실패와 공개 앱 릴리스가 아직 없는 경우를 구분하고, 응답을 못 받았을 때 “최신 버전”이라고 단정하지 않는다.
+앱을 켰을 때 하루 한 번 확인하고 정보 화면의 ‘새 버전 확인’으로도 읽을 수 있게 한다. 검사에는 제한 시간을 두고, 요청 한도를 넘겼으면 다시 확인할 수 있는 시각까지 기다린다. 응답 헤더가 정한 대기는 최대 하루다. “새 앱 버전 … 사용 가능”과 ‘릴리스 보기’를 제공한다. 릴리스 보기는 확인한 공식 저장소의 페이지를 시스템 브라우저에서 연다. 사용자가 설치 파일을 골라 직접 설치한다. 응답 실패와 공개 앱 릴리스가 아직 없는 경우를 구분하고, 응답을 못 받았을 때 “최신 버전”이라고 단정하지 않는다.
 
 ### 8.6 패키지 내용 검사와 설치 시험
 
@@ -1072,6 +1072,7 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 - [createInstalledSettings](../../../src/desktop/main/installed.ts#createInstalledSettings)는 Electron의 사용자 데이터 폴더에 주소와 토큰 파일 위치를 저장한다. [writeInstalledJson](../../../src/desktop/main/installed.ts#writeInstalledJson)은 같은 폴더에서 임시 파일을 써 원자적으로 바꾼다. [registerInstalledHandlers](../../../src/desktop/main/installed.ts#registerInstalledHandlers)는 앱 창에서 온 요청만 받으며 토큰 파일 선택은 시스템 파일 선택 창에서 한다. 화면에는 주소와 파일을 선택했는지만 보낸다. [InstalledPanel.vue](../../../src/desktop/renderer/InstalledPanel.vue)는 주소, 토큰 파일, 다시 연결, API와 앱 버전, 폴더 상태를 보인다. 호환 확인 전 일반 화면의 조작을 막고 긴급 정지와 연결 설정을 사용할 수 있게 둔다.
 - [createReleaseChecker](../../../src/desktop/main/releases.ts#createReleaseChecker)는 공식 저장소에서 현재 OS·아키텍처의 산출물이 있는 정식 `desktop-v<버전>`을 찾는다. 공식 릴리스 주소만 브라우저로 열며, 하루 한 번 자동으로 조회한 결과와 요청 한도를 따로 관리한다.
 - `npm run package:desktop`([패키징 명령](../../../src/desktop/packaging/package.mjs))은 깨끗한 임시 앱 폴더에 새 빌드의 HTML, JS, CSS와 런타임 패키지를 복사해 Forge로 묶고, Mac에서 DMG, Ubuntu에서 deb를 만든다. `npm run verify:desktop-package -- <파일>`([verifyPackage](../../../src/desktop/packaging/verify.mjs#verifyPackage))은 최종 설치 파일에서 앱과 제어 파일을 꺼내 검사한다. 산출물은 `out/install/`에 둔다. Debian 원본은 `src/desktop/packaging/debian/`에 두고 `/opt/roboframework/roboframework-desktop` 전용 AppArmor 프로필을 설치한다. 패키징과 검사는 게시 권한 없이 로컬에서 실행한다.
-- 빌드 환경에는 `npm ci`로 설치한 의존성과 `gitleaks`가 필요하다. Ubuntu 24.04 amd64에서는 `dpkg-dev`, `debhelper`, `dh-apparmor`도 필요하다. Mac의 빌드 명령은 아키텍처가 들어간 `RoboFramework-<버전>-macos-<아키텍처>.dmg`를, Ubuntu의 빌드 명령은 `roboframework-desktop_<버전>_amd64.deb`를 만든다. 검사를 통과한 산출물만 `out/install/`에 둔다.
+- 빌드 환경에는 `npm ci`로 설치한 의존성과 `gitleaks`가 필요하다. Ubuntu 24.04 amd64에서는 `build-essential`, `dpkg-dev`, `debhelper`, `dh-apparmor`도 필요하다. Electron이 앱 안에서 쓰는 라이브러리는 패키지의 시스템 공유 라이브러리 제공 목록에 올리지 않는다. Mac의 빌드 명령은 아키텍처가 들어간 `RoboFramework-<버전>-macos-<아키텍처>.dmg`를, Ubuntu의 빌드 명령은 `roboframework-desktop_<버전>_amd64.deb`를 만든다. 검사를 통과한 산출물만 `out/install/`에 둔다.
+- 토큰은 최대 4 KiB의 보통 파일에서 읽고 2초 안에 읽지 못하면 엔진에 요청을 보내지 못했다고 알린다. 그룹이나 다른 사용자가 읽을 수 있는 권한이면 시작 화면에 경고한다. 연결 설정의 저장 실패와 파일 선택 취소를 구분한다. 설정을 바꾸는 동안 보낸 정지 결과에는 이전 연결의 결과라는 표시를 붙인다. 설치 앱의 자동 투자 요청이 별도의 조회 실패와 겹쳐도 설정과 토큰이 같은 연결에서 보낸 켜기 성공 응답을 사용한다.
 - [개인 자료 검사](../../../src/desktop/packaging/verify.mjs#findPrivateContent)는 저장소 절대 경로, 개인 메일, 계좌·토큰 모양과 일부러 넣은 누출 표식을 검사한다.
 - [설치 앱 단위 시험](../../../tests/unit/desktop/main/installed.test.ts)은 가짜 API로 호환 확인과 정지의 독립성, 폴더 상태, 60초가 지난 응답과 다시 연결할 때의 토큰 교체를 검증한다. 주소·토큰 파일 저장과 공개 릴리스 확인도 외부 서비스 없이 시험한다.
