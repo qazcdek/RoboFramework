@@ -17,8 +17,8 @@
 ### 진행 기록
 - 2026-12-27: PR #10과 #11이 병합된 최신 M3의 `e6a7bda`에서 시작했다.
 - 2026-12-27: 다시 배운 정책의 선택 이유, 배운 정보, 설정 충돌 문구를 모델 화면에 반영했다. 가짜 계좌 상태에 `equity`를 더한 뒤 이전에 실패하던 계좌 및 체결 비교 시험을 포함해 Mac 연동 시험 20개가 통과했다.
-- 2026-12-27: 완료 절차의 `facts` 절차: 없음
-- 2026-12-27: 완료 절차의 정본 병합: knowledge/semantic/design/Desktop.md
+- 2026-12-27: GitHub에서 PR #12가 `m3-accounts-safety`에 병합된 것을 확인했다(`0d0476c`).
+- 2026-12-27: 사실·결정 목록에 별도로 옮길 항목은 없다. 동작은 [데스크톱 모델 관리](../semantic/design/Desktop.md#57-모델-관리-화면)에 반영했다.
 
 ### 결정 사항
 - 없음
@@ -27,11 +27,12 @@
 - 모델 관리의 응답 타입·화면·시험과 [데스크톱 앱 설계](../semantic/design/Desktop.md), 계좌·체결 비교 연동 시험의 가짜 계좌 상태.
 
 ### 결과
-- 다시 배운 정책의 까닭과 배운 달, 자료의 끝, 바꾼 때를 모델 화면이 바르게 보인다(PR #12). 연동 시험의 가짜 계좌 상태도 고쳤다.
-- 다시 볼 문서 절: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인 ↔ src/roboframework/services/engine_api.py#read_env_file: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#48-모델-관리 ↔ src/desktop/main/contract.ts#CurrentModels: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#57-모델-관리-화면 ↔ src/desktop/renderer/models.ts#CurrentView: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#57-모델-관리-화면 ↔ src/desktop/renderer/models.ts#currentView: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/errors.py#AgentFileError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/files.py#read_lines: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineLive.md#61-장부의-코드 ↔ src/roboframework/trading/bundle_sources.py#month_sources: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#4-저장소 ↔ src/roboframework/secrets/store.py#SecretStore: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#4-저장소 ↔ src/roboframework/secrets/store.py#SecretStore.get: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳 ↔ src/roboframework/secrets/access.py#get_secret: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기 ↔ src/roboframework/trading/runner.py#OrderRunner.adopt: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회 ↔ src/roboframework/trading/runner.py#OrderRunner: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#8-계좌-폴더 ↔ src/roboframework/trading/accounts.py#AccountPaths: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard.account_cap: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard.refusal: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LivePermit: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#9-명령 ↔ src/roboframework/trading/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_sources.py#month_sources: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 9개
+- 모델 화면에 다시 배운 정책의 예측 선택 이유, 배운 달·자료 끝·변경 시각과 운용 시도 번호를 함께 설정한 경우의 경고를 표시한다. 빈 정보는 “모름”으로 보인다.
+- 가짜 계좌 상태에 `equity`를 추가해 Mac에서 계좌와 체결 비교 연동 시험을 다시 통과시켰다.
 
 ### 검증
-- npm test 581개와 npm run build 통과, check_docs, check_pointers, check_tasks 통과(병합한 상태)
+- 병합한 최신 M3에서 `npm test` 581개와 `npm run typecheck` 통과.
+- PR #12에서 `npm run test:live` 20개 통과·선택 시험 1개 건너뜀, `npm run test:e2e` 7개 통과.
 
 
 ## I96 에이전트 성적표 화면의 비용을 `costs`로 그리기(앱 담당): 화면이 `arms[].spent_krw`를 읽어 기록 없음과 읽지 못함을 가르지 못한다. `costs[]`의 `state`(`none`, `broken`, `ok`)로 가르고, 칸이 없으면 옛 엔진으로 보아 지금처럼 보인다(EngineApi.md 2.26.1)
