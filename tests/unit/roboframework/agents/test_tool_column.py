@@ -26,6 +26,7 @@ from roboframework.agents.tool_code import make_versions, read_runner_code
 from roboframework.agents.tool_column import ColumnOutcome, OpenMarket, main, make_column, open_market
 from roboframework.agents.tool_files import ToolStatus, load_code_tool, read_records, tool_status, write_record
 from roboframework.features import (
+    tool_columns,
     DailySeries,
     PartChoice,
     PartKind,
@@ -490,6 +491,9 @@ def _copy(maker: Maker, column: ToolColumn, change: Callable[[float], float], *,
     return sha
 
 
+WIDE = PartChoice("top_trading_value", {"days": 3, "size": 3}).normalized(PartKind.UNIVERSE)
+
+
 @pytest.mark.parametrize("age", [100, -100], ids=["older", "newest"])
 def test_any_earlier_file_with_other_bits_stops_the_new_one(maker: Maker, age: int) -> None:
     """툴, 설정값, 계산 판이 같은 앞선 파일은 가장 새것이 아니어도 겹치는 날을 비트까지 견준다. 다르면 새 파일을 쓰지 않는다.
@@ -546,6 +550,66 @@ def test_a_broken_earlier_file_is_not_skipped(maker: Maker) -> None:
     outcome = maker.make(tool_id, make_market(41), honest)
     assert (outcome.status, outcome.reason) == ("failed", f"broken_column:{path.stem}")
     assert maker.status(tool_id) is ToolStatus.REGISTERED and len(maker.files()) == 1
+
+
+def test_a_broken_older_body_stops_before_any_question(maker: Maker) -> None:
+    """가장 새것이 아닌 파일의 몸이 깨져도 상자에 묻기 앞에 멈춘다. 새로 만들 것이 없으면 그대로 쓴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    tool_id = maker.add()
+    column = maker.read(maker.make(tool_id, make_market(40), honest))
+    path = maker.folder / f"{_copy(maker, column, lambda value: value, age=100, universe=WIDE)}.jsonl"
+    path.write_bytes(path.read_bytes()[:-5])
+    outcome = maker.make(tool_id, make_market(41), honest)
+    assert (outcome.status, outcome.reason) == ("failed", f"broken_column:{path.stem}") and maker.asked == []
+    assert maker.make(tool_id, make_market(40), honest).status == "reused"
+
+
+def test_a_column_over_the_limit_is_not_asked(maker: Maker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """파일이 한도를 넘을 것이면 묻지 않고, 어림을 지났는데 쓰다 넘어도 답이 있는 실패다. 이을 때는 옛 파일의 크기도 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    assert tool_column.COLUMN_MAX_BYTES == tool_columns._MAX_FILE_BYTES
+    tool_id = maker.add()
+    size = (maker.folder / f"{maker.read(maker.make(tool_id, make_market(40), honest)).sha256}.jsonl").stat().st_size
+    files = maker.files()
+    monkeypatch.setattr(tool_column, "COLUMN_MAX_BYTES", size)
+    outcome = maker.make(tool_id, make_market(41), honest)
+    assert (outcome.status, outcome.reason) == ("failed", "too_large") and maker.asked == []
+    # 지문이 달라진 날을 옛 파일의 크기와 새로 물을 날의 어림에 두 번 세지 않는다.
+    changed = make_market(40, changed={(6, day): 9000 for day in range(15, 40)})
+    monkeypatch.setattr(tool_column, "COLUMN_MAX_BYTES", size * 6 // 5)
+    assert maker.make(tool_id, changed, honest).status == "made"
+    files = maker.files()
+    monkeypatch.setattr(tool_column, "COLUMN_MAX_BYTES", 2**30)
+    monkeypatch.setattr(tool_columns, "_MAX_FILE_BYTES", size)
+    outcome = maker.make(tool_id, make_market(41), honest)
+    assert (outcome.status, outcome.reason) == ("failed", "too_large") and len(maker.asked) == 2
+    assert maker.files() == files and maker.status(tool_id) is ToolStatus.REGISTERED
+
+
+@pytest.mark.parametrize("length", [None, 6])
+def test_the_estimate_is_near_the_file(maker: Maker, monkeypatch: pytest.MonkeyPatch, length: int | None) -> None:
+    """어림은 실제 파일보다 작지 않고 두 배를 넘지 않는다. 흐름은 길이만큼 는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    sizes: list[int] = []
+    real = tool_column._Lines.size
+    monkeypatch.setattr(tool_column._Lines, "size", lambda self, place: sizes.append(real(self, place)) or sizes[-1])
+    third = [1 / 3 + 2**-25] * 6
+
+    def answer(message: Mapping[str, Any]) -> dict[str, Any]:
+        if message["type"] == "describe":
+            return {"kind": "sequence", "window": 6, "length": 6, "external_inputs": [], "indexes": []} if length else describe(message)
+        return {"values": [third if length else 0.1234567890123456 for _ in message["order"]]}
+
+    tool_id = maker.add(PATH, example(6, window=6, length=6), kind="sequence") if length else maker.add()
+    made = maker.read(maker.make(tool_id, make_market(200), lambda: answer))
+    real_size = (maker.folder / f"{made.sha256}.jsonl").stat().st_size
+    assert real_size * 0.9 < sum(sizes) < real_size * 2
 
 
 def _change_header(**changes: Any) -> Callable[[bytes], bytes]:

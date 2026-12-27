@@ -27,13 +27,6 @@
 - 참고: 이미 되어 있는 것이 있으면 근거(시험 이름)만 적고 고치지 않는다. 28일에 도는 이미지는 이미 만들어 두었으니 이번 변경은 그 뒤의 배포에 들어간다. 실제 KIS는 부르지 않는다.
 - 고칠 점: [나중의 일, 지금 쓰임에는 닿지 않음] 접속 키의 하루 한도는 객체마다 세어 자정을 넘겨 도는 객체에서는 되돌아가지 않고, 정상 갱신도 함께 센다. 며칠씩 도는 쓰임이 생기기 전에 한국 날짜마다 세게 한다.
 
-### M5-T2 → engine
-
-- 목표: 에이전트가 만든 코드를 켜기 앞의 다듬기 넷. `### M7-T4 → engine`의 (가)를 마친 뒤에 한다.
-- 범위: `src/roboframework/agents/**`, 그 시험, EngineAgents.md 19.7, 19.8.1
-- 완료 조건: (1) 열 파일이 한도(1GiB)를 넘을 것이면 묻기 앞에 어림해 거르고, 그래도 넘으면 답이 있는 실패(`too_large`)로 적어 센다. 밤마다 끝없이 되풀이되지 않는다. (2) 가장 새것이 아닌 파일의 몸도 묻기 앞에 읽어, 깨졌으면 셈하지 않고 `broken_column`으로 멈춘다. (3) `tool_checks.jsonl`이 깨지면(가운데 줄, 폴더, 링크, 읽기 막힘) 툴의 검사만 멈추고 식의 제안은 돈다. 같은 밤에 `over_time`이 두 번 세어지지 않는다. (4) 19.7에 `broken_column`의 예외를, 19.8.1에 `tool_checks.jsonl`을 읽지 못할 때를 적는다. (5) 툴이 없는 밤은 앞과 바이트까지 같다.
-- 참고: EngineAgents.md 19.6~19.8, S69
-
 ### I99 → infra
 
 - 목표: 긴급 정지 알림의 다듬기 셋. `### I98 → infra` 뒤에 한다.
@@ -62,6 +55,14 @@
 - 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md 17, 19
 - 완료 조건: (1) `engine-api install`, `update`(`--recover` 포함), `status`, `uninstall`이 19.2, 19.3의 글대로 된다. (2) 19.6의 3과 4에 적힌 시험을 모두 둔다. 진짜 systemd에 깔지 않는다(가짜 systemctl, 임시 폴더, 빈 포트). 진짜로 까는 것은 사용자에게 알린 뒤 리드가 한다. (3) 토큰과 키가 단위 파일, 로그, 출력에 나오지 않는다. (4) `setup.sh`가 "끝까지 확인하지 못함"을 손으로 적은 글이 아니라 `UNVERIFIED_TEXT`와 맞는지 시험이 상수로 견준다.
 - 참고: Deploy.md 17.5, 18.6, 19, S51
+
+### I98 → backtest
+
+- 목표: Mac에서 실패하는 `test_live_targets.py`의 시험 둘을 고치고, 열 파일의 크기 한도를 전용 예외로 알린다.
+- 범위: `src/roboframework/backtest/**`, `src/roboframework/experiments/**`, 그 시험, 그 설계 절
+- 완료 조건: (1) `/proc/self/fd`에 기대는 시험 둘은 파일 기술자를 다른 방법으로 알아보아 Mac에서도 돌거나, 어려우면 까닭을 적고 Linux에서만 돈다. (2) `write_tool_column`이 1GiB를 넘을 때 내는 `ValueError`를 그 아래의 전용 예외로 바꾼다. 글은 그대로 두어 `agents/tool_column.py`가 지금대로도 돈다. 예외의 이름을 보고에 적는다. (3) Linux에서 도는 시험의 수는 줄지 않는다.
+- 평가: 간단
+- 참고: PR #14, EngineAgents.md 19.7
 
 ### I98 → infra
 

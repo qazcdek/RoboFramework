@@ -745,6 +745,103 @@ def test_a_tool_is_checked_once_in_a_window(night: Night, how: str) -> None:
             assert [item.reason for item in report.outcomes] == ["tool_needs_check"]
 
 
+@pytest.mark.parametrize("how", ["line", "folder", "link", "closed", "read_only"])
+def test_a_broken_list_of_checks_stops_only_the_checks(night: Night, how: str) -> None:
+    """검사를 적은 파일을 믿을 수 없으면 검사만 멈춘다. 식의 제안과 합격한 툴의 열은 돌고, `over_time`은 한 밤에 한 번만 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    slow, used = night.tool(), night.tool(state=CardStatus.CONVERTED, result="passed")
+    night.checks[slow] = "over_time"
+    path = night.paths.runs_dir("execute") / "tool_checks.jsonl"
+    night.now = _window(0)[0]
+    night.run()
+    assert night.log == [("check", slow)]
+    kept = path.read_bytes()
+    if how == "line":
+        path.write_bytes(b"{oops\n" + kept)
+    elif how in ("folder", "link"):
+        path.unlink()
+        path.mkdir() if how == "folder" else path.symlink_to(path.parent / "elsewhere")
+    else:
+        path.chmod(0o000 if how == "closed" else 0o400)
+    fresh, formula, column, needs = night.tool(), night.screening(), night.screening(used), night.screening(slow)
+    try:
+        for moment in _window(0)[1:]:
+            night.now = moment
+            report = night.run()
+            assert not [job for job in night.log if job[0] == "check"]
+            assert night.result(report)["tools"]["unreadable"] == "tool_checks.jsonl"
+            assert night.mark(needs) is None
+        assert [(night.mark(number) or {})["state"] for number in (formula, column)] == ["done", "done"]
+    finally:
+        if how in ("closed", "read_only"):
+            path.chmod(0o600)
+    if how in ("folder", "link"):
+        path.rmdir() if how == "folder" else path.unlink()
+    path.write_bytes(kept)
+    night.now = _window(1)[0]
+    night.run()
+    assert {("check", slow), ("check", fresh)} <= set(night.log)
+
+
+def test_a_check_is_noted_before_it_starts(night: Night) -> None:
+    """검사하던 실행기가 죽어도 같은 창에는 다시 검사하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    new = night.tool()
+    child = night.child
+    night.now = _window(0)[0]
+
+    def die(*args: Any) -> ChildResult:
+        raise KeyboardInterrupt
+
+    night.child = die  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        night.run()
+    night.child = child  # type: ignore[method-assign]
+    night.run()
+    assert night.log == []
+    night.now = _window(1)[0]
+    night.run()
+    assert night.log == [("check", new)]
+
+
+def test_a_check_without_a_sandbox_is_tried_again(night: Night) -> None:
+    """상자가 없어 하지 못한 검사는 물러, 같은 창의 뒤 실행이 다시 한다. 마친 검사는 다시 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    new = night.tool()
+    night.checks[new] = "unavailable"
+    logs = []
+    for moment in _window(0)[:3]:
+        night.now = moment
+        night.run()
+        logs.append(list(night.log))
+        night.checks[new] = "over_time"
+    assert logs == [[("check", new)], [("check", new)], []]
+
+
+def test_a_list_of_failures_that_cannot_be_written_makes_no_column(night: Night) -> None:
+    """실패를 적을 수 없으면 열을 만들지 않고, 식의 제안은 돈다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    used = _fail_twice(night)
+    path = night.paths.runs_dir("execute") / "column_failures.jsonl"
+    formula, number = night.screening(), night.screening(used)
+    night.now = MONDAY
+    path.chmod(0o400)
+    path.with_name("tool_checks.jsonl").write_bytes(b"{oops\n{}\n")
+    report = night.run()
+    path.chmod(0o600)
+    assert ("column", used, "0") not in night.log and night.mark(number) is None
+    assert (night.mark(formula) or {})["state"] == "done"
+    assert night.result(report)["tools"]["unreadable"] == "column_failures.jsonl, tool_checks.jsonl"
+
+
 def test_a_broken_list_of_failures_makes_no_column(night: Night) -> None:
     """실패를 적은 파일을 읽을 수 없으면 창마다 한 번을 지킬 수 없어 열을 만들지 않는다. 쓰다 끊긴 끝줄은 버리고 잇는다.
 
