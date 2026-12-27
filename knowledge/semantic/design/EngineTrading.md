@@ -33,7 +33,8 @@ src/roboframework/trading/
 ├── live_release.py # 주문을 푸는 상수와 주문 코드의 번호([실전 절차 3.4](EngineLive.md#34-허가와-실전-연결의-코드))
 ├── live_permit.py # 허가 파일과 account.json(같은 절)
 ├── live_access.py # 허가, 계좌의 짝, 장부를 파일에서 읽어 live_guard에 답하기(같은 절)
-├── live_commands.py # live permit, live revoke(같은 절)
+├── live_commands.py # live permit, live revoke, live clear(같은 절)
+├── live_stop.py   # 실전이 스스로 잠그기([실전 절차 7.3](EngineLive.md#73-이상이-났을-때))
 ├── open_broker.py # 증권사 연결을 만드는 하나(같은 절)
 ├── terminal.py    # 터미널에서만 사람에게 묻기
 ├── auto_switch.py # 자동 투자 스위치(6.3)
@@ -190,13 +191,14 @@ src/roboframework/trading/
 11. `snapshot()`으로 다시 조회해 `snapshot`(`after`)을 쓴다. 실패해도 회차의 상태는 바꾸지 않는다. 다음 회차는 앞선 조회와 `submitting` 줄로 맞춰 본다.
 12. `run_finished`를 쓴다. 다 냈으면(낼 주문이 없었거나 모두 거부돼도) `DONE`이다.
 
+- **실전의 진짜 회차는 3의 앞에 스스로 잠그고, 이상 없이 끝났을 때만 푼다**([실전 절차 7.3](EngineLive.md#73-이상이-났을-때)). 11 뒤에 낸 주문을 판정과, 증권사의 오늘 주문을 기록과 한 번 더 견준다. 이상이 있으면 상태는 그대로 두고 `stopped`에 까닭을 담는다.
 - 증권사 오류가 아닌 예외(프로그램 오류)는 `error`와 `run_finished`(`CRASHED`)를 쓰고 다시 올린다.
 - `dry_run`이 참이면 [6.2 시험 회차](#62-시험-회차)다.
 - 시장가 주문으로 내는 것과, 위험 관리가 주문 금액을 최근가로 세는 것은 [위험 관리 설계 8절](EngineRisk.md#8-잠정-결정)과 같다.
 
 ### 6.1 결과
 
-[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 `status: `[RunStatus](../../../src/roboframework/trading/runner.py#RunStatus), `run_id: str | None`, `issues: tuple[ReconcileIssue, ...]`, `decisions: tuple[RiskDecision, ...]`, `orders: tuple[Order, ...]`(증권사가 받은 주문), `message: str`, `dry_run: bool`, `account: AccountState | None`(6에서 만든 계좌 상태), `allocation: Allocation | None`(7의 자금 배분 결과, 조정 전), `adjusted: `[AdjustedTrades](../../../src/roboframework/trading/adjust.py#AdjustedTrades)` | None`(조정 파일로 돈 회차의 조정 결과), `unsplittable: frozenset[str]`([나눌 수 없는 매도](#64-한도를-넘는-매도-나누기)의 `client_order_id`)이다. `account`와 `allocation`은 그 단계까지 갔을 때만 있고 [주문 미리 보기 파일](#98-주문-미리-보기-파일)이 쓴다. 판정과 주문에는 쓰지 않는다. 알림(텔레그램 등)은 부르는 쪽이 이 결과로 보낸다. `DONE`이 아닌 상태는 모두 사람이 볼 일이다. 다만 `ALREADY_RAN`은 정상인 다시 부르기다.
+[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 `status: `[RunStatus](../../../src/roboframework/trading/runner.py#RunStatus), `run_id: str | None`, `issues: tuple[ReconcileIssue, ...]`, `decisions: tuple[RiskDecision, ...]`, `orders: tuple[Order, ...]`(증권사가 받은 주문), `message: str`, `dry_run: bool`, `account: AccountState | None`(6에서 만든 계좌 상태), `allocation: Allocation | None`(7의 자금 배분 결과, 조정 전), `adjusted: `[AdjustedTrades](../../../src/roboframework/trading/adjust.py#AdjustedTrades)` | None`(조정 파일로 돈 회차의 조정 결과), `unsplittable: frozenset[str]`([나눌 수 없는 매도](#64-한도를-넘는-매도-나누기)의 `client_order_id`), `stopped: str | None`(실전이 스스로 잠근 까닭. 모의는 늘 `None`)이다. `account`와 `allocation`은 그 단계까지 갔을 때만 있고 [주문 미리 보기 파일](#98-주문-미리-보기-파일)이 쓴다. 판정과 주문에는 쓰지 않는다. 알림(텔레그램 등)은 부르는 쪽이 이 결과로 보낸다. `DONE`이 아닌 상태는 모두 사람이 볼 일이다. 다만 `ALREADY_RAN`은 정상인 다시 부르기다.
 
 | 상태 | 뜻 |
 | --- | --- |
@@ -287,6 +289,7 @@ src/roboframework/trading/
 | `token_file` | `kis_token.json` | `KisPaperBroker`의 `token_path`(모의투자 접근 토큰). 시세 쪽 실전 토큰과 다른 파일이다. |
 | `broker_orders_file` | `kis_orders.json` | `KisPaperBroker`의 `order_journal_path` |
 | `live_orders_file` | `live_orders.json` | `KisLiveBroker`의 `order_journal_path`. 실전 계좌의 폴더에만 생긴다([실전 절차 설계 3.4](EngineLive.md#34-허가와-실전-연결의-코드)) |
+| `live_stop_file`, `live_clears_file` | `stopped.json`, `live_clears.jsonl` | 실전이 스스로 잠근 것과 사람이 푼 기록([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 실전 계좌의 폴더에만 생긴다 |
 | `results_dir` | `results/` | 회차마다 결과 파일 `<회차 ID>.json`([9.6](#96-회차-결과-파일)) |
 | `last_result_file` | `last_result.json` | 마지막 회차의 결과 |
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
@@ -361,8 +364,7 @@ src/roboframework/trading/
 - `adopt`, `run`, `fills`는 맨 먼저 [LiveGuard.permit_refusal](../../../src/roboframework/trading/live_guard.py#LiveGuard.permit_refusal)`(day)`을 본다. 허가가 없으면 증권사 연결을 만들지 않고, 결과 파일도 쓰지 않고 1로 끝난다. **지금은 허가를 만들 수 없어 셋이 늘 여기서 멈춘다.**
 - 그다음 연결을 만들 때 확인값이 다르면 `run`은 `WRONG_ACCOUNT`의 결과 파일을 남기고, 나머지 둘은 까닭을 말하고 1로 끝난다. 목표의 묶음은 목표 파일을 읽은 바로 뒤에 본다. 읽은 뒤 파일이 바뀌었으면(해시가 다르면) 모름이다. 여기까지는 증권사를 부르지 않고 그날의 한 번도 쓰지 않는다.
 - **증권사의 오늘 주문.** 회차가 계좌를 조회하고 맞춰 본 바로 뒤에 `BrokerClient.get_day_orders`([외부 연결 설계 5.2](Connectors.md#52-brokerclient))로 그날의 주문을 모두 읽는다. 주문 기록의 그날 `placed` 줄과 주문 번호, 종목, 방향, 수량이 모두 같은 것만 아는 주문이다([unknown_day_orders](../../../src/roboframework/trading/fills.py#unknown_day_orders)). 모르는 주문이 한 건이라도 있으면 `RECONCILE_STOPPED`이고, 다 읽지 못하거나 읽다가 어떤 오류든 나면 `BROKER_ERROR`다. 앱에서 낸 정정과 취소도 새 번호의 주문이라 모르는 주문이다. 시험 회차도 같다. 둘 다 회차를 시작한 뒤이므로 그날의 한 번을 쓴다. 모의는 이 조회를 하지 않는다.
-
-아직 보지 않는 것: 스스로 잠그기(9단계).
+- **스스로 잠근 것.** `stopped.json`이 있거나 읽을 수 없으면 진짜 회차는 위의 표보다 먼저 `LIVE_REFUSED`다. 시험 회차는 그대로 돌고, 메시지에 잠긴 까닭과 주문이 나가지 않는다는 말을 더한다. 주문마다 내기 앞에도 다시 본다. 언제 잠그고 어떻게 푸는지는 [실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)에 있다.
 
 ## 9. 명령
 
@@ -429,14 +431,15 @@ src/roboframework/trading/
 | `check-session [--json]` | 회원 계정의 로그인 상태를 확인하고 필요하면 갱신하거나 저절로 다시 로그인한다([9.7.8](#978-저절로-다시-로그인하기)). 상태 이름 하나를 출력한다. `--json`이면 `{"status": "<상태>", "detail": "<고정된 글>"}` 한 줄이다. 종료 코드는 `ok`·`renewed`·`signed_in_again`이 0, 다른 상태(`not_configured` 포함)가 1이다. 이 명령이 없는 옛 판은 argparse의 `invalid choice`로 2다. |
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
 | `auto on\|off\|status [--reason TEXT]` | [자동 투자 스위치](#63-자동-투자-스위치)를 켜고 끄고 본다. 상태(`on`·`off`), 바꾼 시각과 곳, 까닭, 문제(망가진 파일)를 출력한다. `on`은 실전 계좌면 거부하고 1, 쓰지 못하면 1, 틀린 까닭(200자 넘음, 제어 문자)은 2다. 긴급 정지는 바꾸지 않는다. `status`는 망가진 파일이면 꺼짐과 문제를 출력하고 0이다. |
-| `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액([5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 회차가 없으면 `None`)과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없거나 정지 파일을 볼 수 없으면 `unknown`), 자동 투자 스위치(`on`·`off`, 망가진 파일이면 까닭)를 출력한다. 증권사를 부르지 않는다. |
+| `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액([5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 회차가 없으면 `None`)과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없거나 정지 파일을 볼 수 없으면 `unknown`), 자동 투자 스위치(`on`·`off`, 망가진 파일이면 까닭)를 출력한다. 실전으로 정했으면 스스로 잠근 까닭(`live stop:`, 없으면 `no`)도 보인다. 증권사를 부르지 않는다. |
+| `live clear --reason TEXT` | 실전이 스스로 잠근 것을 푼다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 터미널에서만 된다. `live permit`과 `live revoke`는 [같은 문서의 3.4](EngineLive.md#34-허가와-실전-연결의-코드)에 있다. |
 
 ### 9.5 종료 코드
 
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `check-session`의 `ok`·`renewed`·`signed_in_again`, `sync`가 건너뛴 회차 없이 끝남 |
-| 1 | 멈춤. `DONE`·`ALREADY_RAN`·`AUTO_OFF`가 아닌 회차 상태, 받아들이기 거부(미체결 주문, 정한 계좌가 아님, 가격 없음), 실전으로 정함(허가 없음, 구현 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패 |
+| 1 | 멈춤. `DONE`·`ALREADY_RAN`·`AUTO_OFF`가 아닌 회차 상태, 받아들이기 거부(미체결 주문, 정한 계좌가 아님, 가격 없음), 실전으로 정함(허가 없음, 구현 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패, 실전이 스스로 잠근 회차(`DONE`이어도) |
 | 2 | 설정·입력 오류. 환경 변수가 없거나 틀림(`ROBOFRAMEWORK_ACCOUNT`의 모르는 이름 포함), 목표 파일 오류, 주문 조정 파일 오류(없음, 모양, 다른 날, 다른 목표 파일), 잘못된 인자(`fills`의 날짜 포함) |
 | 3 | 거부. 회차는 `DONE`이지만 위험 관리가 거부한 주문이 하나 이상 있음 |
 | 4 | 자동 투자 꺼짐. 회차가 `AUTO_OFF`(시험 회차 포함). 고장이 아니므로 1과 나눈다 |
@@ -465,6 +468,7 @@ src/roboframework/trading/
 - 키 값과 계좌 번호는 넣지 않는다. 금액·수량은 문자열이다.
 - [계좌의 이름](#81-정한-계좌)을 정한 회차에만 맨 바깥에 `"account": "paper"`나 `"live"`가 붙는다.
 - [주문 조정 파일](#910-주문-조정-파일)로 돈 회차에만 `adjust`(`{"file_sha256", "changes": [{"symbol", "before", "after"}]}`, 수량은 문자열)가 붙는다. 조정 없이 돈 회차의 모양은 그대로다.
+- 실전이 [스스로 잠근](EngineLive.md#73-이상이-났을-때) 회차에만 맨 바깥에 `"stopped": "<까닭>"`이 붙는다. `status`가 `done`이어도 붙을 수 있다.
 - [나눌 수 없는 매도](#64-한도를-넘는-매도-나누기)의 `decisions[]` 항목에만 `"unsplittable": true`가 붙는다. 그 밖의 항목에는 칸이 없다(거짓으로 적지 않는다).
 
 ### 9.7 투자 이력 올리기
@@ -643,7 +647,7 @@ src/roboframework/trading/
 
 ### 9.9 체결 내역
 
-`fills [--date YYYY-MM-DD]`는 증권사에서 그날(거래소 날짜, 기본은 지금의 서울 날짜) 체결을 읽어 [주문 기록](#3-주문-기록)에 `fill` 줄로 더한다(E973, E986). [record_fills](../../../src/roboframework/trading/fills.py#record_fills)`(journal, broker, *, day, cost_model, at, account=AccountMode.PAPER) -> `[FillReport](../../../src/roboframework/trading/fills.py#FillReport)가 하고, 명령은 그 결과를 출력한다. 읽기만 하고 주문하지 않는다. 회차와 맞춰 보기, 위험 관리는 `fill` 줄을 쓰지 않는다.
+`fills [--date YYYY-MM-DD]`는 증권사에서 그날(거래소 날짜, 기본은 지금의 서울 날짜) 체결을 읽어 [주문 기록](#3-주문-기록)에 `fill` 줄로 더한다(E973, E986). [record_fills](../../../src/roboframework/trading/fills.py#record_fills)`(journal, broker, *, day, cost_model, at, account=AccountMode.PAPER, stop=None) -> `[FillReport](../../../src/roboframework/trading/fills.py#FillReport)가 하고, 명령은 그 결과를 출력한다. 읽기만 하고 주문하지 않는다. 회차와 맞춰 보기, 위험 관리는 `fill` 줄을 쓰지 않는다.
 
 - 체결은 [BrokerClient.get_fill_summaries](Connectors.md#52-brokerclient)`(day)`로 읽는다. 증권사 주문 하나마다 그날까지 합친 수량과 평균가다. 체결 한 건마다가 아니다.
 - 기록의 잠금을 잡고 읽고 쓴다. 회차가 도는 중이면 잠금을 못 잡아 멈춘다(종료 코드 1).
@@ -653,6 +657,7 @@ src/roboframework/trading/
 - **맞지 않음**: 이은 주문과 종목 코드나 매수·매도가 다르면 `mismatch` 문제로 알리고 적지 않는다. 한 주문(정정 포함)의 합친 체결 수량이 주문 수량을 넘으면 적고 `overfilled` 문제로 알린다.
 - `filled_quantity`는 그 증권사 주문의 합친 수량, `added_quantity`는 앞 줄보다 늘어난 수량, `average_price`·`filled_amount`·`ordered_at`·`notified_at`은 증권사가 준 값이다. 종목(`instrument`)과 `client_order_id`는 우리 주문의 것이다.
 - **비용**: `fee`, `tax`는 증권사가 준 값이고 주지 않으면 `null`이다. 0으로 적지 않는다. 한국투자증권 모의 계좌는 주지 않는다(5.5.8). `estimated_cost`는 [KisCostModel](Allocation.md#35-kiscostmodel)의 그날 값으로 `filled_quantity`를 `average_price`에 사고판다고 어림한 수수료와 세금의 합이다. 이름대로 어림이며 실제 값과 섞지 않는다.
+- **실전에서만**: `stop`([LiveStop](../../../src/roboframework/trading/live_stop.py#LiveStop))을 받아 [스스로 잠근다](EngineLive.md#73-이상이-났을-때). 또 `get_day_orders`로 그날의 주문을 모두 읽어, 기록에 없는 것(체결되지 않은 것도)을 `unknown_order`로, 우리가 냈는데 증권사가 모르는 것을 `missing_order`로 알린다. `overfilled`는 새로 적은 줄만이 아니라 기록에 있는 그날의 합 모두로 본다. 다 읽지 못하면 `BrokerError`다. 모의는 이 조회를 하지 않는다.
 - 금액·수량은 `Decimal`의 글, 시각은 ISO 8601이다. 계좌번호와 키는 넣지 않는다.
 
 | 종료 코드 | 뜻 |
@@ -918,6 +923,7 @@ src/roboframework/trading/
 | [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py) | [실전 장부](EngineLive.md#61-장부의-코드): 줄마다 끊기, 자르기(끝의 `length`도), 한 바이트 바꾸기, 해시를 다시 셈한 바꾸기, 머리 파일이 없거나 옛것, 쓰다 끊긴 것과 맞추기, 가득 찬 디스크, 정수가 아닌 번호, 앞날의 묶음에서 물러나기, 달마다의 답의 표, 적지 않는 줄, 가리키는 파일의 견줌, 묶음의 한 달에 이어 굳힘, 실전 목표의 사본 고르기, 실전 쪽 정책의 폴더, 변수를 빠뜨림, 남이 쥔 잠금 앞에서 읽기는 한도까지만 기다리고 쓰기는 풀릴 때까지 기다림 |
 | [trading/test_live_permit](../../../tests/unit/roboframework/trading/test_live_permit.py) | [허가와 account.json](EngineLive.md#34-허가와-실전-연결의-코드): 칸을 하나씩 틀리게, 기간의 길이, 번호, 링크와 하드 링크, 주인과 권한, 큰 파일, 확인값, `live permit`이 지금은 어느 단계도 만들지 않음, 조건을 모두 채웠을 때의 만들기와 한 단계씩 건너뛰기, 이미지에서 번호 읽기(가짜 docker), `live revoke` |
 | [trading/test_open_broker](../../../tests/unit/roboframework/trading/test_open_broker.py) | [실전 연결을 만드는 하나](EngineLive.md#34-허가와-실전-연결의-코드): 허가가 없으면 키도 읽지 않음, 확인값이 다름, 실전 모듈을 가져오거나 `allow_live`를 참으로 주는 곳이 하나뿐(소스를 훑음), 진짜 파일로 이은 첫 받아들이기와 시험 회차, 장부와 다른 묶음, 기록에 없는 오늘 주문, 다 읽지 못한 오늘 주문, 진짜 실전 구현과 가짜 HTTP로 이은 주문마다의 허가(단계, 연결 뒤와 토큰을 받는 사이의 바뀜)와 주문 기록, 상수가 거짓이면 요청 0건 |
+| [trading/test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py) | [스스로 잠그기](EngineLive.md#73-이상이-났을-때): 이상마다 잠기고 다음 날도 부르지 않음, 주문하다 죽음, 잠그지 못하거나 풀지 못함, 읽을 수 없는 파일, 잠그지 않는 멈춤, 시험 회차, 체결 적기의 문제와 다시 하기, `live clear`가 다른 것을 풀지 않음과 거절, 모의에는 듣지 않음 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |

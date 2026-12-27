@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
 """
 
+import contextlib
 import enum
 import re
 from collections.abc import Callable, Mapping
@@ -21,6 +22,7 @@ from roboframework.broker import (
     Order,
     OrderRequest,
     OrderSide,
+    OrderStatus,
     OrderType,
 )
 from roboframework.market import AssetClass, Currency, Instrument, require_decimal
@@ -92,6 +94,15 @@ class RunResult:
     allocation: Allocation | None = None
     adjusted: AdjustedTrades | None = None
     unsplittable: frozenset[str] = frozenset()
+    # 실전이 스스로 잠근 까닭. 모의에서는 늘 None이다.
+    stopped: str | None = None
+
+
+# 실전이면 스스로 잠그는 끝(EngineLive.md 7.3).
+_LOCKING = frozenset({
+    RunStatus.JOURNAL_ERROR, RunStatus.WRONG_ACCOUNT, RunStatus.LIVE_ACCOUNT, RunStatus.INTERRUPTED,
+    RunStatus.RECONCILE_STOPPED, RunStatus.PLACE_FAILED,
+})  # fmt: skip
 
 
 class _Stop(Exception):
@@ -305,12 +316,51 @@ class OrderRunner:
         try:
             with self._journal.lock():
                 self._dry_run = dry_run
-                result = self._locked_run(target, checked, run_name, run_id, day, adjust, live)
+                result = self._guarded_run(target, checked, run_name, run_id, day, adjust, live)
         except JournalLockedError as error:
             result = RunResult(status=RunStatus.LOCKED, message=str(error))
         finally:
             self._dry_run = False
         return replace(result, dry_run=dry_run)
+
+    def _guarded_run(
+        self,
+        target: TargetWeights,
+        prices: dict[Instrument, Decimal],
+        run_name: str,
+        run_id: str,
+        day: date,
+        adjust: OrderAdjust | None,
+        live: "_LiveRun | None",
+    ) -> RunResult:
+        """회차를 돌고, 실전의 진짜 회차에 이상이 있었으면 스스로 잠근다. 시험 회차는 잠그지 않는다."""
+        if live is None:
+            return self._locked_run(target, prices, run_name, run_id, day, adjust, live)
+        if self._dry_run:
+            result = self._locked_run(target, prices, run_name, run_id, day, adjust, live)
+            locked = live.guard.stop.refusal()
+            if locked is None:
+                return result
+            told = f"{locked}; no order goes out until live clear"
+            return replace(result, message=f"{result.message}; {told}" if result.message else told)
+        from roboframework.trading.live_guard import LivePermitError
+
+        stop = live.guard.stop
+        try:
+            result = self._locked_run(target, prices, run_name, run_id, day, adjust, live)
+        except BaseException as error:
+            with contextlib.suppress(LivePermitError):  # 적지 못해도 미리 건 잠금이 남아 있다
+                stop.lock(run_id, RunStatus.CRASHED.value, type(error).__name__, self._now())
+            raise
+        reason = result.stopped or (f"{result.status.value}: {result.message}" if result.status in _LOCKING else None)
+        try:
+            if reason is not None:
+                stop.lock(run_id, result.status.value, result.stopped or result.message, self._now())
+            elif live.is_armed:
+                stop.disarm(run_id)
+        except LivePermitError as error:
+            reason = f"{reason or 'the lock of this run stays'} ({error})"
+        return replace(result, stopped=reason)
 
     def _locked_run(
         self,
@@ -341,7 +391,8 @@ class OrderRunner:
             earlier = next((run for run in view.runs if run.startswith(f"{day.isoformat()}-")), None)
             if earlier is not None and not self._dry_run:
                 return RunResult(status=RunStatus.ALREADY_RAN, message=f"run {earlier} already started today")
-            refusal = live.refusal(self._now())
+            # 잠겨 있어도 시험 회차는 읽기만 하므로 돈다.
+            refusal = (None if self._dry_run else live.guard.stop.refusal()) or live.refusal(self._now())
             if refusal is None:
                 # 조회한 뒤에 모든 주문이 거부되면 그날의 한 번만 쓴다. 한도는 부르기 앞에 본다.
                 refusal = self._gate.settings_problem()
@@ -354,6 +405,14 @@ class OrderRunner:
             )
         if not view.adopted:
             return RunResult(status=RunStatus.NOT_ADOPTED, message="adopt the account first")
+        if live is not None and not self._dry_run:
+            # 끝나지 않으면 잠긴 채 남도록 먼저 적는다. 적지 못하면 시작하지 않는다.
+            from roboframework.trading.live_guard import LivePermitError
+
+            try:
+                live.is_armed = live.guard.stop.arm(run_id, self._now(), is_ordering=True)
+            except LivePermitError as error:
+                return RunResult(status=RunStatus.LIVE_REFUSED, message=f"live trading cannot be locked first: {error}")
         self._write("run_started", run=run_id, day=day.isoformat())
         progress = _Progress(run_id, live)
         try:
@@ -442,7 +501,27 @@ class OrderRunner:
         for decision in decisions:
             if decision.approved:
                 self._place(progress, decision.request, prices)
-        self._snapshot(run_id, "after", fail=False)
+        after = self._snapshot(run_id, "after", fail=False)
+        if progress.live is not None:
+            progress.stopped = self._trouble_after(progress, after, day)
+            if progress.stopped is not None:
+                self._write("error", run=run_id, error=progress.stopped)
+
+    def _trouble_after(self, progress: "_Progress", after: AccountSnapshot | None, day: date) -> str | None:
+        """실전의 회차 뒤에 본 이상. 낸 주문을 그날의 판정과, 증권사의 오늘 주문을 기록과 견준다."""
+        placed = [order.request for order in progress.orders]
+        approved = [decision.request for decision in progress.decisions if decision.approved]
+        if placed != approved[: len(placed)] or (progress.status is RunStatus.DONE and len(placed) != len(approved)):
+            return "the placed orders are not the approved ones"
+        if any(order.status is OrderStatus.REJECTED for order in progress.orders):
+            return "the broker rejected an order"
+        if after is None:
+            return "the account after the orders is unknown"
+        try:
+            self._check_day_orders(day)
+        except _Stop as stop:
+            return f"after the orders: {stop.message}"
+        return None
 
     def _check_day_orders(self, day: date) -> None:
         """증권사의 오늘 주문 가운데 기록에 없는 것이 있거나 다 읽지 못하면 멈춘다."""
@@ -624,12 +703,13 @@ def _order_value(request: OrderRequest, prices: Mapping[Instrument, Decimal]) ->
     return request.quantity * price * request.instrument.multiplier
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _LiveRun:
     guard: "LiveGuard"
     targets_sha256: str | None
     cash_only: bool
     dry_run: bool
+    is_armed: bool = False
 
     def refusal(self, now: datetime, placing: OrderSide | None = None) -> str | None:
         return self.guard.refusal(
@@ -638,7 +718,7 @@ class _LiveRun:
             cash_only=self.cash_only,
             dry_run=self.dry_run,
             placing=placing,
-        )
+        ) or (None if placing is None else self.guard.stop.order_refusal())
 
 
 class _Progress:
@@ -654,6 +734,7 @@ class _Progress:
         self.allocation: Allocation | None = None
         self.adjusted: AdjustedTrades | None = None
         self.unsplittable: frozenset[str] = frozenset()
+        self.stopped: str | None = None
 
     def result(self) -> RunResult:
         return RunResult(
@@ -667,4 +748,5 @@ class _Progress:
             allocation=self.allocation,
             adjusted=self.adjusted,
             unsplittable=self.unsplittable,
+            stopped=self.stopped,
         )

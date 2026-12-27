@@ -160,7 +160,7 @@
 | [live_permit](../../../src/roboframework/trading/live_permit.py) | 허가 파일과 `account.json`을 읽고 쓰고, 계좌의 확인값을 셈한다 |
 | [live_access](../../../src/roboframework/trading/live_access.py) | [LiveAccess](../../../src/roboframework/trading/live_access.py#LiveAccess): 허가, 계좌의 짝, 장부를 파일에서 물을 때마다 새로 읽어 [LiveGuard](EngineTrading.md#82-실전에서만-보는-것)에 답한다 |
 | [open_broker](../../../src/roboframework/trading/open_broker.py) | 증권사 연결을 만드는 함수 하나 |
-| [live_commands](../../../src/roboframework/trading/live_commands.py) | `live permit`, `live revoke` |
+| [live_commands](../../../src/roboframework/trading/live_commands.py) | `live permit`, `live revoke`, `live clear`(7.3) |
 
 **허가 파일의 모양.** 3.2의 칸에 `format`(`roboframework.live-permit`), `format_version`(1), `image`(번호를 읽은 이미지의 ID)를 더한다. 칸은 꼭 이것뿐이다.
 
@@ -277,6 +277,7 @@ python -m roboframework.trading live revoke
 | 증권사 쪽의 하루 한 번 | 증권사의 오늘 주문 가운데 우리 기록에 없는 것이 있으면 멈춘다. 기록이 지워졌거나 다른 곳에서 주문한 때를 막는다 | 같음 |
 | 거래일 | 휴장일 파일로 본다. 파일이나 그해가 없으면 거래일이 아니다 | 같음 |
 | 시간대 | 개장부터 개장 30분 뒤까지만 시작한다(지금 매매 서비스의 기준과 같음). 주문마다 다시 보아 개장 45분 뒤가 지나면 남은 주문을 내지 않는다 | 보지 않음 |
+| 스스로 잠근 것 | `stopped.json`이 있거나 읽을 수 없으면 돌지 않는다. 읽기와 매매를 따로 막는 표는 [7.3](#73-이상이-났을-때)에 있다 | 됨. 까닭을 말한다 |
 | 그 밖 | 허가(`sell`이면 매수를 모두 거절하고 목표가 현금이어야 함), 계좌의 짝, 장부, 스위치, 긴급 정지 | 같음(`read` 허가로 됨) |
 
 - 승인이 필요 없는 날(`run`의 보통 날, `sell`)에는 허가를 만든 것이 승인이다. 나머지 줄은 모두 그대로 본다. `sell`은 현금으로 바뀐 바로 뒤에도 묻지 않는다. 파는 것이 늦어지지 않게 하기 위해서다.
@@ -454,6 +455,42 @@ python -m roboframework.trading live revoke
 - 회차 뒤의 조회 실패, 장 마감 뒤 체결 적기의 문제
 - 낸 주문 수나 금액이 그날의 판정과 다름, 승인한 목록에 없던 주문이 증권사에 있음
 
+**잠그는 코드.** [LiveStop](../../../src/roboframework/trading/live_stop.py#LiveStop)이 계좌 폴더의 `stopped.json`([AccountPaths.live_stop_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_stop_file))을 쓰고 읽는다. 회차와 `fills`가 주문 기록의 잠금 안에서 부른다.
+
+- **먼저 잠그고, 탈 없이 끝나면 푼다.** 진짜 회차는 `run_started` 앞에 `status`가 `running`인 파일을 만들고, 이상 없이 끝났을 때만 지운다. 그래서 전원이 나가거나, 프로세스가 죽거나, 디스크가 차서 까닭을 적지 못해도 잠긴 채 남는다. 먼저 만들지 못하면 증권사를 부르지 않고 `LIVE_REFUSED`다. 끝난 뒤 지우지 못한 것도 잠긴 것이다.
+- **파일이 있으면 잠긴 것이다.** 읽을 수 없는 것, 모양이 다른 것, 링크, 남이 쓸 수 있는 것도 같다. 잠겼으면 진짜 회차는 증권사를 부르지 않고 `LIVE_REFUSED`이며 그날의 한 번을 쓰지 않는다. 읽기는 된다(아래의 표). 처음 적은 **이상**을 남기고 뒤의 것으로 덮지 않는다. `running`은 이상이 아니라 끝나지 않았다는 표라서, 누가 건 것이든 진짜 이상이 나면 그 까닭으로 바꿔 적고 끝나지 않은 일의 이름을 글에 남긴다.
+- **잠그는 회차의 끝**: `JOURNAL_ERROR`, `WRONG_ACCOUNT`, `LIVE_ACCOUNT`, `INTERRUPTED`, `RECONCILE_STOPPED`(기록에 없는 오늘 주문도 이것이다), `PLACE_FAILED`, `CRASHED`. 상태가 무엇이든 주문 뒤에 본 다음도 잠근다: 낸 주문이 판정을 지난 것과 다름, 증권사가 받자마자 거절한 주문, 뒤의 계좌 조회 실패, **주문 뒤에 다시 읽은 오늘 주문**에 기록에 없는 것이 있거나 읽지 못함.
+- **잠그지 않는 것**: 긴급 정지, 꺼진 스위치, 허가·승인·거래일·한도의 거절, 주문 앞의 조회 실패와 계좌 상태·자금 배분의 실패. 주문이 나가지 않았고 다음 회차가 처음부터 다시 본다. **목표의 묶음이 장부와 다르거나 장부를 모르는 것**(4.2의 3)도 `WRONG_ACCOUNT`지만 잠그지 않는다. 새 묶음의 첫날 앞이나 끊긴 바꾸기처럼 보통 있는 일이고, 회차마다 다시 본다. 목표 파일의 계좌 이름이 다른 것과 키가 다른 계좌의 것은 잠근다.
+- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 모의의 폴더를 잘못 가리킨 때다. 그때도 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
+- **체결 적기**(`fills`)도 먼저 잠그고 시작한다. 실전에서는 그날의 주문을 모두 읽어 기록의 `placed` 줄과 양쪽으로 견주는 것을 더한다([9.9](EngineTrading.md#99-체결-내역)). 문제가 하나라도 있거나 기록이 깨졌으면 까닭을 적는다. **증권사를 읽지 못했으면 `running`인 채 남고, 같은 날의 `fills`를 다시 해서 문제 없이 끝나면 풀린다.** 매매 서비스가 되풀이해 부르므로 잠깐 끊긴 것에 사람을 부르지 않기 위해서다. 끝내 읽지 못하면 사람이 풀 때까지 잠겨 있다. **저절로 풀리는 것은 읽지 못한 것뿐이다.** 읽지 못한 날이 둘이면 `run_id`에 둘을 빈칸으로 이어 적고, 둘을 모두 다시 해야 풀린다. 읽다가 이미 찾은 문제가 있으면 나머지를 읽지 못했어도 그 문제로 잠근다. `fill` 줄만 적고 끊긴 앞의 시도가 있을 수 있으므로, 끝에 기록에서 그날의 합친 체결 수량을 모두 다시 셈해 `overfilled`를 찾는다. 회차가 잠근 것은 `fills`가 풀지 않는다. `fills`를 아예 부르지 않은 날은 이 잠금이 알지 못하고, 다음 회차의 맞춰 보기가 본다.
+- 잠근 회차의 결과에는 `stopped`(까닭)가 붙고 종료 코드는 1이다([9.6](EngineTrading.md#96-회차-결과-파일)). `status`는 실전이면 `live stop:` 줄을 보인다.
+
+```json
+{"format": "roboframework.live-stop", "format_version": 1, "account": "live", "at": "2027-01-04T09:00:12+09:00",
+ "run_id": "2027-01-04-daily", "status": "place_failed", "message": "order 20270104-daily-001 failed: BrokerError"}
+```
+
+**읽기와 매매를 따로 막는다**(사용자 결정). 이상이 생겨도 까닭을 찾으려면 계좌를 보아야 하므로 매매만 막는다. 증권사를 부르지 않는 `status`는 어느 때나 된다.
+
+| 막는 것 | 조회(`fills`, 받아들이기) | 시험 회차 | 주문 |
+| --- | --- | --- | --- |
+| 긴급 정지 | 됨 | 계좌를 읽고 목록까지 만든다. 주문은 모두 거부로 보이고 `HALTED`다 | 안 됨 |
+| 꺼진 스위치 | 됨 | 안 됨. 계좌를 읽지 않고 `AUTO_OFF`다 | 안 됨 |
+| 스스로 잠그기 | 됨 | 됨. 잠겨 있어 주문이 나가지 않는다는 말과 까닭을 메시지에 적는다 | 안 됨 |
+| 허가 없음 | 안 됨. 키도 읽지 않는다 | 안 됨 | 안 됨 |
+| 허가의 기간이 지남(앞도) | 안 됨 | 안 됨 | 안 됨 |
+
+- **잠긴 동안 증권사 연결은 `read`로만 열린다.** 허가가 `ask`, `run`, `sell`이어도 [LiveAccess.order_level](../../../src/roboframework/trading/live_access.py#LiveAccess.order_level)이 `read`를 준다. 회차를 거치지 않고 주문을 부르는 코드가 있어도 연결이 보내지 않는다. 회차 자신도 주문마다 잠금을 다시 본다. 막는 자리가 둘이다.
+- 도는 회차도 `running`으로 잠겨 있다. 주문할 수 있는 것은 **그 표를 만든 바로 그 프로세스의 회차**뿐이다([LiveStop.order_refusal](../../../src/roboframework/trading/live_stop.py#LiveStop.order_refusal)). 죽은 회차가 남긴 표, `fills`의 표, 다른 일의 이름이 더해진 표로는 주문하지 못한다.
+- 시험 회차의 종료 코드와 상태는 잠기지 않은 때와 같다. 시험 회차, 조회, 받아들이기가 잘 되어도 이상의 잠금은 풀리지 않는다. 기록이 깨졌거나 끝나지 않은 회차가 있으면 시험 회차도 그 까닭으로 멈춘다.
+
+**푸는 명령.** `python -m roboframework.trading live clear --reason <까닭>`. 다른 `live` 명령처럼 터미널에서만 되고, `ROBOFRAMEWORK_ACCOUNT=live`, 계좌 폴더, 실전 장부의 폴더가 정해져 있어야 한다. 아니면 아무것도 만들지 않고 1로 끝난다.
+
+- 주문 기록을 읽을 수 없거나, 다른 계좌의 것이거나, 끝나지 않은 회차가 있으면 풀지 않는다. 풀어도 바로 다시 잠기기 때문이다. 계좌를 다시 받아들이면 끝나지 않은 회차가 정리된다. 받아들이기는 잠겨 있어도 된다.
+- 잠근 파일의 내용과 푼 까닭을 `live_clears.jsonl`([AccountPaths.live_clears_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_clears_file))에 한 줄로 남긴 뒤 지운다. 남기지 못하면 풀지 않는다. 지운 뒤 다시 보아 여전히 잠겨 있으면(폴더에 다른 사용자의 쓰기 권한이 있는 때 등) 풀었다고 하지 않고 1로 끝난다.
+- **긴급 정지, 스위치, 허가는 건드리지 않는다.** 그 가운데 아직 주문을 막는 것을 하나씩 말한다. 잠겨 있지 않으면 그렇게 말하고 0이다.
+- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)이다.
+
 사람이 하는 차례다.
 
 1. **`/halt`를 보낸다.** 까닭을 찾기 앞에 먼저 한다.
@@ -462,7 +499,7 @@ python -m roboframework.trading live revoke
 4. 아니면 기록을 **치우거나 고치지 않고** 폴더째 복사해 둔다. 리드가 그것으로 까닭을 찾는다.
 5. 보유를 그대로 둘지, 앱에서 팔지 정한다. 모르겠으면 그대로 두고 매매만 멈춘다.
 6. 까닭을 고치고, 같은 고장을 가짜 증권사의 시험으로 더한다.
-7. 계좌를 다시 받아들이고 `live clear`를 한 뒤 긴급 정지를 푼다. 실전의 스위치도 켜져 있는지 본다. 허가는 `ask`로 낮추고 승인한 날을 처음부터 다시 센다.
+7. 계좌를 다시 받아들인다. **`live clear`는 그날의 `fills`가 끝난 뒤에** 한다. 앞에 풀면 그날의 체결에서 찾을 이상을 보지 않고 푼 것이 되고, `fills`가 같은 까닭으로 다시 잠근다. 그 뒤 긴급 정지를 푼다. 실전의 스위치도 켜져 있는지 본다. 허가는 `ask`로 낮추고 승인한 날을 처음부터 다시 센다.
 
 같은 이상이 두 번 나거나 까닭을 찾지 못하면 허가를 없애고 모의로만 돌린다. 누적 손실 한도에 닿은 것은 고장이 아니지만 매수가 멈추고, 계속할지 사용자가 정한다.
 

@@ -152,7 +152,7 @@ def _live_files(tmp_path: Path, env: dict[str, str], paths: AccountPaths) -> Non
     env["ROBOFRAMEWORK_RISK_SETTINGS"] = str(files / "risk.toml")
     env["ROBOFRAMEWORK_MARKET_HOLIDAYS"] = str(files / "holidays.json")
     env["ROBOFRAMEWORK_TELEGRAM_DIR"] = str(files / "telegram")
-    paths.folder.mkdir(exist_ok=True)
+    paths.folder.mkdir(mode=0o700, exist_ok=True)
     switch = {"enabled": True, "changed_at": "2026-12-23T00:00:00+00:00", "changed_by": "command", "reason": None}
     paths.auto_trading_file.write_text(json.dumps(switch), encoding="utf-8")
 

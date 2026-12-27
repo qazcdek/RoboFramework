@@ -4,14 +4,16 @@
 """
 
 import json
+import re
 from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from roboframework.broker import AccountMode, OrderSide
+from roboframework.market import Market
 from roboframework.marketdata.files import write_private_file
-from roboframework.notify.live import LIVE_HEAD, LiveOrder, live_approval, live_not_approved
+from roboframework.notify.live import LIVE_HEAD, LiveOrder, _one_line, live_approval, live_not_approved
 from roboframework.risk.limits import DEFAULT_HALT_FILE_NAME, RiskSettingsError, load_settings
 from roboframework.services.halt_place import is_outside
 from roboframework.services.order_preview import OrderPreview
@@ -22,12 +24,69 @@ if TYPE_CHECKING:
     from roboframework.services.trading import TradingServiceSettings
 
 __all__ = [
-    "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "approval_text", "live_not_approved", "live_problems", "live_request_id", "service_problems",
-    "write_request",
+    "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "approval_text", "live_not_approved", "live_problems", "live_request_id",
+    "locked_text", "service_problems", "trouble_text", "write_request",
 ]  # fmt: skip
 
 LIVE_HALT_DIR_ENV = "ROBOFRAMEWORK_LIVE_HALT_DIR"
 AUTO_OFF_LIVE_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 실전은 컴퓨터의 명령으로만 켠다."
+
+# 스스로 잠긴 뒤의 회차가 `live_refused`로 끝날 때 메시지의 앞(trading/live_stop.py의 글).
+LOCKED_MESSAGE = "live trading is locked"
+_UNTIL_CLEAR = "까닭을 본 뒤 `live clear`를 하기 전에는 다음 날에도 주문하지 않아요."
+_CAUSE_LIMIT = 300
+_LOCKED_SINCE = re.compile(r"live trading is locked since (\S+): (.*)", re.DOTALL)
+_LOCKED_UNFINISHED = re.compile(r"live trading is locked: (\S+) started at (\S+) and did not finish")
+
+
+def locked_text(stopped: object, message: object) -> str | None:
+    """실전이 이번에 스스로 잠갔거나(stopped) 이미 잠겨 거절했을(message) 때의 글. 둘 다 아니면 None이다.
+
+    까닭은 계좌번호와 키 꼴을 가린 뒤 자른다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    if isinstance(stopped, str):
+        return f"실전이 스스로 잠겼어요. {_UNTIL_CLEAR}\n까닭: {_cause(stopped)}"
+    if not isinstance(message, str) or not message.startswith(LOCKED_MESSAGE):
+        return None
+    return f"실전이 스스로 잠긴 채라 주문하지 않았어요. {_UNTIL_CLEAR}\n까닭: {_locked_cause(message)}"
+
+
+def trouble_text(trading_dir: Path) -> str:
+    """실전의 주문 명령이나 체결 적기가 끝나지 못한 뒤의 글. 잠금 파일을 보고 잠겼는지와 할 일을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.trading.live_stop import LiveStop
+
+    look = "증권사 앱에서 오늘의 주문과 체결을 확인하세요."
+    refusal = LiveStop(AccountPaths(trading_dir)).refusal()
+    if refusal is None:
+        return f"{look} 실전은 잠기지 않았어요. 다음 거래일의 회차가 주문하기 앞에 기록과 증권사를 다시 견줘요."
+    return f"실전이 잠겨 있어요. {look} {_UNTIL_CLEAR}\n까닭: {_locked_cause(refusal)}"
+
+
+def _locked_cause(message: str) -> str:
+    if found := _LOCKED_UNFINISHED.fullmatch(message):
+        risk = "" if found[1].startswith("fills-") else " 그때 주문이 나갔을 수 있어요."
+        return f"{_when(found[2])}에 시작한 {_cause(found[1])} 이 끝나지 않은 채 남았어요.{risk}"
+    if found := _LOCKED_SINCE.fullmatch(message):
+        return f"{_when(found[1])}에 잠김, {_cause(found[2])}"
+    return _cause(message.removeprefix(LOCKED_MESSAGE).removeprefix(": "))
+
+
+def _cause(text: str) -> str:
+    line = _one_line(text) or "적지 않음"
+    return line if len(line) <= _CAUSE_LIMIT else line[:_CAUSE_LIMIT] + "…"
+
+
+def _when(text: str) -> str:
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return "알 수 없는 때"
+    return f"{at.astimezone(Market.KR.timezone):%m-%d %H:%M}" if at.tzinfo is not None else "알 수 없는 때"
 
 
 def service_problems(settings: "TradingServiceSettings") -> list[str]:

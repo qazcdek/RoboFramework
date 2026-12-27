@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from roboframework.broker import AccountMode, OrderSide
@@ -17,6 +18,9 @@ from roboframework.market import require_aware, require_decimal
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
 from roboframework.trading.accounts import AccountPaths
+
+if TYPE_CHECKING:
+    from roboframework.trading.live_stop import LiveStop
 
 _SEOUL = ZoneInfo("Asia/Seoul")
 # @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
@@ -99,6 +103,8 @@ class LiveInputs:
     wrong_targets: Callable[[Path, str | None, date], str | None] = _targets_unknown
     # 첫 받아들이기가 첫 줄을 쓰기 앞에 부른다.
     record_account: Callable[[], None] = _cannot_record
+    # 연결과 회차가 함께 쓰는 잠금. 회차가 건 표로 연결도 주문을 보내게 한다. 없으면 LiveGuard가 만든다.
+    stop: "LiveStop | None" = None
 
 
 class LiveGuard:
@@ -110,6 +116,10 @@ class LiveGuard:
     def __init__(
         self, *, paths: AccountPaths, inputs: LiveInputs, holidays: Path | None, telegram: Path | None
     ) -> None:
+        # live_stop은 이 모듈의 예외를 쓴다.
+        from roboframework.trading.live_stop import LiveStop
+
+        self.stop = inputs.stop or LiveStop(paths)
         self._paths = paths
         self._inputs = inputs
         self._calendar = None if holidays is None else MarketCalendar(holidays)
