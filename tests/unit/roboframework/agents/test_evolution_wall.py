@@ -704,8 +704,16 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         code = file.read_text(encoding="utf-8")
         found = [code.splitlines()[int(item.split(":")[1]) - 1].strip() for item in _reaches_bundle_month(code, module)]
         # 답의 폴더와 실전의 네 변수는 금지한 변수의 목록에 한 번씩만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 세고 실제 수익(참고)을 읽는다.
-        allowed = {"env.py": 5, "retrain_judge.py": 4}.get(file.name, 0)
+        # 실전 장부를 읽는 곳은 retrain_live 하나고, 그 자리를 받는 것은 다시 학습의 설정뿐이다(EngineRetrain.md 9.8).
+        allowed = {"env.py": 5, "retrain_judge.py": 4, "retrain_state.py": 2, "retrain_live.py": 7}.get(file.name, 0)
         assert len(found) == allowed, (module, found)
+        assert "retrain_live" not in code or file.name.startswith("retrain"), module
+        if file.name == "retrain_live.py":  # 장부를 읽는 함수와 제안의 모양뿐이다. 한 달을 세는 모듈과 순수익의 답은 없다.
+            assert sorted({line.split("#")[0].strip() for line in found}) == [
+                "from roboframework.trading.live_ledger import LiveLedgerCut, LiveLedgerError, read_ledger",
+                "from roboframework.trading.live_offer import LiveOffer",
+                "from roboframework.trading.live_offer import OFFER_DAYS, LiveOffer",
+                "if places.live_ledger is None:", "ledger = read_ledger(places.live_ledger)", "return places.live_ledger is None and places.live_pointer is None"]
         if file.name == "retrain_judge.py":
             assert found == ["from roboframework.trading.accounts import AccountPaths",
                              "from roboframework.trading.records import decode_instrument, decode_snapshot",
@@ -728,6 +736,7 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
             "reports/2026-12.json": {"format": "roboframework.retrain-report", "m": SENTINEL},
             "work/2027-01/state.json": {"format": "roboframework.retrain-month", "m": SENTINEL},
             "live/current.json": {"format": "roboframework.policy-pointer", "m": SENTINEL},
+            "live-offer.json": {"format": "roboframework.live-offer", "fingerprint": SENTINEL},
             "notices.jsonl": {"key": "judged:2026-12", "code": SENTINEL},
             "live-ledger/bundles.jsonl": {"type": "planned", "from": "2027-01-04", "bundle": bundle},
             "live-ledger/bundles.head.json": {"number": 2, "sha256": SENTINEL},

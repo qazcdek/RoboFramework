@@ -70,6 +70,8 @@ class RetrainPlaces:
     trading_dir: Path | None = None
     confirmation_dir: Path | None = None
     holdout_dir: Path | None = None
+    live_ledger: Path | None = None
+    live_pointer: Path | None = None
     is_auto: bool = False
 
     @classmethod
@@ -113,7 +115,9 @@ class RetrainPlaces:
                    trade_gate_dir=Path(gate) if gate and Path(gate).is_absolute() else None, child_dirs=writable,
                    holidays_file=optional(MARKET_HOLIDAYS_ENV), trading_dir=optional("ROBOFRAMEWORK_TRADING_DIR"),
                    confirmation_dir=optional("ROBOFRAMEWORK_CONFIRMATION_DIR"),
-                   holdout_dir=optional("ROBOFRAMEWORK_HOLDOUT_DIR"), is_auto=swap == "auto")
+                   holdout_dir=optional("ROBOFRAMEWORK_HOLDOUT_DIR"),
+                   live_ledger=optional("ROBOFRAMEWORK_LIVE_LEDGER_DIR"),
+                   live_pointer=optional("ROBOFRAMEWORK_LIVE_POLICY_POINTER"), is_auto=swap == "auto")
 
     @property
     def live(self) -> Path:
@@ -396,6 +400,23 @@ def tell_change(places: RetrainPlaces, key: str, code: str | None, at: dt.dateti
         return False
     append_line(path, {"key": key, "code": code or "ok", "at": at.isoformat()})
     return True
+
+
+def last_told(places: RetrainPlaces, key: str) -> dt.datetime | None:
+    """key를 마지막으로 알린 때. 알린 적이 없으면 None.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#98-실전과-함께-도는-달의-코드
+    """
+    lines = _notices(places)[1]
+    return next((dt.datetime.fromisoformat(line["at"]) for line in reversed(lines) if line.get("key") == key), None)
+
+
+def tell_again(places: RetrainPlaces, key: str, code: str, at: dt.datetime) -> None:
+    """같은 까닭이라도 다시 적는다. 언제 다시 알릴지는 부르는 쪽이 last_told로 정한다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#98-실전과-함께-도는-달의-코드
+    """
+    append_line(_notices(places)[0], {"key": key, "code": code, "at": at.isoformat()})
 
 
 @dataclass(frozen=True)

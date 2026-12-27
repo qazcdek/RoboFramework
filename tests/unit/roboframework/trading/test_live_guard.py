@@ -6,6 +6,7 @@
 import hashlib
 import inspect
 import json
+import os
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +20,7 @@ from roboframework.risk import RiskGate
 from roboframework.trading import OrderJournal, OrderRunner, cli
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import AutoSwitch, AutoSwitchError, read_auto_switch, set_auto_switch
+from roboframework.trading.live_access import LEAVE_REQUEST_FILE, LiveAccess
 from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermitError, PermitLevel, live_request_id
 from roboframework.trading.runner import RunStatus
 
@@ -251,6 +253,54 @@ def test_buys_are_refused_under_a_sell_permit(live) -> None:
     assert "selling" in guard.refusal(**asked, placing=OrderSide.BUY)
 
 
+@pytest.mark.parametrize("level", [PermitLevel.ASK, PermitLevel.RUN])
+def test_an_unfinished_leave_buys_nothing(live, targets, level: PermitLevel) -> None:
+    """물러나기의 요청이 남았거나 있는지 모르면 승인이 있어도 앞 묶음으로 시작하지 않고, 도는 중에 생기면 남은 매수를 내지 않는다. 시험
+    회차와, 현금 목표로 파는 것과, `sell` 허가의 팔기는 그대로 된다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    live.level(level)
+    live.approve()
+    live.live.leaving = "the leave request is not finished"
+    assert "leave request" in live.refused()
+    assert live.run("run", "--targets", live.day, "--dry-run") == 0 and live.broker.placed == []
+    guard = LiveGuard.from_env(live.paths, live.answers(), live.env)
+    digest = hashlib.sha256(Path(live.day).read_bytes()).hexdigest()
+    asked = {"now": OPEN, "targets_sha256": digest, "dry_run": False}
+    assert "leave" in guard.refusal(**asked, cash_only=False, placing=OrderSide.BUY)
+    assert "leave" in guard.refusal(**asked, cash_only=True, placing=OrderSide.BUY)
+    assert guard.refusal(**asked, cash_only=False, placing=OrderSide.SELL) is None
+    assert guard.refusal(**asked, cash_only=True) is None
+    live.level(PermitLevel.SELL)
+    live.day = targets(account="live", target={"weights": [], "cash": "1"})
+    assert live.run("run", "--targets", live.day) == 0
+    assert [order.side for order in live.broker.placed] == [OrderSide.SELL]
+
+
+def test_the_leave_request_is_looked_for_in_the_ledger(tmp_path: Path) -> None:
+    """요청이 있으면 까닭이고, 장부의 폴더가 없거나 정하지 않았거나 볼 수 없는 것은 요청이 없는 것이 아니다. 링크와 깨진 파일도 있는 것이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    ledger, env = tmp_path / "ledger", {}
+    access = LiveAccess(AccountPaths(tmp_path / "account"), env, lambda: OPEN)
+    leaving = access.inputs().leaving
+    assert "unknown" in leaving()
+    env["ROBOFRAMEWORK_LIVE_LEDGER_DIR"] = str(ledger)
+    assert "unknown" in leaving()
+    ledger.mkdir()
+    assert leaving() is None
+    (ledger / LEAVE_REQUEST_FILE).symlink_to(tmp_path / "nothing")
+    assert "not finished" in leaving()
+    (ledger / LEAVE_REQUEST_FILE).unlink()
+    if os.geteuid() != 0:
+        ledger.chmod(0)
+        assert "unknown" in leaving()
+        ledger.chmod(0o700)
+    assert leaving() is None
+
+
 def test_only_on_known_trading_days(live) -> None:
     """휴장일, 모르는 해, 깨진 파일, 없는 변수는 모두 거절이다. 시험 회차도 같다.
 
@@ -392,7 +442,7 @@ def test_the_command_line_cannot_give_a_permit(live, monkeypatch) -> None:
     """
     unknown = LiveInputs()
     assert unknown.permit() is None and unknown.bundle_since() is None
-    assert unknown.wrong_account() and unknown.wrong_targets(Path("x"), None, date(2026, 12, 24))
+    assert unknown.leaving() and unknown.wrong_account() and unknown.wrong_targets(Path("x"), None, date(2026, 12, 24))
     with pytest.raises(LivePermitError):
         unknown.record_account()
     entry = Path(inspect.getfile(cli)).with_name("__main__.py").read_text(encoding="utf-8")

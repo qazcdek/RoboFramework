@@ -84,6 +84,10 @@ def _targets_unknown(path: Path, sha256: str | None, day: date) -> str:
     return "the live bundle is unknown"
 
 
+def _leaving_unknown() -> str:
+    return "whether the live bundle is being left is unknown"
+
+
 def _cannot_record() -> None:
     raise LivePermitError("the live account is unknown")
 
@@ -101,6 +105,8 @@ class LiveInputs:
     wrong_account: Callable[[], str | None] = _account_unknown
     # (목표 파일, 읽은 바이트의 해시, 날) → 목표의 묶음이 장부의 지금 것이 아니면 까닭.
     wrong_targets: Callable[[Path, str | None, date], str | None] = _targets_unknown
+    # 물러나기의 요청이 끝나지 않았거나 있는지 볼 수 없으면 까닭. 앞 묶음으로 사지 않게 한다.
+    leaving: Callable[[], str | None] = _leaving_unknown
     # 첫 받아들이기가 첫 줄을 쓰기 앞에 부른다.
     record_account: Callable[[], None] = _cannot_record
     # 연결과 회차가 함께 쓰는 잠금. 회차가 건 표로 연결도 주문을 보내게 한다. 없으면 LiveGuard가 만든다.
@@ -207,6 +213,11 @@ class LiveGuard:
             return "the live permit only allows reading"
         if permit.level is PermitLevel.SELL and (not cash_only or placing is OrderSide.BUY):
             return "the live permit only allows selling everything"
+        is_buying = placing is OrderSide.BUY or (placing is None and not cash_only)
+        if is_buying and permit.level is not PermitLevel.SELL and not dry_run:
+            leaving = self._inputs.leaving()
+            if leaving is not None:
+                return leaving
         if self._calendar is None:
             return f"{HOLIDAYS_ENV} is not set, so the trading day is unknown"
         try:

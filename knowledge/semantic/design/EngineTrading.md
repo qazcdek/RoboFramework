@@ -334,6 +334,7 @@ src/roboframework/trading/
 | 거래일 | `ROBOFRAMEWORK_MARKET_HOLIDAYS`의 휴장일 파일로 본다. 변수, 파일, 그해가 없으면 모름이라 거절한다 | 같음 |
 | 시간대 | 개장부터 30분([START_WITHIN](../../../src/roboframework/trading/live_guard.py#START_WITHIN)) 뒤까지만 시작한다. 개장 45분([ORDER_WITHIN](../../../src/roboframework/trading/live_guard.py#ORDER_WITHIN)) 뒤가 지나면 남은 주문을 내지 않는다. 늦게 여는 날은 그날의 개장부터 센다 | 보지 않음 |
 | 승인 | `ask`는 날마다, `run`은 묶음이나 정책의 첫 거래일부터 세 거래일([ASK_DAYS_AFTER_CHANGE](../../../src/roboframework/trading/live_guard.py#ASK_DAYS_AFTER_CHANGE)) 동안 있어야 한다. `sell`은 묻지 않는다. `run`인데 첫 거래일을 모르면 거절한다 | 보지 않음 |
+| 끝나지 않은 물러나기 | 물러나기의 요청이 남았거나 있는지 모르면 시작하지 않고, 도는 중에 생기면 남은 매수를 내지 않는다([실전 절차 설계 7.2](EngineLive.md#72-되돌리기와-물러나기)). `sell` 허가와, 현금 목표로 파는 것은 막지 않는다 | 보지 않음 |
 | 하루 한 회차 | 주문 기록에 그날 시작한 회차가 이름과 상관없이 있으면 `ALREADY_RAN`이다. 실패한 회차도 그날의 한 번이다. 시작 앞의 거절은 회차 줄이 없으므로 들지 않는다 | 그 한 번에 들지 않음 |
 | 회차의 이름과 조정 | `--name`과 `--adjust`를 주면 아무것도 하지 않고 2로 끝난다. `run_once`도 `daily`가 아닌 이름과 `adjust`를 `ValueError`로 거절한다 | 같음 |
 | 자동 투자 스위치 | 파일이 없거나 깨졌으면 꺼짐이다([6.3](#63-자동-투자-스위치)) | 같음 |
@@ -360,6 +361,7 @@ src/roboframework/trading/
 | `wrong_account` | 허가, `account.json`, 연결을 만든 키의 확인값이 서로 다르면 까닭 | 회차를 시작할 때는 `WRONG_ACCOUNT`, 주문마다는 `LIVE_REFUSED` |
 | `wrong_targets` | 목표의 묶음이 실전 장부의 지금 것이 아니면 까닭 | `WRONG_ACCOUNT` |
 | `bundle_since` | 지금 묶음이나 정책의 첫 거래일(장부의 `from`) | `run` 허가의 거절 |
+| `leaving` | 끝나지 않은 물러나기의 요청이 있으면 까닭, 없으면 `None` | 매수의 거절 |
 | `record_account` | 첫 받아들이기가 부르는 `account.json` 만들기 | 예외 |
 
 - `adopt`, `run`, `fills`는 맨 먼저 [LiveGuard.permit_refusal](../../../src/roboframework/trading/live_guard.py#LiveGuard.permit_refusal)`(day)`을 본다. 허가가 없으면 증권사 연결을 만들지 않고, 결과 파일도 쓰지 않고 1로 끝난다. **지금은 허가를 만들 수 없어 셋이 늘 여기서 멈춘다.**
@@ -926,6 +928,7 @@ src/roboframework/trading/
 | [trading/test_open_broker](../../../tests/unit/roboframework/trading/test_open_broker.py) | [실전 연결을 만드는 하나](EngineLive.md#34-허가와-실전-연결의-코드): 허가가 없으면 키도 읽지 않음, 확인값이 다름, 실전 모듈을 가져오거나 `allow_live`를 참으로 주는 곳이 하나뿐(소스를 훑음), 진짜 파일로 이은 첫 받아들이기와 시험 회차, 장부와 다른 묶음, 기록에 없는 오늘 주문, 다 읽지 못한 오늘 주문, 진짜 실전 구현과 가짜 HTTP로 이은 주문마다의 허가(단계, 연결 뒤와 토큰을 받는 사이의 바뀜)와 주문 기록, 상수가 거짓이면 요청 0건 |
 | [trading/test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py) | [스스로 잠그기](EngineLive.md#73-이상이-났을-때): 이상마다 잠기고 다음 날도 부르지 않음, 주문하다 죽음, 잠그지 못하거나 풀지 못함, 읽을 수 없는 파일, 잠그지 않는 멈춤, 시험 회차, 체결 적기의 문제와 다시 하기, `live clear`가 다른 것을 풀지 않음과 거절, 모의에는 듣지 않음 |
 | [trading/test_live_change](../../../tests/unit/roboframework/trading/test_live_change.py) | [묶음을 바꾸는 명령](EngineLive.md#75-묶음을-바꾸는-명령): 바꾸기의 사이마다 끊고 다시 치기, 파일을 바꾸지 못함, 낮의 거절과 물러나기의 요청, 날이 지난 현금, `enter`의 조건을 하나씩 틀리게, 되돌리기, 설정이 빠지면 아무것도 만들지 않음, 틀린 끝 네 자리, 허가 없이 끝난 물러나기 |
+| [trading/test_live_buttons](../../../tests/unit/roboframework/trading/test_live_buttons.py) | [실전의 버튼](EngineLive.md#76-실전의-버튼): 넣기 앞에 다시 보는 자격과 허가, 규칙에서는 거절, 제안 파일의 칸과 권한 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
