@@ -24,6 +24,7 @@ from roboframework.services.engine_api import (
     read_env_file,
     run_cli,
 )
+from roboframework.trading.live_permit import record_account
 
 RISK_ENV = "ROBOFRAMEWORK_RISK_SETTINGS=/risk/risk.toml"
 TRADING_ENV = "ROBOFRAMEWORK_TRADING_DIR=/trading"
@@ -49,6 +50,7 @@ class FakeDocker:
         self.state = "running"
         # 더 있는 매매 컨테이너: 번호 -> (상태, 붙인 폴더)
         self.others: dict[str, tuple[str, list[dict[str, str]]]] = {}
+        self.live: dict[str, tuple[str, list[dict[str, str]]]] = {}
 
     def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         args = list(args)
@@ -59,10 +61,13 @@ class FakeDocker:
             if self.list_error:
                 return subprocess.CompletedProcess(args, 1, "", self.list_error)
             assert "--all" in args
-            ids = ([] if self.mounts is None else ["abc"]) + list(self.others)
+            if "label=com.docker.compose.project=roboframework-trading-live" in args:
+                ids = list(self.live)
+            else:
+                ids = ([] if self.mounts is None else ["abc"]) + list(self.others)
             return subprocess.CompletedProcess(args, 0, "".join(f"{i}\n" for i in ids), "")
         if args[:2] == ["container", "inspect"]:
-            state, mounts = self.others.get(args[-1], (self.state, self.mounts))
+            state, mounts = self.live.get(args[-1], self.others.get(args[-1], (self.state, self.mounts)))
             started = self.starts.pop(0) if len(self.starts) > 1 else self.starts[0]
             mounts = [{"Type": "bind", **mount} for mount in mounts or []]
             pid = PID if state in ("running", "paused") else 0
@@ -816,6 +821,46 @@ def test_one_of_two_containers_that_does_not_reach_is_no(world: World) -> None:
     world.docker.others["def"] = ("exited", others)
     code, body = world.run("check")
     assert code == EXIT_MISMATCH and _codes(body) == {"risk_mount_missing": "no"}
+
+
+# @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+def test_unconfigured_live_container_is_reported_and_does_not_prevent_start(world: World) -> None:
+    world.mount_same()
+    world.docker.live["live-id"] = ("exited", [])
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH and _codes(body)["live_not_given"] == "no"
+    code, body = world.run("run")
+    assert code == EXIT_OK and world.started
+
+
+# @doc: knowledge/semantic/design/Deploy.md#175-정지가-매매에-닿는지-끝까지-보기
+def test_live_reach_is_checked_per_action_without_disclosing_paths(world: World) -> None:
+    world.mount_same()
+    live, halt, risk = (world.root / name for name in ("live-trading", "live-halt", "live-risk"))
+    for place in (live, halt, risk):
+        place.mkdir(mode=0o700)
+    record_account(live / "account.json", "a" * 64)
+    (risk / "risk.toml").write_text('halt_file = "halt/HALT"\n')
+    world.values.update(ROBOFRAMEWORK_LIVE_TRADING_DIR=str(live), ROBOFRAMEWORK_LIVE_HALT_DIR=str(halt))
+    world.write()
+    world.docker.live["live-id"] = ("exited", [
+        {"Source": str(live), "Destination": "/trading"},
+        {"Source": str(risk), "Destination": "/risk"},
+        {"Source": str(halt), "Destination": "/risk/halt"},
+    ])
+    code, body = world.run("check")
+    assert code == EXIT_OK
+    assert all(field["status"] == "same" for field in body["accounts"]["live"].values())
+    assert str(live) not in json.dumps(body) and str(halt) not in json.dumps(body)
+    del world.values["ROBOFRAMEWORK_LIVE_HALT_DIR"]
+    world.write()
+    code, body = world.run("check")
+    assert code == EXIT_MISMATCH
+    assert body["accounts"]["live"] == {
+        "halt": {"status": "different", "code": "live_halt_missing"},
+        "auto_trading": {"status": "same", "code": None},
+    }
+    assert world.run("run")[0] == EXIT_OK
 
 
 def test_reasons_other_than_reach_have_their_codes(world: World, tmp_path: Path) -> None:

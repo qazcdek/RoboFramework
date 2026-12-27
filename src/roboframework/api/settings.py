@@ -3,6 +3,8 @@
 @doc: knowledge/semantic/design/EngineApi.md#4-켜기
 """
 
+import hashlib
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,6 +28,14 @@ CONFIRMATION_DIR_ENV = "ROBOFRAMEWORK_CONFIRMATION_DIR"
 PORTFOLIO_CONFIRMATION_DIR_ENV = "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR"
 # `engine-api run`이 띄울 때 넘기는 환경 변수 파일의 절대 경로(2.30).
 ENGINE_ENV_FILE_ENV = "ROBOFRAMEWORK_ENGINE_ENV_FILE"
+LIVE_PATHS = {
+    "live_trading_dir": "ROBOFRAMEWORK_LIVE_TRADING_DIR",
+    "live_halt_dir": "ROBOFRAMEWORK_LIVE_HALT_DIR",
+    "live_risk_settings": "ROBOFRAMEWORK_LIVE_RISK_SETTINGS",
+    "live_telegram_dir": "ROBOFRAMEWORK_LIVE_TELEGRAM_DIR",
+    "live_permit_dir": "ROBOFRAMEWORK_LIVE_PERMIT_DIR",
+    "live_ledger_dir": "ROBOFRAMEWORK_LIVE_LEDGER_DIR",
+}
 # 에이전트 폴더가 보호할 자리와 겹치지 않는지 자식 프로세스가 볼 때 넘기는 경로의 변수(값은 경로뿐이다).
 AGENTS_CHECK_ENV = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", DATA_DIR_ENV, TRADING_DIR_ENV,
                     "ROBOFRAMEWORK_SUPABASE_SESSION", "ROBOFRAMEWORK_SECRETS_FILE", "ROBOFRAMEWORK_SECRETS_KEY_FILE")
@@ -56,6 +66,21 @@ class ApiSettings:
     confirmation_dir: Path | None = None
     portfolio_confirmation_dir: Path | None = None
     engine_env_file: Path | None = None
+    live_trading_dir: Path | None = None
+    live_halt_dir: Path | None = None
+    live_risk_settings: Path | None = None
+    live_telegram_dir: Path | None = None
+    live_permit_dir: Path | None = None
+    live_ledger_dir: Path | None = None
+
+    @property
+    def has_live_settings(self) -> bool:
+        return any(getattr(self, name) is not None for name in LIVE_PATHS)
+
+    @property
+    def live_path_signature(self) -> str:
+        paths = [str(path) if (path := getattr(self, key)) is not None else None for key in LIVE_PATHS]
+        return hashlib.sha256(json.dumps(paths).encode()).hexdigest()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "ApiSettings":
@@ -84,6 +109,7 @@ class ApiSettings:
             confirmation_dir=_later(environ, CONFIRMATION_DIR_ENV),
             portfolio_confirmation_dir=_later(environ, PORTFOLIO_CONFIRMATION_DIR_ENV),
             engine_env_file=_later(environ, ENGINE_ENV_FILE_ENV),
+            **{key: _later(environ, name) for key, name in LIVE_PATHS.items()},
         )
 
     @property

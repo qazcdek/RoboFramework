@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from roboframework.broker import AccountMode
+from roboframework.risk.limits import RiskLimits
 from roboframework.market import Currency, Instrument
 from roboframework.risk import RiskSettingsError, load_settings
 from roboframework.risk.emergency import halt_state, read_halt_note
@@ -195,14 +197,19 @@ def _journal_prices(records: list[dict[str, Any]], run: str | None) -> tuple[dic
     return prices, days.get(chosen.get("run"))
 
 
-def targets_latest(targets_dir: Path | None, names: Mapping[str, str] | None = None) -> dict[str, Any]:
+def targets_latest(
+    targets_dir: Path | None, names: Mapping[str, str] | None = None, *, account: AccountMode | None = None,
+) -> dict[str, Any]:
     """목표 폴더에서 날짜가 가장 늦은 목표 파일(2.3).
 
     @doc: knowledge/semantic/design/EngineApi.md#23-get-v1targetslatest
     """
     files: list[str] = []
-    if targets_dir is not None and targets_dir.is_dir():
-        files = sorted(p.name for p in targets_dir.iterdir() if _TARGET_NAME.fullmatch(p.name))
+    try:
+        if targets_dir is not None and targets_dir.is_dir():
+            files = sorted(p.name for p in targets_dir.iterdir() if _TARGET_NAME.fullmatch(p.name))
+    except OSError:
+        return {**empty_targets(), "status": "broken", "problem": "the targets folder cannot be read"}
     if not files:
         return empty_targets()
     name = files[-1]
@@ -210,6 +217,8 @@ def targets_latest(targets_dir: Path | None, names: Mapping[str, str] | None = N
         document = json.loads((targets_dir / name).read_text(encoding="utf-8"))  # type: ignore[operator]
         if document.get("format") != "roboframework.daily-targets" or document.get("format_version") != 1:
             raise BrokenData(f"{name} is not roboframework.daily-targets version 1")
+        if account is not None and document.get("account") != account.value:
+            raise BrokenData(f"{name} belongs to another account")
         target = document["target"]
         weights = [
             {
@@ -246,7 +255,7 @@ def targets_latest(targets_dir: Path | None, names: Mapping[str, str] | None = N
     except BrokenData as error:
         return {**empty_targets(), "status": "broken", "problem": str(error)}
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError, ArithmeticError,
-            AttributeError) as error:
+            AttributeError, RecursionError) as error:
         return {**empty_targets(), "status": "broken", "problem": f"{name} cannot be read: {type(error).__name__}"}
 
 
@@ -466,9 +475,22 @@ def safety(settings_path: Path | None, records: list[dict[str, Any]] | None, now
     except RiskSettingsError as error:
         problem = f"risk settings cannot be used ({_short(str(error))}); every order is refused"
         return {**response, "status": "broken", "problem": problem}
-    limits = settings.limits
     response["settings_ok"] = True
-    response["limits"] = {
+    response["limits"] = _limits(settings.limits)
+    # 볼 수 없으면 None(모름)이다. 정지 요청이 실패했는데 정지 중이라고 답하지 않는다.
+    response["halted"] = halt_state(settings.halt_file)
+    response["halt"] = halt_info(settings.halt_file) if response["halted"] else None
+    if records is None:
+        return {**response, "status": "broken", "problem": journal_problem}
+    try:
+        response["used"] = _used(records, today)
+    except JournalError as error:
+        return {**response, "status": "broken", "problem": str(error)}
+    return response
+
+
+def _limits(limits: RiskLimits) -> dict[str, Any]:
+    return {
         "max_daily_loss": plain(limits.max_daily_loss),
         "max_total_loss": plain(limits.max_total_loss),
         "max_order_value": plain(limits.max_order_value),
@@ -477,23 +499,17 @@ def safety(settings_path: Path | None, records: list[dict[str, Any]] | None, now
         "max_daily_order_count": limits.max_daily_order_count,
         "max_price_deviation": plain(limits.max_price_deviation),
     }
-    # 볼 수 없으면 None(모름)이다. 정지 요청이 실패했는데 정지 중이라고 답하지 않는다.
-    response["halted"] = halt_state(settings.halt_file)
-    response["halt"] = halt_info(settings.halt_file) if response["halted"] else None
-    if records is None:
-        return {**response, "status": "broken", "problem": journal_problem}
-    try:
-        view = view_records(records)
-    except JournalError as error:
-        return {**response, "status": "broken", "problem": str(error)}
+
+
+def _used(records: list[dict[str, Any]], today: date) -> dict[str, Any]:
+    view = view_records(records)
     value, count = view.ordered_today(today)
-    response["used"] = {
+    return {
         "ordered_value_today": plain(value),
         "order_count_today": count,
         "day_start_equity": plain(view.day_start_equity(today)),
         "baseline_equity": plain(view.baseline_equity),
     }
-    return response
 
 
 def halt_info(halt_file: Path) -> dict[str, Any] | None:

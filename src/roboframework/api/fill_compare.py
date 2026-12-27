@@ -14,8 +14,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
-from roboframework.api.models import ModelRoutes, _refusal, _Refused
+from roboframework.api.live_accounts import LiveAccountView
+from roboframework.api.models import ModelRoutes, _Refused
 from roboframework.api.settings import ApiSettings
 
 _SEOUL = ZoneInfo("Asia/Seoul")
@@ -41,6 +43,7 @@ class FillCompareRoutes(ModelRoutes):
         super().__init__(settings, timeout=timeout,
                          worker=worker or (sys.executable, "-m", "roboframework.api.fill_compare_worker"))
         self._clock = clock
+        self._live = LiveAccountView(settings)
 
     def attach(self, app: FastAPI) -> None:
         """2.28의 두 경로를 단다.
@@ -49,38 +52,64 @@ class FillCompareRoutes(ModelRoutes):
         """
 
         @app.get("/v1/fill-compare/day")
+        @app.get("/v1/accounts/{account}/fill-compare/day")
         async def day(request: Request) -> Any:
+            account = request.path_params.get("account")
+            if account not in (None, "paper", "live"):
+                return _failure(404, "unknown_account", "unknown account")
             text = request.query_params.get("date")
             if text is not None and not _real_date(text):
-                return _refusal(_Refused(400, "bad_request", "date must be YYYY-MM-DD"))
-            return await self._compare({"view": "day", "date": text}, request)
+                return _failure(400, "bad_request", "date must be YYYY-MM-DD", account)
+            return await self._compare({"view": "day", "date": text}, request, account)
 
         @app.get("/v1/fill-compare/month")
+        @app.get("/v1/accounts/{account}/fill-compare/month")
         async def month(request: Request) -> Any:
+            account = request.path_params.get("account")
+            if account not in (None, "paper", "live"):
+                return _failure(404, "unknown_account", "unknown account")
             text = request.query_params.get("month")
             if text is not None and not _MONTH.fullmatch(text):
-                return _refusal(_Refused(400, "bad_request", "month must be YYYY-MM"))
+                return _failure(400, "bad_request", "month must be YYYY-MM", account)
             if text is None:
                 text = self._clock().astimezone(_SEOUL).strftime("%Y-%m")
-            return await self._compare({"view": "month", "month": text}, request)
+            return await self._compare({"view": "month", "month": text}, request, account)
 
-    async def _compare(self, request: dict[str, Any], http: Request) -> Any:
+    async def _compare(self, request: dict[str, Any], http: Request, account: str | None) -> Any:
+        trading = self._settings.trading_dir
+        if account == "live":
+            if self._settings.live_trading_dir is None:
+                return _failure(503, "account_not_configured", "ROBOFRAMEWORK_LIVE_TRADING_DIR is not set", account)
+            paths, problem = await run_in_threadpool(self._live.switch_paths)
+            if paths is None:
+                return _failure(500, "account_folder_wrong", problem or "the live account folder is unavailable", account)
+            trading = paths.folder
         data = self._settings.data_dir
         if data is None:
-            return _refusal(_Refused(503, "not_configured", "ROBOFRAMEWORK_DATA_DIR is not set"))
+            return _failure(503, "not_configured", "ROBOFRAMEWORK_DATA_DIR is not set", account)
         today = self._clock().astimezone(_SEOUL).date().isoformat()
         try:
-            answer = await self._run({**request, "today": today, "trading_dir": str(self._settings.trading_dir),
+            answer = await self._run({**request, "today": today, "trading_dir": str(trading),
                                       "data_dir": str(data)}, http)
         except _Refused as refused:
-            if refused.code in _RENAMED:
-                refused = _Refused(refused.status, _RENAMED[refused.code],
-                                   refused.message.replace("reading the attempts", "comparing the fills"))
-            return _refusal(refused)
+            code = _RENAMED.get(refused.code, refused.code)
+            message = refused.message.replace("reading the attempts", "comparing the fills") if code != refused.code else refused.message
+            return _failure(refused.status, code, message, account)
         if answer.get("ok") is True:
-            return JSONResponse(content=answer.get("result"))
+            result = answer.get("result")
+            return JSONResponse(content=result if account is None else {**result, "account": account})
         status, code = _ERRORS.get(str(answer.get("error")), (500, "fill_compare_failed"))
-        return _refusal(_Refused(status, code, str(answer.get("message", ""))))
+        message = str(answer.get("message", ""))
+        if account == "live" and code == "fill_compare_unreadable":
+            message = "the live order journal cannot be read"
+        return _failure(status, code, message, account)
+
+
+def _failure(status: int, code: str, message: str, account: str | None = None) -> JSONResponse:
+    body: dict[str, Any] = {"error": {"code": code, "message": message}}
+    if account is not None:
+        body["account"] = account
+    return JSONResponse(content=body, status_code=status)
 
 
 def _real_date(text: str) -> bool:

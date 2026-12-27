@@ -21,6 +21,7 @@ from roboframework.trading.journal import JournalError, OrderJournal
 CHANGED_BY = ("app", "telegram", "command")
 # 까닭의 최대 글자 수. @doc: knowledge/semantic/design/EngineTrading.md#63-자동-투자-스위치
 REASON_LIMIT = 200
+LINK_REFUSAL = "auto_trading.json is a symbolic link"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -61,13 +62,17 @@ class AutoSwitchError(Exception):
         self.code = code
 
 
-def read_auto_switch(paths: AccountPaths, account: AccountMode = AccountMode.PAPER) -> AutoSwitch:
+def read_auto_switch(
+    paths: AccountPaths, account: AccountMode = AccountMode.PAPER, *, reject_link: bool = False,
+) -> AutoSwitch:
     """스위치를 읽는다. 파일이 없으면 모의는 켜짐, 실전은 꺼짐이고, 읽지 못하거나 모양이 틀리면 꺼짐과 까닭이다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#63-자동-투자-스위치
     """
     path = paths.auto_trading_file
     try:
+        if reject_link and path.is_symlink():
+            return _broken(LINK_REFUSAL)
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return AutoSwitch(enabled=account is AccountMode.PAPER)
@@ -96,6 +101,7 @@ def set_auto_switch(
     reason: str | None,
     at: datetime,
     account: AccountMode = AccountMode.PAPER,
+    reject_link: bool = False,
 ) -> AutoSwitch:
     """스위치를 원자적으로 쓴다. 이미 그 상태면 쓰지 않는다. 실전 계좌에서 켜기는 늘 거부한다(turn_on_live_switch).
 
@@ -116,7 +122,7 @@ def set_auto_switch(
         is_live = account is not AccountMode.PAPER or os.path.lexists(paths.account_file)
         if is_live or mode not in (None, "paper"):
             raise AutoSwitchError("live_account", "refusing to turn on auto trading for a live account")
-    return _switch(paths, account, enabled=enabled, by=by, reason=reason, at=at)
+    return _switch(paths, account, enabled=enabled, by=by, reason=reason, at=at, reject_link=reject_link)
 
 
 def turn_on_live_switch(paths: AccountPaths, *, reason: str | None, at: datetime) -> AutoSwitch:
@@ -132,9 +138,12 @@ def turn_on_live_switch(paths: AccountPaths, *, reason: str | None, at: datetime
 
 
 def _switch(
-    paths: AccountPaths, account: AccountMode, *, enabled: bool, by: str, reason: str | None, at: datetime
+    paths: AccountPaths, account: AccountMode, *, enabled: bool, by: str, reason: str | None, at: datetime,
+    reject_link: bool = False,
 ) -> AutoSwitch:
-    current = read_auto_switch(paths, account)
+    current = read_auto_switch(paths, account, reject_link=reject_link)
+    if reject_link and current.problem == LINK_REFUSAL:
+        raise AutoSwitchError("unwritable", LINK_REFUSAL)
     if current.problem is None and current.enabled == enabled:
         return current
     content = {"enabled": enabled, "changed_at": at.isoformat(), "changed_by": by, "reason": reason}

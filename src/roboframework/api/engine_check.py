@@ -95,6 +95,12 @@ class EngineCheckRoutes:
             "status": "unknown", "reason": "check_failed", "checked_at": self._clock().isoformat(), "container": None,
             "settings": None, "findings": [], "problems": [], "warnings": [],
         }  # fmt: skip
+        has_live = self._settings.has_live_settings
+        if has_live:
+            answer["accounts"] = {
+                account: {action: {"status": "unknown", "code": None} for action in ("halt", "auto_trading")}
+                for account in ("paper", "live")
+            }
         env_file = self._settings.engine_env_file
         if env_file is None or not env_file.is_absolute():
             return {**answer, "reason": "not_started_by_run"}
@@ -116,6 +122,22 @@ class EngineCheckRoutes:
             return answer
         answer.update({name: body[name] for name in ("container", "settings", "findings")})
         differing = await asyncio.to_thread(self._differing, body["settings"])
+        if has_live:
+            checks = body.get("accounts")
+            if not _valid_accounts(checks):
+                return answer
+            answer["accounts"] = checks
+            if body.get("live_signature") != self._settings.live_path_signature:
+                answer["accounts"] = {**checks, "live": {
+                    action: {"status": "different", "code": "live_stale_settings"} for action in ("halt", "auto_trading")
+                }}
+                answer["problems"].append("떠 있는 엔진 API의 실전 설정이 환경 변수 파일과 다릅니다. 엔진 API를 다시 띄우세요.")
+                answer["findings"] = [*answer["findings"], {"code": "live_stale_settings", "reach": "no"}]
+                return {**answer, "status": "different", "reason": "live_stale_settings"}
+            if differing:
+                answer["accounts"] = {**checks, "paper": {
+                    action: {"status": "different", "code": "stale_settings"} for action in ("halt", "auto_trading")
+                }}
         return _judge(answer, code, body, differing)
 
     def _differing(self, read: Mapping[str, str | None]) -> list[str]:
@@ -200,6 +222,23 @@ def _read(out: bytes) -> dict[str, Any] | None:
 
 def _is_texts(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_accounts(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {"paper", "live"}:
+        return False
+    for account in value.values():
+        if not isinstance(account, dict) or set(account) != {"halt", "auto_trading"}:
+            return False
+        for result in account.values():
+            if not isinstance(result, dict) or set(result) != {"status", "code"}:
+                return False
+            status, code = result["status"], result["code"]
+            if status not in ("same", "different", "unknown"):
+                return False
+            if code is not None and (not isinstance(code, str) or not re.fullmatch(r"[a-z_]+", code)):
+                return False
+    return True
 
 
 def _is_shown(text: str) -> bool:

@@ -10,6 +10,7 @@
 import fcntl
 import json
 import os
+import posixpath
 import socket
 import subprocess
 import sys
@@ -17,16 +18,22 @@ import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
+from roboframework.api.settings import LIVE_PATHS, ApiSettings
 from roboframework.risk.limits import RiskSettingsError, load_settings
 from roboframework.services.mount_reach import (
     NO, UNKNOWN, YES, ContainerView, HostView, InspectError, inspect_template, parse_inspected, reach_problems, WHERE,
 )  # fmt: skip
+from roboframework.trading.accounts import AccountPaths
+
+if TYPE_CHECKING:
+    from roboframework.api.live_accounts import LiveAccountView
 
 DEFAULT_PORT = 8731
 HOST = "127.0.0.1"
 TRADING_PROJECT = "roboframework-trading"
+LIVE_TRADING_PROJECT = "roboframework-trading-live"
 TRADING_SERVICE = "trading"
 DEFAULT_RISK_NAME = "risk.toml"
 DOCKER_TIMEOUT_SECONDS = 30.0
@@ -155,6 +162,10 @@ class ApiPlan:
     # 까닭의 이름과 그 뜻(17.5). 글을 읽어 가르지 않게 한다.
     findings: dict[str, str | None] = field(default_factory=dict)
     compared: int = 0
+    accounts: dict[str, Any] | None = None
+    live_signature: str | None = None
+    paper_auto: dict[str, str | None] | None = None
+    live_check_failed: bool = False
 
     def find(self, code: str, reach: str | None, problem: str | None = None, *, warning: str | None = None) -> None:
         """까닭 하나를 적는다. problem은 띄우지 않는 까닭, warning은 띄우되 알릴 것이다."""
@@ -279,6 +290,7 @@ def plan_api(
     if JOURNAL_DIR not in plan.passed:
         plan.warnings.append(f"{JOURNAL_DIR}를 넘기지 않아 모델 관리 화면이 실험 기록을 읽지 못한다.")
     _compare_container(plan, docker, proc)
+    _compare_live(plan, file_values, shell, home, docker, proc)
     return plan
 
 
@@ -439,7 +451,145 @@ def _compare_one(plan: ApiPlan, host: HostView | None, docker: Runner, container
     data = view.source("/data")
     if data is not None and (plan.data_dir is None or not _same(plan.data_dir, Path(data))):
         plan.warnings.append(f"{where}의 /data는 {data}인데 엔진 API는 {plan.data_dir}다.")
+    seen = _check_live_mount(view, plan.trading_dir, "/trading", "auto_trading.json", "paper_trading", proc)
+    if plan.paper_auto is None or _REACH_ORDER[seen["status"]] > _REACH_ORDER[plan.paper_auto["status"]]:
+        plan.paper_auto = seen
     return "running" if view.state == "running" else "stopped"
+
+
+_REACH_ORDER = {"same": 0, "unknown": 1, "different": 2}
+
+
+def _reach(status: str, code: str | None = None) -> dict[str, Any]:
+    return {"status": status, "code": code}
+
+
+def _compare_live(
+    plan: ApiPlan, file_values: Mapping[str, str], shell: Mapping[str, str], home: Path, docker: Runner, proc: Path,
+) -> None:
+    """실전의 접속 정보는 읽지 않고, 정지와 스위치가 쓰는 파일의 위치만 견준다."""
+    assert plan.trading_dir is not None
+    values: dict[str, Path] = {}
+    for field_name, variable in LIVE_PATHS.items():
+        text = shell.get(variable, "").strip() or file_values.get(variable, "").strip()
+        if text:
+            values[field_name] = (home / text[2:] if text.startswith("~/") else home if text == "~" else Path(text))
+            plan.passed[variable] = str(values[field_name])
+    settings = ApiSettings(trading_dir=plan.trading_dir, risk_settings=plan.risk_settings, **values)
+    ids = _live_containers(docker)
+    if not values:
+        if ids:
+            plan.find("live_not_given", NO, warning="실전 매매 컨테이너가 있으나 엔진 API에 실전의 자리를 주지 않았다.")
+            plan.live_check_failed = True
+        return
+
+    from roboframework.api.live_accounts import LiveAccountView
+
+    live = LiveAccountView(settings)
+    halt, auto = _live_reaches(live, ids, docker, proc)
+    reach = {YES: "same", NO: "different", UNKNOWN: "unknown"}[plan.stop_reach]
+    cause = next((code for code, value in plan.findings.items() if value == plan.stop_reach), None)
+    plan.accounts = {
+        "paper": {"halt": _reach(reach, cause), "auto_trading": plan.paper_auto or _reach("unknown", "no_container")},
+        "live": {"halt": halt, "auto_trading": auto},
+    }
+    plan.live_signature = settings.live_path_signature
+    if halt["code"] is not None:
+        plan.find(halt["code"], NO if halt["status"] == "different" else UNKNOWN,
+                  warning="실전 긴급 정지의 도달을 확인하지 못했다. ROBOFRAMEWORK_LIVE_HALT_DIR와 매매 컨테이너를 확인한다.")
+    if auto["code"] is not None:
+        plan.find(auto["code"], None,
+                  warning="실전 자동 투자 끄기의 도달을 확인하지 못했다. ROBOFRAMEWORK_LIVE_TRADING_DIR를 확인한다.")
+    plan.live_check_failed = (
+        halt["status"] == "different" or auto["status"] == "different" or auto["code"] == "live_trading_missing"
+    )
+
+
+def _live_containers(docker: Runner) -> list[str] | None:
+    try:
+        listed = docker(["container", "ls", "--all", "--quiet", "--no-trunc",
+                         "--filter", f"label=com.docker.compose.project={LIVE_TRADING_PROJECT}",
+                         "--filter", f"label=com.docker.compose.service={TRADING_SERVICE}"])
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return listed.stdout.split() if listed.returncode == 0 else None
+
+
+def _live_reaches(live: "LiveAccountView", ids: list[str] | None, docker: Runner, proc: Path) -> tuple[dict, dict]:
+    place = live.halt_path()
+    paths, _ = live.switch_paths()
+    halt = _reach("different", "live_halt_missing") if place is None else None
+    if live.halt_shared():
+        halt = _reach("different", "live_halt_shared")
+    auto = _reach("unknown", "live_trading_missing") if paths is None else None
+    if not ids or (halt is not None and auto is not None):
+        missing = "live_trading_missing" if ids == [] else "live_container_unreadable"
+        return halt or _reach("unknown", missing), auto or _reach("unknown", missing)
+    halts, switches = [], []
+    for container in ids:
+        try:
+            view = _inspect(docker, container)
+            seen_halt, seen_auto = _live_view(view, place, paths, proc, halt, auto)
+            if view.pid and _inspect(docker, container).life != view.life:
+                seen_halt = halt or _reach("unknown", "live_container_changed")
+                seen_auto = auto or _reach("unknown", "live_container_changed")
+        except InspectError:
+            seen_halt = halt or _reach("unknown", "live_container_unreadable")
+            seen_auto = auto or _reach("unknown", "live_container_unreadable")
+        halts.append(seen_halt)
+        switches.append(seen_auto)
+    def least_confirmed(results: list[dict]) -> dict:
+        return max(results, key=lambda item: _REACH_ORDER[item["status"]])
+
+    return least_confirmed(halts), least_confirmed(switches)
+
+
+def _live_view(
+    view: ContainerView, place: Path | None, paths: AccountPaths | None, proc: Path,
+    halt: dict | None, auto: dict | None,
+) -> tuple[dict, dict]:
+    if halt is None:
+        assert place is not None
+        try:
+            inside = view.environ["ROBOFRAMEWORK_RISK_SETTINGS"]
+            risk = view.source("/risk")
+            if risk is None or posixpath.dirname(inside) != "/risk" or view.deepest(inside) != "/risk":
+                raise ValueError("risk settings are not mounted as expected")
+            written = tomllib.loads((Path(risk) / posixpath.basename(inside)).read_text(encoding="utf-8")).get("halt_file", "HALT")
+            if not isinstance(written, str) or posixpath.normpath(posixpath.join("/risk", written)) != "/risk/halt/HALT":
+                halt = _reach("different", "live_halt_differs")
+            else:
+                halt = _check_live_mount(view, place.parent, "/risk/halt", "HALT", "live_halt", proc)
+        except (KeyError, ValueError, OSError):
+            halt = _reach("unknown", "live_risk_unreadable")
+    if auto is None:
+        assert paths is not None
+        auto = _check_live_mount(view, paths.folder, "/trading", "auto_trading.json", "live_trading", proc)
+    return halt, auto
+
+
+def _check_live_mount(
+    view: ContainerView, folder: Path, inside: str, filename: str, code: str, proc: Path,
+) -> dict[str, Any]:
+    source = view.source(inside)
+    file_inside = f"{inside}/{filename}"
+    if source is None or not _same(folder, Path(source)) or view.deepest(file_inside) != inside:
+        return _reach("different", f"{code}_differs")
+    if inside == "/trading" and view.environ.get(TRADING_DIR) != inside:
+        return _reach("different", f"{code}_differs")
+    try:
+        if (folder / filename).is_symlink():
+            return _reach("different", f"{code}_differs")
+        if view.pid or view.state == "running":
+            process = proc / str(view.pid)
+            if not view.pid or view.number not in (process / "cgroup").read_text(encoding="utf-8", errors="replace"):
+                return _reach("unknown", f"{code}_unreadable")
+            mounted = process / "root" / inside.lstrip("/")
+            if not folder.samefile(mounted):
+                return _reach("different", f"{code}_differs")
+    except OSError:
+        return _reach("unknown", f"{code}_unreadable")
+    return _reach("same")
 
 
 def _same(left: Path, right: Path) -> bool:
@@ -553,13 +703,16 @@ def run_cli(
         findings=[{"code": code, "reach": reach} for code, reach in plan.findings.items()],
     )
     # 셸의 모델 화면 값과 나눈 키 파일 경로는 확인한 것(api_environment)만 넘긴다.
-    inherited = {name: text for name, text in environ.items() if name not in (*OPTIONAL_NAMES, ENGINE_ENV_FILE)}
+    if plan.accounts is not None:
+        body["accounts"] = plan.accounts
+        body["live_signature"] = plan.live_signature
+    inherited = {name: text for name, text in environ.items() if name not in (*OPTIONAL_NAMES, *LIVE_PATHS.values(), ENGINE_ENV_FILE)}
     environment = {**inherited, **plan.api_environment()}
     if env_file is not None:
         environment[ENGINE_ENV_FILE] = os.path.abspath(env_file)
     if show_passed:
         body["passed"] = _passed(environment, plan.trading_dir)
-    if plan.problems:
+    if plan.problems or (action == "check" and plan.live_check_failed):
         body["state"] = "mismatch"
         return _emit(stream, as_json, body, EXIT_MISMATCH)
     if is_running(token_file):
@@ -586,7 +739,6 @@ def _passed(environment: Mapping[str, str], trading_dir: Path) -> dict[str, str]
     """
     from roboframework.secrets import SecretPaths
     from roboframework.services.docker_cleanup import CleanupPaths
-    from roboframework.trading.accounts import AccountPaths
 
     found = {
         name: value if name in KNOWN_NAMES else "(있음)"
