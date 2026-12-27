@@ -785,8 +785,8 @@ class TradingLoop:
                 return
             if state.needs_approval:
                 state = self._confirm(state)
-                if state.is_over:
-                    return
+                if state.is_over or (self._leaving is not None and state.confirmation is None):
+                    return  # 뒤의 것은 물러나기의 요청이 있는지 볼 수 없어 다음 고리에 다시 보는 때다(13.15)
             elif not _order_started(state):
                 # 아침 목록(13.5.2). 시험 회차를 부른 tick에서는 주문하지 않고, 다음 tick이 끄기와 늦음을 다시 본 뒤
                 # 주문한다. 부르지 않은 tick(늦음 등)은 시간이 흐르지 않았으므로 같은 tick에서 주문 단계로 간다.
@@ -861,8 +861,8 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
             self._days.write(state)
             return state
-        if (why := self._leave_refusal(day)) is not None:
-            return self._end_leaving(state, why)
+        if (left := self._end_leaving(state)) is not None:
+            return left
         try:
             request_id = self._ask_id(state)
         except AskedTargetsError as error:
@@ -930,8 +930,8 @@ class TradingLoop:
             return state
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
-        elif (why := self._leave_refusal(day)) is not None:  # 시험 회차가 도는 사이에 쳤을 수 있다
-            return self._end_leaving(state, why)
+        elif (left := self._end_leaving(state)) is not None:  # 시험 회차가 도는 사이에 쳤을 수 있다
+            return left
         else:
             again = request_id != state.request_id
             try:
@@ -966,11 +966,20 @@ class TradingLoop:
         self._days.write(state)
         return state
 
-    def _leave_refusal(self, day: date) -> str | None:
-        """실전의 물러나기가 끝나지 않았거나 모르면 주문하지 않는다는 글(13.15). 모의는 늘 None이다."""
-        return None if self._leaving is None else self._leaving.refusal(day)
+    def _end_leaving(self, state: TradingDayState) -> TradingDayState | None:
+        """실전의 물러나기가 끝나지 않았으면 그날을 끝낸 상태, 볼 수 없어 다음 고리에 다시 볼 것이면 그대로의 상태다(13.15).
+        물어도 되면 None이고, 모의는 늘 None이다."""
+        if self._leaving is None:
+            return None
+        from roboframework.services.trading_live import LeaveUnknown
 
-    def _end_leaving(self, state: TradingDayState, why: str) -> TradingDayState:
+        try:
+            why = self._leaving.asking_refusal(state.day, self._expires_at)
+        except LeaveUnknown as error:
+            _LOG.warning("cannot look for a leave request before asking; looking again: %s", error)
+            return state
+        if why is None:
+            return None
         ended = replace(state, confirmation={"status": "failed", "detail": LEAVE_PENDING})
         return self._end_day(ended, self._with_lock(why))
 
@@ -1281,7 +1290,7 @@ class TradingLoop:
         return None
 
     def _order(self, state: TradingDayState) -> None:
-        if (why := self._leave_refusal(state.day)) is not None:
+        if self._leaving is not None and (why := self._leaving.order_refusal(state.day, self._stop.wait)) is not None:
             order: dict[str, Any] = {"status": "skipped", "detail": LEAVE_PENDING}
             if _order_started(state):
                 # 주문 명령을 부른 뒤 죽었다 다시 켜졌다. 나갔는지 모르므로 다시 부르지 않고 그렇게 말한다.

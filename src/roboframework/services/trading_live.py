@@ -57,6 +57,12 @@ _UNFINISHED_BEFORE = re.compile(r"\(unfinished: ([^)]*)\) ")
 # 낮에 친 물러나기를 끝맺는 때(EngineLive.md 7.2). 엔진은 07:00~18:00에 묶음을 바꾸지 않는다.
 LEAVE_FROM, LEAVE_UNTIL = time(18, 10), time(7, 0)
 LEAVE_RETRY = timedelta(minutes=30)
+# 아침에 요청이 있는지 볼 수 없으면 이만큼 고리마다 다시 본다. 승인할 틈을 남기도록 개장에 이만큼 다가가면 그친다.
+LEAVE_LOOK_FOR = timedelta(minutes=10)
+LEAVE_LOOK_MARGIN = timedelta(minutes=2)
+# 주문 직전에는 잠깐씩만 다시 본다(모두 2초).
+ORDER_LOOKS = 3
+ORDER_LOOK_WAIT = 1.0
 
 
 def locked_text(
@@ -253,6 +259,7 @@ class LeaveWatch:
     ) -> None:
         self._environ, self._clock, self._post = environ, clock, post
         self._next: datetime | None = None
+        self._unseen_since: datetime | None = None
         # 끝맺기를 시작했고 아직 끝을 알리지 않음(is_open), 끝맺지 못한다고 알린 밤들(told). 다시 켜도 이어 간다.
         self._file = AccountPaths(trading_dir).folder / "service" / "leave.json"
         self._note = _read_note(self._file)
@@ -271,26 +278,50 @@ class LeaveWatch:
             raise LeaveUnknown(f"실전 장부의 폴더를 볼 수 없다({type(error).__name__})") from None
         return True
 
-    def refusal(self, day: date) -> str | None:
-        """물러나기가 끝나지 않았거나 모르면 그날 주문하지 않는다는 글. 아니면 None이다."""
+    def asking_refusal(self, day: date, expires_at: datetime) -> str | None:
+        """승인을 묻기 앞에 본다. 주문하지 않을 날이면 그 글이다. 볼 수 없지만 더 볼 틈이 있으면 LeaveUnknown이고, 다음 고리에
+        다시 부른다."""
         try:
-            if not self.has_request():
-                return None
+            is_asked = self.has_request()
         except LeaveUnknown as error:
-            return (
-                f"[매매] {day} 물러나기(`live leave`)의 요청이 있는지 볼 수 없어 오늘은 주문하지 않아요.\n까닭: {error}\n"
-                "할 일: 실전 장부의 폴더가 붙어 있고 읽히는지 보세요. 고치면 다음 거래일부터 다시 물어요."
-            )
+            now = self._clock()
+            self._unseen_since = self._unseen_since or now
+            if now < min(self._unseen_since + LEAVE_LOOK_FOR, expires_at - LEAVE_LOOK_MARGIN):
+                raise
+            self._unseen_since = None  # 다음 거래일에는 처음부터 다시 본다
+            return self._unknown_text(day, error)
+        self._unseen_since = None
+        return self._asked_text(day) if is_asked else None
+
+    def order_refusal(self, day: date, wait: Callable[[float], object]) -> str | None:
+        """주문 직전에 본다. 주문하지 않을 까닭의 글이거나 None이다. 볼 수 없으면 잠깐씩만 다시 본다."""
+        for look in range(1, ORDER_LOOKS + 1):
+            try:
+                return self._asked_text(day) if self.has_request() else None
+            except LeaveUnknown as error:
+                unknown = self._unknown_text(day, error)
+            if look < ORDER_LOOKS:
+                wait(ORDER_LOOK_WAIT)
+        return unknown
+
+    def _unknown_text(self, day: date, error: LeaveUnknown) -> str:
+        return (
+            f"[매매] {day} 물러나기(`live leave`)의 요청이 있는지 볼 수 없어 오늘은 주문하지 않아요.\n까닭: {error}\n"
+            "할 일: 실전 장부의 폴더가 붙어 있고 읽히는지 보세요. 다음 거래일 아침에 다시 봐요."
+        )
+
+    def _asked_text(self, day: date) -> str:
         head = f"[매매] {day} 낮에 친 물러나기(`live leave`)가 끝나지 않아 오늘은 주문하지 않아요. "
         if self._is_cash():
             return (
                 f"{head}실전의 묶음은 이미 현금이고 요청 파일만 남았어요.\n"
-                "할 일: 장부의 폴더에서 `leave.request.json`을 지우세요. 다음 거래일부터 다시 물어요."
+                "할 일: 장부의 폴더에서 `leave.request.json`을 지우세요. 그러면 다음 거래일 아침에 파는 주문을 보이고 물어요. "
+                "쓸 수 있는 허가가 없으면 팔지 않아요."
             )
         return (
             f"{head}앞의 묶음으로 사지 않으려고 막았어요.\n"
             "할 일: 오늘 18:10에 저절로 다시 끝맺어요. 되지 않으면 18:00 뒤에 컴퓨터의 터미널에서 `live leave`를 다시 치세요. "
-            "마음을 바꿨으면 18:00 앞에 장부의 폴더에서 `leave.request.json`을 지우세요. 그러면 다음 거래일부터 다시 물어요."
+            "요청 파일만 지워서는 물러나기가 취소되지 않아요."
         )
 
     def tick(self) -> None:
@@ -368,7 +399,7 @@ class LeaveWatch:
 
         try:
             current = read_ledger(ledger_folder(self._environ)).current
-        except (LiveLedgerError, NotChanged, OSError):
+        except (LiveLedgerError, NotChanged, OSError, RecursionError):
             return None
         return current is not None and current.bundle is None
 
@@ -385,7 +416,7 @@ def _read_note(path: Path) -> dict[str, Any]:
     try:
         found = json.loads(path.read_text(encoding="utf-8"))
         return {"is_open": found["is_open"] is True, "told": [str(night) for night in found["told"]]}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):  # 깨진 파일이 서비스를 막지 않는다
         return {"is_open": False, "told": []}
 
 

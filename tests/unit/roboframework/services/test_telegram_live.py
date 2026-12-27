@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1490,7 +1491,7 @@ def test_a_morning_with_an_unfinished_leave_asks_nothing(tmp_path: Path, trouble
         if trouble == "asked":
             live.request.unlink()  # 오늘 지워도 오늘은 묻지 않는다
         trading.restart()
-        for minutes in (1, 61, 62):
+        for minutes in (1, 12, 61, 62):
             trading.at(NOW + timedelta(minutes=minutes))
     finally:
         if trouble == "folder closed":
@@ -1498,7 +1499,97 @@ def test_a_morning_with_an_unfinished_leave_asks_nothing(tmp_path: Path, trouble
     (item,) = trading.outbox()
     assert item["kind"] == "text" and "오늘은 주문하지 않아요" in item["text"] and "할 일:" in item["text"]
     assert ("앞의 묶음으로 사지 않으려고" in item["text"]) is (trouble == "asked")
+    assert ("취소되지 않아요" in item["text"]) is (trouble == "asked") and "지우세요" not in item["text"]
     assert not AccountPaths(trading.settings.trading_dir).live_request_file(name).exists() and calls == []
+
+
+@pytest.mark.parametrize(("start", "gone", "asks"), [(0, 9, True), (0, 11, False), (55, 57, True), (55, 59, False)])
+def test_a_ledger_out_of_sight_is_looked_at_again_before_the_day_ends(
+    tmp_path: Path, start: int, gone: int, asks: bool
+) -> None:
+    """요청이 있는지 볼 수 없으면 10분, 늦어도 개장 2분 앞까지 다시 본다. 보이면 묻고, 끝까지 볼 수 없으면 한 번 말하고 그날을 끝낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    ledger = tmp_path / "ledger"
+    ledger.rename(tmp_path / "away")
+    for seconds in range(start * 60, gone * 60, 30):
+        trading.at(NOW + timedelta(seconds=seconds))
+    (tmp_path / "away").rename(ledger)
+    for minutes in range(gone, 63):
+        trading.at(NOW + timedelta(minutes=minutes))
+    kinds = [item["kind"] for item in trading.outbox()]
+    assert ("confirmation" in kinds) is asks
+    assert sum("볼 수 없어 오늘은" in item["text"] for item in trading.outbox()) == (not asks) and trading.rounds == []
+
+
+def test_a_new_day_looks_again_from_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """어제 끝까지 볼 수 없었어도 다음 날은 처음부터 다시 본다. 한 번의 탈에 그날을 끝내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services import trading_live
+
+    now = [NOW]
+    watch = trading_live.LeaveWatch({}, lambda: now[0], lambda text: True, tmp_path)
+
+    def unseen() -> bool:
+        raise trading_live.LeaveUnknown("볼 수 없다")
+
+    monkeypatch.setattr(watch, "has_request", unseen)
+    for days in (0, 1):
+        now[0] = NOW + timedelta(days=days)
+        with pytest.raises(trading_live.LeaveUnknown):
+            watch.asking_refusal(now[0].date(), OPEN + timedelta(days=days))
+        now[0] += trading_live.LEAVE_LOOK_FOR
+        assert watch.asking_refusal(now[0].date(), OPEN + timedelta(days=days))
+
+
+@pytest.mark.parametrize("seen_at", [2, None])
+def test_an_order_waits_only_a_moment_for_a_ledger_out_of_sight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen_at: int | None
+) -> None:
+    """주문 직전에 볼 수 없으면 1초 사이로 세 번만 본다. 그 안에 보이면 주문하고, 끝까지 볼 수 없으면 주문하지 않고 그날을 끝낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.telegram_folder import StoredAnswer
+
+    trading = Trading(tmp_path)
+    name = trading.targets("첫째")
+    trading.at(NOW)
+    trading.folder.write_answer(StoredAnswer(request_id=name, decision="approved", expired=False, answered_at=NOW))
+    ledger, waits = tmp_path / "ledger", []
+    ledger.rename(tmp_path / "away")
+
+    def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        if len(waits) == seen_at:
+            (tmp_path / "away").rename(ledger)
+        return False
+
+    monkeypatch.setattr(trading.loop, "_stop", SimpleNamespace(wait=wait, is_set=lambda: False))
+    for minutes in (1, 2):
+        trading.at(OPEN + timedelta(minutes=minutes))
+    assert waits == [1.0, 1.0] and len(trading.rounds) == (seen_at is not None)
+    assert any("볼 수 없어 오늘은 주문하지 않아요" in item["text"] for item in trading.outbox()) is (seen_at is None)
+
+
+def test_a_deep_note_does_not_stop_the_service(tmp_path: Path) -> None:
+    """알린 것을 적은 파일이 아주 깊은 JSON이어도 서비스가 뜨고 승인을 묻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    note = AccountPaths(trading.settings.trading_dir).folder / "service" / "leave.json"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("[" * 200_000)
+    trading.restart()
+    trading.at(NOW)
+    assert "confirmation" in [item["kind"] for item in trading.outbox()]
 
 
 @pytest.mark.parametrize("when", ["during the preview", "after asking", "after the round died"])
@@ -1607,8 +1698,6 @@ def test_changed_days_are_told_only_for_three_days(day: int | None) -> None:
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
-    from types import SimpleNamespace
-
     from roboframework.services.trading_live import approval_text
 
     text = approval_text(SimpleNamespace(orders=()), {}, DAY, OPEN, changed_day=day)  # type: ignore[arg-type]
