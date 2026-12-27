@@ -63,6 +63,7 @@
 | [에이전트 설계](semantic/design/EngineAgents.md) | 연구를 자동으로 하는 에이전트의 공통 틀(키, 폴더, 비용, 멈추기, 자료로 잇기)과 전략 수집 에이전트 | M5-T3 |
 | [평가와 진화 설계](semantic/design/Evolution.md) | 에이전트와 모델이 나아졌는지 재는 지표, 검증 구간을 막은 진화 순환, 실전 후보 고르기 | M6-T1 |
 | [다시 학습 설계](semantic/design/EngineRetrain.md) | 운용 정책을 한 달마다 다시 배우고 사람의 확인 뒤 갈아 끼우는 차례, 견줌, 잠금, 되돌리기 | M6-T4 |
+| [실전 투자 설계](semantic/design/EngineLive.md) | 실전 주문을 막고 있는 것과 켜는 차례, 모의와 실전 계좌의 가르기, 멈추기와 되돌리기, 만드는 단계와 사용자가 정할 것 | M7-T4 |
 | [평가·진화 순환 설계](semantic/design/EngineEvolution.md) | 에이전트의 제안을 평가해 다음 제안에 돌려주는 순환, 돌려줄 것과 감출 것, 새는 길을 막는 방법, 만들 단계 | M6-T2 |
 | [격리 실행 설계](semantic/design/Isolation.md) | 에이전트가 쓴 코드를 파일, 네트워크, 키, 시간, 메모리를 막고 돌리는 구성 도구 | M5-T2 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |

@@ -215,7 +215,12 @@ def test_the_month_is_told_once_with_its_numbers_and_buttons(tmp_path: Path) -> 
     ({"account_return": -0.0123, "account_from": "2027-01-29", "account_to": "2027-02-26", "top_attempt": 41},
      ["실제 수익(참고) -1.2% (2027-01-29부터 2027-02-26까지, 입출금은 뺌)", "1층은 시도 33번 (지금 순위 1위는 시도 41번)"], []),
     ({"account_return": 0.0, "account_from": "2027-01-29", "account_to": "2027-02-26", "top_attempt": 33},
-     ["실제 수익(참고) +0.0%"], ["순위 1위"]),
+     ["실제 수익(참고) +0.0%"], ["순위 1위", "어림"]),
+    *(({"account_return": 0.01, "account_from": "2027-01-29", "account_to": "2027-02-26", "account_transferred": moved},
+       ["2027-02-26까지, 입출금은 뺌)" + (". 그 사이 입출금이 있어 어림이다.\n" if moved is True else "\n")],
+       [] if moved is True else ["어림"]) for moved in (True, False, None, "yes")),
+    ({"account_return": None, "account_from": None, "account_to": None, "account_transferred": True},
+     ["실제 수익(참고)은 알 수 없다"], ["어림"]),
     (dict.fromkeys(("account_return", "account_from", "account_to", "top_attempt")),
      ["실제 수익(참고)은 알 수 없다", "(순위 1위는 알 수 없음)"], []),
     ({"account_return": 10**400, "account_from": ["x"], "account_to": 3, "top_attempt": {"a": 1}},
@@ -236,6 +241,15 @@ def test_the_month_tells_the_account_and_the_top(tmp_path: Path, more: dict, tol
     text = world.sent()[0]["text"].replace("\\", "")
     assert "1층은 시도 33번" in text
     assert all(words in text for words in told) and not any(words in text for words in untold)
+
+
+def test_the_candidate_refused_together_is_told() -> None:
+    """후보와 쓰는 모델이 함께 거부된 까닭은 후보만 거부된 것과 다른 쉬운 말이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+    """
+    assert notices.reason_text("candidate_refused") == "후보와 쓰는 모델이 함께 거부된 날이 있음"
+    assert notices.reason_text("only_candidate_refused") == "후보만 거부된 날이 있음"
 
 
 def test_a_lost_answer_names_the_model_in_use(tmp_path: Path) -> None:

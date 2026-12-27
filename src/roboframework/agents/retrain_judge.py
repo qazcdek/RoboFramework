@@ -134,7 +134,8 @@ def month_days(month: str, holidays: Mapping[int, frozenset[dt.date]]) -> list[d
 @dataclass(frozen=True, kw_only=True)
 class AccountMonth:
     """모의 계좌의 한 달: 거래일마다 그날 쓴 목표의 정책의 지문(매매하지 않았거나 모르면 None)과, 견줌에 묶음을 알려 줄 목표
-    파일의 사본(가리키는 파일로 만든 그달의 마지막 것)과 그 내용. actual은 실제 수익과 그 두 끝의 날이다(모르면 None).
+    파일의 사본(가리키는 파일로 만든 그달의 마지막 것)과 그 내용. actual은 실제 수익, 그 두 끝의 날, 그 사이 입출금이
+    있었는지다(모르면 None).
 
     @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
     """
@@ -142,7 +143,7 @@ class AccountMonth:
     traded: Mapping[dt.date, str | None]
     targets: Path | None = None
     file: Mapping[str, Any] | None = None
-    actual: tuple[float, str, str] | None = None
+    actual: tuple[float, str, str, bool] | None = None
 
 
 def day_targets(places: RetrainPlaces, day: dt.date) -> Mapping[str, Any] | None:
@@ -166,8 +167,9 @@ def _account_paths(folder: Path) -> Any:
     return AccountPaths(folder)
 
 
-def account_return(folder: Path, month: str) -> tuple[float, str, str] | None:
-    """계좌 폴더의 기록에서 그달의 실제 수익과 두 끝의 날: 앞달의 마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의
+def account_return(folder: Path, month: str) -> tuple[float, str, str, bool] | None:
+    """계좌 폴더의 기록에서 그달의 실제 수익, 두 끝의 날, 그 사이 입출금이 있었는지. 수익은 앞달의
+    마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의
     입출금을 뺀 비율. 참고로만 쓴다. 어느 끝이 없거나, 그 사이 계좌를 새로 받아들였거나(계좌가 초기화됐을 수 있음), 기록을 읽을 수 없으면
     None.
 
@@ -186,8 +188,8 @@ def account_return(folder: Path, month: str) -> tuple[float, str, str] | None:
         between = [item for item in records if since < dt.datetime.fromisoformat(item["at"]) <= until]
         if base <= 0 or any(item["type"] == "adopted" for item in between):
             return None
-        moved = sum(Decimal(item["amount"]) for item in between if item["type"] == "transfer")
-        return float((last - moved) / base - 1), start, end
+        moves = [Decimal(item["amount"]) for item in between if item["type"] == "transfer"]
+        return float((last - sum(moves)) / base - 1), start, end, bool(moves)
     except (AgentFileError, ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError):
         return None
 
@@ -309,7 +311,8 @@ def read_answer(result: ChildResult, first: str, second: str, days: Sequence[dt.
 
 def shadow_problem(places: RetrainPlaces, state: MonthState, fingerprint: str, days: Sequence[dt.date]) -> str | None:
     """함께 굴리기의 기록(5.2)에서 후보에 탈이 있었는지. days는 검사 다음 날부터 그달 끝까지의 거래일이다. 까닭: 기록이 없음
-    (`not_shadowed`), 5분의 4보다 적게 냄(`shadow_missed`), 후보만 거부된 날이 있음(`only_candidate_refused`), 결정 시점을 두 번
+    (`not_shadowed`), 5분의 4보다 적게 냄(`shadow_missed`), 후보만 거부된 날이 있음(`only_candidate_refused`), 후보와 다른
+    모델이 함께 거부되고 나머지만 낸 날이 있음(`candidate_refused`), 결정 시점을 두 번
     보지 못함(`few_decisions`), 비중의 모양이 틀림(`bad_weights`). 탈이 없으면 None.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
@@ -328,8 +331,9 @@ def shadow_problem(places: RetrainPlaces, state: MonthState, fingerprint: str, d
                 continue
             read += 1
             if mine[0]["refused"] is not None:
-                if any(item["refused"] is None for item in others):
-                    return "only_candidate_refused"
+                made_by_others = [item["refused"] is None for item in others]
+                if any(made_by_others):
+                    return "only_candidate_refused" if all(made_by_others) else "candidate_refused"
                 continue
             weights = list(mine[0]["weights"].values())
             if not all(type(value) in (int, float) and math.isfinite(value) and value >= 0 for value in weights) or \
@@ -412,7 +416,8 @@ def judge(report: Report, pointer: Pointer, state: MonthState | None, *, places:
     else:
         action, after = "keep", pointer.fingerprint
     notes: dict[str, Any] = {"attempt": pointer.prediction["attempt"], "previous": winner.fingerprint,
-                             **dict(zip(("account_return", "account_from", "account_to"), account.actual or (None,) * 3, strict=True)),
+                             **dict(zip(("account_return", "account_from", "account_to", "account_transferred"),
+                                        account.actual or (None,) * 4, strict=True)),
                              "days_off": sum(account.traded.get(day) is None for day in days)}
     if state is not None and state.check is not None:
         notes |= {name: state.check.get(name) for name in ("max_weight_gap", "mean_difference", "flags")}

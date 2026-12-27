@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,6 +33,7 @@ from roboframework.agents.retrain_judge import (
     month_days,
     read_answer,
     read_report,
+    shadow_problem,
     write_report,
 )
 from roboframework.agents.retrain_pointer import (
@@ -347,6 +349,27 @@ def test_a_candidate_with_a_problem_is_not_added(live: _Live, spoil: Callable, r
     assert (report.action, report.candidate["reason"], report.candidate["second_return"]) == ("keep", reason, 0.05)
     live.look(FIRST, NIGHT)
     assert live.now_used == before
+
+
+@pytest.mark.parametrize(("used", "previous", "reason"), [
+    (None, None, "only_candidate_refused"), ("no_inputs", None, "candidate_refused"),
+    (None, "no_policy", "candidate_refused"), ("no_inputs", "no_inputs", "shadow_missed"),
+])
+def test_a_refusal_shared_with_another_model_has_its_own_name(live: _Live, used: str | None, previous: str | None, reason: str) -> None:
+    """후보가 거부된 날에 다른 모델이 모두 냈는지, 일부만 냈는지, 모두 거부됐는지를 가른다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
+    """
+    new = "c" * 64
+    live.shadow(MONTH, new, refused="no_inputs")
+    days = month_days(MONTH, HOLIDAYS)[2:]
+    for day in days:
+        path = live.places.root / "shadow" / MONTH / f"{day}.json"
+        record = json.loads(path.read_text())
+        record["models"][0]["refused"] = used
+        record["models"].append({**record["models"][0], "fingerprint": "d" * 64, "refused": previous})
+        path.write_text(json.dumps(record))
+    assert shadow_problem(live.places, SimpleNamespace(month=MONTH), new, days) == reason
 
 
 def test_no_candidate_in_the_first_month_of_a_registration(live: _Live) -> None:
@@ -900,7 +923,7 @@ def test_the_return_of_the_account_is_only_shown(live: _Live, tmp_path: Path) ->
             ("run_started", {"day": at}), ("account_state", {"state": {"last_prices": prices}}),
             ("snapshot", {"phase": "after", "snapshot": account}), (status, {}))]
 
-    def found(*records: Any) -> tuple[float, str, str] | None:
+    def found(*records: Any) -> tuple[float, str, str, bool] | None:
         file.write_text("".join(json.dumps(line) + "\n" for part in records for line in (part if isinstance(part, list) else [part])))
         return account_return(tmp_path, MONTH)
 
@@ -908,10 +931,12 @@ def test_the_return_of_the_account_is_only_shown(live: _Live, tmp_path: Path) ->
     added = {"type": "transfer", "at": "2024-08-05T10:00:00+09:00", "amount": "2000"}
     outside = [{**added, "at": f"{at}T10:00:00+09:00", "amount": "999"} for at in ("2024-07-31", "2024-08-31")]
     # 10,000에서 12,500이 되었고 2,000은 넣은 돈이다. 앞 끝보다 뒤, 뒤 끝보다 앞의 입출금만 뺀다.
-    assert found(july, early, added, august) == (0.05, "2024-07-31", "2024-08-30")
-    assert found(july, early, added, august, outside[1]) == (0.05, "2024-07-31", "2024-08-30")
+    assert found(july, early, added, august) == (0.05, "2024-07-31", "2024-08-30", True)
+    assert found(july, early, added, august, outside[1]) == (0.05, "2024-07-31", "2024-08-30", True)
     assert found(outside[0], july, added, august)[0] == pytest.approx(0.05 - 0.0999)
-    assert found(july, august, day("2024-08-31", 1, status="error"), day("2024-09-02", 5))[2] == "2024-08-30"
+    assert found(july, august, day("2024-08-31", 1, status="error"), day("2024-09-02", 5))[2:] == ("2024-08-30", False)
+    # 두 끝 밖의 입출금은 수익에 들지 않으므로 표시하지 않는다.
+    assert found(outside[1], july, august)[3] is False
     assert found(july, day("2024-08-30", 1, None)) is None and found(august) is None and found(july) is None
     assert found(july, {**added, "type": "adopted"}, august) is None and found(july, {"type": "x"}, august) is None
     file.write_text("{\n")
@@ -928,14 +953,14 @@ def test_the_report_shows_what_is_known(live: _Live, monkeypatch: pytest.MonkeyP
     live.returns[live.candidate()] = 0.02
     saved = live.places.root.with_name("saved")
     shutil.copytree(live.places.root, saved)
-    names = ("account_return", "account_from", "account_to", "top_attempt")
+    names = ("account_return", "account_from", "account_to", "account_transferred", "top_attempt")
     live.look(FIRST)
     report = read_report(live.places, MONTH)
-    assert [report.notes[name] for name in names] == [None, None, None, live.world.attempt]
+    assert [report.notes[name] for name in names] == [None, None, None, None, live.world.attempt]
     shutil.rmtree(live.places.root)
     shutil.copytree(saved, live.places.root)
     real = retrain_change.account_month
-    monkeypatch.setattr(retrain_change, "account_month", lambda *given: replace(real(*given), actual=(-0.03, "2024-07-31", "2024-08-30")))
+    monkeypatch.setattr(retrain_change, "account_month", lambda *given: replace(real(*given), actual=(-0.03, "2024-07-31", "2024-08-30", True)))
 
     def broken(*_: object) -> None:
         raise OSError("x")
@@ -943,7 +968,7 @@ def test_the_report_shows_what_is_known(live: _Live, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(ExperimentJournal, "ranking", broken)
     live.look(FIRST)
     again = read_report(live.places, MONTH)
-    assert [again.notes[name] for name in names] == [-0.03, "2024-07-31", "2024-08-30", None]
+    assert [again.notes[name] for name in names] == [-0.03, "2024-07-31", "2024-08-30", True, None]
     assert (again.stage, again.action) == (report.stage, report.action) == ("judged", "add")
 
 

@@ -199,7 +199,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 - 목표 폴더(`ROBOFRAMEWORK_TARGETS_DIR`)는 읽지도 쓰지도 않는다. 매매 서비스가 읽는 폴더에 닿지 않기 위해서다. 아침이 쓴 1층의 길이(`full_history.used`)와 다시 배우는 간격은 매매 서비스가 계좌 폴더에 남긴 그날 목표의 사본에서 읽기만 한다.
 - **모델 폴더는 따로 둔다**(`work/<달>/` 아래, 셋이 함께 씀). 아침의 모델 폴더(`ROBOFRAMEWORK_TARGETS_MODELS_DIR`)에 쓰면, 18:10의 고쳐진 자료로 배운 1층 모델을 다음 날 아침의 목표가 그대로 쓰게 된다.
 - **적는 것**(`shadow/<달>/<날짜>.json`)은 [Experiments.md 5.6.5](Experiments.md#565-같은-날에-모델들을-함께-굴리기)의 기록이다: 날, 결정하는 날, 1층의 번호, 모델마다 지문과 거부의 까닭, 결정 시점(정책이 비중을 새로 정하는 날)인지, 포트폴리오 비중과 쓰는 모델과의 차이, 빈 입력의 이름. 다시 해도 같은 거부만 적는다. 늦은 자료(`stale_*`)와 컴퓨터의 탈(죽음, 메모리, 디스크, 시간)은 거부로 적지 않아, 그날의 파일이 없거나 그 모델이 빠진다.
-- **후보의 탈 없음.** 검사 다음 날부터 그달 끝까지의 거래일 가운데 ① 5분의 4 이상 목표를 냈고, ② 후보만 거부된 날이 없고(`no_policy` 따위), ③ 결정 시점을 두 번 이상 보았고, ④ 낸 목표가 4절의 5의 모양을 지킨다. 기록에 그 후보가 없는 날(늦은 자료, 컴퓨터의 탈, 꺼져 있던 날)은 빠진 날로 세고, 모두 거부된 날도 목표를 내지 못한 날이다. 하나라도 아니면 수익률과 관계없이 더하지 않는다.
+- **후보의 탈 없음.** 검사 다음 날부터 그달 끝까지의 거래일 가운데 ① 5분의 4 이상 목표를 냈고, ② 다른 모델이 하나라도 냈는데 후보가 거부된 날이 없고(`no_policy` 따위), ③ 결정 시점을 두 번 이상 보았고, ④ 낸 목표가 4절의 5의 모양을 지킨다. 기록에 그 후보가 없는 날(늦은 자료, 컴퓨터의 탈, 꺼져 있던 날)은 빠진 날로 세고, 모두 거부된 날도 목표를 내지 못한 날이다. 하나라도 아니면 수익률과 관계없이 더하지 않는다.
 
 ### 5.3 판정
 
@@ -377,7 +377,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 설정이나 연구 설정이 시험과 다름(3.4) | 배우지 않고 알린다. 사람이 정할 때까지 달마다 같다 |
 | 관문이 닫힘(7절) | 그달의 후보를 닫고, 돌려 본 달의 판정은 미룬다 |
 | 검사가 틀림(4절) | 그 후보를 닫는다. 새 정책은 남겨 사람이 본다 |
-| 후보만의 거부, 많은 빠진 날(5.2, 5.3) | 새 쪽이 이기지 못한 것으로 본다 |
+| 다른 모델은 냈는데 후보가 거부됨, 많은 빠진 날(5.2, 5.3) | 새 쪽이 이기지 못한 것으로 본다 |
 | 판정할 자료가 갖춰지지 않음 | 다음 살핌에 다시 본다. D3 20:55까지 안 되면 셈할 수 없는 달이다(5.3) |
 | 한 달을 넘김 | 8.3 |
 | 갈아 끼운 뒤 아침 목표가 거부됨 | 8.2 |
@@ -422,7 +422,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 5 | (만들었다, 9.6, 9.7) 함께 굴리기: 굳힌 1층과 모델 하나를 같은 결정하는 날로 굴려 목표와 비중만 내는 명령. 판정: 견줄 모델들과 견주는 날, 시도 수를 받아 날마다의 순수익을 내는 명령(목표 명령과 따로 둠. 견주는 날이 모든 모델의 `training_end`보다 뒤인지 검사함, 5.3)(backtest). 그것을 부르고 기록과 보고를 쓰는 일(engine) | [실험 실행기 설계 5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)(굴리기의 성과를 적지 않는 규칙에 판정의 예외를 적음, backtest), 이 문서(engine) | backtest, engine | 2, 4 |
 | 6 | (만들었다, 깔지 않았다. [배포 설계 18.9](Deploy.md#189-다시-학습의-밤)) 타이머: 살핌 둘(매일 18:10, 20:55)을 예약표에 더하고, 07:00의 멈춤이 다시 학습도 멈추게 한다. 환경(`ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`, `ROBOFRAMEWORK_TRADE_GATE_DIR`, `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`)과 `.env`의 보기에 관문 표시의 폴더 적기 | [배포 설계 18.1](Deploy.md#181-예약표), [18.2](Deploy.md#182-놓친-회차와-막는-때)(infra) | infra | 4 |
 | 7 | 달의 알림(5.4)과 버튼(이번에는 바꾸지 않기, 이전 모델로 되돌리기)과 요청 파일, 매매 서비스의 `no_policy` 알림에 되돌리기 버튼 붙이기. 화면의 보기(두 수익률, 우연의 폭) | [배포 설계 14절](Deploy.md#14-텔레그램-봇-서비스)(infra), [외부 연결 설계](Connectors.md)와 [데스크톱 설계](Desktop.md)(connectors), [엔진 API 설계](EngineApi.md)(engine) | infra(봇, 매매 서비스), connectors(알림 글, 화면), engine(API) | 4, 5 |
-| 8 | (나) 실전과 모의가 함께 도는 나눔(9.3) | M7-T4에서 정함 | 9.3 | 7, M7-T4 |
+| 8 | (나) 실전과 모의가 함께 도는 나눔(9.3) | [실전 투자를 켜는 절차 설계 8절](EngineLive.md#8-만드는-단계) | 9.3 | 7, M7-T4 |
 
 ### 9.1 단계 2: 가리키는 파일을 읽는 길
 
@@ -453,7 +453,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 
 ### 9.3 M7-T4로 넘기는 것: 계좌마다 갈라야 하는 것
 
-(나)에서는 실전 계좌와 모의 계좌가 서로 다른 모델로 함께 돈다. 지금은 모두 계좌 하나를 전제로 한다. 여기에는 목록과 맡을 역할만 적고, 어떻게 가를지는 M7-T4가 정한다.
+(나)에서는 실전 계좌와 모의 계좌가 서로 다른 모델로 함께 돈다. 지금은 모두 계좌 하나를 전제로 한다. 여기에는 목록과 맡을 역할만 적는다. 어떻게 가를지는 [실전 투자를 켜는 절차 설계 4절](EngineLive.md#4-계좌마다-가르기)이 정했다(설계만, 코드는 아직).
 
 | 갈라야 하는 것 | 맡을 역할 |
 | --- | --- |
@@ -592,9 +592,9 @@ python -m roboframework.agents.retrain rollback
 - **부르는 명령**([compare_command](../../../src/roboframework/agents/retrain_judge.py#compare_command)): 두 쪽에 같은 목표 파일(그달에 가리키는 파일로 만든 마지막 것)을 주고 정책의 폴더만 달리한다. 없으면 `no_targets`다. 시도 수는 판정을 시작할 때의 값으로 굳힌다. 모든 날로 배운 1층이면 1층 확인 장부와 홀드아웃 장부의 폴더(`ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`)를 인자로 준다(`ledgers_missing`).
 - **답**([read_answer](../../../src/roboframework/agents/retrain_judge.py#read_answer))은 물은 지문과 날이 맞을 때만 쓴다. 기다리면 달라질 까닭([RETRY_REASONS](../../../src/roboframework/agents/retrain_judge.py#RETRY_REASONS))이면 다시 묻고, 셋째 거래일의 밤에도 안 되면 새 쪽이 이기지 못한 것이다(`uncountable:<까닭>`). 늦게 켰어도 두 번은 묻는다. 셈하는 사이 잠들어 살핌이 지났으면(`overslept`) 막을 틈이 없으므로 알리지 않고 다음 살핌이 다시 판정한다. 그 밖의 거절은 바로 정한다.
 - **매매한 날**은 [account_month](../../../src/roboframework/agents/retrain_judge.py#account_month)가 `ROBOFRAMEWORK_TRADING_DIR`의 기록에서 묶음의 한 달과 같은 함수로 세어 [AccountMonth](../../../src/roboframework/agents/retrain_judge.py#AccountMonth)로 준다. 읽기만 한다. 변수가 없으면 매매한 날이 없는 것이라 돌려 본 모델은 이기지 못한다.
-- **함께 굴린 기록**([shadow_problem](../../../src/roboframework/agents/retrain_judge.py#shadow_problem), 5.2의 ①~④). 기록이 없으면 `not_shadowed`라 후보는 더해지지 않는다. 견준 수익은 보고에 남는다. 적는 것은 9.7이다. 읽는 칸(`shadow/<달>/<날짜>.json`)은 `format`(`roboframework.retrain-shadow`), `format_version`(1), `day`, `models`(목록: `fingerprint`, `refused`(까닭이나 `null`), `decided`(결정 시점인지), `weights`(이름마다 비중))다.
+- **함께 굴린 기록**([shadow_problem](../../../src/roboframework/agents/retrain_judge.py#shadow_problem), 5.2의 ①~④). 기록이 없으면 `not_shadowed`라 후보는 더해지지 않는다. 견준 수익은 보고에 남는다. ②의 까닭은 둘로 가른다: 다른 모델이 모두 냈으면 `only_candidate_refused`, 쓰는 모델도 함께 거부되고 이전 모델만 낸 날처럼 다른 모델도 거부된 것이 있으면 `candidate_refused`. 둘 다 더하지 않는 것은 같다. 적는 것은 9.7이다. 읽는 칸(`shadow/<달>/<날짜>.json`)은 `format`(`roboframework.retrain-shadow`), `format_version`(1), `day`, `models`(목록: `fingerprint`, `refused`(까닭이나 `null`), `decided`(결정 시점인지), `weights`(이름마다 비중))다.
 - **참고로 적는 것**(보고의 `notes`). 판정에는 쓰지 않는다.
-  - `account_return`: 모의 계좌의 실제 수익. 앞달의 마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의 입출금을 빼고 앞의 평가액으로 나눈다. 평가액은 끝난 회차의 주문 뒤 계좌와 그 회차의 종가로 센 것이고([엔진 API 2.5](EngineApi.md#25-get-v1historyfrom2026-12-01to2026-12-28)와 같은 셈. API 패키지는 [진화의 벽](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽) 뒤라 가져오지 않음), 두 끝의 날을 `account_from`, `account_to`에 적는다. 어느 끝이 없거나, 그 사이에 계좌를 새로 받아들였거나(모의 계좌가 초기화됐을 수 있음), 기록이 깨졌으면 셋 다 `null`(모름)이다. 셈은 [account_return](../../../src/roboframework/agents/retrain_judge.py#account_return)이다.
+  - `account_return`: 모의 계좌의 실제 수익. 앞달의 마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의 입출금을 빼고 앞의 평가액으로 나눈다. 평가액은 끝난 회차의 주문 뒤 계좌와 그 회차의 종가로 센 것이고([엔진 API 2.5](EngineApi.md#25-get-v1historyfrom2026-12-01to2026-12-28)와 같은 셈. API 패키지는 [진화의 벽](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽) 뒤라 가져오지 않음), 두 끝의 날을 `account_from`, `account_to`에, 그 사이에 적힌 입출금이 있었는지를 `account_transferred`(참·거짓)에 적는다. 입출금이 있으면 앞의 평가액으로 나눈 비율이 실제 굴린 돈의 수익과 어긋날 수 있어, 읽는 사람이 알게 한다. 어느 끝이 없거나, 그 사이에 계좌를 새로 받아들였거나(모의 계좌가 초기화됐을 수 있음), 기록이 깨졌으면 넷 다 `null`(모름)이다. 셈은 [account_return](../../../src/roboframework/agents/retrain_judge.py#account_return)이다.
   - `attempt`는 굳힌 1층, `top_attempt`는 판정한 때의 1층 순위 1위의 번호다. 순위를 읽을 수 없거나 비었으면 `null`이다.
 - **묶음의 첫 달**은 [is_bundle_month](../../../src/roboframework/agents/retrain_judge.py#is_bundle_month)가 `registered_from`으로 가린다.
 - **관문.** 판정 앞과 바꾸기 앞에 다시 보고, 그달에 닫힌 것을 본 적이 있으면([gate_was_open](../../../src/roboframework/agents/retrain_state.py#gate_was_open)) 판정하지 않는다(`gate_was_closed`).

@@ -99,6 +99,7 @@ _REASONS = {
     "not_shadowed": "함께 굴린 기록이 없음",
     "shadow_missed": "함께 굴린 날이 모자람",
     "only_candidate_refused": "후보만 거부된 날이 있음",
+    "candidate_refused": "후보와 쓰는 모델이 함께 거부된 날이 있음",
     "few_decisions": "함께 굴리며 정한 날이 모자람",
     "bad_weights": "후보의 비중이 틀림",
     "not_checked": "후보의 검사를 마치지 못함",
@@ -503,7 +504,8 @@ def _account(notes: Mapping[str, Any]) -> list[str]:
     value, ends = _number(notes["account_return"]), [notes.get("account_from"), notes.get("account_to")]
     if value is None or not all(isinstance(day, str) and _DAY.fullmatch(day) for day in ends):
         return ["- 모의 계좌의 실제 수익(참고)은 알 수 없다."]
-    return [f"- 모의 계좌의 실제 수익(참고) {value:+.1f}% ({ends[0]}부터 {ends[1]}까지, 입출금은 뺌)"]
+    rough = ". 그 사이 입출금이 있어 어림이다." if notes.get("account_transferred") is True else ""
+    return [f"- 모의 계좌의 실제 수익(참고) {value:+.1f}% ({ends[0]}부터 {ends[1]}까지, 입출금은 뺌){rough}"]
 
 
 def _top(notes: Mapping[str, Any]) -> str:
