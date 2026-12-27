@@ -457,8 +457,8 @@ async function load(refreshAuto = true): Promise<void> {
     stopResult.value = null;
     stopReach.value = null;
   }
-  // 정지하지 못했다고 알렸어도 다른 길(정지 파일, 다른 창)로 정지가 켜졌으면 그 글을 지운다.
-  else if (stopResult.value.outcome !== "stopped" && halted.value === true) {
+  // 설치 앱에서 엔진 쪽 정지 상태만으로는 매매 서비스에 닿았는지 확인할 수 없다.
+  else if (installed === null && stopResult.value.outcome !== "stopped" && halted.value === true) {
     stopResult.value = null;
   }
 }

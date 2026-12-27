@@ -54,6 +54,31 @@ function installedStatus(id: number | null, state: InstalledStatus["health"]["st
 }
 
 describe("App", () => {
+  it("설치 앱의 계좌 화면에서 정지 응답을 잃고 엔진이 정지 상태가 되어도 텔레그램 안내를 남긴다", async () => {
+    const before = sampleDashboard();
+    const after = sampleDashboard();
+    after.safety.halted = true;
+    const bridge = bridgeOf([result({ data: before }), result({ data: after })], {
+      outcome: "maybe", stopped: false, alreadyHalted: false, haltedAt: null, credentialsId: 1,
+      message: "엔진과의 연결이 답을 받기 전에 끊겼다.",
+    });
+    const installed = installedFixture({ folders: async (_id, notBefore) => notBefore === undefined ? "different" : "unknown" });
+    const wrapper = mount(App, { props: { bridge, installed, refreshMs: 0 } });
+    await flushPromises();
+    expect(wrapper.get("[data-test=installed-folders]").text()).toContain("다른 폴더");
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    expect(wrapper.find("[data-test=installed-panel]").exists()).toBe(false);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=halted-note]").text()).toContain("긴급 정지 중");
+    expect(wrapper.get("[data-test=stop-result]").text()).toContain("답을 받기 전에 끊겼다");
+    const reach = wrapper.get("[data-test=installed-stop-reach]").text();
+    expect(reach).toContain("매매 서비스에 닿았는지 확인하지 못했습니다");
+    expect(reach).toContain("/halt");
+    wrapper.unmount();
+  });
+
   it("설치 앱은 준비 명령을 숨기고, 호환되지 않아도 긴급 정지는 보낸다", async () => {
     let state: InstalledStatus["health"]["state"] = "mismatch";
     const bridge = bridgeOf([result()], { outcome: "maybe", stopped: false, alreadyHalted: false, haltedAt: null, message: null });
