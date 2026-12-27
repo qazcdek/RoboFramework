@@ -126,7 +126,7 @@ class Machine:
         for path in (self.unit, *sorted(self.root.rglob("*"))):
             if path.is_symlink():
                 found[str(path)] = os.readlink(path)
-            elif path.is_file() and path.name != "update.lock":
+            elif path.is_file() and path.name not in ("update.lock", engine_service.MARK_NAME):
                 found[str(path)] = path.read_bytes()
         return found
 
@@ -662,6 +662,105 @@ def test_when_neither_side_starts_the_way_out_is_open(machine: Machine) -> None:
     assert machine.said[-1] == "끊긴 업데이트가 없다."
 
 
+@pytest.mark.parametrize("text", [engine_service.RESTART_TEXT, engine_service.BACK_TEXT])
+def test_the_gap_is_told_right_before_each_restart(machine: Machine, text: str) -> None:
+    """다시 띄우기 바로 앞과 되돌리기 앞에, 긴급 정지가 닿지 않는 동안과 텔레그램 /halt를 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    machine.modes["b"], tool, at = "2", machine.tool(), []
+    tool._say = lambda said: at.append(len(machine.changes())) if said == text else None
+    with pytest.raises(ToolError):
+        tool.update(machine.repo)
+    assert [machine.changes()[index] for index in at] == ["restart"]
+    assert all(word in text for word in ("긴급 정지가 닿지 않는다", "몇 초", "1~2분", "/halt"))
+
+
+@pytest.mark.parametrize("broken", ["systemd", "disk at the record", "disk at the unit", "disk at the link"])
+def test_a_failure_before_the_restart_keeps_the_running_engine(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """다시 띄우기 앞에 디스크가 차거나 daemon-reload가 실패하면 도는 것을 끄지 않고, 뜨지 않는다고도 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    before, pid, machine.unit_extra = machine.unit.read_text(), machine.main, "PrivateTmp=no\n"
+    machine.calls = []
+    full = {"record": machine.record, "unit": machine.unit, "link": machine.root / "current"}.get(broken.split()[-1])
+    real = os.replace
+
+    def replace(source: Any, target: Any) -> None:
+        if Path(target) == full:
+            raise OSError(28, "No space left on device")
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        if full is None:
+            machine.fail["daemon-reload"] = CommandResult(1, "", "no bus")
+        with pytest.raises(ToolError) as error:
+            machine.update()
+        text = str(error.value)
+        assert "뜨지 않는다" not in text and "disable" not in text and "restart" not in machine.changes()
+        assert machine.main == pid and machine.side() == "a" and machine.unit.read_text() == before
+        if full is None:
+            assert "지금 돌고 있고 앱의 긴급 정지도 된다" in text and "--recover" in text and machine.record.exists()
+            with pytest.raises(ToolError, match="지금 돌고 있고"):
+                machine.tool().recover()
+            assert machine.main == pid and machine.record.exists()
+        else:
+            assert not machine.record.exists() and ("바꾼 것은 없다" in text) is (broken == "disk at the record")
+    machine.fail.clear()
+    machine.tool().recover()
+    assert machine.main == pid and not machine.record.exists() and "restart" not in machine.changes()
+    machine.update()
+    assert machine.running() == "b"
+
+
+def test_an_unfinished_way_back_does_not_call_a_running_engine_dead(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """새 판이 도는데 systemd가 답하지 않아 되돌리지도 못하면, 돌고 있다고 말하고 --recover를 하라고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    real = machine.systemctl
+
+    def silent(action: str, *args: str) -> CommandResult:
+        done = real(action, *args)
+        if action == "restart":
+            machine.fail["systemctl"] = CommandResult(1, "", "no bus")
+        return done
+
+    monkeypatch.setattr(machine, "systemctl", silent)
+    with pytest.raises(ToolError, match="지금 돌고 있고") as error:
+        machine.update()
+    assert "뜨지 않는다" not in str(error.value) and machine.running() == "b" and machine.record.exists()
+    with pytest.raises(ToolError, match="지금 돌고 있고"):
+        machine.tool().recover()
+
+
+def test_a_way_back_after_an_asked_restart_starts_the_old_side_again(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """다시 띄우라고 한 뒤에는 앞의 것이 아직 돌아도 다시 띄운다. 곧 꺼질 것일 수 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    real, pid, asked = machine.systemctl, machine.main, []
+
+    def ignored_once(action: str, *args: str) -> CommandResult:
+        if action == "restart" and not asked:
+            asked.append(action)
+            return CommandResult(0, "", "")
+        return real(action, *args)
+
+    monkeypatch.setattr(machine, "systemctl", ignored_once)
+    with pytest.raises(ToolError, match="앞의 것이 돈다"):
+        machine.update()
+    assert machine.changes()[-2:] == ["restart", "restart"] and machine.main != pid and machine.running() == "a"
+
+
 def _counting(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
     """파일을 놓고 지우는 자리도 센다."""
     for owner, name in ((os, "replace"), (Path, "unlink")):
@@ -815,6 +914,98 @@ def test_uninstall_removes_only_its_own(machine: Machine) -> None:
     machine.tool().uninstall()
     assert not machine.unit.exists() and machine.main == 0 and timer.exists() and neighbour.exists() and machine.env_file.exists()
     assert [path.name for path in machine.root.iterdir()] == ["mine.txt"]
+
+
+@pytest.mark.parametrize("is_dry", [False, True])
+def test_a_folder_that_is_not_ours_is_not_touched(machine: Machine, is_dry: bool) -> None:
+    """엔진 폴더에 이 도구의 표 없이 다른 것이 있으면 아무것도 지우지 않고 멈춘다. 빈 폴더에는 깐다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    (machine.root / "a").mkdir(parents=True)
+    mine = machine.root / "a" / "mine.txt"
+    mine.write_text("내 것")
+    machine.root.chmod(0o755)
+    with pytest.raises(ToolError, match="만들지 않은 것"):
+        machine.tool().install(machine.env_file, PORT, machine.repo, dry_run=is_dry)
+    assert mine.read_text() == "내 것" and [path.name for path in machine.root.iterdir()] == ["a"]
+    assert machine.root.stat().st_mode & 0o777 == 0o755 and machine.calls == [] and not machine.unit.exists()
+    shutil.rmtree(machine.root / "a")
+    machine.install()
+    assert machine.running() == machine.side()
+
+
+@pytest.mark.parametrize("odd", ["link", "name", "no mark"])
+def test_uninstall_looks_at_the_folder_before_it_stops_anything(machine: Machine, odd: str) -> None:
+    """단위의 폴더가 실제 자리와 다르거나, 이름이 틀리거나, 표가 없으면 끄기 앞에 멈추고 끄는 명령을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    pid, machine.calls = machine.main, []
+    if odd == "link":
+        real = machine.root.parent.with_name("elsewhere")
+        machine.root.parent.rename(real)
+        machine.root.parent.symlink_to(real)
+    elif odd == "name":
+        machine.root.rename(machine.root.with_name("other"))
+        machine.unit.write_text(machine.unit.read_text().replace("roboframework/engine", "roboframework/other"))
+    else:
+        (machine.root / engine_service.MARK_NAME).unlink()
+    with pytest.raises(ToolError) as error:
+        machine.tool().uninstall()
+    text = str(error.value)
+    assert f"disable --now {UNIT}" in text and {"link": "링크 너머", "name": "이름", "no mark": "만들지 않은"}[odd] in text
+    assert machine.main == pid and machine.unit.exists() and machine.calls == []
+
+
+def test_uncommitted_files_are_counted(machine: Machine) -> None:
+    """커밋되지 않은 고침과 새 파일이 몇 개 빠지는지 말한다. 없으면 말하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    (machine.repo / ".gitignore").write_text(".env\n")
+    machine.git("add", ".gitignore")
+    machine.commit("둘째 판")
+    machine.install()
+    assert not any("커밋되지 않은" in said for said in machine.said)
+    (machine.repo / "code.py").write_text("고치던 것")
+    (machine.repo / "new").mkdir()
+    for name in ("one.py", "two.py"):
+        (machine.repo / "new" / name).write_text("")
+    machine.update()
+    assert any("커밋되지 않은 파일 3개" in said for said in machine.said)
+
+
+@pytest.mark.parametrize(("port", "is_taken"), [(0, False), (1023, False), (1024, True), (65535, True), (65536, False)])
+def test_only_ordinary_ports_are_taken(machine: Machine, port: int, is_taken: bool) -> None:
+    """포트는 1024~65535만 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    if is_taken:
+        machine.tool().install(machine.env_file, port, machine.repo, dry_run=True)
+        assert f"--port {port} " in machine.said[0]
+        return
+    with pytest.raises(ToolError, match="1024~65535") as error:
+        machine.tool().install(machine.env_file, port, machine.repo, dry_run=True)
+    assert error.value.code == engine_api.EXIT_BAD_SETTINGS and machine.said == []
+
+
+def test_an_install_that_cannot_be_turned_off_says_how(machine: Machine) -> None:
+    """되돌리다 disable까지 실패하면 단위를 남기고 끄는 명령을 말한다. 그 뒤에 uninstall로 지운다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.modes["a"] = "other python"
+    machine.fail["disable"] = CommandResult(1, "", "no bus")
+    with pytest.raises(ToolError, match="아직 켜져 있을 수") as error:
+        machine.install()
+    assert f"systemctl --user disable --now {UNIT}" in str(error.value) and "깔기 전처럼 없다" not in str(error.value)
+    assert machine.unit.exists() and (machine.root / "current").is_symlink()
+    machine.fail.clear()
+    machine.tool().uninstall()
+    assert machine.main == 0 and not machine.unit.exists() and not machine.root.exists()
 
 
 def test_status_says_who_runs_and_never_reads_the_token(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:

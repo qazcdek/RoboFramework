@@ -32,6 +32,9 @@ from roboframework.services.telegram_folder import sync_folder
 
 UNIT = "roboframework-engine-api.service"
 SIDES = ("a", "b")
+# 엔진 폴더가 이 도구의 것이라는 표. 없는데 다른 것이 들어 있으면 아무것도 지우지 않는다(19.3).
+MARK_NAME = "roboframework-engine-folder"
+PORTS = range(1024, 65536)
 EXIT_OK, EXIT_FAILED = 0, 1
 # 셸에서 정해져 단위로 옮기는 값(19.2). PATH는 docker와 systemctl의 폴더로 따로 만든다.
 CARRIED = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
@@ -54,6 +57,18 @@ NOT_UP_TEXT = (
     "- 지금 멈춰야 하면 텔레그램에서 /halt 를 보낸다.\n"
     f"- 까닭은 journalctl --user -u {UNIT} 에 있다.\n"
     f"- 급하면 systemctl --user disable --now {UNIT} 로 끄고 저장소에서 engine-api run 으로 띄운다."
+)
+
+_GAP_TEXT = (
+    "앱의 긴급 정지가 닿지 않는다. 보통 몇 초이고, 새 판이 뜨지 않으면 1~2분이다. "
+    "그 사이에 멈춰야 하면 텔레그램에서 /halt 를 보낸다."
+)
+RESTART_TEXT = f"지금부터 엔진 API를 새 판으로 다시 띄운다. {_GAP_TEXT}"
+BACK_TEXT = f"앞의 판으로 되돌리며 엔진 API를 다시 띄운다. {_GAP_TEXT}"
+STILL_RUNS_TEXT = (
+    "엔진 API는 지금 돌고 있고 앱의 긴급 정지도 된다. 끄지 않는다.\n"
+    "- 까닭(디스크의 빈자리, systemd)을 고친 뒤 engine-api update --recover 를 한다. "
+    "그 전에 서비스가 다시 뜨면 어느 판이 뜰지 모른다."
 )
 
 
@@ -275,8 +290,11 @@ class EngineTool:
         """환경을 만들고, 두 번 확인하고, 단위를 켠다. 실패하면 단위 없는 상태로 되돌린다."""
         if self.places.unit.exists():
             raise ToolError("이미 깔려 있다. 새 판은 engine-api update 로, 다시 깔려면 uninstall 뒤에 한다.")
+        if port not in PORTS:
+            raise ToolError(f"포트는 {PORTS.start}~{PORTS.stop - 1}만 받는다: {port}", EXIT_BAD_SETTINGS)
         values = UnitValues(self.places.root, env_file, port, self._unit_environment())
         text = values.text()
+        self._refuse_odd_folder()
         if dry_run:
             self._say(f"# 만들 파일 {self.places.unit}\n{text}\n# 그 뒤에 부를 명령(지금은 아무것도 하지 않았다)")
             self._say(f"systemctl --user daemon-reload\nsystemctl --user enable --now {UNIT}")
@@ -303,8 +321,15 @@ class EngineTool:
                     raise ToolError(f"떴는지 확인하지 못했다: {why}")
             except (ToolError, OSError, KeyboardInterrupt) as error:
                 problems = self._remove_unit()
-                self.places.current.unlink(missing_ok=True)
                 rest = f"되돌리기도 다 하지 못했다: {'; '.join(problems)}" if problems else "되돌렸다. 엔진 API는 깔기 전처럼 없다."
+                if self.places.unit.exists():
+                    # 끄지 못했으면 단위를 남긴다. 파일이 없으면 끄는 명령도 듣지 않는다.
+                    rest += (
+                        f"\n서비스가 아직 켜져 있을 수 있다. systemctl --user disable --now {UNIT} 로 끄고 "
+                        "engine-api uninstall 을 한 뒤 다시 깐다."
+                    )
+                else:
+                    self.places.current.unlink(missing_ok=True)
                 raise ToolError(f"깔지 못했다: {str(error) or '사람이 멈췄다'}\n{rest}") from error
         token = self._token_file(env_file)
         self._say(f"엔진 API가 떴다. 앱의 연결 설정에 넣을 것:\n주소: http://{HOST}:{port}\n토큰 파일: {token}")
@@ -327,20 +352,22 @@ class EngineTool:
             self._check_twice(new, text, values)
             main = self._main_pid()
             self._refuse_users(self.places.current, "current로 뜬", ignore={main})
-            is_changed = text != before_text
-            self.places.previous_unit.unlink(missing_ok=True)
-            if is_changed:
-                _write_private(self.places.previous_unit, before_text)
+            is_changed, is_asked = text != before_text, False
             record = {"from": old, "to": new, "commit": commit, "unit_changed": is_changed, "started_at": _now()}
-            _write_private(self.places.record, json.dumps(record) + "\n")
-            sync_folder(self.places.root)
             try:
+                self.places.previous_unit.unlink(missing_ok=True)
+                if is_changed:
+                    _write_private(self.places.previous_unit, before_text)
+                _write_private(self.places.record, json.dumps(record) + "\n")
+                sync_folder(self.places.root)
                 if is_changed:
                     _write_private(self.places.unit, text)
                     sync_folder(self.places.unit.parent)
                     self._systemctl("daemon-reload")
                 before_token = self._token_stamp(values.env_file)
                 self._point_to(new)
+                self._say(RESTART_TEXT)
+                is_asked = True
                 self._systemctl("restart", UNIT)
                 why = self._wait_up(new, values, before_pid=main, before_token=before_token)
             except (ToolError, OSError) as error:
@@ -349,7 +376,11 @@ class EngineTool:
                 self._forget()
                 self._say(f"업데이트했다: {commit[:12]} ({new} 쪽)")
                 return
-            back = self._go_back(record, values)
+            if not self.places.record.exists():
+                raise ToolError(f"업데이트하지 못했다: {why}\n바꾼 것은 없다. 돌던 것은 그대로다.")
+            back = self._go_back(record, values, is_asked=is_asked)
+            if back is not None and self._still_runs(values):
+                raise ToolError(f"업데이트하지 못했고({why}) 제자리로 돌리지도 못했다({back}).\n{STILL_RUNS_TEXT}")
             if back is not None:
                 raise ToolError(
                     f"업데이트하지 못했고({why}) 앞의 것도 뜨지 않는다({back}).\n{NOT_UP_TEXT}\n"
@@ -367,17 +398,19 @@ class EngineTool:
                 self._say("끊긴 업데이트가 없다.")
                 return
             record = self._read_record()
-            if self._is_from(self._main_pid(), record["to"]) and self.places.side() == record["to"]:
+            if self._is_from(self._main_pid(quiet=True), record["to"]) and self.places.side() == record["to"]:
                 why = self._wait_up(record["to"], values, before_pid=0, before_token=None)
                 if why is None:
                     self._forget()
                     self._say(f"새 판({record['to']} 쪽)이 떠 있다. 업데이트를 마쳤다.")
                     return
-            why = self._go_back(record, values)
+            why = self._go_back(record, values, is_asked=False)
             if why is None:
                 self._forget()
                 self._say(f"앞의 판({record['from']} 쪽)으로 되돌렸고 떠 있다. 업데이트는 되지 않았다.")
                 return
+            if self._still_runs(values):
+                raise ToolError(f"끝맺지 못했다: {why}\n{STILL_RUNS_TEXT}")
             if self.places.side() != record["from"] or not self._is_unit_back(record):
                 raise ToolError(f"되돌리지 못했다: {why}\n{NOT_UP_TEXT}")
             # 여기서 기록을 남기면 update가 막혀 갇힌다(19.3).
@@ -448,6 +481,11 @@ class EngineTool:
         ).stdout.strip()
         # 하위 폴더에서 불러도 저장소 전체를 꺼낸다.
         top = self._call(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], "저장소를 찾지 못했다").stdout.strip()
+        left = self._call(
+            ["git", "--no-optional-locks", "-C", top, "status", "--porcelain", "--untracked-files=all"], "고친 파일을 세지 못했다"
+        ).stdout.splitlines()
+        if left:
+            self._say(f"주의: 커밋되지 않은 파일 {len(left)}개(새 파일 포함)는 들어가지 않는다. 넣으려면 멈추고 먼저 커밋한다.")
         self.places.built(side).unlink(missing_ok=True)
         for old in (target, *self.places.root.glob("source-*")):
             if old.exists():
@@ -553,19 +591,37 @@ class EngineTool:
             return 0, f"단위가 새로 뜨지 않았다(마지막 종료 코드 {status}: {_meaning(status)})"
         if not self._is_from(pid, side):
             return 0, "단위의 프로세스가 그 환경의 엔진 API가 아니다"
+        why = self._not_answering(pid, values, before_token)
+        return (0, why) if why else (pid, "")
+
+    def _not_answering(self, pid: int, values: UnitValues, before_token: object) -> str:
+        """그 프로세스가 포트를 듣고 지금의 토큰으로 답하는가. 아니면 까닭이다. systemd에 묻지 않는다."""
         if not self._listens(pid, values.port):
-            return 0, f"{HOST}:{values.port}을 듣는 것이 단위의 프로세스가 아니거나 다른 주소에도 열렸다"
+            return f"{HOST}:{values.port}을 듣는 것이 단위의 프로세스가 아니거나 다른 주소에도 열렸다"
         token_file = self._token_file(values.env_file)
         stamp = self._token_stamp(values.env_file)
         if token_file is None or stamp is None or stamp == before_token:
-            return 0, "토큰 파일이 새로 쓰이지 않았다"
+            return "토큰 파일이 새로 쓰이지 않았다"
         try:
             token = token_file.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):
-            return 0, "토큰 파일을 읽지 못했다"
+            return "토큰 파일을 읽지 못했다"
         if not (token.isascii() and token.isprintable()) or not self._health(values.port, token):
-            return 0, "/v1/health가 ok가 아니다"
-        return pid, ""
+            return "/v1/health가 ok가 아니다"
+        return ""
+
+    def _runs(self, side: str, values: UnitValues) -> bool:
+        """그 쪽의 엔진 API가 지금 돌며 답하는가. systemd가 답하지 않아도 안다."""
+        pids = [pid for pid in self._users(self.places.root / side) if self._is_from(pid, side)]
+        return any(not self._not_answering(pid, values, None) for pid in pids)
+
+    def _still_runs(self, values: UnitValues) -> bool:
+        """실패한 뒤에도 어느 쪽이든 돌고 있고 조금 뒤에도 그런가. 돌고 있는 것을 끄라고 하지 않으려고 본다."""
+        for side in SIDES:
+            if self._runs(side, values):
+                self._sleep(STEADY_SECONDS)
+                return self._runs(side, values)
+        return False
 
     def _is_from(self, pid: int, side: str) -> bool:
         words = self._command_line(pid)
@@ -607,16 +663,24 @@ class EngineTool:
 
     # ---- 되돌리기 ----
 
-    def _go_back(self, record: Mapping[str, Any], values: UnitValues) -> str | None:
-        """앞의 쪽과 앞의 단위로 되돌려 다시 띄운다. 떴으면 None, 아니면 까닭이다."""
+    def _go_back(self, record: Mapping[str, Any], values: UnitValues, *, is_asked: bool) -> str | None:
+        """앞의 쪽과 앞의 단위로 되돌려 다시 띄운다. 떴으면 None, 아니면 까닭이다.
+
+        `is_asked`는 다시 띄우라고 했는가다. 하지 않았고 앞의 것이 그대로 돌면 파일만 되돌리고 끄지 않는다.
+        """
         try:
             if not self.places.python(record["from"]).exists():
                 return "앞의 환경이 없다"
-            if record["unit_changed"] and self.places.previous_unit.exists():
+            if not self._is_unit_back(record):
                 _write_private(self.places.unit, self.places.previous_unit.read_text(encoding="utf-8"))
                 sync_folder(self.places.unit.parent)
-            self._point_to(record["from"])
-            self._systemctl("daemon-reload")
+            if self.places.side() != record["from"]:
+                self._point_to(record["from"])
+            if record["unit_changed"]:
+                self._systemctl("daemon-reload")
+            if not is_asked and self._runs(record["from"], values):
+                return None
+            self._say(BACK_TEXT)
             main, token = self._main_pid(), self._token_stamp(values.env_file)
             self._systemctl("restart", UNIT)
             return self._wait_up(record["from"], values, before_pid=main, before_token=token)
@@ -640,26 +704,24 @@ class EngineTool:
         self.places.previous_unit.unlink(missing_ok=True)
 
     def _remove_unit(self) -> list[str]:
-        """깔다 만 단위를 끄고 지운다. 하지 못한 것을 돌려준다."""
-        problems = []
-        if self.places.unit.exists():
-            for args in (("disable", "--now", UNIT), ("daemon-reload",)):
-                try:
-                    self._systemctl(*args)
-                except ToolError as error:
-                    problems.append(str(error))
-                self.places.unit.unlink(missing_ok=True)
-        return problems
+        """깔다 만 단위를 끄고 지운다. 끄지 못했으면 단위를 남긴다. 하지 못한 것을 돌려준다."""
+        if not self.places.unit.exists():
+            return []
+        try:
+            self._systemctl("disable", "--now", UNIT)
+            self.places.unit.unlink(missing_ok=True)
+            self._systemctl("daemon-reload")
+        except (ToolError, OSError) as error:
+            return [str(error)]
+        return []
 
     def _delete_folder(self) -> None:
         root = self.places.root
-        if root.parts[-2:] != ("roboframework", "engine"):
-            raise ToolError(f"엔진 폴더의 이름이 아니어서 지우지 않았다: {root}")
         for path in (*(root / side for side in SIDES), *root.glob("source-*")):
             if path.exists():
                 shutil.rmtree(path)
         names = ("current", ".current.new", "update.json", "unit.previous", "unit.asked", *(f"{side}.json" for side in SIDES))
-        for name in (*names, "update.lock"):
+        for name in (*names, "update.lock", MARK_NAME):  # 표를 맨 뒤에 지운다. 사이에 끊겨도 다시 지울 수 있다.
             (root / name).unlink(missing_ok=True)
         with contextlib.suppress(OSError):  # 우리 것이 아닌 파일이 있으면 폴더를 남긴다
             root.rmdir()
@@ -676,17 +738,41 @@ class EngineTool:
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         """엔진 폴더를 만들고 잠금을 쥔다. 다른 것이 쥐고 있으면 기다리지 않고 ToolError다."""
+        self._refuse_odd_folder()
         root = self.places.root
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if root.is_symlink() or os.lstat(root).st_uid != os.getuid():
-            raise ToolError(f"엔진 폴더 {root}가 이 사용자의 폴더가 아니다")
         root.chmod(0o700)
+        (root / MARK_NAME).touch(mode=0o600)
         with open(root / "update.lock", "a+b") as handle:
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ToolError("다른 engine-api install, update, uninstall이 도는 중이다. 바꾼 것은 없다.") from None
             yield
+
+    def _refuse_odd_folder(self) -> None:
+        """엔진 폴더의 이름과 자리가 이상하거나, 우리 것이라는 표 없이 다른 것이 들어 있으면 ToolError다. 보기만 한다."""
+        root, stop = self.places.root, ""
+        if self.places.unit.exists():
+            stop = f"\n서비스만 끄려면 systemctl --user disable --now {UNIT} 를 한다."
+        if root.parts[-2:] != ("roboframework", "engine"):
+            raise ToolError(f"엔진 폴더의 이름(…/roboframework/engine)이 아니다: {root}. 바꾼 것은 없다.{stop}")
+        real = os.path.realpath(root)
+        if real != str(root):
+            raise ToolError(
+                f"엔진 폴더로 가는 길에 링크가 있다. 정해진 자리는 {root}, 실제 자리는 {real}이다. "
+                "이러면 어느 프로세스가 이 폴더를 쓰는지 다 찾지 못하고, 지울 때 링크 너머의 폴더를 지운다. 그래서 멈췄다. "
+                f"바꾼 것은 없다. 링크를 없애고 폴더를 정해진 자리에 두고 다시 한다.{stop}"
+            )
+        if not os.path.lexists(root):
+            return
+        if not root.is_dir() or root.stat().st_uid != os.getuid():
+            raise ToolError(f"{root}가 폴더가 아니거나 다른 사용자의 것이다. 바꾼 것은 없다.{stop}")
+        if not (root / MARK_NAME).is_file() and next(root.iterdir(), None) is not None:
+            raise ToolError(
+                f"{root}에 이 도구가 만들지 않은 것이 있다({MARK_NAME} 표가 없다). 지운 것은 없다. "
+                f"무엇인지 보고 다른 곳으로 옮긴 뒤 다시 한다.{stop}"
+            )
 
     def _installed(self) -> UnitValues:
         try:
