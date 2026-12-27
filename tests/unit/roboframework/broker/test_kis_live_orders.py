@@ -24,6 +24,7 @@ from roboframework.broker.kis_account import KisBrokerError, UnsupportedOrderErr
 from roboframework.broker.kis_live import LIVE_ACCOUNT_QUERIES, LIVE_ORDER_CALLS, KisLiveBroker, LiveOrderRefusedError
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.marketdata.http import HttpRequest, HttpResponse
+from roboframework.marketdata.kis import KisEnvironment
 from roboframework.trading import live_release
 from roboframework.trading.live_guard import PermitLevel
 
@@ -374,6 +375,50 @@ def test_a_released_connection_sends_only_the_tables(options: dict[str, Any], fa
             paper._call(tr_id, path, method=method, body={})
         assert caught.value.code == "not_allowed"
     assert fake.requests == []
+
+
+@pytest.mark.usefixtures("released")
+def test_a_released_connection_sends_only_to_the_live_server(options: dict[str, Any], fake: Fake) -> None:
+    """상수와 허가가 맞아도 주소가 정해진 실전 서버의 것과 글자까지 같지 않으면 조회도 주문도 토큰 발급도 나가지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#566-주문의-자물쇠
+    """
+    session = KisLiveBroker(**options)._session
+    host = LIVE.removeprefix("https://")
+    name, port = host.split(":")
+    homes = [
+        KisEnvironment.PAPER.domain,
+        "https://elsewhere.example",
+        f"http://{host}",
+        f"https://{name}",
+        f"https://{name}:443",
+        f"https://{name}.:{port}",
+        f"https://{name}.elsewhere.example:{port}",
+        f"{LIVE}0",
+        f"{LIVE}@elsewhere.example",
+        f"https://elsewhere.example@{host}",
+        f"https://elsewhere.example?{LIVE}",
+        LIVE.upper(),
+        f" {LIVE}",
+        f"{LIVE}/..",
+        f"{LIVE}/",
+        "",
+    ]
+    calls = [*sorted(LIVE_ACCOUNT_QUERIES | LIVE_ORDER_CALLS), ("POST", None, "/oauth2/tokenP")]
+    for method, tr_id, path in calls:
+        headers = {} if tr_id is None else {"tr_id": tr_id}
+        urls = [home + path for home in homes]
+        urls += [LIVE + path + end for end in ("/", "#x", ";x", "\n", "/../x")]
+        urls += [LIVE + path + "?a=1"] if method == "POST" else []
+        for url in urls:
+            with pytest.raises(LiveOrderRefusedError):
+                session._exchange(HttpRequest(method=method, url=url, headers=headers), "x")
+    assert fake.requests == []
+    # 정해진 주소면 나간다. 조회에는 인자가 붙는다.
+    for method, tr_id, path in calls:
+        headers = {} if tr_id is None else {"tr_id": tr_id}
+        end = "?a=1" if method == "GET" else ""
+        session._before_send(HttpRequest(method=method, url=LIVE + path + end, headers=headers))
 
 
 @pytest.mark.usefixtures("released")

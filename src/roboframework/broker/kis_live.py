@@ -12,7 +12,6 @@ import logging
 import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from roboframework.broker.client import AccountMode, Order, OrderRequest, OrderSide
 from roboframework.broker.kis_account import (
@@ -109,8 +108,13 @@ class _LiveAccountSession(KisSession):
 
     def _before_send(self, request: HttpRequest) -> None:
         # call을 거치지 않은 요청과, 기다리거나 다시 보내는 사이에 잠긴 것도 여기서 막는다.
-        path, tr_id = urlsplit(request.url).path, request.headers.get("tr_id")
-        asked = (request.method, tr_id, path)
+        # 주소를 풀어 읽지 않고 글자 그대로 견준다. 인자(?)는 조회에만 붙을 수 있다.
+        address = request.url.partition("?")[0] if request.method == "GET" else request.url
+        home = KisEnvironment.LIVE.domain
+        if not address.startswith(home + "/"):
+            raise LiveOrderRefusedError("this request is not for the live server; it was not sent")
+        tr_id = request.headers.get("tr_id")
+        asked = (request.method, tr_id, address.removeprefix(home))
         if asked in LIVE_ACCOUNT_QUERIES:
             return
         if asked == ("POST", None, _TOKEN_PATH):

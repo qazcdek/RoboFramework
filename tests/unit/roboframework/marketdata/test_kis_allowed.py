@@ -373,6 +373,7 @@ def test_only_known_places_reach_kis() -> None:
     }
     # 자리를 더하면 그것이 주문을 보낼 수 없는지 보고 이 표와 6.1.2를 함께 고친다.
     assert reach == {
+        "broker/kis_live.py": {"domain": 1},  # 보내기 앞에 주소를 견주는 데만 쓴다
         "marketdata/kis.py": {"address": 2, "address table": 2, "domain": 4, "http": 1},
         "marketdata/kis_realtime.py": {"address": 2, "address table": 2, "domain": 1},
     }
