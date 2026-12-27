@@ -54,6 +54,7 @@ from roboframework.features import (
     ToolColumnDay,
     ToolColumnError,
     ToolColumnInfo,
+    ToolColumnTooLarge,
     UniverseRule,
     find_part,
     read_tool_column,
@@ -509,9 +510,7 @@ def _read(folder: Path, sha256: str) -> ToolColumn:
 def _write(folder: Path, info: ToolColumnInfo, days: Sequence[ToolColumnDay], expected: Sequence[dt.date]) -> str:
     try:
         return write_tool_column(folder, info, days, expected_days=expected)
-    except ValueError as error:
-        if str(error) != "the column is too large":
-            raise
+    except ToolColumnTooLarge:
         raise _Failed(_TOO_LARGE) from None
 
 

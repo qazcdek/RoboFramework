@@ -587,6 +587,17 @@ def test_a_column_over_the_limit_is_not_asked(maker: Maker, monkeypatch: pytest.
     monkeypatch.setattr(tool_columns, "_MAX_FILE_BYTES", size)
     outcome = maker.make(tool_id, make_market(41), honest)
     assert (outcome.status, outcome.reason) == ("failed", "too_large") and len(maker.asked) == 2
+    # 한 줄이 넘은 것도 같다. 크기가 아닌 까닭의 ValueError는 글이 같아도 삼키지 않는다.
+    errors: list[ValueError] = [ValueError("the column is too large"), tool_columns.ToolColumnTooLarge("line")]
+
+    def refuse(*_: object, **__: object) -> str:
+        raise errors.pop()
+
+    monkeypatch.setattr(tool_columns, "_MAX_FILE_BYTES", 2**30)
+    monkeypatch.setattr(tool_column, "write_tool_column", refuse)
+    assert maker.make(tool_id, make_market(41), honest).reason == "too_large"
+    with pytest.raises(ValueError, match="too large"):
+        maker.make(tool_id, make_market(41), honest)
     assert maker.files() == files and maker.status(tool_id) is ToolStatus.REGISTERED
 
 
