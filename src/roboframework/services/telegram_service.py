@@ -74,6 +74,9 @@ MAYBE_SENT_LIMIT = 10
 # 늦춘 파일의 기다림. 둔 날(KST)의 끝과 둔 뒤 KEEP_AT_LEAST 가운데 늦은 때가 지나면 failed/로 옮긴다.
 SLOW_WAIT = 3600.0
 KEEP_AT_LEAST = timedelta(hours=12)
+# 그때가 지나도 남는 긴급 정지의 글(지금 상태와 맞는 것)의 기다림과, 그만 보내는 때(14.11).
+HALT_SLOW_WAIT = 86400.0
+HALT_KEEP = timedelta(days=7)
 # 둔 뒤 이만큼 지나 보내는 글에는 만든 때를 붙인다(14.2).
 LATE_AFTER = timedelta(minutes=5)
 # 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
@@ -146,6 +149,7 @@ class _Tries:
     pieces_done: int = 0  # 보낸 조각의 수
     rotated: bool = False
     not_before: float | None = None
+    is_slow_halt: bool = False  # 한 시간이나 하루마다로 늦춘 긴급 정지의 글(14.11)
 
 
 class _HaltAnswer(str):
@@ -194,7 +198,7 @@ class _LiveStops:
         while stop is not None:
             try:
                 stop.is_stopped = live.halt(stop.reason, stop.now) is True
-            except Exception as error:  # noqa: BLE001 - 멈추지 못한 것으로 센다.
+            except BaseException as error:  # noqa: BLE001 - SystemExit이어도 실패로 세고 다음 부탁을 받는다.
                 _LOG.error("halting the live account failed: %s", type(error).__name__)
             stop.is_done.set()
             with self._lock:
@@ -650,6 +654,9 @@ class BotLoop:
                     if tries.maybe_sent >= MAYBE_SENT_LIMIT and _kind(item) != "confirmation":
                         # 닿았을 수 있는 알림이 수십 번 가지 않게 한 시간마다로 늦춘다. 승인 요청은 만료까지 5분마다.
                         wait = SLOW_WAIT
+                        if _halts(item):
+                            tries.is_slow_halt = True
+                            wait = HALT_SLOW_WAIT if self._is_day_over(item) else SLOW_WAIT
                     tries.not_before = self._monotonic() + wait
                     _LOG.warning(
                         "cannot send %s %d times in a row (%s, code %s); moved behind, trying again in %.0fs",
@@ -713,7 +720,7 @@ class BotLoop:
 
     def _halt_now(self, item: OutboxItem) -> str:
         """긴급 정지를 말하는 글을 보내는 지금의 상태가 글과 다르면 붙일 줄. 그 밖의 글에는 비었다."""
-        halts = item.content.get("halts") if item.content is not None else None
+        halts = _halts(item)
         if not halts:
             return ""
         try:
@@ -729,10 +736,13 @@ class BotLoop:
 
         @doc: knowledge/semantic/design/Deploy.md#1473-보내기
         """
-        if self._agents is None or self._receiver is None or self._receiving_down or self._sending_blocked() or self._tries or self._unresolved:
+        if self._agents is None or self._receiver is None or self._receiving_down or self._sending_blocked() or self._unresolved:
+            return
+        # 늦춘 긴급 정지의 글이 기다리는 동안에는 창구를 세우지 않는다(14.11).
+        if any(not self._is_resting(tries) for tries in self._tries.values()):
             return
         try:
-            if next(iter(self._folder.outbox()), None) is not None:
+            if any(not self._is_resting(self._tries.get(_key(item))) for item in self._folder.outbox()):
                 return
             # 이 묶음의 긴급 정지와 승인은 모두 다뤘고 답도 보냈다. 알림을 띄웠으면 글은 다음 바퀴에 보낸다.
             if self._receiver.show_notice():
@@ -767,11 +777,29 @@ class BotLoop:
             return otherwise
 
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
-        """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
-        if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
+        """늦춘 알림(승인 요청이 아님)이 때를 넘겨 그만 보낼 것인가.
+
+        긴급 정지의 글은 지금 상태와 다를 때만 그렇고, 맞거나 볼 수 없으면 7일까지 둔다(14.11).
+        """
+        if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation" or not self._is_day_over(item):
             return False
-        if item.content is not None and item.content.get("halts"):
-            return False  # 긴급 정지의 글은 포기하지 않는다. 보낼 때의 상태를 붙이므로 늦어도 맞다(14.11).
+        if not (halts := _halts(item)):
+            return True
+        try:
+            if self._halts is not None and self._halts.is_past(halts):
+                return True
+        except Exception as error:  # noqa: BLE001 - 볼 수 없으면 아직 버리지 않는다.
+            _LOG.error("cannot look at the emergency halt before giving up: %s", type(error).__name__)
+        posted = _posted_at(item)
+        now = require_aware(self._clock(), "clock()")
+        return posted is not None and now >= posted + HALT_KEEP
+
+    def _is_resting(self, tries: _Tries | None) -> bool:
+        """여러 번 보내 본 긴급 정지의 글이 다음 때를 기다리는 중인가."""
+        return tries is not None and tries.is_slow_halt and tries.not_before is not None and self._monotonic() < tries.not_before
+
+    def _is_day_over(self, item: OutboxItem) -> bool:
+        """둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
         posted = _posted_at(item)
         if posted is None:
             return False
@@ -1314,6 +1342,10 @@ def _key(item: OutboxItem) -> str:
 
 def _kind(item: OutboxItem) -> object:
     return item.content.get("kind") if item.content is not None else None
+
+
+def _halts(item: OutboxItem) -> object:
+    return item.content.get("halts") if item.content is not None else None
 
 
 def _posted_at(item: OutboxItem) -> datetime | None:

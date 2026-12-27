@@ -461,6 +461,29 @@ def test_an_earlier_live_halt_does_not_answer_a_later_one(
             gate.set()
 
 
+@pytest.mark.parametrize("error", [SystemExit(1), KeyboardInterrupt(), GeneratorExit(), RuntimeError("x")])
+def test_a_live_halt_that_died_does_not_answer_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """실전의 정지가 어떻게 끝났든 멈추지 못했다고 바로 답하고, 다음 /halt는 실전을 새로 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, real, calls = World(tmp_path), LiveDesk.halt, []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        calls.append(reason)
+        if len(calls) < 3:
+            raise error
+        return real(self, reason, now)
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    for _ in range(2):
+        text = world.say("/halt")
+        assert "실제 돈을 멈추지 못했어요" in text and "아직" not in text and (tmp_path / "risk" / "HALT").exists()
+    assert "모두 멈췄어요" in world.say("/halt") and (tmp_path / "live-halt" / "HALT").exists() and len(calls) == 3
+
+
 @pytest.mark.parametrize("is_answered_later", [False, True])
 def test_a_live_halt_that_fails_late_is_told_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_answered_later: bool

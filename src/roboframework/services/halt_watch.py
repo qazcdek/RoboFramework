@@ -93,11 +93,17 @@ class HaltWatch:
             self._save()
 
     def said(self, account: AccountMode, *, halted: bool) -> _Seen:
-        """성공한 명령의 답을 받으면 사용자가 알게 될 것. 파일이 이미 없거나 다른 곳에서 켠 정지면 표를 비워, `look`이 마저 알린다."""
+        """성공한 명령의 답을 받으면 사용자가 알게 될 것.
+
+        파일이 이미 없거나 아직 알리지 않은 다른 곳의 정지면 표를 비워, `look`이 마저 알린다.
+        """
         path = self._file(account) if halted else None
-        if path is None or not _note(path)[0].startswith(_FROM_TELEGRAM):
+        mark = None if path is None else _mark(path)
+        if path is None or mark is None:
             return _Seen(halted=halted)
-        return _Seen(halted=halted, mark=_mark(path))
+        told = self._seen.get(account, _Seen())
+        is_known = (told.halted and told.mark == mark) or _note(path)[0].startswith(_FROM_TELEGRAM)
+        return _Seen(halted=halted, mark=mark if is_known else None)
 
     def answered(self, account: AccountMode, said: _Seen) -> None:
         """그 답을 정말 보냈거나 보낼 함에 둔 뒤에 적는다. 파일에 쓰지 못하면 OSError이고 다음 `look`이 다시 쓴다."""
@@ -135,6 +141,16 @@ class HaltWatch:
                 word = "켜져 있는지 볼 수 없어요" if state is None else "켜져 있어요" if state else "풀려 있어요"
                 lines.append(f"\n지난 글이에요. {_head(account)} 긴급 정지는 지금 {word}.")
         return "".join(lines)
+
+    def is_past(self, halts: object) -> bool:
+        """글이 말하는 계좌(`halts`)마다 정지 파일을 보았고 모두 글과 다른가. 하나라도 같거나 볼 수 없으면 아니다."""
+        states = []
+        for name, said in halts.items() if isinstance(halts, Mapping) else ():
+            account = AccountMode(name)
+            path = self._file(account) if account in self._accounts else None
+            state = None if path is None else halt_state(path)
+            states.append(state is not None and state is not said)
+        return bool(states) and all(states)
 
     def _file(self, account: AccountMode) -> Path | None:
         """그 계좌의 정지 파일. 자리를 모르거나 폴더를 쓸 수 없으면 None(모름)이다."""

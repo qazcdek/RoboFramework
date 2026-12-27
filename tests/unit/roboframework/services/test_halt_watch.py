@@ -6,13 +6,14 @@
 import json
 import os
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from roboframework.notify.telegram import TelegramBot, TelegramError
+from roboframework.notify.telegram import TelegramBot, TelegramError, TelegramMaybeSent
 from roboframework.risk.emergency import halt, resume
 from roboframework.services import cli, halt_watch
 from roboframework.services.halt_watch import SEEN_FILE_NAME, HaltWatch
@@ -423,20 +424,129 @@ def test_a_kept_answer_to_halt_says_what_is_true_when_it_goes(world: World) -> N
     assert "풀렸어요" in "".join([*texts[1:], *world.turn()])
 
 
-def test_a_halt_text_is_not_given_up(world: World) -> None:
-    """닿았는지 모르는 실패가 이어져도 긴급 정지의 글은 하루 뒤에 버리지 않는다.
+def _given_up(world: World) -> list[str]:
+    """지금 그만 보낼 글."""
+    return [str(item.content["text"]) for item in world.paper.outbox()
+            if item.content is not None and world.loop._past_its_day(item, world.loop._tries_of(item))]  # fmt: skip
+
+
+def test_an_old_halt_text_is_given_up_only_when_it_is_wrong(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """하루가 지난 정지의 글은 지금 상태와 다르면 버리고, 맞거나 볼 수 없으면 7일까지 둔다.
+
+    몇 번 보내 보지 않은 글은 두고, 다른 글은 앞과 같다.
 
     @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
     """
-    world.paper.post_text("알림")
-    world.paper.post_text("정지", halts={"paper": True})
-    world.now += timedelta(days=30000)
-    given_up = []
+    for text, halts in (("알림", None), ("켜짐", {"paper": True}), ("꺼짐", {"paper": False}), ("둘", {"paper": False, "live": True})):
+        world.paper.post_text(text, halts=halts)
+    posted = datetime.now(UTC)
+    world.now = posted + timedelta(days=2)
+    assert _given_up(world) == []
     for item in world.paper.outbox():
-        tries = world.loop._tries_of(item)
-        tries.maybe_sent = 10
-        given_up.append(world.loop._past_its_day(item, tries))
-    assert given_up == [True, False]
+        world.loop._tries_of(item).maybe_sent = 10
+    world.now = posted + timedelta(hours=1)
+    assert _given_up(world) == []
+    world.now = posted + timedelta(days=2)
+    assert _given_up(world) == ["알림", "켜짐"]
+    halt(world.halt_file, reason="desktop", now=NOW)
+    assert _given_up(world) == ["알림", "꺼짐"]
+    for broken in (lambda path: None, _down):
+        with monkeypatch.context() as patch:
+            patch.setattr(halt_watch, "halt_state", broken)
+            assert _given_up(world) == ["알림"]
+    world.now = posted + timedelta(days=8)
+    assert _given_up(world) == ["알림", "켜짐", "꺼짐", "둘"]
+
+
+@pytest.mark.parametrize("is_on", [True, False])
+def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
+    world: World, monkeypatch: pytest.MonkeyPatch, is_on: bool
+) -> None:
+    """보냈는지 모르는 실패만 이어져도 한 글이 끝없이 가지 않는다. 뒤의 글은 가고, 마지막에 가는 글은 그때의 상태와 맞는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+    """
+    halt(world.halt_file, reason="desktop", now=NOW)
+    world.loop.halt_round()
+    start = datetime.now(UTC)
+    world.now = start
+    arrived: list[tuple[int, str]] = []
+
+    def unsure(text: str, **more: Any) -> None:
+        arrived.append((hour, text))
+        if "켜졌어요" in text:
+            raise TelegramMaybeSent("no answer")
+
+    monkeypatch.setattr(world.bot, "send_text", unsure)
+    for hour in range(24 * 12):
+        for minute in range(0, 60, 6 if hour < 3 else 60):
+            world.now, world.seconds = start + timedelta(hours=hour, minutes=minute), hour * 3600.0 + minute * 60
+            world.loop.step()
+            world.loop.halt_round()
+        if hour == 5 and not is_on:
+            resume(world.halt_file)
+        if hour in (10, 60) and list(world.paper.outbox()):
+            assert all(world.loop._is_resting(tries) for tries in world.loop._tries.values()) and world.loop._tries
+    told = [hour for hour, text in arrived if "켜졌어요" in text]
+    assert list(world.paper.outbox()) == [] and len(told) < (55 if is_on else 50)
+    if is_on:
+        assert 24 * 6 < told[-1] < 24 * 7 + 1 and "지난 글" not in arrived[-1][1]
+    else:
+        assert told[-1] < 48 and all("지금 풀려 있어요" in text for hour, text in arrived if hour > 6 and "켜졌어요" in text)
+        assert sum("긴급 정지가 풀렸어요" in text for _, text in arrived) == 1
+
+
+def test_a_resting_halt_text_does_not_hold_the_agents_desk(world: World) -> None:
+    """늦춘 정지의 글이 다음 때를 기다리는 동안 에이전트의 창구가 돈다. 그 밖의 남은 글이 있으면 앞처럼 기다린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+    """
+    asked = []
+    world.loop._agents = SimpleNamespace(send_one=lambda bot: asked.append(world.seconds))  # type: ignore[assignment]
+    world.loop._receiver = SimpleNamespace(show_notice=lambda: False)  # type: ignore[assignment]
+    world.paper.post_text("정지", halts={"paper": True})
+    world.loop.agents_round()
+    assert asked == []
+    (item,) = world.paper.outbox()
+    tries = world.loop._tries_of(item)
+    tries.maybe_sent, tries.not_before = 10, world.seconds + 60
+    world.loop.agents_round()
+    assert asked == []
+    tries.is_slow_halt = True
+    world.loop.agents_round()
+    assert len(asked) == 1
+    world.seconds += 61
+    world.loop.agents_round()
+    assert len(asked) == 1
+    tries.not_before = world.seconds + 60
+    world.paper.post_text("알림")
+    world.loop.agents_round()
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_a_stop_that_was_told_is_not_told_after_every_command(tmp_path: Path, live: bool) -> None:
+    """이미 알린 앱의 정지는 /halt를 여러 번 보내도, 다시 켜져도 다시 알리지 않는다. 풀렸다가 앱에서 다시 켠 것은 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+    """
+    world = World(tmp_path, live=live)
+    world.start(live=live)
+    files = [world.halt_file, world.live_halt] if live else [world.halt_file]
+    for path in files:
+        halt(path, reason="desktop: 하나", now=NOW)
+    assert len(world.turn()) == len(files)
+    for _ in range(3):
+        world.say("/halt")
+        assert world.turn() == []
+        world.start(live=live)
+        assert world.turn() == []
+    for path in files:
+        resume(path)
+        halt(path, reason="desktop: 둘째", now=NOW + timedelta(hours=1))
+    world.say("/halt")
+    texts = world.turn()
+    assert len(texts) == len(files) and all("둘째" in text for text in texts)
 
 
 def test_a_state_that_cannot_be_looked_at_is_not_sent_as_true(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
