@@ -7,6 +7,7 @@ from roboframework.secrets.access import get_secret
 from roboframework.secrets.store import (
     KEY_FILE_ENV,
     STORE_FILE_ENV,
+    SecretEnvironmentError,
     SecretError,
     SecretKeyError,
     SecretNotFoundError,
@@ -21,6 +22,7 @@ from roboframework.secrets.store import (
 __all__ = [
     "KEY_FILE_ENV",
     "STORE_FILE_ENV",
+    "SecretEnvironmentError",
     "SecretError",
     "SecretKeyError",
     "SecretNotFoundError",

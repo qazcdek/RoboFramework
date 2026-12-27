@@ -6,6 +6,9 @@
 import re
 
 _LINE = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
+# 실전 주문용 키의 이름의 앞. 저장 파일에서만 읽는다.
+# @doc: knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳
+LIVE_ORDER_PREFIX = "KIS_LIVE_ORDER_"
 _SECRET_SUFFIXES = ("_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_ACCOUNT")
 
 
@@ -45,4 +48,4 @@ def is_secret_name(name: str) -> bool:
     """
     if name.startswith("ROBOFRAMEWORK_"):
         return False
-    return name.endswith(_SECRET_SUFFIXES) or name.startswith("KIS_PAPER_")
+    return name.endswith(_SECRET_SUFFIXES) or name.startswith(("KIS_PAPER_", LIVE_ORDER_PREFIX))

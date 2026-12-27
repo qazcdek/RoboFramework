@@ -19,7 +19,7 @@ AGENTS_KEY_FILE_ENV = "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE"
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 AGENTS_STORE_FILE_ENV = "ROBOFRAMEWORK_AGENTS_SECRETS_FILE"
 # 넘겨받은 환경에 있으면 실행기가 시작하지 않는 변수: 홀드아웃·확인 장부, 묶음의 순수익 견줌의 답, 계좌·매매·텔레그램·피드백 폴더,
-# 매매에 설정한 운용 시도 번호와 굳힌 1층 시도 번호와 다시 배운 정책의 폴더. 확인 장부의 변수 이름은 실험 실행기 설계 9.4의 것이다(아직 코드에 없음).
+# 매매에 설정한 운용 시도 번호와 굳힌 1층 시도 번호와 다시 배운 정책의 폴더, 실전의 폴더(EngineLive.md 4.5). 확인 장부의 변수 이름은 실험 실행기 설계 9.4의 것이다(아직 코드에 없음).
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 FORBIDDEN_ENV = (
     "ROBOFRAMEWORK_HOLDOUT_DIR",
@@ -35,6 +35,11 @@ FORBIDDEN_ENV = (
     "ROBOFRAMEWORK_TARGETS_FULL_HISTORY",
     "ROBOFRAMEWORK_TARGETS_DIR",
     "ROBOFRAMEWORK_POLICY_POINTER",
+    "ROBOFRAMEWORK_LIVE_TRADING_DIR",
+    "ROBOFRAMEWORK_LIVE_PERMIT_DIR",
+    "ROBOFRAMEWORK_LIVE_LEDGER_DIR",
+    "ROBOFRAMEWORK_LIVE_TARGETS_DIR",
+    "ROBOFRAMEWORK_LIVE_POLICY_POINTER",
 )
 # 믿는 회차만 받고 어떤 자식에게도 넘기지 않는 변수(허락 목록 AGENT_ENV에 넣지 않음): 확인 장부의 이름 폴더,
 # 1·2층 통과 표시의 폴더, 다시 학습의 폴더와 바꾸는 값. FORBIDDEN_ENV와 달리 있어도 실행기를 막지 않는다(믿는 회차가 써야 하므로).

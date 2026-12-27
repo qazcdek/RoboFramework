@@ -128,6 +128,22 @@ def test_unknown_names_and_bad_values(keys) -> None:
     assert not keys["paths"].store_file.exists()
 
 
+def test_live_order_keys_have_no_way_in(keys) -> None:
+    """실전 주문용 키는 보관소에 있어도 목록에 없고, 넣거나 바꾸거나 지울 수 없다. 답에 값이 없다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#216-키-오류
+    """
+    client = keys["client"]
+    before = client.get("/v1/keys").json()
+    for name in ("KIS_LIVE_ORDER_APP_KEY", "KIS_LIVE_ORDER_APP_SECRET", "KIS_LIVE_ORDER_ACCOUNT_NO"):
+        keys["store"].set(name, VALUE)
+        for response in (client.put(f"/v1/keys/{name}", json={"value": "other"}), client.delete(f"/v1/keys/{name}")):
+            assert response.status_code == 404 and response.json()["error"]["code"] == "unknown_key"
+            assert VALUE not in response.text and "other" not in response.text
+        assert keys["store"].get(name) == VALUE
+    assert client.get("/v1/keys").json() == before | {"store_exists": True}
+
+
 def test_broken_store_and_wrong_key_file(keys) -> None:
     """깨진 보관소는 목록이 broken, 쓰기는 500 store_broken이고, 맞지 않는 열쇠는 500 key_file_problem이다.
 

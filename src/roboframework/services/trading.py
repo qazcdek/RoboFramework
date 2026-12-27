@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from roboframework.broker import AccountMode
 from roboframework.market import Market, require_aware
 from roboframework.services.asked_targets import AskedTargets, AskedTargetsError, is_writable
 from roboframework.services.commands import CommandResult, RunModule
@@ -53,6 +54,7 @@ from roboframework.services.targets import (
     ACCOUNT_ENV,
     LIVE,
     NO_POLICY,
+    PAPER,
     TARGETS_DIR_ENV,
     WAITED_FOR,
     WAITING,
@@ -176,6 +178,13 @@ WRONG_ACCOUNT = "wrong_account"
 # 주문 명령의 회차 상태 wrong_account(EngineTrading.md 8.1)의 글.
 # @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
 WRONG_ACCOUNT_TEXT = "목표, 주문 기록, 증권사 연결 가운데 정한 계좌의 것이 아닌 것이 있어 주문하지 않고 멈췄다"
+# 주문 명령의 회차 상태 live_refused(EngineTrading.md 8.2)의 글. 주문을 내는 도중에 걸릴 수도 있다.
+LIVE_REFUSED = "live_refused"
+# @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+LIVE_REFUSED_TEXT = "실전에서만 보는 검사(허가, 승인, 거래일, 시각 따위)에 걸려 더는 주문하지 않고 멈췄다"
+# 체결 적기가 틀린 계좌라고 멈춘 때의 표준 오류 마지막 줄의 앞(trading/fills.py, trading/journal.py의 글)과 알림의 글.
+_WRONG_FILLS = ("stopped: refusing to read fills of a ", "stopped: the journal belongs to ")
+_WRONG_FILLS_TEXT = "주문 기록이나 증권사 연결이 정한 계좌의 것이 아니다"
 _APPROVALS = (None, "approved", "rejected", "expired", "skipped")
 _FEEDBACK_REQUEST_ID = re.compile(r"(?:trade|list)-([0-9]{4}-[0-9]{2}-[0-9]{2})-([rc])[1-9][0-9]{0,2}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -1320,10 +1329,10 @@ class TradingLoop:
         late = now - request.requested_at > AUTO_REQUEST_LIMIT
         try:
             paths = AccountPaths(self._settings.trading_dir)
-            current = read_auto_switch(paths)
+            current = read_auto_switch(paths, self._mode)
             if current.problem is None and not current.enabled:
                 return "[자동 투자] 이미 꺼져 있다."
-            set_auto_switch(paths, enabled=False, by="telegram", reason=request.reason, at=now)
+            set_auto_switch(paths, enabled=False, by="telegram", reason=request.reason, at=now, account=self._mode)
         except AutoSwitchError as error:
             key = (now.date(), f"auto-off-{request.requested_at.isoformat()}")
             if key not in self._told:
@@ -1348,13 +1357,13 @@ class TradingLoop:
             return "[자동 투자] 켜기 요청의 시각이 미래라 켜지 않았다."
         try:
             paths = AccountPaths(self._settings.trading_dir)
-            current = read_auto_switch(paths)
+            current = read_auto_switch(paths, self._mode)
             if current.problem is None and current.enabled:
                 return "[자동 투자] 이미 켜져 있다."
             if current.changed_at is not None and request.requested_at < current.changed_at:
                 by = _BY_TEXT.get(current.changed_by or "", current.changed_by or "다른 곳")
                 return f"[자동 투자] 켜기 요청({at})보다 뒤에 {by}에서 바꿔 켜지 않았다."
-            set_auto_switch(paths, enabled=True, by="telegram", reason=None, at=now)
+            set_auto_switch(paths, enabled=True, by="telegram", reason=None, at=now, account=self._mode)
         except (AutoSwitchError, ValueError, TypeError) as error:
             return f"[자동 투자] 바꾸지 못했다: {error}"
         _LOG.info("auto trading turned on from telegram")
@@ -1399,7 +1408,8 @@ class TradingLoop:
             )
             step["fills"] = fills.code
             if fills.code != 0:
-                failures.append(f"체결 적기: {_command_failure(fills)}")
+                is_wrong = fills.code == 1 and fills.last_error_line.startswith(_WRONG_FILLS)
+                failures.append(f"체결 적기: {_WRONG_FILLS_TEXT if is_wrong else _command_failure(fills)}")
         final = False
         alias = self._settings.sync_alias
         if alias is not None and self._session is not None and "session" not in step:
@@ -1452,10 +1462,13 @@ class TradingLoop:
             )
         else:
             detail = step.get("detail") or "시도할 시간이 지남"
-            text = (
-                f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({attempts}번 시도). "
-                f"주문과 다음 날 매매는 그대로 한다.\n{detail}"
+            # 틀린 계좌면 다음 날의 주문 명령도 같은 까닭으로 멈춘다. 그대로 한다고 하지 않는다(13.7.6).
+            after = (
+                f"고치지 않으면 다음 날 매매도 멈춘다. 계좌 폴더와 {ACCOUNT_ENV}를 본다."
+                if _WRONG_FILLS_TEXT in detail
+                else "주문과 다음 날 매매는 그대로 한다."
             )
+            text = f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({attempts}번 시도). {after}\n{detail}"
         self._post(text)
 
     def _copy_problem(self, state: TradingDayState) -> str | None:
@@ -1498,6 +1511,8 @@ class TradingLoop:
         lines = [f"[매매] {day} 주문 결과: {record.get('status')} (종료 코드 {code})"]
         if record.get("status") == WRONG_ACCOUNT:
             lines.append(f"{WRONG_ACCOUNT_TEXT}. 저절로 풀리지 않으니 계좌 폴더와 목표 폴더, {ACCOUNT_ENV}를 본다.")
+        if record.get("status") == LIVE_REFUSED:
+            lines.append(f"{LIVE_REFUSED_TEXT}. 까닭은 아래의 메시지다.")
         if record.get("message"):
             lines.append(f"메시지: {record['message']}")
         refused = [item for item in record.get("decisions") or [] if not item.get("approved", True)]
@@ -1563,6 +1578,11 @@ class TradingLoop:
             return
         self._told.add((day, key))
         self._post(text)
+
+    @property
+    def _mode(self) -> AccountMode:
+        # 정하지 않으면 모의다. 스위치 파일이 없을 때의 뜻이 계좌마다 다르다(모의는 켜짐, 실전은 꺼짐).
+        return AccountMode(self._settings.account or PAPER)
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
@@ -1730,9 +1750,13 @@ def _quantity(items: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _dry_run_failure(result: CommandResult) -> str:
-    # 틀린 계좌는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
-    if result.code == 1 and f": {WRONG_ACCOUNT} " in result.stdout.partition("\n")[0]:
+    # 이 두 상태는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
+    first, _, rest = result.stdout.partition("\n")
+    if result.code == 1 and f": {WRONG_ACCOUNT} " in first:
         return WRONG_ACCOUNT_TEXT
+    if result.code == 1 and f": {LIVE_REFUSED} " in first:
+        why = next((line for line in rest.splitlines() if line.startswith("message: ")), "")
+        return LIVE_REFUSED_TEXT + (f": {why.removeprefix('message: ')}" if why else "")
     return _command_failure(result)
 
 

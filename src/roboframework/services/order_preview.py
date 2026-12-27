@@ -69,6 +69,8 @@ LIMIT_NAMES = {
 # 손실 한도의 쉬운 이름. 매수만 막는다. 이어 판다는 판단(goes_on)에 쓰이는 LIMIT_NAMES와 섞지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
 LOSS_NAMES = {"daily_loss": "하루 손실 한도에 닿음", "total_loss": "누적 손실 한도에 닿음"}
+# 계좌 금액의 한도(EngineRisk.md 3.4)에 걸린 매수의 쉬운 이름.
+_OTHER_NAMES = {"account_value": "계좌 금액의 한도를 넘음"}
 # 하루 손실로 막힌 것이 언제 풀리는지. 진짜 회차가 돌아야 오늘의 평가액이 다음 거래일의 기준으로 남는다(EngineTrading.md 5.1).
 _FREED = "더 잃지 않으면 다음 거래일에 풀린다."
 _FREED_IF_APPROVED = (
@@ -632,15 +634,15 @@ def limit_text(reasons: Sequence[str]) -> str:
 
 
 def reason_names(reasons: Sequence[str]) -> str:
-    """막힌 주문의 까닭들. 손실 한도만 쉬운 말로 바꾸고 나머지는 이름 그대로다.
+    """막힌 주문의 까닭들. 손실 한도와 계좌 금액의 한도만 쉬운 말로 바꾸고 나머지는 이름 그대로다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
-    return ", ".join(LOSS_NAMES.get(reason, reason) for reason in reasons)
+    return ", ".join((LOSS_NAMES | _OTHER_NAMES).get(reason, reason) for reason in reasons)
 
 
 def loss_notes(reasons: Sequence[str], freed: str, *, is_past: bool = False) -> list[str]:
-    """손실 한도에 닿아 매수가 막힌 날의 설명. 걸리지 않았으면 비었다. `freed`는 하루 손실이 언제 풀리는지다.
+    """손실 한도나 계좌 금액의 한도에 걸려 매수가 막힌 날의 설명. 걸리지 않았으면 비었다. `freed`는 하루 손실이 언제 풀리는지다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
@@ -652,6 +654,11 @@ def loss_notes(reasons: Sequence[str], freed: str, *, is_past: bool = False) -> 
         notes.append(
             f"누적 손실 한도에 닿아 오늘은 새로 {stopped}. 매도는 막지 않는다. "
             "평가금액이 한도 위로 되돌아오기 전에는 다음 거래일에도 막힌다."
+        )
+    if "account_value" in reasons:
+        notes.append(
+            f"계좌 금액이 정한 한도를 넘어 오늘은 새로 {stopped}. 매도는 막지 않는다. "
+            "금액이 한도 아래로 내려오기 전에는 다음 거래일에도 막힌다."
         )
     return notes
 

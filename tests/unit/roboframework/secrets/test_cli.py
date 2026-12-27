@@ -52,6 +52,7 @@ def test_import_env(
     env_file = tmp_path / ".env"
     text = (
         f"KIS_APP_KEY={VALUE}\nTELEGRAM_BOT_TOKEN='tok-{VALUE}'\n"
+        f"KIS_LIVE_ORDER_ACCOUNT_NO={VALUE}-9\n"
         "ROBOFRAMEWORK_DATA_DIR=/data\nGEMINI_API_KEY=\n"
     )
     env_file.write_text(text, encoding="utf-8")
@@ -61,11 +62,11 @@ def test_import_env(
     out = capsys.readouterr().out
     assert "imported KIS_APP_KEY" in out and "imported TELEGRAM_BOT_TOKEN" in out
     assert "skipped ROBOFRAMEWORK_DATA_DIR" in out and "skipped GEMINI_API_KEY" in out
-    assert "was not changed" in out and "KIS_APP_KEY, TELEGRAM_BOT_TOKEN" in out
+    assert "was not changed" in out and "KIS_APP_KEY, TELEGRAM_BOT_TOKEN, KIS_LIVE_ORDER_ACCOUNT_NO" in out
     assert VALUE not in out
     assert env_file.read_text(encoding="utf-8") == text
     store = _store(environ)
-    assert store.names() == ("KIS_APP_KEY", "TELEGRAM_BOT_TOKEN")
+    assert store.names() == ("KIS_APP_KEY", "KIS_LIVE_ORDER_ACCOUNT_NO", "TELEGRAM_BOT_TOKEN")
     assert store.get("TELEGRAM_BOT_TOKEN") == f"tok-{VALUE}"
 
 

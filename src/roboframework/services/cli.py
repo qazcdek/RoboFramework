@@ -448,6 +448,7 @@ def _run_telegram(
                 feedback=desk,
                 agents=agents,  # type: ignore[arg-type]
                 retrain=retrain_desk,
+                account=environ.get("ROBOFRAMEWORK_ACCOUNT"),
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]

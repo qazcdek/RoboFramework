@@ -233,8 +233,11 @@ class BotLoop:
         feedback: "FeedbackDesk | None" = None,
         agents: "AgentsDesk | None" = None,
         retrain: "RetrainDesk | None" = None,
+        account: str | None = None,
     ) -> None:
         self._bot = bot
+        # 환경 변수에 적힌 계좌의 이름 그대로. 틀려도 봇은 뜨고(긴급 정지를 잃지 않게) 스위치의 상태만 모른다고 답한다.
+        self._account = account
         # 다시 학습의 창구(14.8). None이면(끈 때) 이 기능 전과 같다. 켰으면 bot은 그 버튼을 가리는 받기(RetrainReceiver)다.
         self._retrain = retrain
         # 에이전트 창구(14.7). None이면(끈 때) 이 기능 전과 같다.
@@ -763,13 +766,15 @@ class BotLoop:
         return AUTO_HANDED if action == "on" else AUTO_OFF_HANDED
 
     def _auto_status(self) -> str:
-        from roboframework.trading.accounts import AccountPaths
+        from roboframework.trading.accounts import ACCOUNT_ENV, AccountPaths, named_account
         from roboframework.trading.auto_switch import read_auto_switch
 
         if self._trading_dir is None:
             return "[자동 투자] 계좌 폴더가 설정되지 않아 상태를 알 수 없다."
         try:
-            switch = read_auto_switch(AccountPaths(self._trading_dir))
+            named = named_account({ACCOUNT_ENV: self._account or ""})
+            paths = AccountPaths(self._trading_dir)
+            switch = read_auto_switch(paths) if named is None else read_auto_switch(paths, named)
         except ValueError as error:
             return f"[자동 투자] 상태를 읽지 못했다: {error}"
         if switch.problem is not None:

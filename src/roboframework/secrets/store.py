@@ -55,6 +55,13 @@ class SecretStoreError(SecretError):
     """
 
 
+class SecretEnvironmentError(SecretError):
+    """실전 주문용 키가 환경 변수에 있다. 저장 파일에 값이 있어도 읽지 않는다.
+
+    @doc: knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳
+    """
+
+
 class SecretNotFoundError(SecretError):
     """저장 파일에도 환경 변수에도 그 이름이 없다.
 

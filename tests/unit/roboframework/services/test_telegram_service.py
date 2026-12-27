@@ -362,6 +362,20 @@ def test_auto_shows_the_switch_without_writing(tmp_path: Path) -> None:
     assert sorted(path.name for path in trading.iterdir()) == ["auto_trading.json"]
 
 
+@pytest.mark.parametrize(("account", "told"), [
+    (None, "[자동 투자] 켜짐"), ("", "[자동 투자] 켜짐"), ("paper", "[자동 투자] 켜짐"), ("live", "[자동 투자] 꺼짐 (-)"),
+    ("real", "[자동 투자] 상태를 읽지 못했다: ROBOFRAMEWORK_ACCOUNT must be paper or live")])
+def test_auto_reads_the_switch_of_the_account(tmp_path: Path, account: str | None, told: str) -> None:
+    """스위치 파일이 없으면 모의는 켜짐, 실전은 꺼짐이다. 계좌의 이름이 틀려도 봇은 뜨고 상태만 모른다고 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    _, bot, folder, commands, trading = _auto_loop(tmp_path)
+    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=bot.monotonic,
+                   trading_dir=trading, account=account)
+    assert loop.answer_command("auto", ()).startswith(told)
+
+
 def test_auto_off_and_on_hand_a_request_to_the_trading_service(tmp_path: Path) -> None:
     """/auto off [까닭]과 /auto on은 텔레그램 폴더에 요청 하나를 두고(요청 시각은 메시지의 보낸 시각), 스위치 파일은 쓰지 않는다.
 

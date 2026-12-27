@@ -17,11 +17,11 @@
 
 ### M7-T4 → infra
 
-- 목표: 받아들인 1단계(`refs/lead/svc1`)의 다듬기 둘과, 4단계의 나눈 키 저장소.
-- 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md
-- 완료 조건: (1) 틀린 계좌로 체결 적기가 실패한 날의 알림에서 "주문과 다음 날 매매는 그대로 한다"를 뺀다. (2) `live`면 매매 서비스가 텔레그램 없이 로그로만 까닭을 남기고 다시 뜨기를 되풀이한다는 것을 Deploy.md 13.7.6에 적는다. (3) 4단계: `split-secrets`가 실전 주문용 키 셋(`KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`)을 실전 매매용 저장 파일(`secrets-trading-live.json`)에만 나눈다. 다른 파일(수집, 실시간, 모의 매매, 봇, 피드백)에는 들어가지 않고, 그 키가 없으면 파일을 만들지 않으며 지금 만들어지는 파일들은 바이트까지 같다. 구성 파일은 이 파일을 아직 쓰지 않는다. 키의 이름을 비밀로 알아보기, 저장 파일에서만 읽기, 에이전트의 금지 목록은 engine이 뒤에 한다(`import-env`의 규칙이 필요하면 보고한다). (4) 시험은 지어낸 값으로만 한다. 값이 글과 기록에 없다.
-- 고칠 점: [engine의 3단계에서] (가) 거부 까닭 `account_value`(계좌 금액의 한도)와 회차 상태 `live_refused`(실전의 검사에 걸림)의 우리말 이름을 승인 글과 결과 글에 더한다. (나) 스위치를 읽고 쓰는 곳은 계좌를 함께 넘긴다(`read_auto_switch(paths, account)`). 정하지 않으면 지금과 같다. 실전 승인의 요청 파일은 6단계라 아직 만들지 않는다(EngineTrading.md 8.2). (다) [engine의 4단계에서] Deploy.md의 점검 명령 둘(`model_round --check`, `trade_round --check`)에 `-u ROBOFRAMEWORK_LIVE_TRADING_DIR -u ROBOFRAMEWORK_LIVE_PERMIT_DIR -u ROBOFRAMEWORK_LIVE_LEDGER_DIR -u ROBOFRAMEWORK_LIVE_TARGETS_DIR -u ROBOFRAMEWORK_LIVE_POLICY_POINTER`를 더한다. 지금 `test_documented_check_command_drops_every_forbidden_name`이 이것 때문에 실패한다.
-- 참고: EngineLive.md 4.5, 8절의 4단계, Deploy.md 4.1.2, 13.7.6
+- 목표: 실전 주문용 키를 새것으로 바꾸다 끊겨도 새것과 옛것이 한 파일에 섞이지 않게 한다.
+- 범위: `src/roboframework/services/secret_split.py`, 그 시험, Deploy.md 4.1.2. 저장소에 여럿을 한 번에 쓰는 길이 필요하면 `src/roboframework/secrets/store.py`에 작은 메서드 하나를 더해도 된다(engine은 지금 이 파일을 고치지 않는다).
+- 완료 조건: (1) 셋을 한 번의 파일 바꾸기로 쓴다. 어느 자리에서 끊겨도 옛 셋이거나 새 셋이거나 없음이다. (2) 다른 나눈 파일의 내용과 출력은 앞과 같다. (3) 지어낸 값으로만 시험한다.
+- 참고: Deploy.md 4.1.2, EngineLive.md 4.5
+- 평가: 간단
 
 ### M7-T4 → engine
 

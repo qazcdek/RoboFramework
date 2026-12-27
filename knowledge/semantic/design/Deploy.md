@@ -189,6 +189,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 | 텔레그램 봇(`telegram`) | `TELEGRAM_BOT_TOKEN` | `ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-telegram.json` | 같음 |
 | 피드백(`feedback`, 켤 때만) | `GEMINI_API_KEY`(유료 LLM 키 하나. 증권사 키와 텔레그램 토큰은 넣지 않는다) | `ROBOFRAMEWORK_FEEDBACK_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-feedback.json` | [compose.trading.feedback.yaml](../../../deploy/compose.trading.feedback.yaml)(13.12) |
 | 목표(`targets`) | 없음(붙이지 않음) | | |
+| 실전 매매(**아직 없음**) | `KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`([LIVE_ORDER_NAMES](../../../src/roboframework/services/secret_split.py#LIVE_ORDER_NAMES)). 이 셋만 든다 | 변수 없음. 같은 폴더의 `secrets-trading-live.json` | 없음. 어느 구성도 쓰지 않는다 |
 
 나눈 저장 파일은 `import-env`로 키를 옮겨 둔 기존 저장소(`ROBOFRAMEWORK_SECRETS_FILE`, 없으면 `secrets.json`)에서 [split_secrets](../../../src/roboframework/services/secret_split.py#split_secrets)로 만든다. 저장소 루트에서 리드가 돌린다.
 
@@ -204,6 +205,11 @@ uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/r
 - 매매용 파일의 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`가 `not stored`이면 세션이 살아 있는 동안은 그대로 올리고, 세션이 풀리면 저절로 다시 로그인하지 못해 `check-session`이 `needs_password`를 낸다([주문 구성 요소 설계 9.7.8](EngineTrading.md#978-저절로-다시-로그인하기), 13.9). 키 보관소에 넣는 명령은 13.9에 있다.
 - 같은 열쇠 파일(`ROBOFRAMEWORK_SECRETS_KEY_FILE`, 없으면 XDG 기본 경로)로 암호화한다. 나눈 파일은 주인만 읽고 쓴다(`600`).
 - `--to`가 기존 저장소와 같은 파일이면, 열쇠나 저장소를 쓸 수 없으면 `2`로 끝난다. 출력에는 이름과 경로만 있다.
+- **실전 주문용 키**(M7-T4의 4단계, [실전 절차 설계 4.5](EngineLive.md#45-키))는 이름이 `secrets-trading-live.json`([LIVE_STORE_NAME](../../../src/roboframework/services/secret_split.py#LIVE_STORE_NAME))인 파일에만 나눈다. 명령을 잘못 쳐 수집이나 모의 매매의 컨테이너에 실전 키가 들어가는 길을 막기 위해서다.
+  - `KIS_LIVE_ORDER_`로 시작하는 이름을 다른 파일로 나누려 하거나, 실전 파일에 셋이 아닌 이름을 적으면(모자라도, 다른 키가 섞여도) 아무것도 쓰지 않고 `2`로 끝난다. 링크로 이어진 파일도 거절한다.
+  - 셋 가운데 하나라도 기존 저장소에 없으면 파일을 만들지 않는다. 이미 있던 파일이면 든 셋을 모두 지운다. 짝이 맞지 않는 키로 도는 일이 없게 하기 위해서다. 같은 이름의 환경 변수는 보지 않는다.
+  - 명령은 `split-secrets --to "$HOME/.local/share/roboframework/secrets-trading-live.json" KIS_LIVE_ORDER_APP_KEY KIS_LIVE_ORDER_APP_SECRET KIS_LIVE_ORDER_ACCOUNT_NO`다. **지금은 돌리지 않는다.** 실전 키를 넣는 때는 [켜는 차례](EngineLive.md#5-켜는-차례)가 정한다.
+  - 기존 저장소에 실전 키를 넣은 뒤에는 기존 저장소를 컨테이너에 붙이지 않는다. 아래의 "되돌리기"가 그렇게 하므로 그 뒤로는 쓰지 않는다.
 - 기존 저장소는 바꾸지 않는다. 엔진을 컨테이너 없이 돌릴 때 계속 쓴다. 키를 바꾸면 기존 저장소를 고친 뒤 이 명령을 다시 돌리고 컨테이너를 다시 띄운다.
 
 **이미 `secrets.json`을 붙여 돌던 수집을 옮기는 차례**(반려 E907). 덧붙임 구성의 수집용 저장 파일 기본값이 `secrets.json`에서 `secrets-collection.json`으로 바뀌었으므로, 그 파일 없이 다시 띄우면 Compose가 없는 파일을 붙이지 못해 수집이 뜨지 않는다. 다시 띄우기(`up`, 새 버전으로 바꾸기, 컴퓨터를 다시 켠 뒤 `up`) 전에 아래를 한다. `setup.sh`는 `secrets.json`은 있는데 수집용 저장 파일이 없으면 이 차례를 알린다([9.6절](#96-키-저장소로-옮기기)).
@@ -215,7 +221,7 @@ uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/r
    docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml up --build --detach --wait
    docker compose --env-file .env -f deploy/compose.collection.yaml logs --tail 50 collection
    ```
-4. **되돌리기**: 3이 실패하면(뜨지 않거나, 로그에 키 이름을 담은 설정 오류가 나며 다시 뜨기를 되풀이함) `.env`에 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE=<옛 secrets.json의 절대 경로>`를 적고 3의 명령으로 다시 띄운다. 그러면 전처럼 모든 키가 든 저장소를 붙인다. 까닭을 고치고 1~3을 다시 한 뒤 그 줄을 지운다.
+4. **되돌리기**: 3이 실패하면(뜨지 않거나, 로그에 키 이름을 담은 설정 오류가 나며 다시 뜨기를 되풀이함) `.env`에 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE=<옛 secrets.json의 절대 경로>`를 적고 3의 명령으로 다시 띄운다. 그러면 전처럼 모든 키가 든 저장소를 붙인다(실전 주문용 키를 넣은 저장소면 하지 않는다). 까닭을 고치고 1~3을 다시 한 뒤 그 줄을 지운다.
 
 ### 4.2 실험
 
@@ -297,7 +303,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `healthcheck` | 환경 변수에서 설정을 읽어 [is_heartbeat_fresh](../../../src/roboframework/services/runner.py#is_heartbeat_fresh)로 heartbeat 파일을 `heartbeat_max_age`로 확인한다. | 살아 있으면 `0`, 아니면 `1`. 설정이 잘못되면 `2` |
 | `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
-| `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나 열쇠·저장소를 쓸 수 없으면 `2` |
+| `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나, 열쇠·저장소를 쓸 수 없거나, 실전 주문용 키의 자리가 틀리면 `2` |
 | `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
 | `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `agents <install [--dry-run]\|status\|stop\|uninstall\|run <이름>\|quiet> [--json]` | 에이전트의 사용자 systemd timer를 설치하거나(미리 보기 포함) 보고, 멈추고, 지운다. `run`과 `quiet`는 단위가 부른다(18절). | 됨 `0`, systemctl이 없거나 실패 `1`, 환경이 틀림 `2`. `run`은 에이전트의 종료 코드 |
@@ -356,7 +362,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_order_preview](../../../tests/unit/roboframework/services/test_order_preview.py) | 13.5.1 승인 요청 메시지(1층이 없는 날과 규칙만 쓰는 목표, 모든 날로 배운 목표의 줄(13.7.4, 문제는 갈래와 예외의 이름만), 다시 배운 정책과 그 달(13.7.5), 막힌 매도로 덜 들어오는 돈, 매수만 있는 첫날, 매도가 섞인 날의 차례, 못 사는 종목과 남은 돈, 이름 없는 종목과 데이터 폴더·마스터 파일이 없거나 깨짐, 위험 관리가 막은 주문과 경고, 막힌 주문이 수십 건이어도 경고·기준가·방법 줄이 남음, 줄여도 너무 긴 요약은 자르지 않고 거부, 큰 주문의 비중과 전후 수량, 앞서 보낸 목록 수, 전날 대비 평가금액과 입출금 빼기, 새로 사는 종목과 모두 파는 종목, 전날 회차가 없거나 읽을 수 없거나 깨졌으면(깨진 시각, 시간대 없는 시각, NaN) 넣지 않음, 그대로 둔 보유가 목표보다 많거나 적은 만큼을 따로 적고 남는 돈의 줄들의 합이 주문 뒤 현금과 같음, 텔레그램 한도를 넘는 긴 목록 나누기, 주문 없음, 틀린 미리 보기 거부, 목표 파일의 `allocation`으로 정한 방법 한 줄) 13.5.2 아침 목록의 요약(같은 몸통, 다른 머리와 끝, 길이 한도). |
 | [test_targets_service](../../../tests/unit/roboframework/services/test_targets_service.py) | 13.7 목표 서비스(13.7.4: `none`이면 현금 목표를 부르고 운용 번호를 뺌, 깨진 파일을 "없음"으로 받지 않음, 현금을 고르지 않은 서비스가 현금 목표를 만나거나 모든 날로 배우기를 끈 번호가 그 길로 만든 목표를 만나면 `failed`, 모든 날로 배우기의 인자와 거절. 07:30에 한 번, 3층 운용 번호가 있으면 운용 인자를 넘기고 없으면 넘기지 않음, 거부(종료 코드 4)는 `failed`로 남고 번호 없이 다시 부르지 않음, 번호·폴더·첫날의 설정 오류, 13.7.3: 1층 번호를 넘김, 진짜 목표 명령에서 같은 분기에 더 나은 실험이 나오거나 새 분기의 첫 실험이 1위가 되어도 굳힌 시도 그대로, 굳힌 시도가 없음·실패·다른 연구 설정이면 `failed`, 다른 시도로 만든 목표 파일은 쓰지 않음, 번호와 운용 정책이 배운 시도와의 차이가 로그에 보임, 띄울 때 그날 목표가 이미 다른 번호의 것이면 경고, 시간 한도는 개장 30분 뒤까지, 결과 파일과 권한, 실패의 까닭과 다시 하지 않음, 멈춤 신호는 결과를 남기지 않고 다시 켜면 다시 함, 휴장일·주말·늦게 켜짐·모르는 해는 부르지 않음, 설정과 `run targets`의 `2`) 13.7.2: 묵은 종가로 거부되면 기다렸다가 새 종가를 본 뒤에만 다시 만듦, 마지막 시각(개장 30분 전)에 실패로 바꿈, 마지막 시각 바로 전에 옴, 다른 까닭은 다시 하지 않음, 다시 켜짐과 멈춤 신호, 명령이 도는 동안 온 종가, 휴장일 목록이 틀린 꼴은 바로 실패(처음, 기다리는 중), 그 꼴을 가리는 규칙, `stale_adjusted`는 수정주가 파일이 바뀌면 다시 만듦과 끝내 안 옴, 옛 판의 기다림은 종가만 견줌. 13.7.5: 가리키는 파일의 인자와 함께 줄 수 없는 설정, 켜고 끈 것과 다른 정책으로 만든 목표는 `failed`, 넘어가는 날과 되돌리는 날에 진짜 목표 명령과 매매 서비스로 목표와 주문이 하루 한 번뿐임. |
 | [test_disk_watch](../../../tests/unit/roboframework/services/test_disk_watch.py) | 8.7 남은 디스크 알림(한국 시각 하루 한 번, 다시 켜도 그날은 한 번, 넉넉함·읽지 못함은 알리지 않음, 텔레그램 폴더가 없으면 로그만, 설정) |
-| [test_secret_split](../../../tests/unit/roboframework/services/test_secret_split.py) | 4.1.2 키 저장소 나누기(적은 이름만 같은 열쇠로, 없는 이름은 알림, 적지 않은 이름과 원래 저장소에 없는 이름의 옛 값은 지움, 값이 출력에 없음, 원래 저장소는 그대로, 권한 600, 같은 파일·상대 경로·틀린 이름·맞지 않는 열쇠는 `2`) |
+| [test_secret_split](../../../tests/unit/roboframework/services/test_secret_split.py) | 4.1.2 키 저장소 나누기(적은 이름만 같은 열쇠로, 없는 이름은 알림, 적지 않은 이름과 원래 저장소에 없는 이름의 옛 값은 지움, 값이 출력에 없음, 원래 저장소는 그대로, 권한 600, 같은 파일·상대 경로·틀린 이름·맞지 않는 열쇠는 `2`, 실전 주문용 키는 실전 파일에만 들고 셋이 모두 있을 때만 만듦, 구성 파일은 그 파일을 쓰지 않음) |
 | [test_realtime_service](../../../tests/unit/roboframework/services/test_realtime_service.py) | 15절 실시간 호가 서비스를 가짜 세션과 가짜 수집기로 돌림(거래일만, 늦게 여는 날의 시작, 15:40 뒤에는 하지 않음, 끝난 날은 다시 하지 않음, 끝나지 않은 날은 다시 부름, 멈춤 신호는 시계를 넘기고 그날을 끝내지 않음, 실패하면 1분 뒤 다시·알림은 하루 한 번, 목표 종목을 넘기고 읽지 못한 보유 기록은 비움, 설정과 키 이름 확인, 잠금은 `3`) |
 | [test_intraday_alerts](../../../tests/unit/roboframework/services/test_intraday_alerts.py) | 15.7 장중 감시 알림(사건 종류마다의 글과 모르는 값, 하한가가 받은 값인지 어림인지 밝힘, 보낼 함의 글과 폴더를 fsync한 뒤 번호를 적음, 같은 `event_id`는 다시 켜도 한 번만 넣음, 보낼 함에 넣기 실패 뒤 감시기가 다시 내면 넣음, 개장 1분 뒤부터 10분마다 보유 종목만 거래정지·하한가 조회, 조회 실패는 그 종목만 건너뛰고 하루 한 번 알림, 보유 종목 없음과 장중에 생긴 보유, 전날 값 없음, 하루 조회 한도, 감시를 켠 날 수집기에 감시기와 알림 넣기를 넘김, 감시 끔·텔레그램 폴더 없음은 옛 동작, 감시를 만들다 실패해도 수집, 설정) |
 | [test_market_days](../../../tests/unit/roboframework/services/test_market_days.py) | 13.2 거래일(평일과 목록, 모르는 해, 틀린 파일, 없는 파일, 늦게 여는 날의 개장 시각과 틀린 개장, 저장소의 잠정 파일) |
@@ -1323,6 +1329,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 하루 손실 한도(`daily_loss`)로 막힌 매수가 있음 | `하루 손실 한도에 닿아 오늘은 새로 사지 않는다. 매도는 막지 않는다.` 뒤에, 승인 요청이면 `나갈 주문이 없어도 승인해야 오늘의 평가액이 남아, 더 잃지 않으면 다음 거래일에 풀린다. 승인하지 않으면 다음 거래일에도 같은 기준으로 막힌다.`, 아침 목록과 바뀐 안이면 `오늘의 주문 회차가 돌면 오늘의 평가액이 남아, 더 잃지 않으면 다음 거래일에 풀린다.` |
 | 누적 손실 한도(`total_loss`)로 막힌 매수가 있음 | `누적 손실 한도에 닿아 오늘은 새로 사지 않는다. 매도는 막지 않는다. 평가금액이 한도 위로 되돌아오기 전에는 다음 거래일에도 막힌다.` |
 | 나눌 수 없는 매도가 있음 | `기다려도 팔리지 않아 직접 팔아야 하는 종목: <n>종목 (<이름 다섯까지> 외 m). 판 뒤에는 계좌를 다시 받아들여야 다음 주문이 나간다(Deploy.md 13.7.4).` |
+| 계좌 금액의 한도(`account_value`)로 막힌 매수가 있음 | `계좌 금액이 정한 한도를 넘어 오늘은 새로 사지 않는다. 매도는 막지 않는다. 금액이 한도 아래로 내려오기 전에는 다음 거래일에도 막힌다.` 주문마다의 까닭은 `계좌 금액의 한도를 넘음`이다. |
 | 막힌 주문이 있음 | `위험 관리가 막은 주문 <n>건은 승인해도 나가지 않는다.` |
 | 나눠 파는 매도에 남는 몫이 있음 | `오늘 다 팔지 못하는 종목이 <n>개 있다.` 하루 한도에만 걸렸으면 `다음 거래일에 그날의 보유와 목표로 다시 셈해 이어 판다. 한도를 고치지 않아도 된다.`를 더한다. |
 | 주문 뒤 현금이 0보다 적음 | `주문 뒤 현금이 모자랄 수 있다(<금액>).` |
@@ -1615,10 +1622,12 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - **주문 명령이 멈춘 때.** 주문 명령은 목표, 주문 기록, 증권사 연결의 계좌를 견주어 틀리면 상태 `wrong_account`(종료 코드 `1`)로 멈춘다. 주문 결과 알림에 [WRONG_ACCOUNT_TEXT](../../../src/roboframework/services/trading.py#WRONG_ACCOUNT_TEXT)와 볼 곳을 적고, 승인하는 날의 미리 보기가 이 까닭으로 실패해도 같은 말로 적는다.
   - 되풀이해 부르지 않는다. 승인하는 날은 미리 보기에서 그날을 끝내고, 목록 날은 주문 명령을 한 번 부른 뒤 `done`으로 적는다. 다시 켜도 그날은 부르지 않는다. 고치지 않으면 다음 거래일에 다시 한 번 알린다.
   - 장 마감 뒤의 체결 적기도 같은 까닭으로 실패하면 정한 횟수(13.8)만 다시 하고 한 번 알린다.
+- **실전에서만 보는 검사에 걸린 때**(`live_refused`, 종료 코드 `1`, [주문 구성 요소 설계 8.2](EngineTrading.md#82-실전에서만-보는-것))도 같은 자리에 [LIVE_REFUSED_TEXT](../../../src/roboframework/services/trading.py#LIVE_REFUSED_TEXT)를 적고, 명령이 준 까닭의 메시지를 함께 보인다. 주문을 내는 도중에 걸릴 수 있으므로 낸 주문이 없다고 적지 않는다. 지금은 매매 서비스가 실전으로 뜨지 않아 나오지 않는다.
+- **자동 투자 스위치**(13.10)를 읽고 쓸 때 정한 계좌를 함께 넘긴다. 파일이 없으면 모의는 켜짐, 실전은 꺼짐이고, 실전은 텔레그램으로 켤 수 없다.
 - 정하지 않은 때도 모의로 보고 `live`의 것을 거절한다. 지금 배포에는 그런 파일이 없다.
 - 두 서비스 가운데 하나만 `paper`로 정해도 그날이 이어진다. 켜는 차례를 맞추지 않아도 된다.
 - **다른 계좌의 결과를 덮지 않는다.** 그날 결과 파일이 다른 계좌의 것이면 목표 서비스는 기다리는 것(`waiting`)이라도 다시 만들지 않고 둔다. 계좌마다 목표 폴더가 따로여야 하며, 띄울 때 오늘의 파일이 다른 계좌의 것이면 시작 로그에 경고한다.
-- **`live`로는 매매 서비스가 뜨지 않는다.** 실전 주문의 구현이 없기 때문이다(S43). `there is no broker for a live account yet`을 로그에 남기고 `2`로 끝난다. 목표 서비스는 `live`로도 뜨지만, 실전 목표를 만드는 길과 승인의 이름, 폴더, 버튼은 뒤의 단계에서 만든다.
+- **`live`로는 매매 서비스가 뜨지 않는다.** 실전 주문의 구현이 없기 때문이다(S43). `there is no broker for a live account yet`을 로그에 남기고 `2`로 끝난다. **텔레그램으로는 알리지 않는다.** 알림을 두는 고리가 뜨기 앞에 끝나기 때문이다. 컨테이너는 `restart: unless-stopped`라 다시 뜨고 끝나기를 되풀이한다. 아침에 승인 요청도 목록도 오지 않으면 `docker compose … ps`의 `Restarting`과 매매 컨테이너의 로그를 보고, 변수를 지우고 다시 띄운다. 목표 서비스는 `live`로도 뜨지만, 실전 목표를 만드는 길과 승인의 이름, 폴더, 버튼은 뒤의 단계에서 만든다.
 
 ### 13.8 투자 이력 올리기
 
@@ -1633,7 +1642,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - **다시 하지 않는 실패**: 올리기의 표준 오류에 `run sign-in first`가 있으면(로그인하지 않음, 세션이 풀림) 다시 해도 같으므로 바로 `failed`이다. 올리기가 `2`(설정 오류. 주소나 공개 키가 없음 등)여도 바로 `failed`이다.
 - **알림은 하루 한 번**: 그날 단계가 `failed`가 될 때만 텔레그램 보낼 함에 둔다. 시도마다 알리지 않는다. 상태 파일에 적으므로 다시 켜도 다시 알리지 않는다. 주문, 결과 알림과 다른 글이다.
   - 로그인이 풀림: `[매매] <날짜> 투자 이력을 올리지 못했다: 회원 로그인이 풀렸다. 서버에서 다시 로그인한 뒤에는 다음 거래일에 함께 올린다.`와 아래 다시 로그인 명령
-  - 그 밖: `[매매] <날짜> 장 마감 뒤 기록을 마치지 못했다(<n>번 시도). 주문과 다음 날 매매는 그대로 한다.`와 `체결 적기: <까닭>`, `올리기: <까닭>` 가운데 실패한 줄. 까닭은 표준 오류의 마지막 줄(없으면 종료 코드)이다.
+  - 그 밖: `[매매] <날짜> 장 마감 뒤 기록을 마치지 못했다(<n>번 시도). 주문과 다음 날 매매는 그대로 한다.`와 `체결 적기: <까닭>`, `올리기: <까닭>` 가운데 실패한 줄. 까닭은 표준 오류의 마지막 줄(없으면 종료 코드)이다. 체결 적기가 틀린 계좌라고 멈췄으면(13.7.6) 둘째 문장 대신 `고치지 않으면 다음 날 매매도 멈춘다. 계좌 폴더와 ROBOFRAMEWORK_ACCOUNT를 본다.`를 적고, 까닭은 `주문 기록이나 증권사 연결이 정한 계좌의 것이 아니다`다. 다음 날의 주문 명령도 같은 까닭으로 멈추기 때문이다.
 - **막지 않는다**: 이 단계는 주문 단계의 뒤, 같은 순서 안에서만 한다(30초마다 도는 고리). 장중에는 시작하지 않고, 명령마다 시간 한도가 있으며, 멈춤 신호에 끊는다(다시 부르면 이어 한다). 서비스 안의 예외도 이 단계에서 잡아 로그만 남긴다. 주문 단계의 상태와 다른 필드(`after_close`)에 적으므로 그날의 주문과 다음 날의 단계에 쓰이지 않는다.
 - **빠진 날**: 서비스가 꺼져 있던 날의 체결은 따로 적지 않는다(필요하면 손으로 `fills --date`). 올리기는 주문 기록 전체를 올리므로 다음 거래일의 올리기가 빠진 날도 함께 올린다.
 
@@ -1885,6 +1894,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 | `ROBOFRAMEWORK_TELEGRAM_DIR` | 없음(꼭 필요) | 이미 있는 폴더. 봇 상태, 잠금, 보낼 함, 답을 둔다(14.3). |
 | `TELEGRAM_BOT_TOKEN` | 없음(꼭 필요) | 키 저장소나 환경 변수. 연결이 읽는다. |
 | `TELEGRAM_CHAT_ID` | 없음(꼭 필요) | 등록된 대화. 이 대화의 명령과 버튼만 받는다(연결이 거른다). |
+| `ROBOFRAMEWORK_ACCOUNT` | 없음(모의로 봄) | `/auto`가 스위치를 읽을 때의 계좌(13.7.6). 스위치 파일이 없으면 모의는 켜짐, 실전은 꺼짐으로 답한다. 틀린 값이어도 봇은 뜨고(긴급 정지를 잃지 않게) `/auto`가 상태를 읽지 못했다고 답한다. 구성은 넘기지 않는다. |
 | `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_RISK_SETTINGS` | 없음 | `/status`, `/halt`, `/resume`이 부르는 명령에 그대로 넘긴다. 없으면 그 명령이 오류를 내고 그 글을 답한다. |
 | `ROBOFRAMEWORK_TELEGRAM_FEEDBACK` | 없음(끔) | `on`이면 글 받기(피드백, 14.6)를 켠다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. 켜면 `ROBOFRAMEWORK_TRADING_DIR`이 꼭 필요하다(그날의 상태를 읽는다). |
 | `ROBOFRAMEWORK_TELEGRAM_RETRAIN`, `ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP` | 없음(끔) | 다시 학습의 알림과 버튼(14.8). |
@@ -2802,6 +2812,9 @@ uv run python -m roboframework.services agents uninstall                        
         -u ROBOFRAMEWORK_TRADING_DIR -u ROBOFRAMEWORK_SUPABASE_SESSION -u ROBOFRAMEWORK_TELEGRAM_DIR \
         -u ROBOFRAMEWORK_FEEDBACK_DIR -u ROBOFRAMEWORK_ALLOCATION_TRIAL -u ROBOFRAMEWORK_TARGETS_DIR \
         -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY -u ROBOFRAMEWORK_POLICY_POINTER \
+        -u ROBOFRAMEWORK_LIVE_TRADING_DIR -u ROBOFRAMEWORK_LIVE_PERMIT_DIR \
+        -u ROBOFRAMEWORK_LIVE_LEDGER_DIR -u ROBOFRAMEWORK_LIVE_TARGETS_DIR \
+        -u ROBOFRAMEWORK_LIVE_POLICY_POINTER \
         python -m roboframework.agents.model_round --check
       ```
 
@@ -2820,6 +2833,9 @@ uv run python -m roboframework.services agents uninstall                        
         -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY \
         -u ROBOFRAMEWORK_TRADE_GATE_DIR -u ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR \
         -u ROBOFRAMEWORK_POLICY_POINTER -u ROBOFRAMEWORK_RETRAIN_DIR -u ROBOFRAMEWORK_RETRAIN_SWAP \
+        -u ROBOFRAMEWORK_LIVE_TRADING_DIR -u ROBOFRAMEWORK_LIVE_PERMIT_DIR \
+        -u ROBOFRAMEWORK_LIVE_LEDGER_DIR -u ROBOFRAMEWORK_LIVE_TARGETS_DIR \
+        -u ROBOFRAMEWORK_LIVE_POLICY_POINTER \
         python -m roboframework.agents.trade_round --check
       ```
 

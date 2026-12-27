@@ -564,7 +564,10 @@ def test_child_environment_passes_only_allowed(key_env: dict[str, str]) -> None:
                                   "ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR",
                                   "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR", "ROBOFRAMEWORK_TRADING_DIR",
                                   "ROBOFRAMEWORK_TELEGRAM_DIR", "ROBOFRAMEWORK_FEEDBACK_DIR",
-                                  "ROBOFRAMEWORK_TARGETS_DIR"])
+                                  "ROBOFRAMEWORK_TARGETS_DIR",
+                                  "ROBOFRAMEWORK_LIVE_TRADING_DIR", "ROBOFRAMEWORK_LIVE_PERMIT_DIR",
+                                  "ROBOFRAMEWORK_LIVE_LEDGER_DIR", "ROBOFRAMEWORK_LIVE_TARGETS_DIR",
+                                  "ROBOFRAMEWORK_LIVE_POLICY_POINTER"])
 def test_forbidden_variable_refuses(key_env: dict[str, str], name: str) -> None:
     """금지한 변수가 있으면 어느 실행기도 시작하지 않는다(메시지에 값이 없음).
 

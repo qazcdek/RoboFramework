@@ -360,6 +360,20 @@ def test_a_loss_limit_is_told_in_plain_words(
     assert ("오늘의 주문 회차가 돌면" in morning) is is_daily
 
 
+def test_the_account_limit_is_told_in_plain_words(tmp_path: Path) -> None:
+    """계좌 금액의 한도에 걸린 매수는 쉬운 말로 적고 한 번 설명한다. 다음 거래일에 저절로 풀린다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [order(symbol, "buy", "3", "72000", approved=False, reasons=("account_value",)) for symbol in ("005930", "000660")]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+    (listing,) = order_list_messages(loaded, {})
+    assert listing.count("[위험 관리가 막음: 계좌 금액의 한도를 넘음]") == 2
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert summary.count("- 계좌 금액이 정한 한도를 넘어 오늘은 새로 사지 않는다. 매도는 막지 않는다.") == 1
+    assert "account_value" not in listing + summary and "풀린다" not in summary
+
+
 def test_unfilled_reasons_and_missing_attempt(tmp_path: Path) -> None:
     """못 사는 까닭 셋을 한국어로 세고, 목표 파일에 시도 번호가 없으면 알 수 없음이라 적는다.
 

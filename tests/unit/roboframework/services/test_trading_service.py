@@ -1080,6 +1080,50 @@ def test_a_wrong_account_is_told_once_and_not_repeated(tmp_path: Path, approval_
         assert "주문 결과: wrong_account (종료 코드 1)" in told[0] and "저절로 풀리지 않으니" in told[0]
 
 
+def test_a_live_refusal_is_told_in_plain_words(tmp_path: Path) -> None:
+    """실전의 검사에 걸린 회차와 계좌 금액의 한도를 우리말로 적고, 이름은 주문 구성 요소의 것과 같다. 까닭의 메시지는 남긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    from roboframework.risk.review import RejectReason
+    from roboframework.services import trading
+
+    assert (trading.WRONG_ACCOUNT, trading.LIVE_REFUSED) == (RunStatus.WRONG_ACCOUNT.value, RunStatus.LIVE_REFUSED.value)
+    world = World(tmp_path)
+    refused = {"symbol": "005930", "side": "buy", "quantity": "1", "approved": False, "reasons": [RejectReason.ACCOUNT_VALUE.value]}
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "live_refused", "message": "there is no live permit", "orders": [],
+              "decisions": [refused], "issues": []}
+    lines = result_lines(world, record)
+    assert lines[:2] == [f"{trading.LIVE_REFUSED_TEXT}. 까닭은 아래의 메시지다.", "메시지: there is no live permit"]
+    assert lines[2].startswith("계좌 금액이 정한 한도를 넘어 오늘은 새로 사지 않았다.")
+    assert lines[3:] == ["거부 005930 buy 1: 계좌 금액의 한도를 넘음"]
+    world.commands.dry_run = CommandResult(1, "run None: live_refused (dry run), exit code 1\nprices from x\nmessage: no permit\n", "")
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    assert world.texts() == [
+        f"[모의매매] {DAY} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {trading.LIVE_REFUSED_TEXT}: no permit"]
+
+
+def test_the_switch_is_read_and_written_for_the_account(tmp_path: Path) -> None:
+    """실전으로 정한 고리는 스위치 파일이 없으면 꺼짐으로 보고 켜기를 거절한다. 모의는 앞과 같이 켜짐으로 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    said = {}
+    for account in (None, "paper", "live"):
+        for enabled in (True, False):
+            folder = tmp_path / f"{account}-{enabled}"
+            folder.mkdir()
+            world = World(folder, mode=None)
+            world.loop._settings = replace(world.settings, account=account)
+            world.folder.write_auto_request(AutoRequest(enabled=enabled, reason=None, requested_at=world.now))
+            world.trading_at(world.now)
+            said[account, enabled] = world.texts()[-1]
+    for account in (None, "paper"):
+        assert said[account, True] == "[자동 투자] 이미 켜져 있다." and said[account, False] == "[자동 투자] 껐다."
+    assert said["live", True].startswith("[자동 투자] 바꾸지 못했다:") and said["live", False] == "[자동 투자] 이미 꺼져 있다."
+
+
 def test_a_named_paper_day_is_the_same_as_before(tmp_path: Path) -> None:
     """모의로 정한 날은 이름이 없는 옛 목표로도, 이름이 있는 목표로도 정하지 않은 날과 같은 인자와 글로 끝난다.
 
@@ -1553,6 +1597,39 @@ def test_failed_upload_is_told_once_a_day_even_after_a_restart(tmp_path: Path) -
     world.at(kst(DAY, 18, 30))
     assert len(_after_close_calls(world)) == 5
     assert len(world.texts()) == count + 1
+
+
+@pytest.mark.parametrize("cause", ["journal", "broker", "network"])
+def test_fills_of_a_wrong_account_do_not_promise_the_next_day(tmp_path: Path, cause: str) -> None:
+    """틀린 계좌로 체결 적기가 실패하면 다음 날 매매가 그대로라고 하지 않는다. 글은 주문 구성 요소의 진짜 거절에서 얻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    from roboframework.broker import AccountMode
+    from roboframework.trading.fills import WrongAccountError, record_fills
+    from roboframework.trading.journal import OrderJournal, other_account
+
+    if cause == "journal":
+        adopted = {"type": "adopted", "snapshot": {"mode": "live"}}
+        error = f"stopped: {other_account([adopted], AccountMode.PAPER)}"
+    elif cause == "broker":
+        with pytest.raises(WrongAccountError) as refused:
+            record_fills(
+                OrderJournal(tmp_path), SimpleNamespace(mode=AccountMode.LIVE), day=DAY,  # type: ignore[arg-type]
+                cost_model=KisCostModel.bankis(), at=kst(DAY, 16), account=AccountMode.PAPER)
+        error = f"stopped: {refused.value}"
+    else:
+        error = "stopped: BrokerError: down"
+    world = World(tmp_path, approval_days=0)
+    world.commands.fills = [CommandResult(1, "", error + "\n")]
+    _ordered_day(world)
+    for moment in (kst(DAY, 16), kst(DAY, 16, 30), kst(DAY, 17), kst(DAY, 17, 30), kst(DAY, 18)):
+        world.at(moment)
+    assert [args[0] for args in _after_close_calls(world)] == ["fills"] * 4
+    head, detail = world.texts()[-1].splitlines()
+    is_wrong = cause != "network"
+    assert ("그대로 한다" in head) is not is_wrong and ("고치지 않으면 다음 날 매매도 멈춘다" in head) is is_wrong
+    assert detail == ("체결 적기: 주문 기록이나 증권사 연결이 정한 계좌의 것이 아니다" if is_wrong else f"체결 적기: 종료 코드 1, {error}")
 
 
 def test_after_close_does_not_start_after_22(tmp_path: Path) -> None:
