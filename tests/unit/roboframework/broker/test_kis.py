@@ -722,6 +722,51 @@ def test_malformed_journal_stops_before_order(
     assert fake.calls("VTTC0012U") == []
 
 
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"\xff\xfe{}",
+        b'{"orders": [], "memo": "\xb0\xa1"}',
+        b"[" * 100_000,
+        b'{"orders": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+        b'{"orders": [], "memo": ' + b'{"a": ' * 100_000 + b"1" + b"}" * 100_001,
+        b'{"orders": [], "memo": "\\ud800"}',
+        b"",
+    ],
+    ids=["utf16", "cp949", "deep-open", "deep-list", "deep-object", "surrogate", "empty"],
+)
+def test_strange_journal_is_refused_like_a_malformed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, live: bool
+) -> None:
+    """UTF-8이 아니거나 너무 깊은 기록도 STORAGE 오류이고, 모의도 실전도 주문의 요청이 하나도 나가지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#555-주문-기록과-client_order_id
+    """
+    monkeypatch.setattr("roboframework.trading.live_release.LIVE_ORDERS_RELEASED", True)
+    journal = tmp_path / "orders.json"
+    journal.write_bytes(content)
+    sent: list[HttpRequest] = []
+
+    def http(request: HttpRequest) -> HttpResponse:
+        sent.append(request)
+        raise AssertionError("no request is expected")
+
+    options: dict[str, Any] = {
+        "app_key": "PSjournalkeyEXAMPLE00000000000000000",
+        "app_secret": "journalsecretEXAMPLE+/00000000000000000000000",
+        "account_number": "61234567",
+        "token_path": tmp_path / "token.json",
+        "order_journal_path": journal,
+        "http": http,
+    }
+    broker = KisLiveBroker(**options, allow_live=True, order_permit=lambda: "run") if live else KisPaperBroker(**options)
+    with pytest.raises(KisBrokerError, match="order journal is malformed") as raised:
+        broker.place_order(_limit_buy())
+    assert raised.value.kind is FailureKind.STORAGE
+    assert sent == [] and journal.read_bytes() == content
+
+
 def test_journal_drops_entries_older_than_30_days(
     make_order_broker: Callable[..., KisPaperBroker], tmp_path: Path
 ) -> None:

@@ -666,13 +666,11 @@ class KisSession:
     def _before_send(self, request: HttpRequest) -> None:
         """요청마다 간격을 기다린 뒤, 보내기 바로 앞에 부른다. 예외를 내면 보내지 않는다.
 
-        GET이 아닌 것은 자기 환경의 토큰 발급과 모의 주소의 요청만 보낸다. call을 거치지 않은 실전 주문도 여기서 막힌다.
+        자기 환경의 서버로만 보낸다. GET이 아닌 것은 토큰 발급과 모의의 요청만 보낸다. call을 거치지 않은 실전 주문도 여기서 막힌다.
         """
-        if request.method == "GET":
-            return
         home = self._environment.domain
-        is_paper = self._environment is KisEnvironment.PAPER
-        if request.url == home + _TOKEN_PATH or (is_paper and request.url.startswith(home + "/")):
+        is_open = request.method == "GET" or self._environment is KisEnvironment.PAPER
+        if request.url == home + _TOKEN_PATH or (is_open and request.url.startswith(home + "/")):
             return
         path = urllib.parse.urlsplit(request.url).path
         raise UnsupportedRequestError(

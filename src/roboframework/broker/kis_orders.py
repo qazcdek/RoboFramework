@@ -227,7 +227,7 @@ class KisOrderAccount(KisAccount):
         if self._journal_path is None:
             return []
         try:
-            text = self._journal_path.read_text(encoding="utf-8")
+            raw = self._journal_path.read_bytes()
         except FileNotFoundError:
             return []
         except OSError as error:
@@ -235,11 +235,13 @@ class KisOrderAccount(KisAccount):
                 f"cannot read the order journal: {type(error).__name__}", kind=FailureKind.STORAGE
             ) from None
         try:
-            data = json.loads(text)
+            data = json.loads(raw.decode("utf-8"))
+            # 다시 쓸 수 없는 글자가 있으면 주문한 뒤에 기록이 실패한다. 주문하기 앞에 거절한다.
+            json.dumps(data, ensure_ascii=False).encode()
             if not isinstance(data, dict) or not isinstance(data.get("orders"), list):
                 raise ValueError("order journal must hold an orders list")
             return [JournalEntry.from_json(item) for item in data["orders"]]
-        except (ValueError, TypeError, InvalidOperation) as error:
+        except (ValueError, TypeError, InvalidOperation, RecursionError) as error:
             raise KisBrokerError(
                 f"order journal is malformed: {type(error).__name__}", kind=FailureKind.STORAGE
             ) from None

@@ -246,6 +246,43 @@ def test_a_made_up_live_order_is_stopped_right_before_sending(
     assert http.requests == []
 
 
+@pytest.mark.parametrize("environment", list(KisEnvironment))
+def test_queries_go_only_to_the_own_server(tmp_path: Path, environment: KisEnvironment) -> None:
+    """조회도 주소가 자기 환경의 정해진 서버가 아니면 나가지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    http = Recorder()
+    is_paper = environment is KisEnvironment.PAPER
+    allowed = PAPER_CALLS if is_paper else MARKET_QUERIES
+    session = KisSession(environment=environment, allowed=allowed, **_options(tmp_path, http))  # type: ignore[arg-type]
+    home = environment.domain
+    host = home.removeprefix("https://")
+    name, port = host.split(":")
+    (other,) = (each.domain for each in KisEnvironment if each is not environment)
+    _, tr_id, path = min(call for call in allowed if call[0] == "GET")
+    for wrong in (
+        other,
+        "https://elsewhere.example",
+        f"http://{host}",
+        f"https://{name}",
+        f"https://{name}.:{port}",
+        f"{home}0",
+        f"{home}@elsewhere.example",
+        f"https://elsewhere.example@{host}",
+        f"https://elsewhere.example?{home}",
+        home.upper(),
+        f" {home}",
+        "",
+    ):
+        with pytest.raises(UnsupportedRequestError) as caught:
+            session._exchange(HttpRequest(method="GET", url=f"{wrong}{path}?a=1", headers={"tr_id": tr_id}), "x")
+        assert caught.value.code == "not_allowed"
+    assert http.requests == []
+    session._exchange(HttpRequest(method="GET", url=f"{home}{path}?a=1", headers={"tr_id": tr_id}), "x")
+    assert len(http.requests) == 1
+
+
 def test_normal_posts_still_go(tmp_path: Path) -> None:
     """토큰 발급과 모의의 주문은 그대로 나간다.
 
