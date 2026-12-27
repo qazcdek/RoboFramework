@@ -92,7 +92,10 @@ class World:
         bot = TelegramBot(token="123456:test-token-not-real", chat_id=OURS, state_path=folder.state_file, http=self._http,
                           call_interval=dt.timedelta(0), clock=lambda: self.now, max_rate_limit_retries=0,
                           button_prefixes=prefixes)
-        self.desk = RetrainDesk(RetrainBotSettings(self.root, self.is_auto), folder, bot, clock=lambda: self.now)
+        # 한 고리의 시간 몫(0.5초)을 CPU 시간으로 잰다. 디스크나 컴퓨터가 바빠 몫을 넘기면 창구는 뜻대로 남은 버튼과 알릴 일을
+        # 다음 고리로 넘기는데(14.8.6), 그러면 답과 글의 수를 보는 시험이 흔들린다.
+        self.desk = RetrainDesk(RetrainBotSettings(self.root, self.is_auto), folder, bot, clock=lambda: self.now,
+                                monotonic=time.process_time)
         self.child = AgentsDesk(folder.folder, lambda *_: (0, "{}"), threading.Event(), clock=lambda: self.now) \
             if self.agents else None
         self.folder = folder
@@ -668,12 +671,17 @@ def test_no_failure_of_the_desk_leaves_its_place(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.parametrize("junk", ["many", "braces", "one_line", "quoted"])
-def test_a_flood_does_not_hold_the_halt(tmp_path: Path, junk: str) -> None:
+def test_a_flood_does_not_hold_the_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junk: str) -> None:
     """새 알릴 일 3,000줄이나 16MB의 쓰레기가 있어도 한 고리는 2초 안에 끝나고, 매매의 알림이 밀리지 않으며, 뒤의 것은 이어서 간다.
+
+    바쁜 디스크에 흔들리지 않게 CPU 시간으로 재고, 거기에 보이지 않는 기다림은 디스크에 내리는 수와 잠으로 본다.
 
     @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
     """
     world = World(tmp_path)
+    syncs, sync = [], os.fsync
+    monkeypatch.setattr(os, "fsync", lambda number: (syncs.append(number), sync(number)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("the loop slept"))
     good = "".join(json.dumps({"key": f"error:{number}", "code": "x", "at": NOW.isoformat()}) + "\n" for number in range(3000))
     size = 16 * 1024 * 1024
     text = {"many": good, "braces": "{\n" * (size // 2), "one_line": "{" * size + "\n", "quoted": '{"\n' * (size // 24)}[junk]
@@ -682,9 +690,11 @@ def test_a_flood_does_not_hold_the_halt(tmp_path: Path, junk: str) -> None:
     (world.root / "notices.jsonl").write_text(text)
     slowest = 0.0
     for number in range(4):
-        started = time.monotonic()
+        started = time.process_time()
+        syncs.clear()
         world.turn(halt(100 + number))  # 고리 둘
-        slowest = max(slowest, time.monotonic() - started)
+        slowest = max(slowest, time.process_time() - started)
+        assert len(syncs) <= 60  # 고리 둘에 알릴 일 열을 옮기면 마흔둘이다
         assert len(world.commands) == number + 1
         assert len(list(world.folder.outbox())) <= telegram_retrain.OUTBOX_ROOM
     assert slowest < 4  # 고리 하나에 2초

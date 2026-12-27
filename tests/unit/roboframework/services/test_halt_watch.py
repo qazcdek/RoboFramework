@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
 """
 
+import itertools
 import json
 import os
 import threading
@@ -494,6 +495,77 @@ def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
     else:
         assert told[-1] < 48 and all("지금 풀려 있어요" in text for hour, text in arrived if hour > 6 and "켜졌어요" in text)
         assert sum("긴급 정지가 풀렸어요" in text for _, text in arrived) == 1
+
+
+def _slowed_to_a_day(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[list[float], list[str], Any]:
+    """보내기만 이틀 막혀 하루마다로 늦춘 정지의 글. 정지의 글이 간 때들, 막힌 글들, 시각을 옮겨 한 고리 도는 함수를 준다."""
+    halt(world.halt_file, reason="desktop", now=NOW)
+    world.loop.halt_round()
+    start, arrived, blocked = datetime.now(UTC), [], ["켜졌어요", "막힌"]
+
+    def send(text: str, **more: Any) -> None:
+        if "켜졌어요" in text:
+            arrived.append(world.seconds)
+        if any(word in text for word in blocked):
+            raise TelegramMaybeSent("no answer")
+
+    monkeypatch.setattr(world.bot, "send_text", send)
+
+    def at(seconds: float) -> None:
+        world.now, world.seconds = start + timedelta(seconds=seconds), seconds
+        world.loop.step()
+
+    for minutes in range(0, 48 * 60, 6):
+        at(minutes * 60.0)
+    (tries,) = world.loop._tries.values()
+    assert tries.not_before is not None and tries.not_before > world.seconds + 7200  # 아직 한참 남았다
+    return arrived, blocked, at
+
+
+@pytest.mark.parametrize("other", ["outbox", "reply", "chat", "agents"])
+def test_a_text_that_goes_through_hurries_a_day_slow_halt(world: World, monkeypatch: pytest.MonkeyPatch, other: str) -> None:
+    """보내기가 되살아나 다른 글이 하나라도 가면 하루마다로 늦춘 정지의 글도 곧 간다. 실패한 글은 당기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+    """
+    from roboframework.notify.telegram import ChatMessage, MessageContent
+
+    arrived, blocked, at = _slowed_to_a_day(world, monkeypatch)
+    before, now = len(arrived), world.seconds
+    world.loop._reply("막힌 답")
+    at(now + 10)
+    assert len(arrived) == before
+    blocked.clear()
+    if other == "outbox":
+        world.paper.post_text("알림")
+    elif other == "reply":
+        world.loop._reply("답")
+    elif other == "chat":
+        world.loop.answer_chat(ChatMessage(
+            update_id=5, message_id=5, sent_at=world.now, text="안녕", content=MessageContent.TEXT, sender_id=CHAT, private=True,
+            forwarded=False, edited=False))  # fmt: skip
+    else:
+        world.loop._agents = SimpleNamespace(send_one=lambda bot: bot.send_text("요약") and None)  # type: ignore[assignment]
+        world.loop._receiver = SimpleNamespace(show_notice=lambda: False)  # type: ignore[assignment]
+        world.loop.agents_round()
+        world.loop._agents = world.loop._receiver = None
+    at(now + 20)
+    assert len(arrived) == before + 1 and list(world.paper.outbox()) == []
+
+
+def test_a_halt_text_that_alone_keeps_failing_is_not_hurried_often(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """다른 글은 늘 가는데 정지의 글만 보냈는지 모르는 실패를 내면, 당기는 사이가 점점 길어져 하루에 한 번으로 돌아간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+    """
+    arrived, _, at = _slowed_to_a_day(world, monkeypatch)
+    before, now = len(arrived), world.seconds
+    for minutes in range(0, 4 * 24 * 60, 5):
+        world.paper.post_text("알림")
+        at(now + minutes * 60.0)
+    more = arrived[before:]
+    gaps = [later - earlier for earlier, later in itertools.pairwise(more)]
+    assert more[0] <= now + 300 and gaps == sorted(gaps) and gaps[0] >= 3600 and gaps[-1] >= 86400 and len(more) <= 9
 
 
 def test_a_resting_halt_text_does_not_hold_the_agents_desk(world: World) -> None:
