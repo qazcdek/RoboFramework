@@ -248,11 +248,11 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 #### 4.12.1 성적표 읽기
 
-`GET /v1/agents/scoreboard` 한 경로를 [엔진 API 2.26.1](EngineApi.md#2261-성적표)대로 읽는다. [AgentScoreboard](../../../src/desktop/main/agentScoreboard.ts#AgentScoreboard)와 검증 함수 [parseAgentScoreboard](../../../src/desktop/main/agentScoreboard.ts#parseAgentScoreboard)는 `main/agentScoreboard.ts`에 둔다. 엔진의 에이전트 읽기와 같은 토큰과 제한 시간을 쓰며, 필수 칸이나 읽을 수 있는 자료의 모양이 틀리면 `bad_response`다. 200에서 일부 칸만 읽지 못했다면 `unreadable`에 맞춰 그 칸만 가린다. 앱의 화면 주소에서 온 `agents:scoreboard` IPC만 `loadAgentScoreboard()`에 잇는다. 인자나 변경 명령은 없다.
+`GET /v1/agents/scoreboard` 한 경로를 [엔진 API 2.26.1](EngineApi.md#2261-성적표)대로 읽는다. [AgentScoreboard](../../../src/desktop/main/agentScoreboard.ts#AgentScoreboard)와 검증 함수 [parseAgentScoreboard](../../../src/desktop/main/agentScoreboard.ts#parseAgentScoreboard)는 `main/agentScoreboard.ts`에 둔다. 엔진의 에이전트 읽기와 같은 토큰과 제한 시간을 쓰며, 필수 칸이나 읽을 수 있는 자료의 모양이 틀리면 `bad_response`다. 200에서 일부 칸만 읽지 못했다면 `unreadable`에 맞춰 그 칸만 가린다. 앱의 화면 주소에서 온 `agents:scoreboard` IPC만 `loadAgentScoreboard()`에 잇는다. 인자나 변경 명령은 없다. 별도의 [판마다의 비용](../../../src/desktop/main/agentScoreboard.ts#ScoreboardCost)은 옛 엔진에는 없는 선택 칸이다.
 
 [겨룸 기록](../../../src/desktop/main/agentScoreboard.ts#ScoreboardContest)은 [판정 결과](../../../src/desktop/main/agentScoreboard.ts#ContestAnswer)와 [판정하지 못한 까닭](../../../src/desktop/main/agentScoreboard.ts#ContestReason)을 따로 담는다. [주마다의 차이](../../../src/desktop/main/agentScoreboard.ts#ScoreboardWeekDifference)에는 그 주의 두 쪽에서 값을 잰 실험 수가 함께 든다.
 
-[sampleScoreboard](../../../src/desktop/main/sampleScoreboard.ts#sampleScoreboard)는 문서의 예 넷을 `off`, `open`(기본), `judged`, `broken`으로 보인다. `disconnect`는 처음 읽기에 진행 중인 겨룸을 주고, 두 번째 읽기에 연결을 잃은 뒤, 다음 연결에서 판정한 겨룸을 준다. 브라우저는 `?sample=1&scoreboard=<장면>#agents`, Electron 예시 앱은 `ROBOFRAMEWORK_DESKTOP_SAMPLE_SCOREBOARD=<장면> npm run start:sample`로 고른다. 연결 복구 장면은 성적표의 다시 읽기 뒤 상단 새로 고침으로 확인한다.
+[sampleScoreboard](../../../src/desktop/main/sampleScoreboard.ts#sampleScoreboard)는 문서의 예 넷을 `off`, `open`(기본), `judged`, `broken`으로 보인다. `disconnect`는 처음 읽기에 진행 중인 겨룸을 주고, 두 번째 읽기에 연결을 잃은 뒤, 다음 연결에서 판정한 겨룸을 준다. 브라우저는 `?sample=1&scoreboard=<장면>#agents`, Electron 예시 앱은 `ROBOFRAMEWORK_DESKTOP_SAMPLE_SCOREBOARD=<장면> npm run start:sample`로 고른다. 연결 복구 장면은 성적표의 다시 읽기 뒤 상단 새로 고침으로 확인한다. `cost-broken`에서는 비용 기록만 깨진 판을 본다.
 
 ### 4.13 샌드박스 확인
 
@@ -800,7 +800,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 전략 카드 화면의 에이전트 상태 아래 [AgentScoreboardPanel.vue](../../../src/desktop/renderer/AgentScoreboardPanel.vue)가 표시한다. 모델 에이전트 꺼짐은 기록 없음·읽을 수 없음과 별도로 표시해서, 꺼져 있어도 과거 자료를 볼 수 있다. 이번 주 모델·무작위·전체의 사용 수와 한도, 끊겨 남은 제안 수, 현재·번갈아 돌리는 지시문 판을 보인다. `unreadable`의 네 범위는 서로 독립이고 읽지 못한 수와 엔진이 `null`로 준 지표를 0으로 바꾸지 않는다.
 
-마지막 겨룸의 상태, 두 쪽의 실행 수와 값 없는 비율, 새로움, 주마다의 차이를 보인다. 판정한 뒤에만 엔진의 답 네 가지를 번역해 보인다. 진행 중의 차이나 지표에는 우열 표시를 하지 않는다. 판정한 겨룸은 그때 굳힌 견줌을 쓰며 전체 기간 집계와 자리를 나눈다. 모델 지시문 판마다 쓴 돈, 검사·폐기한 제안 수와 버린 비율을 보인다. 비용에 `null`이 오면 기록이 없었는지 읽지 못했는지 확인할 수 없는 값으로 표시한다. 무작위 제안의 LLM 비용은 해당 없음이다. 엔진 추천은 판정 뒤에만 표시한다. 추천과 선택된 판은 읽기 전용이며 고르거나 켜는 단추는 두지 않는다.
+마지막 겨룸의 상태, 두 쪽의 실행 수와 값 없는 비율, 새로움, 주마다의 차이를 보인다. 판정한 뒤에만 엔진의 답 네 가지를 번역해 보인다. 진행 중의 차이나 지표에는 우열 표시를 하지 않는다. 판정한 겨룸은 그때 굳힌 견줌을 쓰며 전체 기간 집계와 자리를 나눈다. 별도의 비용 칸에서 `costs`의 지시문 판마다 쓴 돈, 검사·폐기한 제안 수와 버린 비율을 보인다. `state`의 `none`은 “기록 없음”, `broken`은 “읽지 못함”, `ok`는 기록된 금액과 수를 보인다. 원화를 모르는 호출이 있으면 횟수를 함께 표시한다. 성적표 기록이 없거나 깨져도 비용 칸을 보인다. `costs`가 없는 옛 엔진은 기존처럼 `arms`의 비용과 `null`의 “확인할 수 없음”을 표시한다. 새 비용 칸에는 무작위 제안의 줄이 없다. 엔진 추천은 판정 뒤에만 표시한다. 추천과 선택된 판은 읽기 전용이며 고르거나 켜는 단추는 두지 않는다.
 
 표시하는 시각은 한국 시각이다. 상세 내용은 키보드로 펼칠 수 있고, 좁은 창에서는 칸이 한 열로 줄바꿈된다. 화면을 열 때, 다시 읽을 때, 화면이 보이는 동안 엔진이 돌아올 때 읽는다. 연결 상태는 5.13의 공통 처리를 사용해 끊기면 모름으로 표시하며 늦은 답은 버린다.
 
