@@ -920,14 +920,15 @@
 | --- | --- | --- |
 | `different` | `check`의 `stop_reach`가 `no`이거나, 이 API가 쓰는 네 경로가 `check`가 지금의 환경 변수 파일에서 읽은 것과 다름 | `findings`에서 처음 나온 `no`의 `code`. 경로가 다른 것은 `stale_settings`이고 `findings`의 끝에 더한다 |
 | `unknown` | 모르는 것이 있음 | `findings`에서 처음 나온 `unknown`의 `code`. 목표 폴더만 다르면 `targets_differs` |
-| `same` | `check`의 종료 코드가 `0`, `state`가 `running`, `stop_reach`가 `yes`이고 네 경로가 모두 같음 | `null` |
+| `same` | `check`의 종료 코드가 `0`, `state`가 `running`, `stop_reach`가 `yes`, `container`가 `running`이나 `stopped`, `problems`가 비어 있음, `risk_settings`가 `null`이 아님, 네 경로가 모두 같음 | `null` |
 | `unknown` | 그 밖 모두 | `not_started_by_run`: `engine-api run`으로 뜨지 않아 환경 변수 파일을 모름. `timeout`: 60초를 넘김. `check_failed`: `2`로 끝남, 답이 없거나 모양이 다름(`stop_reach`가 없는 옛 `check`), 끄는 중, `check`가 이 API를 떠 있다고 보지 않음(다른 토큰 파일) |
 
 - **경로는 실제 경로(링크를 푼 것)로 견준다.** 한쪽만 비어 있어도 다른 것이다. 위험 관리 폴더 없이 뜬 API는 뒤에 환경 변수 파일을 채워도 정지를 걸 수 없는데, `check`만 보면 맞다고 나온다.
-- `stop_reach`와 `findings`가 서로 맞지 않는 답은 믿지 않고 `check_failed`다.
+- `stop_reach`와 `findings`가 서로 맞지 않는 답은 믿지 않고 `check_failed`다. `stop_reach`는 `yes`인데 위험 관리 설정이 없거나, 견준 컨테이너가 없거나, `problems`가 있는 답도 같다. `check`에 버그가 생겨도 같다고 하지 않는 마지막 막이다. 응답에서 뺀 `problems`(아래)도 있는 것으로 친다.
 - `checked_at`은 확인을 **시작한** 때다. 도는 중에 또 물으면 자식을 새로 띄우지 않고 같은 답을 함께 기다리므로, 정지를 보낸 뒤에 물었는데 정지 앞에 시작한 확인의 답이 올 수 있다. `checked_at`이 정지보다 앞서면 화면이 한 번 더 묻는다. 끝난 답은 담아 두지 않는다. 묻던 쪽이 끊겨도 확인은 이어진다.
 - `container`, `settings`, `findings`는 `check`의 것이다. `not_started_by_run`, `timeout`, `check_failed`에서 읽지 못했으면 `null`, `null`, `[]`다.
 - **환경 변수 파일의 다른 값은 싣지 않는다.** `problems`와 `warnings`는 `check`의 글 가운데 정지와 상관있는 여섯 변수(계좌, 목표, 데이터 폴더, 위험 관리의 셋)만 말하는 것이다. 다른 변수의 이름이 든 글은 그 값이 섞여 있을 수 있어 뺀다(모델 관리 화면의 경고 등).
+  - `check`가 `2`로 끝난 까닭이 뺀 글이면, 값 없이 고칠 변수의 이름만 우리 글로 `problems`에 싣는다. 글이 `<이름> must be an absolute path, got `으로 시작하고 그 이름이 `check`가 경로로 읽는 변수(위의 여섯과 `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION`)일 때만이다. 그 밖의 글은 이름을 확실히 가려낼 수 없어 싣지 않는다.
 - 자식에 넘기는 환경 변수는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`뿐이다. `ROBOFRAMEWORK_*`는 하나도 넘기지 않는다. 넘기면 이 API의 옛 값이 환경 변수 파일의 빈칸을 메워 같다고 나올 수 있다.
 - 60초를 넘기거나 API가 꺼지면 자식을 그 아래 docker까지 묶음째 끝낸다.
 - 정지(2.7)는 이 확인을 기다리지 않는다. 확인이 도는 동안에도 다른 경로는 막히지 않는다. 화면은 이 경로만 요청 제한을 60초보다 길게 잡는다.

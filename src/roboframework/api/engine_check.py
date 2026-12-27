@@ -29,13 +29,19 @@ _CHILD_ENV = (
 )  # fmt: skip
 _PATHS = ("trading_dir", "risk_settings", "targets_dir", "data_dir")
 _REACHES = ("yes", "no", "unknown")
-_ANSWERED = (0, 4, 5)  # 견준 결과가 있는 종료 코드. 2는 설정 오류다
+_ANSWERED = (0, 4, 5)  # 견준 결과가 있는 종료 코드
+_BAD_SETTINGS = 2
 _NAME = re.compile(r"ROBOFRAMEWORK_[A-Z0-9_]+")
 # 응답에 실어도 되는 글이 말하는 변수. 다른 변수의 글에는 `.env`의 다른 값이 들어 있을 수 있다.
 _SHOWN_NAMES = frozenset({
     "ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_TARGETS_DIR", "ROBOFRAMEWORK_DATA_DIR", "ROBOFRAMEWORK_RISK_DIR",
     "ROBOFRAMEWORK_RISK_SETTINGS", "ROBOFRAMEWORK_RISK_SETTINGS_NAME",
 })  # fmt: skip
+# check가 그 밖에 경로로 읽는 변수. 2로 끝난 까닭이 이것이면 이름만 알린다.
+_PATH_NAMES = _SHOWN_NAMES | {
+    "ROBOFRAMEWORK_SECRETS_FILE", "ROBOFRAMEWORK_SECRETS_KEY_FILE", "ROBOFRAMEWORK_SUPABASE_SESSION",
+}  # fmt: skip
+_BAD_PATH = re.compile(r"(ROBOFRAMEWORK_[A-Z0-9_]+) must be an absolute path, got ")
 
 
 class EngineCheckRoutes:
@@ -104,6 +110,8 @@ class EngineCheckRoutes:
             _LOG.warning("engine-api check ended with exit code %s and no usable answer", code)
             return answer
         answer.update({name: [text for text in body[name] if _is_shown(text)] for name in ("problems", "warnings")})
+        if code == _BAD_SETTINGS:
+            answer["problems"].extend(_names_to_fix(body["problems"]))
         if code not in _ANSWERED or body["settings"] is None:
             return answer
         answer.update({name: body[name] for name in ("container", "settings", "findings")})
@@ -154,7 +162,12 @@ def _judge(answer: dict[str, Any], code: int, body: Mapping[str, Any], differing
         found = next((item["code"] for item in findings if item["reach"] == reach), None)
         if found is not None:
             return {**answer, "status": status, "reason": found}
-    if code == 0 and body["state"] == "running" and body["stop_reach"] == "yes":
+    if (
+        code == 0 and body["state"] == "running" and body["stop_reach"] == "yes"
+        and body["container"] in ("running", "stopped")
+        and not body["problems"]  # 응답에서 뺀 글도 센다
+        and body["settings"]["risk_settings"] is not None
+    ):  # fmt: skip
         return {**answer, "status": "same", "reason": None}
     return answer
 
@@ -169,6 +182,7 @@ def _read(out: bytes) -> dict[str, Any] | None:
             and isinstance(body["container"], str | None)
             and all(_is_texts(body[name]) for name in ("problems", "warnings"))
             and reach in _REACHES
+            and isinstance(findings, list)
             and all(set(item) == {"code", "reach"} and isinstance(item["code"], str) for item in findings)
             and (settings is None or all(isinstance(settings[name], str | None) for name in _PATHS))
         )
@@ -190,6 +204,12 @@ def _is_texts(value: object) -> bool:
 
 def _is_shown(text: str) -> bool:
     return set(_NAME.findall(text)) <= _SHOWN_NAMES
+
+
+def _names_to_fix(problems: Sequence[str]) -> list[str]:
+    """값이 섞여 뺀 글 가운데 어느 변수의 탓인지 확실한 것. 값 없이 이름만 말한다."""
+    found = [_BAD_PATH.match(text) for text in problems if not _is_shown(text)]
+    return [f"환경 변수 파일의 {match[1]}는 절대 경로여야 한다." for match in found if match and match[1] in _PATH_NAMES]
 
 
 def _real(path: str | Path | None) -> str | None:

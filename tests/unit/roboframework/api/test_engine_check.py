@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from roboframework.api.app import create_app
 from roboframework.api.engine_check import EngineCheckRoutes
 from roboframework.api.settings import ApiSettings
+from roboframework.services.engine_api import PASSED_PATHS, SettingsError, plan_api
 
 TOKEN = "test-token-0123456789abcdef"
 NOW = datetime(2027, 1, 10, 4, 0, tzinfo=UTC)
@@ -144,6 +145,11 @@ def test_same_only_when_everything_was_seen(world: SimpleNamespace) -> None:
     (0, {"state": "ready"}, "unknown", "check_failed"),
     (4, {"state": "port_in_use"}, "unknown", "check_failed"),
     (5, {}, "unknown", "check_failed"),
+    (0, {"problems": ["까닭"]}, "unknown", "check_failed"),
+    (0, {"problems": ["ROBOFRAMEWORK_JOURNAL_DIR"]}, "unknown", "check_failed"),
+    *((0, {"container": name}, "unknown", "check_failed")
+      for name in (None, "not_running", "unverified", "no_docker", "daemon_off", "unreachable")),
+    (0, {"container": "stopped"}, "same", None),
     (0, {"stop_reach": "unknown"}, "unknown", "check_failed"),
     (1, {}, "unknown", "check_failed"),
     (1, {"stop_reach": "no", "findings": [_find("risk_differs", "no")]}, "unknown", "check_failed"),
@@ -164,6 +170,7 @@ def test_the_code_of_the_finding_decides(world: SimpleNamespace, code: int, chan
     {"stop_reach": "gone"}, {"findings": "gone"}, {"settings": "gone"}, {"problems": "gone"},
     {"stop_reach": "maybe"}, {"stop_reach": "no"}, {"findings": [_find("risk_differs", "no")]},
     {"findings": [_find("daemon_off", "unknown")]}, {"findings": [_find("x", "other")]}, {"findings": ["x"]},
+    {"findings": {}}, {"findings": ""},
     {"findings": [{"code": 3, "reach": None}]}, {"settings": None}, {"settings": {"trading_dir": "/a"}},
     {"settings": 3}, {"warnings": [3]}, {"container": 3}, {"state": None},
 ], ids=str)
@@ -204,6 +211,50 @@ def test_bad_settings_are_told_without_the_other_values(world: SimpleNamespace) 
     world.answer(0, warnings=["Docker가 꺼져 있다.", secret, mixed], problems=[])
     body = world.ask()
     assert body["status"] == "same" and body["warnings"] == ["Docker가 꺼져 있다."]
+
+
+def test_no_risk_settings_on_both_sides_is_not_the_same(world: SimpleNamespace) -> None:
+    """위험 관리 설정이 양쪽에 다 없으면 경로는 같지만 정지를 걸 수 없다. check가 yes라 해도 same이 아니다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#230-get-v1engine-check
+    """
+    places = {name: getattr(world.settings, name) for name in PATHS} | {"risk_settings": None}
+    world.answer(0, settings={name: path and str(path) for name, path in places.items()})
+    body = world.ask(ApiSettings(**places, engine_env_file=world.settings.engine_env_file))
+    assert (body["status"], body["reason"]) == ("unknown", "check_failed")
+
+
+@pytest.mark.parametrize("name", [*PASSED_PATHS, "ROBOFRAMEWORK_TRADING_DIR"])
+def test_the_variable_to_fix_is_named_without_its_value(world: SimpleNamespace, name: str) -> None:
+    """2로 끝난 까닭이 다른 변수면 이름만 알린다. 글은 진짜 check의 것이고, 값에 다른 변수의 이름이 들어도 헷갈리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#230-get-v1engine-check
+    """
+    value = "KEY-VALUE ROBOFRAMEWORK_SECRETS_FILE must be an absolute path, got ROBOFRAMEWORK_OTHER"
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(world.root / "trading")} | {name: value}
+    with pytest.raises(SettingsError) as raised:
+        plan_api(env, {}, home=world.root, docker=lambda args: pytest.fail("docker"))
+    bad = {"state": "bad_settings", "settings": None, "container": None, "stop_reach": "unknown"}
+    world.answer(2, **bad, problems=[str(raised.value)])
+    body = world.ask()
+    assert (body["status"], body["reason"]) == ("unknown", "check_failed")
+    assert body["problems"] == [f"환경 변수 파일의 {name}는 절대 경로여야 한다."]
+
+
+@pytest.mark.parametrize(("code", "text"), [
+    (2, "ROBOFRAMEWORK_KEY_VALUE must be an absolute path, got x"),
+    (2, "KEY-VALUE: ROBOFRAMEWORK_SECRETS_FILE must be an absolute path, got x"),
+    (2, "ROBOFRAMEWORK_SECRETS_FILE is wrong: KEY-VALUE"),
+    (5, "ROBOFRAMEWORK_SECRETS_FILE must be an absolute path, got KEY-VALUE"),
+])
+def test_a_variable_that_is_not_certain_is_not_named(world: SimpleNamespace, code: int, text: str) -> None:
+    """모르는 이름이거나 글의 꼴이 다르면 아무것도 싣지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#230-get-v1engine-check
+    """
+    world.answer(code, state="bad_settings", settings=None, container=None, stop_reach="unknown", problems=[text])
+    body = world.ask()
+    assert (body["reason"], body["problems"]) == ("check_failed", [])
 
 
 @pytest.mark.parametrize("name", PATHS)
