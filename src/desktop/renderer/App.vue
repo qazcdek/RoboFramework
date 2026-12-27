@@ -348,6 +348,7 @@ const freshSafety = computed(() => safetyCurrent.value ? data.value?.safety ?? n
 const safety = computed(() => safetySummary(freshSafety.value));
 const safetyUnknown = computed(() => (installedLocked.value || engineUnavailable.value || !state.value.loading) && (safety.value === null || safety.value.state === "unknown"));
 const halted = computed(() => safety.value?.state === "halted" ? true : safety.value?.state === "running" ? false : null);
+const engineHaltedAfterStopFailure = computed(() => currentStop.value && stopResult.value?.outcome === "not_stopped" && halted.value === true);
 const positions = computed(() =>
   [...(account.value?.positions ?? [])].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0)),
 );
@@ -571,15 +572,18 @@ onUnmounted(() => {
           <button type="button" class="plain" data-test="stop-cancel" :disabled="stopping" @click="cancelStop">취소</button>
         </div>
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
-          <span v-if="stopFromPrevious">이전 연결의 정지 요청 응답. </span><span v-else-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ stopOutcomeLine(stopResult) }}
+          <span v-if="stopFromPrevious">이전 연결의 정지 요청 응답. </span><span v-else-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ engineHaltedAfterStopFailure ? '엔진은 정지 상태입니다.' : stopOutcomeLine(stopResult) }}
         </p>
-        <p v-if="installed !== null && stopResult?.outcome !== undefined && stopResult.outcome !== 'stopped'" class="stop-reach stop-reach--danger">
+        <p v-if="installed !== null && stopResult && stopResult.outcome !== 'stopped' && !engineHaltedAfterStopFailure" class="stop-reach stop-reach--danger">
           정지되지 않았을 수 있음. 텔레그램에서 <code>/halt</code>를 보내세요.
         </p>
         <p v-if="installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
           <template v-if="installedStopFolders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
           <template v-else>
-            {{ installedStopFolders === 'different' ? '매매 서비스와 다른 폴더를 씁니다.' : installedStopFolders === 'checking' ? '매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다.' : '이 정지가 매매 서비스에 닿았는지 확인하지 못했습니다.' }}
+            <span v-if="installedStopFolders === 'different'">매매 서비스와 다른 폴더를 씁니다. </span>
+            <span v-else-if="installedStopFolders === 'checking'">매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다. </span>
+            <span v-if="engineHaltedAfterStopFailure">매매 서비스에 닿았는지는 확인하지 못했습니다.</span>
+            <span v-else-if="installedStopFolders === 'unknown'">이 정지가 매매 서비스에 닿았는지 확인하지 못했습니다.</span>
             매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.
           </template>
         </p>
