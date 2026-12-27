@@ -253,17 +253,19 @@ def check_pointer(places: RetrainPlaces, pointer: Pointer) -> None:
 
 
 def drop_old_policies(places: RetrainPlaces, pointer: Pointer) -> None:
-    """지금 것, 바로 앞 것, 사람이 마지막으로 등록한 것, 등록을 기다리는 것 밖의 정책 폴더를 지운다. 기다리는 등록을 읽을 수
-    없으면 아무것도 지우지 않는다.
+    """지금 것, 바로 앞 것, 사람이 마지막으로 등록한 것, 등록을 기다리는 것, 실전에 넣자고 열어 둔 것 밖의 정책 폴더를 지운다.
+    기다리는 등록이나 제안을 읽을 수 없으면 아무것도 지우지 않는다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
     """
+    from roboframework.agents.retrain_live import current_offer
+
     try:
-        waiting = read_pending(places)
+        waiting, offer = read_pending(places), current_offer(places)
     except (AgentFileError, ValueError):
         return
     kept: Collection[str] = {item for one in (pointer, pointer.previous, waiting) if one is not None
-                             for item in (one.policy, one.base)}
+                             for item in (one.policy, one.base)} | ({offer.policy} if offer is not None and offer.is_open else set())
     for folder in (places.live / "policies").iterdir():
         if _NAME.fullmatch(folder.name) and folder.name not in kept and folder.is_dir() and not folder.is_symlink():
             shutil.rmtree(folder, ignore_errors=True)

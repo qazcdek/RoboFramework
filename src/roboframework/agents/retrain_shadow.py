@@ -17,6 +17,7 @@ from typing import Any
 from roboframework.agents.execute import ChildResult
 from roboframework.agents.retrain_child import Learner, call_child, hold_compute
 from roboframework.agents.retrain_judge import day_targets
+from roboframework.agents.retrain_live import LiveUnknown, as_pointer, live_model
 from roboframework.agents.retrain_pointer import Pointer, read_pointer
 from roboframework.agents.retrain_state import SHADOW_MODELS, MonthState, RetrainPlaces
 
@@ -26,9 +27,10 @@ MODEL_SECONDS = 5 * 60
 _REASON = re.compile(r"[a-z_]{1,40}")
 
 
-def models_to_roll(places: RetrainPlaces, pointer: Pointer, state: MonthState | None, day: dt.date) -> list[tuple[Path, str]]:
+def models_to_roll(places: RetrainPlaces, pointer: Pointer, state: MonthState | None, day: dt.date,
+                   live: Pointer | None = None) -> list[tuple[Path, str]]:
     """day에 쓰는 모델과 함께 굴릴 정책의 폴더와 지문: 검사한 다음 거래일부터의 이번 달 후보와, 더해진 모델이 있으면 이전 모델.
-    가리키는 파일이 day 뒤부터 쓰이는 것이면 그날 쓴 모델이 아니므로 없다.
+    실전이 함께 도는 달이면 이전 모델은 실전의 모델(live)이고 늘 준다. 가리키는 파일이 day 뒤부터 쓰이는 것이면 그날 쓴 모델이 아니므로 없다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#97-함께-굴리기의-코드
     """
@@ -38,8 +40,9 @@ def models_to_roll(places: RetrainPlaces, pointer: Pointer, state: MonthState | 
     if state is not None and state.stage == "checked" and state.check is not None and state.test_id == pointer.test_id and \
             state.check["on"] < day.isoformat():
         found[state.check["fingerprint"]] = places.work(state.month) / "deploy"
-    if pointer.stage == "added" and pointer.previous is not None:
-        found.setdefault(pointer.previous.fingerprint, places.live / "policies" / pointer.previous.policy)
+    earlier = live if live is not None else pointer.previous if pointer.stage == "added" else None
+    if earlier is not None:
+        found.setdefault(earlier.fingerprint, places.live / "policies" / earlier.policy)
     found.pop(pointer.fingerprint, None)  # 쓰는 모델은 명령이 가리키는 파일에서 읽는다.
     return [(folder, fingerprint) for fingerprint, folder in found.items()]
 
@@ -79,7 +82,7 @@ def roll_models(places: RetrainPlaces, state: MonthState | None, day: dt.date, *
     @doc: knowledge/semantic/design/EngineRetrain.md#97-함께-굴리기의-코드
     """
     pointer = read_pointer(places)
-    models = [] if pointer is None else models_to_roll(places, pointer, state, day)
+    models = [] if pointer is None else models_to_roll(places, pointer, state, day, _live(places, pointer, now()))
     if not models:
         return None
     argv = shadow_command(places, day, models, day_targets(places, day))
@@ -110,6 +113,15 @@ def roll_models(places: RetrainPlaces, state: MonthState | None, day: dt.date, *
         shutil.rmtree(places.work(month) / SHADOW_MODELS, ignore_errors=True)
         return "refused"
     return _reason(result.output) if result.returncode in (3, 4) else "crashed"
+
+
+def _live(places: RetrainPlaces, pointer: Pointer, at: dt.datetime) -> Pointer | None:
+    """실전이 함께 도는 달이면 실전의 모델. 모르면 None이라 앞의 것(`previous`)을 굴린다. 알리는 것은 바꾸기가 한다."""
+    try:
+        live = live_model(places, pointer)
+        return None if live is None else as_pointer(places, pointer, live, at=at, used_from=at.date())
+    except LiveUnknown:
+        return None
 
 
 def _reason(output: str) -> str:

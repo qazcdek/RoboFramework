@@ -29,7 +29,7 @@ from roboframework.trading.accounts import AccountPaths, named_account
 from roboframework.trading.bundle_month import SIMPLE_RULE, Bundle, check_entry
 from roboframework.trading.bundle_sources import month_sources
 from roboframework.trading.journal import JournalError, OrderJournal
-from roboframework.trading.live_access import LEDGER_DIR_ENV, POINTER_DIR_ENV
+from roboframework.trading.live_access import LEAVE_REQUEST_FILE, LEDGER_DIR_ENV, POINTER_DIR_ENV
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
 from roboframework.trading.live_ledger import (
     LEDGER_FILE_NAME,
@@ -45,9 +45,6 @@ from roboframework.trading.live_ledger import (
 )
 from roboframework.trading.live_permit import permit_folder, read_account, read_own_file, read_permit, sync_folder, write_own_file
 
-# 낮에 친 물러나기의 요청. 장부의 폴더에 둔다.
-# @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
-LEAVE_REQUEST_FILE = "leave.request.json"
 _REQUEST_FORMAT = {"format": "roboframework.live-leave-request", "format_version": 1}
 _POINTER_FILE = "current.json"
 _SEOUL = ZoneInfo("Asia/Seoul")
@@ -61,6 +58,20 @@ class NotChanged(Exception):
     """묶음을 바꾸지 못했거나 끝맺지 못했다. 글에 까닭과 다음에 할 일이 있다.
 
     @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+
+
+class LeaveRequestLeft(NotChanged):
+    """현금으로 바꿨고 물러나기의 요청 파일만 지우지 못했다. 파일이 남은 동안 매수는 거절된다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+
+
+class LiveDeskBusy(NotChanged):
+    """다른 명령이 실전의 묶음을 바꾸고 있다. 조금 뒤에 다시 하면 된다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
     """
 
 
@@ -150,17 +161,20 @@ def roll_back(desk: LiveDesk) -> LiveChange:
     """
     _first_day(desk.clock())
     with _alone(desk):
-        ledger = _finished(desk)
-        current = ledger.current
-        if current is None or current.bundle is None:
-            raise NotChanged("지금 실전에 든 묶음이 없다")
-        if current.by == "rollback":
-            raise NotChanged("이미 되돌린 것이다. 바로 앞의 하나로만 돌아간다")
-        before = ledger.entered[-2] if len(ledger.entered) > 1 else None
-        if before is None or before.bundle is None:
-            raise NotChanged("앞이 현금이다. 모두 팔려면 live leave를 친다")
-        pointer = _kept_pointer(desk, before)
-        return _change(desk, before.bundle, pointer, by="rollback", month=before.month, records=_records(desk.environ))
+        return _go_back(desk, _finished(desk))
+
+
+def _go_back(desk: LiveDesk, ledger: LiveLedger) -> LiveChange:
+    current = ledger.current
+    if current is None or current.bundle is None:
+        raise NotChanged("지금 실전에 든 묶음이 없다")
+    if current.by == "rollback":
+        raise NotChanged("이미 되돌린 것이다. 바로 앞의 하나로만 돌아간다")
+    before = ledger.entered[-2] if len(ledger.entered) > 1 else None
+    if before is None or before.bundle is None:
+        raise NotChanged("앞이 현금이다. 모두 팔려면 live leave를 친다")
+    pointer = _kept_pointer(desk, before)
+    return _change(desk, before.bundle, pointer, by="rollback", month=before.month, records=_records(desk.environ))
 
 
 def leave(desk: LiveDesk, reason: str) -> bool:
@@ -183,7 +197,13 @@ def leave(desk: LiveDesk, reason: str) -> bool:
             return True
         if _is_closed(desk.clock()):
             document = {**_REQUEST_FORMAT, "at": desk.clock().isoformat(), "reason": reason}
-            write_own_file(desk.ledger, LEAVE_REQUEST_FILE, document, is_replacing=True)
+            try:
+                write_own_file(desk.ledger, LEAVE_REQUEST_FILE, document, is_replacing=True)
+            except (LivePermitError, OSError) as error:
+                raise NotChanged(
+                    f"물러나기의 요청을 남기지 못했다({error}). 저녁에 저절로 끝맺지 않는다. 디스크가 찼는지 보고 다시 치거나, "
+                    "18:00 뒤에 live leave를 친다. 지금 멈추려면 텔레그램으로 /halt를 보낸다"
+                ) from None
             return False
         _go_to_cash(desk, reason)
         _forget_request(desk)
@@ -220,15 +240,15 @@ def repair(desk: LiveDesk) -> str:
     with _alone(desk):
         done = ["쓰다 끊긴 줄을 맞췄다"] if repair_ledger(desk.ledger) else []
         is_mended = bool(done)
-        pending = read_ledger(desk.ledger).pending
         try:
+            pending = read_ledger(desk.ledger).pending
             ledger = _settled(desk)
             if ledger.pending is not None:
                 _go_to_cash(desk, ledger.pending.reason or "live repair")
                 return "; ".join([*done, "현금을 다시 넣어 물러나기를 끝맺었다"])
             current = ledger.current
             is_placed = current is None or _is_placed(desk, current)
-        except NotChanged as error:
+        except (NotChanged, LiveLedgerError) as error:
             raise NotChanged("; ".join([*done, str(error)])) from None
         if pending is not None:
             is_entered = current is not None and current.number == pending.number
@@ -269,12 +289,18 @@ def _change(
         desk.ledger, bundle=bundle, first_day=first_day, pointer=pointer_digest(new.to_document()),
         by=by, at=at, month=month, reason=reason,
     )  # fmt: skip
+    _put_pointer(desk, new, planned, records)
+    return planned
+
+
+def _put_pointer(
+    desk: LiveDesk, new: LivePointer, planned: LiveChange, records: Mapping[str, Any] | None = None
+) -> None:
     try:
         write_live_pointer(desk.pointer, replace(new, planned=planned.sha256), clock=desk.clock, **(records or {}))
     except Exception as error:  # noqa: BLE001 - 무엇이 틀렸든 장부를 끝맺거나 모름으로 두어야 한다
         _give_up(desk, planned, error)
     enter_change(desk.ledger, planned.number, at=desk.clock())
-    return planned
 
 
 def _held(current: LiveChange | None) -> str:
@@ -308,7 +334,19 @@ def _give_up(desk: LiveDesk, planned: LiveChange, error: Exception) -> NoReturn:
 
 
 def _go_to_cash(desk: LiveDesk, reason: str) -> None:
-    _change(desk, None, None, by="leave", reason=reason)
+    pending = read_ledger(desk.ledger).pending
+    if pending is None or not _can_go_on(desk, pending):
+        _change(desk, None, None, by="leave", reason=reason)
+        return
+    # 같은 밤에 다시 하는 것이면 앞의 줄을 그대로 이어, 못 할 때마다 장부가 늘지 않게 한다.
+    _put_pointer(desk, LivePointer(changed_at=pending.at), pending)
+
+
+def _can_go_on(desk: LiveDesk, pending: LiveChange) -> bool:
+    """끝맺지 않은 현금의 줄이 적어 둔 파일을 지금 그대로 쓸 수 있는가(쓰일 첫날이 같은 밤)."""
+    if pending.bundle is not None or _is_closed(pending.at) or _first_day(pending.at) != _first_day(desk.clock()):
+        return False
+    return pointer_digest(LivePointer(changed_at=pending.at).to_document()) == pending.pointer
 
 
 def _settled(desk: LiveDesk) -> LiveLedger:
@@ -344,7 +382,7 @@ def _forget_request(desk: LiveDesk) -> None:
     except FileNotFoundError:
         pass
     except OSError as error:
-        raise NotChanged(f"현금으로 바꿨지만 {LEAVE_REQUEST_FILE}을 지우지 못했다: {type(error).__name__}") from None
+        raise LeaveRequestLeft(f"현금으로 바꿨지만 {LEAVE_REQUEST_FILE}을 지우지 못했다: {type(error).__name__}") from None
 
 
 # ---- 가리키는 파일 ---------------------------------------------------------------------------
@@ -505,7 +543,7 @@ def _alone(desk: LiveDesk) -> Iterator[None]:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise NotChanged("다른 명령이 실전의 묶음을 바꾸고 있다") from None
+            raise LiveDeskBusy("다른 명령이 실전의 묶음을 바꾸고 있다") from None
         yield
     finally:
         os.close(descriptor)

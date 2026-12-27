@@ -205,6 +205,7 @@ def make_world(tmp_path: Path, broker_class):
             calls=0,
             wrong_account=None,
             wrong_targets=None,
+            leaving=None,
             recorded=0,
         )  # fmt: skip
         if name == "live":
@@ -221,6 +222,7 @@ def make_world(tmp_path: Path, broker_class):
             return LiveInputs(
                 permit=permit, bundle_since=lambda: live.since, wrong_account=lambda: live.wrong_account,
                 wrong_targets=lambda path, sha256, day: live.wrong_targets, record_account=record,
+                leaving=lambda: live.leaving,
             )  # fmt: skip
 
         clock = SimpleNamespace(now=NOW)

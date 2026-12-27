@@ -29,6 +29,17 @@ from roboframework.agents.retrain_judge import (
     read_report,
     write_report,
 )
+from roboframework.agents.retrain_live import (
+    LiveModel,
+    LiveUnknown,
+    as_pointer,
+    current_offer,
+    earlier_model,
+    end_offer,
+    is_alone,
+    live_model,
+    offer_to_live,
+)
 from roboframework.agents.retrain_pointer import (
     Pointer,
     check_pointer,
@@ -51,8 +62,10 @@ from roboframework.agents.retrain_state import (
     closed_gate,
     end_month,
     gate_was_open,
+    last_told,
     read_month,
     read_registered,
+    tell_again,
     tell_change,
     tell_later,
     tell_once,
@@ -65,6 +78,12 @@ REQUESTS = ("block", "rollback")
 # 견줌 하나를 부르기 앞에 남아 있어야 하는 시간(초). 잰 값은 약 130초다(Experiments.md 5.7.3).
 # @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
 COMPARE_SECONDS = 10 * 60
+# 실전에 무엇이 들었는지 몰라 미룬 까닭. 알림에는 뒤에 `:<까닭>`이 붙는다.
+# @doc: knowledge/semantic/design/EngineRetrain.md#98-실전과-함께-도는-달의-코드
+LIVE_UNKNOWN = "live_unknown"
+# 모름이 이어질 때 다시 알리는 간격.
+# @doc: knowledge/semantic/design/EngineRetrain.md#98-실전과-함께-도는-달의-코드
+UNKNOWN_AGAIN = dt.timedelta(days=7)
 _KST = dt.timezone(dt.timedelta(hours=9))
 _NIGHT = dt.time(20, 55)
 _REQUEST_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
@@ -133,8 +152,11 @@ class Changes:
         self._finish_applied()
         self._take_requests()
         self._take_pending()
+        self._tend_offer()
+        self._drop_lost()
         self._apply()
         self._judge_again()
+        self._settle_entered()
         self._close_candidates()
 
     def _is_readable(self) -> bool:
@@ -360,6 +382,11 @@ class Changes:
         if report.action == "keep":  # 바꿀 것이 없다. 판정의 알림으로 이미 말했다.
             write_report(self.places, replace(report, stage="applied"))
             return
+        try:
+            earlier = self._earlier(pointer)
+        except LiveUnknown:  # 실전에 무엇이 들었는지 알 때까지 미룬다. 까닭을 남겨, 달이 지나면 잃은 것으로 닫는다.
+            write_report(self.places, replace(report, reason=LIVE_UNKNOWN))
+            return
         closed = self._closed_gate()
         if closed is not None:
             self._end_report(report, "dropped", closed)
@@ -371,23 +398,38 @@ class Changes:
         if report.action == "settle":
             after = replace(pointer, stage="settled", changed_by="settle", **common)
         elif report.action == "rollback":
-            after = swapped_back(pointer, by="rule_back", at=self.now(), used_from=self._used_from, judged_month=report.month)
+            if earlier is None or earlier.fingerprint != report.next:
+                self._end_report(report, "dropped", "live_changed")
+                return
+            after = self._back_to(pointer, earlier, judged_month=report.month)
         else:
-            after = self._added(report, pointer, common)
+            winner = self._winner(report, pointer, earlier)
+            if winner is None:
+                self._end_report(report, "dropped", "live_changed")
+                return
+            after = self._added(report, pointer, winner, common)
         if after.fingerprint != report.next:
             raise ValueError("the change does not lead to the judged policy")
         write_pointer(self.places, after)
         self._end_report(report, "applied")
 
-    def _added(self, report: Report, pointer: Pointer, common: Mapping[str, Any]) -> Pointer:
+    def _back_to(self, pointer: Pointer, earlier: Pointer, judged_month: str | None = None) -> Pointer:
+        """이전 모델로 돌아간 가리키는 파일. 실전의 모델이면 `previous`에 없던 것일 수 있다."""
+        return swapped_back(replace(pointer, previous=earlier.alone), by="rule_back", at=self.now(), used_from=self._used_from,
+                            judged_month=judged_month)
+
+    @staticmethod
+    def _winner(report: Report, pointer: Pointer, earlier: Pointer | None) -> Pointer | None:
+        """후보가 견준 상대(이긴 쪽)이자 새 `previous`. 판정한 뒤에 실전의 모델이 달라져 그 상대를 더는 모르면 None."""
+        # 더해진 모델이 졌고 후보가 이겼으면 상대는 진 모델이 아니라 이전 모델이다.
+        beaten = (report.candidate or {}).get("first")
+        return next((one for one in (pointer, earlier, pointer.previous) if one is not None and one.fingerprint == beaten), None)
+
+    def _added(self, report: Report, pointer: Pointer, winner: Pointer, common: Mapping[str, Any]) -> Pointer:
         source = self.places.work(report.month) / "deploy"
         found = describe_policy(source)
         name = policy_name(report.month, found["fingerprint"])
         place_policy(self.places, source, name, str(report.next))
-        # 더해진 모델이 졌고 후보가 이겼으면 이긴 쪽(이전 모델)이 `previous`다.
-        winner = pointer
-        if report.trial is not None and not report.trial["won"] and pointer.previous is not None:
-            winner = pointer.previous
         # 1층은 등록할 때 굳힌 것 그대로다. 배운 1층이 다르면 write_pointer가 거절한다.
         return replace(
             pointer, policy=name, **{key: found[key] for key in ("fingerprint", "test_id", "setting_id", "training_end")},
@@ -398,14 +440,125 @@ class Changes:
         """꺼 둔 사이에 미뤄진 돌려 본 달의 판정을 켠 뒤에 되살린다. 알리고 다음 살핌에 바꾼다. 후보는 이미 닫혔다."""
         report, pointer = self._report(), read_pointer(self.places)
         if not self.places.is_auto or report is None or report.stage != "held" or report.trial is None or pointer is None or \
-                pointer.stage != "added" or pointer.previous is None or not self._is_unchanged(report, pointer):
+                pointer.stage != "added" or not self._is_unchanged(report, pointer):
             return
+        try:
+            live = self._live(pointer)
+            earlier = self._earlier(pointer)
+        except LiveUnknown:
+            return
+        if earlier is None or ((live is not None or "live" in report.notes) and report.trial["first"] != earlier.fingerprint):
+            return  # 견준 상대가 지금의 이전 모델이 아니다. 다음 달에 다시 견준다.
         won = report.trial["won"]
         again = replace(report, stage="judged", slot=self.check.slot, at=self.now().isoformat(), candidate=None,
                         action="settle" if won else "rollback", reason=None,
-                        next=pointer.fingerprint if won else pointer.previous.fingerprint)
+                        next=pointer.fingerprint if won else earlier.fingerprint)
+        if won and live is not None:
+            self._offer(pointer, live, again.month)
         tell_once(self.places, f"judged:{again.month}:{again.slot}", again.action, self.now())
         write_report(self.places, again)
+
+    # 실전과 함께 도는 달(9.8)
+
+    def _live(self, pointer: Pointer) -> LiveModel | None:
+        """지금 실전에 든, 모의와 1층과 운용 설정이 같은 다시 배운 모델. 모르면 까닭이 달라질 때 한 번 알리고 LiveUnknown."""
+        if is_alone(self.places):
+            return None
+        try:
+            found = live_model(self.places, pointer)
+            if found is not None:  # 정책까지 읽혀야 아는 것이다.
+                as_pointer(self.places, pointer, found, at=self.now(), used_from=self._used_from)
+        except LiveUnknown as unknown:
+            self._tell_unknown(f"{LIVE_UNKNOWN}:{unknown.why}")
+            raise
+        tell_change(self.places, "live", None, self.now())
+        return found
+
+    def _tell_unknown(self, code: str) -> None:
+        """모르게 되었거나 까닭이 달라지면 알리고, 이어지면 UNKNOWN_AGAIN마다와 판정할 달의 첫 거래일에 다시 알린다."""
+        if tell_change(self.places, "live", code, self.now()):
+            return
+        last = last_told(self.places, "live")
+        assert last is not None
+        mine = month_days(self.month, self.holidays)
+        is_new_month = f"{last.astimezone(_KST):%Y-%m}" < self.month and bool(mine) and self.check.day >= mine[0]
+        if is_new_month or self.now() - last >= UNKNOWN_AGAIN:
+            tell_again(self.places, "live", code, self.now())
+
+    def _drop_lost(self) -> None:
+        """실전을 몰라 미루다 달이 지나 때를 놓친 판정을 닫고 알린다. 그달의 후보도 닫는다. 돌려 보던 모델은 그대로 돌고, 다음에 할 수
+        있는 판정에서 그달의 날로 견준다."""
+        folder = self.places.root / "reports"
+        for path in sorted(folder.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9].json")) if folder.is_dir() else ():
+            if path.stem >= self.last_month:
+                break
+            try:
+                report, state = read_report(self.places, path.stem), read_month(self.places, path.stem)
+            except AgentFileError:  # 깨진 것은 사람이 보게 둔다.
+                continue
+            if report is None or report.ended or report.reason != LIVE_UNKNOWN:
+                continue
+            if state is not None and not state.ended:
+                end_month(self.places, state, "closed", LIVE_UNKNOWN, self.now(), tell=False)
+            self._end_report(report, "dropped", LIVE_UNKNOWN)
+
+    def _earlier(self, pointer: Pointer) -> Pointer | None:
+        return earlier_model(self.places, pointer, self._live(pointer), at=self.now(), used_from=self._used_from)
+
+    def _offer(self, pointer: Pointer, live: LiveModel, month: str) -> None:
+        offer_to_live(self.places, pointer, live, month=month, day=self.check.day, at=self.now(), holidays=self.holidays)
+
+    def _tend_offer(self) -> None:
+        """열린 제안을 본다. 실전에 들어갔으면 끝난 것으로 적고, 기한이 지났거나 실전의 모델이 달라졌으면 닫는다. 닫을 때 모의가 아직 그
+        모델을 돌리면 실전의 모델로 돌아간다. 가리키는 파일을 먼저 바꾸므로, 사이에 끊겨도 다음 살핌이 닫기만 한다."""
+        pointer = read_pointer(self.places)
+        if pointer is None:
+            return
+        try:
+            live = self._live(pointer)  # 제안이 없어도 살핌마다 본다. 장부를 모르게 된 것을 그날 알린다.
+            try:
+                offer = current_offer(self.places)
+            except (AgentFileError, ValueError):
+                tell_change(self.places, "live_offer_file", "broken", self.now())
+                return
+            if offer is None or not offer.is_open:
+                return
+            if live is not None and live.fingerprint == offer.fingerprint:
+                self._end_offer(offer, "entered")
+                return
+            is_over = self.check.day.isoformat() > offer.until
+            if not is_over and live is not None and live.fingerprint == offer.live_fingerprint:
+                return
+            if live is not None and pointer.fingerprint == offer.fingerprint:
+                # 돌아가는 것도 저절로 하는 바꿈이다. 꺼져 있거나 관문이 닫혔으면 제안을 열어 둔 채 기다린다(기한이 지난 제안은 실전이
+                # 받지 않는다).
+                if not self.places.is_auto or self._closed_gate() is not None:
+                    return
+                earlier = as_pointer(self.places, pointer, live, at=self.now(), used_from=self._used_from)
+                write_pointer(self.places, self._back_to(pointer, earlier))
+        except LiveUnknown:
+            return
+        self._end_offer(offer, "expired" if is_over else "closed")
+
+    def _end_offer(self, offer: Any, stage: str) -> None:
+        tell_later(self.places, f"live_offer:{offer.month}", stage, self.now())
+        end_offer(self.places, offer, stage)
+
+    def _settle_entered(self) -> None:
+        """돌려 보던 모델이 그사이 실전에 들어갔으면 굳힌다. 판정할 것이 없다."""
+        pointer = read_pointer(self.places)
+        if pointer is None or pointer.stage != "added" or not self.places.is_auto or is_alone(self.places):
+            return
+        try:
+            live = self._live(pointer)
+            report = self._report()
+        except (AgentFileError, LiveUnknown):
+            return
+        if live is None or live.fingerprint != pointer.fingerprint or (report is not None and report.stage == "judged"):
+            return
+        write_pointer(self.places, replace(pointer, stage="settled", changed_by="settle", changed_at=self.now().isoformat(),
+                                           request=None))
+        tell_later(self.places, f"settled_live:{pointer.policy}", "settle", self.now())
 
     def _close_candidates(self) -> None:
         """판정이 끝난 달의 후보를 닫는다. 더해진 것은 이미 `live/`에 옮겨 적었다."""
@@ -449,9 +602,24 @@ class Changes:
             return None
         state = read_month(self.places, self.last_month)
         has_candidate = state is not None and state.stage in ("trained", "checked")
-        has_trial = pointer.stage == "added" and pointer.used_from[:7] <= self.last_month
-        if not has_candidate and not has_trial:
+        try:
+            live = self._live(pointer)
+            against = None if live is None else self._earlier(pointer)
+        except LiveUnknown:
+            # 판정할 것이 있는데 미룬 것을 적어 둔다. 달이 지나면 잃은 것으로 닫는다.
+            if has_candidate or (pointer.stage == "added" and pointer.used_from[:7] <= self.last_month):
+                write_report(self.places, replace(self._new_report(pointer, 0) if report is None else report, reason=LIVE_UNKNOWN))
+            elif report is not None:
+                self._end_report(report, "dropped", "policy_changed")
             return None
+        has_trial = pointer.stage == "added" and pointer.used_from[:7] <= self.last_month and \
+            (live is None or live.fingerprint != pointer.fingerprint)
+        if not has_candidate and not has_trial:
+            if report is not None and report.reason == LIVE_UNKNOWN:  # 미룬 사이 사람이 되돌렸거나 실전에 들어가 판정할 것이 없어졌다.
+                self._end_report(report, "dropped", "policy_changed")
+            return None
+        if report is not None and report.reason == LIVE_UNKNOWN and report.trial_count == 0:
+            report = None  # 미루기만 했고 아직 시작하지 않았다.
         if not days or mine is None:
             tell_once(self.places, f"holidays_unknown:{self.check.day}", "holidays_unknown", self.now())
             return None
@@ -465,10 +633,9 @@ class Changes:
 
             # 시도 수는 판정을 시작할 때의 값 하나로 굳힌다.
             count = ExperimentJournal(self.places.journal_dir).count() if report is None else report.trial_count
-            report = Report(month=self.last_month, stage="asking", slot=self.check.slot, at=self.now().isoformat(),
-                            used=pointer.fingerprint, used_stage=pointer.stage, trial_count=count)
+            report = self._new_report(pointer, count)
         else:
-            report = replace(report, attempts=report.attempts + 1, slot=self.check.slot, at=self.now().isoformat())
+            report = replace(report, attempts=report.attempts + 1, reason=None, slot=self.check.slot, at=self.now().isoformat())
         closed = self._closed_gate()
         if closed is None and not gate_was_open(self.places, self.last_month):
             closed = "gate_was_closed"
@@ -494,7 +661,7 @@ class Changes:
         try:
             account = account_month(self.places, self.last_month, self.check.day, self.holidays)
             found = judge(report, pointer, state, places=self.places, account=account, days=days, holidays=self.holidays,
-                          is_last_try=is_last, ask=ask)
+                          is_last_try=is_last, ask=ask, live=against)
             if found.stage == "judged":
                 found = replace(found, notes={**found.notes, "top_attempt": self._top_attempt(pointer)})
         finally:
@@ -505,11 +672,18 @@ class Changes:
             found = replace(report, reason="overslept")
         # 알리지 못한 판정은 바꾸지 않도록 알릴 일을 먼저 적는다. 사이에 끊기면 다음 살핌이 다시 판정해 새로 알린다.
         if found.stage == "judged":
+            if live is not None and self.places.is_auto and found.trial is not None and found.trial["won"]:
+                self._offer(pointer, live, found.month)  # 버튼이 붙은 알림보다 먼저 둔다.
             tell_once(self.places, f"judged:{found.month}:{found.slot}", found.action, self.now())
         elif found.reason is not None:
             tell_once(self.places, f"waiting:{found.month}:{self.check.day}", found.reason, self.now())
         write_report(self.places, found)
         return found
+
+
+    def _new_report(self, pointer: Pointer, trial_count: int) -> Report:
+        return Report(month=self.last_month, stage="asking", slot=self.check.slot, at=self.now().isoformat(),
+                      used=pointer.fingerprint, used_stage=pointer.stage, trial_count=trial_count)
 
 
 def _to_judge(folder: Path) -> Registered:

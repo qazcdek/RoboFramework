@@ -25,6 +25,9 @@ from roboframework.trading.live_stop import LiveStop
 LEDGER_DIR_ENV = "ROBOFRAMEWORK_LIVE_LEDGER_DIR"
 # @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 POINTER_DIR_ENV = "ROBOFRAMEWORK_LIVE_POLICY_POINTER"
+# 낮에 친 물러나기의 요청. 장부의 폴더에 둔다.
+# @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+LEAVE_REQUEST_FILE = "leave.request.json"
 _SEOUL = ZoneInfo("Asia/Seoul")
 _POINTER_FILE = "current.json"
 
@@ -61,6 +64,7 @@ class LiveAccess:
             bundle_since=self.bundle_since,
             wrong_account=self.wrong_account,
             wrong_targets=self.wrong_targets,
+            leaving=self.leaving,
             record_account=self.record_account,
             stop=self._stop,
         )
@@ -164,6 +168,27 @@ class LiveAccess:
         except (OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
             return f"the live policy pointer is unknown: {type(error).__name__}"
         return self._other_bundle(change, path, sha256)
+
+    def leaving(self) -> str | None:
+        """낮에 친 물러나기의 요청이 장부의 폴더에 남아 있거나, 있는지 볼 수 없으면 까닭.
+
+        @doc: knowledge/semantic/design/EngineLive.md#72-되돌리기와-물러나기
+        """
+        folder = self._environ.get(LEDGER_DIR_ENV, "").strip()
+        if not folder:
+            return f"whether a leave request is waiting is unknown: {LEDGER_DIR_ENV} is not set"
+        try:
+            # 폴더가 없는 것은 요청이 없는 것이 아니다.
+            place = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.stat(LEAVE_REQUEST_FILE, dir_fd=place, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            finally:
+                os.close(place)
+        except OSError as error:
+            return f"whether a leave request is waiting is unknown: {type(error).__name__}"
+        return f"the leave request ({LEAVE_REQUEST_FILE}) is not finished, so nothing is bought"
 
     def _change(self) -> LiveChange:
         folder = self._environ.get(LEDGER_DIR_ENV, "").strip()

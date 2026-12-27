@@ -1,6 +1,6 @@
 # 한 달마다의 다시 학습 설계
 
-이 문서는 운용 정책을 한 달마다 새 시세로 다시 배우고, 검증에서 이긴 것만 모의투자에서 한 달 돌려 본 뒤 교체하거나 되돌리는 일(M6-T4)의 설계다. 단계 1과 2(배우는 명령, 가리키는 파일 읽기)와 단계 4(믿는 코드, [9.4](#94-단계-4의-코드), [9.5절](#95-바꾸기와-되돌리기의-코드))는 만들었다. 함께 굴리기와 판정(단계 5)도 이었다([9.6](#96-판정의-코드), [9.7절](#97-함께-굴리기의-코드)). 실전(8)은 아직 없다. "초안"이라 적은 이름은 아직 만들지 않은 것이다. 이미 있는 코드의 이름은 지금 코드의 것이고, 그 설명은 링크한 설계 문서에 있다. 운용 에이전트와의 나눔은 [에이전트 설계 18.7](EngineAgents.md#187-한-달마다의-다시-학습m6-t4과의-나눔)에 있다. 두 구간 시험과 운용할 정책을 만드는 명령(`policy-test`, `deploy-policy`)은 [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)에, 그날의 목표는 [5.6](Experiments.md#56-그날의-목표-비중)과 [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)에 있다. 계산 창과 잠금은 [에이전트 설계 16.6](EngineAgents.md#166-계산-창)에, 목표 서비스는 [배포 설계 13.7](Deploy.md#137-목표-서비스)에 있다. 엔진 전체는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 운용 정책을 한 달마다 새 시세로 다시 배우고, 검증에서 이긴 것만 모의투자에서 한 달 돌려 본 뒤 교체하거나 되돌리는 일(M6-T4)의 설계다. 단계 1과 2(배우는 명령, 가리키는 파일 읽기)와 단계 4(믿는 코드, [9.4](#94-단계-4의-코드), [9.5절](#95-바꾸기와-되돌리기의-코드))는 만들었다. 함께 굴리기와 판정(단계 5)도 이었다([9.6](#96-판정의-코드), [9.7절](#97-함께-굴리기의-코드)). 실전과 함께 도는 달(단계 8)은 엔진의 몫을 만들었고([9.8절](#98-실전과-함께-도는-달의-코드)), 버튼과 서비스에 잇는 것이 남았다. "초안"이라 적은 이름은 아직 만들지 않은 것이다. 이미 있는 코드의 이름은 지금 코드의 것이고, 그 설명은 링크한 설계 문서에 있다. 운용 에이전트와의 나눔은 [에이전트 설계 18.7](EngineAgents.md#187-한-달마다의-다시-학습m6-t4과의-나눔)에 있다. 두 구간 시험과 운용할 정책을 만드는 명령(`policy-test`, `deploy-policy`)은 [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)에, 그날의 목표는 [5.6](Experiments.md#56-그날의-목표-비중)과 [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)에 있다. 계산 창과 잠금은 [에이전트 설계 16.6](EngineAgents.md#166-계산-창)에, 목표 서비스는 [배포 설계 13.7](Deploy.md#137-목표-서비스)에 있다. 엔진 전체는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 사용자가 정한 것과 원칙
 
@@ -141,13 +141,14 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | `reports/<달>.json` | 판정과 두 수익률(5.3) |
 | `notices.jsonl` | 알릴 일. 봇이 읽어 보낸다(단계 7, 9.4). 깨져서 못 적은 것은 `untold.jsonl`에 두었다가 옮긴다(9.5) |
 | `requests/` | 버튼의 요청(5.4, 8.3). 봇이 쓰는 곳은 여기뿐이다 |
+| `live-offer.json` | (나)에서 이긴 모델을 실전에 넣자는 제안 하나(9.8). 수익률은 없다. (가)에서는 만들지 않는다 |
 
 - **`live/`에는 목표 컨테이너가 읽을 것만 둔다.** 이 폴더를 **폴더째** 읽기 전용으로 붙인다(9.2). 파일 하나를 붙이면 컨테이너는 붙일 때의 파일을 계속 보므로, 새 파일로 바꿔 넣어도 옛 정책을 읽는다. 폴더를 붙이면 바꿔 넣기도 되돌리기도 바로 보인다.
 - **학습 중의 보상은 옮기지 않는다.** `rounds.jsonl`에는 바퀴마다의 보상이 있다. `live/`로 옮기지 않고 보고에도 적지 않으며, 그달의 `work/`와 함께 지운다.
 - **가리키는 파일.** `format`(`roboframework.policy-pointer`), `format_version`(1), `account`(이 파일로 운용하는 계좌. 처음 값은 `paper`이고 지금은 이 값뿐), `prediction`(굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start`), `policy`(`policies/` 아래의 폴더 이름. 경로 구분자나 `..`가 없어야 함), `fingerprint`(정책 파일의 지문, [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)의 지문과 같은 셈), `test_id`, `setting_id`, `training_end`(배운 자료의 끝), `month`(그 정책을 **배운 달**), `changed_at`(시간대가 있음), `changed_by`(`register`, `add`, `settle`, `rule_back`, `rollback`, `block`), `stage`(`added`는 한 달 돌려 보는 중, `settled`는 굳음), `used_from`(처음 쓰인 날), `registered_from`(이 설정을 사람이 등록해 처음 쓴 날), `base`(사람이 마지막으로 등록한 정책의 폴더 이름), `judged_month`와 `request`(이 파일로 바꾸게 한 판정의 달과 요청의 이름. 같은 것으로 두 번 바꾸지 않게 함), `previous`(바로 앞의 같은 칸들, 없으면 `null`)다. 정책 폴더를 다 쓴 뒤, 이 파일을 `live/` 안의 임시 파일에 써서 바꿔 넣는다.
 - 목표 명령은 이 파일을 읽어 1층과 정책을 찾고, 정책 파일의 지문이 `fingerprint`와 다르면 `no_policy`로 거부한다(9절의 단계 2).
 - **바꾸는 때.** 믿는 코드는 살핌(18:10, 20:55)에서만 바꾼다. 07:00~18:00에는 바꾸지 않으므로 목표 만들기와 주문 사이에 바뀌지 않는다. 그날 만든 목표 파일은 그대로이고 다음 거래일부터 새 정책이 쓰인다. 교체를 굳힐 때는 정책은 그대로이고 `stage`만 `settled`로 바꾼다.
-- 정책 폴더는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 정책을 남기고 더 오래된 것은 지운다.
+- 정책 폴더는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 정책, 열린 제안의 정책(9.8)을 남기고 더 오래된 것은 지운다.
 
 ## 4. 학습 뒤의 검사
 
@@ -231,12 +232,14 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 더해진 모델 | 모의 계좌 전체를 운용 | 모의 계좌에서만 돎 |
 | 후보 | 주문 없이 계산으로만 | 같음 |
 | 견줌 | 같은 체결·비용 계산의 순수익 | 같음 |
-| 참고로 보이는 것 | 실제 모의 계좌의 수익 | 실제 모의 계좌와 실전 계좌의 수익 |
+| 참고로 보이는 것 | 실제 모의 계좌의 수익 | 실제 모의 계좌의 수익. 실전 계좌의 수익은 아직 싣지 않는다(9.8) |
 | 더해진 모델이 이기면 | 저절로 굳음 | 알림에 "실전에 넣기" 버튼. **누를 때만** 실전에 들어감 |
 | 지거나 비기면 | 모의 계좌가 이전 모델로 저절로 돌아감 | 실전은 그대로. 모의 계좌는 저절로 실전의 모델로 돌아감 |
 | 답이 없으면 | 규칙대로 | 실전은 그대로 |
 
-- (나)에서 이전 모델은 늘 **판정하는 때 실전 계좌를 운용하는 모델**이다.
+- **어느 쪽인지는 실전 장부가 정한다.** 지금 든 실전 묶음의 3층이 다시 배운 정책이고 1층과 운용 설정이 모의와 같을 때만 (나)다. 실전이 없거나, 현금이거나, 규칙이거나, 1층이나 운용 설정이 다르면 (가)다. 주문 허가는 보지 않는다. 물러나면 다음 살핌부터 (가)다.
+- **장부를 읽을 수 없으면 판정도, 모의의 저절로 하는 바꿈도 하지 않고 알린다.** 배우기, 검사, 후보의 보관은 한다. 사람의 되돌리기, 막기, 등록은 그때도 듣는다.
+- (나)에서 이전 모델은 늘 **판정하는 때 실전 계좌를 운용하는 모델**이다. 달 가운데 실전의 모델이 바뀌었어도 그 모델을 견주는 날 모두에 계산으로 굴려 견준다. 더해진 모델이 그사이 실전에 들어갔으면 이미 굳은 것이라 돌려 본 달의 판정을 하지 않는다.
 - (나)에서 이긴 모델을 5거래일 안에 실전에 넣지 않으면 그 버튼은 닫힌다. 그동안 새 후보가 더해지지 않았으면 모의 계좌는 그 모델을 돌리다가, 닫힐 때 실전의 모델로 돌아간다.
 - (나)에서도 모의 계좌의 바꿈(후보를 더함, 돌아감)은 (가)처럼 저절로 한다.
 
@@ -273,7 +276,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | --- | --- | --- |
 | 이번에는 바꾸지 않기 | 모의 계좌를 바꾸려는 알림 | 이번 판정의 바꿈을 통째로 막는다. 쓰던 모델이 그대로 남아 굳고, 더하려던 후보는 닫는다 |
 | 이전 모델로 되돌리기 | 달의 알림, 바꿨다는 알림, 아침의 거부 알림 | 8.2 |
-| 실전에 넣기 | (나)에서 더해진 모델이 이긴 알림 | 다음 살핌에 실전의 가리키는 파일을 바꾼다. 다음 거래일부터 쓰인다 |
+| 실전에 넣기 | (나)에서 더해진 모델이 이긴 알림 | 실전 매매 서비스의 고리가 저녁(18:10~다음 날 07:00)에 실전의 가리키는 파일을 바꾼다([EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)). 다음 거래일부터 쓰인다. `off`면 이겨도 붙지 않는다 |
 
 - 바꾼 뒤에는 바꿨다는 글을 되돌리기 버튼과 함께 한 번 더 보낸다.
 
@@ -393,9 +396,9 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 - 그날 안에 살리려면 지금의 손길을 쓴다: 확인 요청(08:00) 앞에 사람이 그날의 결과 파일과 목표 파일을 치운다(13.7.1). 이 문서는 그 길을 바꾸지 않는다.
 - 아침에 자동으로 되돌리지 않는 것은 리드가 처음 값으로 정했다(10.2).
 - **언제든 되돌리기.** 달의 판정과 별개로, 사람은 버튼이나 명령으로 언제든 이전 모델로 돌아간다. 값이 `off`여도 된다. 살핌에서 바뀌고 다음 거래일부터 쓰인다. 이미 만든 그날의 목표 파일은 바꾸지 않는다.
-- (나)에서는 계좌마다 따로다. 모의 계좌를 되돌려도 실전은 그대로이고, 실전을 되돌리는 버튼은 실전의 앞 모델로 돌아간다. 글과 버튼에 어느 계좌인지 적는다.
+- (나)에서는 계좌마다 따로다. 모의 계좌를 되돌려도 실전은 그대로이고, 실전을 되돌리는 버튼은 실전의 앞 모델로 돌아간다. 실전이 되돌아가도 모의는 그대로다. 글과 버튼에 어느 계좌인지 적는다.
 - 되돌리면 굳힌 1층의 번호와 굴리기의 첫날도 `previous`의 것으로 함께 돌아간다. 컨테이너를 다시 띄우지 않아도 된다(`live/`를 폴더째 붙임). 연구 설정 파일까지 바꾼 등록을 되돌릴 때는 사람이 그 파일도 앞의 것으로 돌려놓는다.
-- 되돌리기는 한 걸음이다. `previous`의 지문과 정책 파일의 지문이 같을 때만 한다. 되돌린 뒤의 `previous`는 되돌리기 앞의 정책이라, 한 번 더 누르면 다시 돌아온다.
+- 되돌리기는 한 걸음이다. `previous`의 지문과 정책 파일의 지문이 같을 때만 한다. 되돌린 뒤의 `previous`는 되돌리기 앞의 정책이라, 한 번 더 누르면 다시 돌아온다. **실전은 다르다**: 이미 되돌린 것은 다시 되돌리지 않는다([EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)).
 - 사람이 되돌리면 돌아온 모델이 굳고 돌려 본 달의 판정은 하지 않는다. 그달의 후보는 그대로 두고, 달 끝에 돌아온 모델과 견준다.
 
 ### 8.3 한 달을 넘길 때, 버튼, 두 번째 등록
@@ -403,8 +406,8 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 - **D1의 차례.** 18:10에 와 있는 요청을 먼저 처리하고(되돌리기), 판정하고(5.3), 알린다. 20:55에 다시 요청을 먼저 처리하고("이번에는 바꾸지 않기"), 가리키는 파일을 바꾸고, 새 달의 학습을 시작한다. 판정이 끝난 달의 후보는 더해지거나 닫혀, 새 달로 넘어가는 후보는 없다.
 - **살핌을 놓쳤을 때.** D1 18:10을 놓치면 다음 살핌에서 판정하고 그다음 살핌에 바꾼다. 판정에 쓰는 날은 그대로 지난달의 날이다.
 - **늦게 누른 버튼.** "이번에는 바꾸지 않기"를 D1 20:55 뒤에 누르면 다음 살핌(보통 D2 18:10)에서 되돌리기로 다뤄 **`previous`로 간다.** 5.3의 표에서 C1이 이기고 C2를 더했거나 둘 다 져 B로 돌아갔으면 C1로 가서, 제때 누른 것과 같다. **C1이 지고 C2를 더했을 때만 다르다**: 제때 누르면 C1이 남지만 늦으면 B로 간다. 답하는 글에 어느 모델로 갔는지 적는다. D2에 누르면 바뀐 모델은 D2 하루만 쓰인다.
-- **버튼에 달과 정책의 지문을 넣는다.** 버튼의 값은 `<동작>:<달>:<지문 앞 16자>`(초안)다. 막기 `rt:n:2027-02:0123456789abcdef`에는 판정한 달과 판정 뒤에 쓸 모델의 지문을, 실전에 넣기 `rt:s:…`에는 판정한 달과 넣을 모델의 지문을, 되돌리기 `rt:b:…`에는 가리키는 파일의 `month`(지금 모델을 배운 달)와 돌아갈 모델의 지문을 넣는다. 29바이트라 텔레그램 버튼 값의 한도 64바이트 안이다([외부 연결 설계 8.2](Connectors.md#82-보내기)). (나)의 계좌 표시는 M7-T4에서 한 글자를 더한다.
-- **옛 버튼은 듣지 않는다.** 누름은 요청 파일로 오고(`requests/`), 믿는 코드가 살핌에서 본다. 막기는 달과 지문이 마지막 판정의 것이고 쓰는 모델이 판정 때와 같아야 한다. 이미 그 판정대로 바뀌었으면 되돌리기로 다룬다. 실전에 넣기는 달과 지문이 아직 닫히지 않은 이긴 모델의 것이고, 실전의 모델이 판정 때와 같아야 한다. 되돌리기는 달이 가리키는 파일의 `month`와 같고 지문이 `previous`의 지문과 같아야 한다. 아니면 아무것도 바꾸지 않고 "지난 버튼이라 듣지 않는다"고 답한다.
+- **버튼에 달과 정책의 지문을 넣는다.** 버튼의 값은 `<동작>:<달>:<지문 앞 16자>`(초안)다. 막기 `rt:n:2027-02:0123456789abcdef`에는 판정한 달과 판정 뒤에 쓸 모델의 지문을, 실전에 넣기 `rt:s:…`에는 판정한 달과 넣을 모델의 지문을, 되돌리기 `rt:b:…`에는 가리키는 파일의 `month`(지금 모델을 배운 달)와 돌아갈 모델의 지문을 넣는다. 29바이트라 텔레그램 버튼 값의 한도 64바이트 안이다([외부 연결 설계 8.2](Connectors.md#82-보내기)). 실전의 버튼에는 끝에 계좌의 글자 `:l`을 더한다(31바이트). 실전을 되돌리는 버튼의 16자는 모델의 지문이 아니라 돌아갈 장부 줄의 해시다(규칙의 묶음에는 지문이 없음).
+- **옛 버튼은 듣지 않는다.** 누름은 요청 파일로 오고(`requests/`), 믿는 코드가 살핌에서 본다. 막기는 달과 지문이 마지막 판정의 것이고 쓰는 모델이 판정 때와 같아야 한다. 이미 그 판정대로 바뀌었으면 되돌리기로 다룬다. 실전의 둘은 다른 요청 폴더로 가고 실전 매매 서비스가 본다([EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)). 되돌리기는 달이 가리키는 파일의 `month`와 같고 지문이 `previous`의 지문과 같아야 한다. 아니면 아무것도 바꾸지 않고 "지난 버튼이라 듣지 않는다"고 답한다.
 - 요청 파일은 봇이 쓰는 것이라 믿는 입력이 아니다. 요청에는 동작, 달, 지문, 누른 때만 있고, 무엇으로 바꿀지는 믿는 코드가 자기 상태에서 정한다.
 - **두 번째 등록**(1층이나 설정을 바꿀 때)은 바로 바꾸지 않는다. 등록 명령은 관문과 정책과 목표를 낼 수 있는지(9.2의 넷째)를 보고 정책 폴더와 `pending.json`만 쓴다. **다음 살핌**(18:10이나 20:55)에서 관문을 다시 보고 가리키는 파일을 바꾸며, 다음 거래일의 목표부터 쓰인다. `previous`는 앞의 것이라 되돌릴 수 있다. 등록한 모델은 굳은 것이다. 그때 열려 있던 그달의 학습과 후보, 돌려 본 달의 판정은 닫고, 새 등록으로 배우는 것은 다음 달부터다. 첫 등록은 바꿀 것이 없으므로 바로 쓴다.
 
@@ -422,7 +425,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 5 | (만들었다, 9.6, 9.7) 함께 굴리기: 굳힌 1층과 모델 하나를 같은 결정하는 날로 굴려 목표와 비중만 내는 명령. 판정: 견줄 모델들과 견주는 날, 시도 수를 받아 날마다의 순수익을 내는 명령(목표 명령과 따로 둠. 견주는 날이 모든 모델의 `training_end`보다 뒤인지 검사함, 5.3)(backtest). 그것을 부르고 기록과 보고를 쓰는 일(engine) | [실험 실행기 설계 5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)(굴리기의 성과를 적지 않는 규칙에 판정의 예외를 적음, backtest), 이 문서(engine) | backtest, engine | 2, 4 |
 | 6 | (만들었다, 깔지 않았다. [배포 설계 18.9](Deploy.md#189-다시-학습의-밤)) 타이머: 살핌 둘(매일 18:10, 20:55)을 예약표에 더하고, 07:00의 멈춤이 다시 학습도 멈추게 한다. 환경(`ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`, `ROBOFRAMEWORK_TRADE_GATE_DIR`, `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`)과 `.env`의 보기에 관문 표시의 폴더 적기 | [배포 설계 18.1](Deploy.md#181-예약표), [18.2](Deploy.md#182-놓친-회차와-막는-때)(infra) | infra | 4 |
 | 7 | 달의 알림(5.4)과 버튼(이번에는 바꾸지 않기, 이전 모델로 되돌리기)과 요청 파일, 매매 서비스의 `no_policy` 알림에 되돌리기 버튼 붙이기. 화면의 보기(두 수익률, 우연의 폭) | [배포 설계 14절](Deploy.md#14-텔레그램-봇-서비스)(infra), [외부 연결 설계](Connectors.md)와 [데스크톱 설계](Desktop.md)(connectors), [엔진 API 설계](EngineApi.md)(engine) | infra(봇, 매매 서비스), connectors(알림 글, 화면), engine(API) | 4, 5 |
-| 8 | (나) 실전과 모의가 함께 도는 나눔(9.3) | [실전 투자를 켜는 절차 설계 8절](EngineLive.md#8-만드는-단계) | 9.3 | 7, M7-T4 |
+| 8 | (나) 실전과 모의가 함께 도는 나눔(9.3). 엔진의 몫은 만들었다(9.8, [EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)). 버튼, 글, 서비스에 잇는 것이 남았다 | [실전 투자를 켜는 절차 설계 8절](EngineLive.md#8-만드는-단계) | engine(판정, 제안, 버튼의 함수), infra(봇, 서비스, 예약의 환경) | 7, M7-T4 |
 
 ### 9.1 단계 2: 가리키는 파일을 읽는 길
 
@@ -453,7 +456,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 
 ### 9.3 M7-T4로 넘기는 것: 계좌마다 갈라야 하는 것
 
-(나)에서는 실전 계좌와 모의 계좌가 서로 다른 모델로 함께 돈다. 지금은 모두 계좌 하나를 전제로 한다. 여기에는 목록과 맡을 역할만 적는다. 어떻게 가를지는 [실전 투자를 켜는 절차 설계 4절](EngineLive.md#4-계좌마다-가르기)이 정했다(설계만, 코드는 아직).
+(나)에서는 실전 계좌와 모의 계좌가 서로 다른 모델로 함께 돈다. 지금은 모두 계좌 하나를 전제로 한다. 여기에는 목록과 맡을 역할만 적는다. 어떻게 가를지는 [실전 투자를 켜는 절차 설계 4절](EngineLive.md#4-계좌마다-가르기)이 정했다.
 
 | 갈라야 하는 것 | 맡을 역할 |
 | --- | --- |
@@ -531,16 +534,16 @@ python -m roboframework.agents.retrain rollback
 
 ### 9.5 바꾸기와 되돌리기의 코드
 
-모의 계좌의 정책만 바꾼다. 가리키는 파일의 `account`에 `paper`가 아닌 값을 쓰는 길은 없다.
+모의 계좌의 정책만 바꾼다. 실전의 것은 이 코드가 바꾸지 않는다(9.8). 가리키는 파일의 `account`에 `paper`가 아닌 값을 쓰는 길은 없다.
 
 - **두 살핌.** [check_at](../../../src/roboframework/agents/retrain_change.py#check_at)이 때를 [Check](../../../src/roboframework/agents/retrain_change.py#Check)로 준다: 18:00~20:55는 그날의 저녁, 20:55~다음 날 01:00은 그날의 밤이다. 그 밖에는 바꾸지 않는다.
-- **차례**([Changes](../../../src/roboframework/agents/retrain_change.py#Changes)의 `run`): 끊긴 찌꺼기 치우기와 못 적은 알림 옮기기 → 이미 들어간 등록을 끝난 것으로 적기 → 끊긴 바꾸기를 마저 적기 → 버튼의 요청 → 기다리는 등록 → 앞 살핌의 판정 → 꺼 둔 사이 미뤄진 판정 되살리기 → 판정이 끝난 달의 후보 닫기. 판정한 살핌과 같은 살핌에서는 바꾸지 않는다.
+- **차례**([Changes](../../../src/roboframework/agents/retrain_change.py#Changes)의 `run`): 끊긴 찌꺼기 치우기와 못 적은 알림 옮기기 → 이미 들어간 등록을 끝난 것으로 적기 → 끊긴 바꾸기를 마저 적기 → 버튼의 요청 → 기다리는 등록 → 앞 살핌의 판정 → 실전에 들어간 모델 굳히기와 제안 닫기(9.8, (나)에서만) → 꺼 둔 사이 미뤄진 판정 되살리기 → 판정이 끝난 달의 후보 닫기. 판정한 살핌과 같은 살핌에서는 바꾸지 않는다.
 - **저절로 바꾸기.** [RETRAIN_SWAP_ENV](../../../src/roboframework/agents/retrain_state.py#RETRAIN_SWAP_ENV)(`ROBOFRAMEWORK_RETRAIN_SWAP`)이 없거나 `off`면 판정을 `held`로 끝내고 알리기만 한다. `auto`일 때만 바꾼다. 다른 값은 거절(2)이다. 되돌리기, 막기, 등록은 사람이 한 것이라 `off`여도 된다.
 
 **가리키는 파일.** 내용은 [Pointer](../../../src/roboframework/agents/retrain_pointer.py#Pointer)이고 바꾼 까닭은 [CHANGES](../../../src/roboframework/agents/retrain_pointer.py#CHANGES)의 하나다.
 
 - [write_pointer](../../../src/roboframework/agents/retrain_pointer.py#write_pointer)가 [check_pointer](../../../src/roboframework/agents/retrain_pointer.py#check_pointer)로 먼저 옆 자리에 써서 **아침의 목표와 같은 함수**로 읽어 보고, 맞을 때만 `current.json`을 바꿔 넣는다. 어긋나면 쓰던 것을 건드리지 않는다.
-- 정책의 폴더는 [place_policy](../../../src/roboframework/agents/retrain_pointer.py#place_policy)가 `deploy.json`과 정책 파일만 다른 이름으로 다 쓴 뒤 이름을 바꿔 놓는다. 그래서 반만 있는 폴더가 없다. 이름은 [policy_name](../../../src/roboframework/agents/retrain_pointer.py#policy_name), 가리키는 파일에 적을 칸은 [describe_policy](../../../src/roboframework/agents/retrain_pointer.py#describe_policy)가 낸다. [drop_old_policies](../../../src/roboframework/agents/retrain_pointer.py#drop_old_policies)는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 것, 기다리는 것 밖의 폴더를 지운다.
+- 정책의 폴더는 [place_policy](../../../src/roboframework/agents/retrain_pointer.py#place_policy)가 `deploy.json`과 정책 파일만 다른 이름으로 다 쓴 뒤 이름을 바꿔 놓는다. 그래서 반만 있는 폴더가 없다. 이름은 [policy_name](../../../src/roboframework/agents/retrain_pointer.py#policy_name), 가리키는 파일에 적을 칸은 [describe_policy](../../../src/roboframework/agents/retrain_pointer.py#describe_policy)가 낸다. [drop_old_policies](../../../src/roboframework/agents/retrain_pointer.py#drop_old_policies)는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 것, 기다리는 것, 열린 제안의 것 밖의 폴더를 지운다. 제안을 읽을 수 없으면 지우지 않는다.
 - [read_pointer](../../../src/roboframework/agents/retrain_pointer.py#read_pointer)가 읽지 못하면 아무것도 바꾸지 않고 `registration_broken`으로 알린다.
 - 처음 쓰이는 날은 바꾼 날의 다음 거래일([next_market_day](../../../src/roboframework/agents/retrain_pointer.py#next_market_day))이다.
 
@@ -570,7 +573,7 @@ python -m roboframework.agents.retrain rollback
 - 명령의 되돌리기에만 `registration`(그때 기다리던 등록의 이름이나 `null`)이 더 있다. 봇은 적지 않는다.
 - 이름이 맞는 보통 파일만 본다. 낯선 이름, 폴더, 파이프는 세지 않고 그대로 둔다. 읽을 수 있는 요청을 먼저 한 살핌에 100개까지 듣고, 읽을 수 없는 것은 그 뒤에 100개까지 `broken`으로 답하고 지운다. 그래서 다른 파일이 많아도 진짜 요청이 밀리지 않는다.
 - 바꾼 바로 뒤에 끊긴 요청(가리키는 파일의 `request`)의 답을 다른 요청보다 먼저 적는다.
-- 동작은 [REQUESTS](../../../src/roboframework/agents/retrain_change.py#REQUESTS)(`block`, `rollback`)다. 달과 지문의 뜻은 8.3의 버튼과 같다. 실전에 넣기는 없다(단계 8).
+- 동작은 [REQUESTS](../../../src/roboframework/agents/retrain_change.py#REQUESTS)(`block`, `rollback`)다. 달과 지문의 뜻은 8.3의 버튼과 같다. 실전에 넣기와 실전의 되돌리기는 여기로 오지 않는다(9.8).
 - 답은 알릴 일의 `request:<이름>` 줄이다: `blocked`, `rolled_back:<정책>`, `stale`(지난 버튼), `broken`(읽을 수 없음).
 - 되돌린 파일은 [swapped_back](../../../src/roboframework/agents/retrain_pointer.py#swapped_back)이 만든다. 명령 `rollback`([ask_rollback](../../../src/roboframework/agents/retrain_change.py#ask_rollback))은 같은 요청 파일을 쓰므로 다음 살핌에 바뀐다.
 
@@ -595,6 +598,7 @@ python -m roboframework.agents.retrain rollback
 - **함께 굴린 기록**([shadow_problem](../../../src/roboframework/agents/retrain_judge.py#shadow_problem), 5.2의 ①~④). 기록이 없으면 `not_shadowed`라 후보는 더해지지 않는다. 견준 수익은 보고에 남는다. ②의 까닭은 둘로 가른다: 다른 모델이 모두 냈으면 `only_candidate_refused`, 쓰는 모델도 함께 거부되고 이전 모델만 낸 날처럼 다른 모델도 거부된 것이 있으면 `candidate_refused`. 둘 다 더하지 않는 것은 같다. 적는 것은 9.7이다. 읽는 칸(`shadow/<달>/<날짜>.json`)은 `format`(`roboframework.retrain-shadow`), `format_version`(1), `day`, `models`(목록: `fingerprint`, `refused`(까닭이나 `null`), `decided`(결정 시점인지), `weights`(이름마다 비중))다.
 - **참고로 적는 것**(보고의 `notes`). 판정에는 쓰지 않는다.
   - `account_return`: 모의 계좌의 실제 수익. 앞달의 마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의 입출금을 빼고 앞의 평가액으로 나눈다. 평가액은 끝난 회차의 주문 뒤 계좌와 그 회차의 종가로 센 것이고([엔진 API 2.5](EngineApi.md#25-get-v1historyfrom2026-12-01to2026-12-28)와 같은 셈. API 패키지는 [진화의 벽](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽) 뒤라 가져오지 않음), 두 끝의 날을 `account_from`, `account_to`에, 그 사이에 적힌 입출금이 있었는지를 `account_transferred`(참·거짓)에 적는다. 입출금이 있으면 앞의 평가액으로 나눈 비율이 실제 굴린 돈의 수익과 어긋날 수 있어, 읽는 사람이 알게 한다. 어느 끝이 없거나, 그 사이에 계좌를 새로 받아들였거나(모의 계좌가 초기화됐을 수 있음), 기록이 깨졌으면 넷 다 `null`(모름)이다. 셈은 [account_return](../../../src/roboframework/agents/retrain_judge.py#account_return)이다.
+  - `live`는 (나)에서 판정하는 때 실전에 든 모델의 지문이다. (가)에서는 칸이 없다.
   - `attempt`는 굳힌 1층, `top_attempt`는 판정한 때의 1층 순위 1위의 번호다. 순위를 읽을 수 없거나 비었으면 `null`이다.
 - **묶음의 첫 달**은 [is_bundle_month](../../../src/roboframework/agents/retrain_judge.py#is_bundle_month)가 `registered_from`으로 가린다.
 - **관문.** 판정 앞과 바꾸기 앞에 다시 보고, 그달에 닫힌 것을 본 적이 있으면([gate_was_open](../../../src/roboframework/agents/retrain_state.py#gate_was_open)) 판정하지 않는다(`gate_was_closed`).
@@ -607,7 +611,7 @@ python -m roboframework.agents.retrain rollback
 저녁의 살핌이 개장일마다 명령 `shadow-targets`([Experiments.md 5.6.5](Experiments.md#565-같은-날에-모델들을-함께-굴리기))를 자식 하나로 부른다. 코드는 [retrain_shadow](../../../src/roboframework/agents/retrain_shadow.py)의 [roll_models](../../../src/roboframework/agents/retrain_shadow.py#roll_models)다. 자식을 띄우는 길, 환경, 잠금, 숙제에 비키기는 9.4와 같다.
 
 - **차례.** 남은 자식 끝내기 뒤, 바꾸기 앞이다(5.2). 앞에 등록과 관문을 다시 보고, 닫혔으면 굴리지 않고 그달의 후보를 닫는다(7절). 굴리기에 어떤 탈이 나도 바꾸기와 판정은 그대로 한다.
-- **모델**([models_to_roll](../../../src/roboframework/agents/retrain_shadow.py#models_to_roll)). 쓰는 모델은 명령이 가리키는 파일에서 읽는다. 더 주는 것은 `checked`인 이번 달의 후보(검사한 날의 다음 거래일부터, 지문은 **검사 때 적은 값**)와, 더해진 모델이 있으면 `previous`다. 줄 것이 없으면 부르지 않는다. 배우는 사이 다른 설정이 등록됐으면(`test_id`가 다름) 그 후보는 주지 않는다.
+- **모델**([models_to_roll](../../../src/roboframework/agents/retrain_shadow.py#models_to_roll)). 쓰는 모델은 명령이 가리키는 파일에서 읽는다. 더 주는 것은 `checked`인 이번 달의 후보(검사한 날의 다음 거래일부터, 지문은 **검사 때 적은 값**)와, 더해진 모델이 있으면 `previous`다. (나)에서는 `previous` 대신 지금 실전의 모델이다. 장부를 모르는 저녁에는 `previous`를 준다. 줄 것이 없으면 부르지 않는다. 배우는 사이 다른 설정이 등록됐으면(`test_id`가 다름) 그 후보는 주지 않는다.
 - **인자**([shadow_command](../../../src/roboframework/agents/retrain_shadow.py#shadow_command)). `--shadow-dir`는 `shadow/`, `--models-dir`는 `work/<달>/shadow-models/`라 아침의 모델 폴더와 다르다. 그날 목표의 사본([day_targets](../../../src/roboframework/agents/retrain_judge.py#day_targets))에서 `full_history.used`가 `"full"`일 때만 `--full-history`와 두 장부의 폴더를 주고(폴더를 모르면 `ledgers_missing`), 그 파일이 가리키는 파일로 만든 것이면 `--retrain-days`도 그 값이다. 사본이 없으면(아침이 거부됐거나 계좌 폴더를 모름) 둘 다 주지 않는다.
 - **시간.** 요청과 판정을 오래 막지 않도록 19:25까지만 한다. 늦게 불렸으면 부른 때부터 30분까지이고, 어느 때든 20:25를 넘지 않는다. 모델 하나에 [MODEL_SECONDS](../../../src/roboframework/agents/retrain_shadow.py#MODEL_SECONDS)(5분, 목표 명령을 잰 4분 20초에서 잡은 값)를 셈해 남은 시간이 모자라면 부르지 않는다. 메모리는 견줌과 같은 문턱이다.
 - **같은 날 다시.** 명령이 이미 적은 모델은 굴리지 않으므로, 끊긴 뒤 같은 날 다시 부르면 없는 모델만 더한다. 다음 날에는 지난날을 채우지 않는다.
@@ -624,6 +628,54 @@ python -m roboframework.agents.retrain rollback
 - 모델 폴더는 다음 달의 정리([tidy_months](../../../src/roboframework/agents/retrain_state.py#tidy_months))가 지운다. 기록은 남는다.
 
 **시험**([agents/test_retrain_shadow](../../../tests/unit/roboframework/agents/test_retrain_shadow.py)). 하나는 지어낸 시세 위에서 진짜 명령(`deploy-policy`, 검사, `shadow-targets`, `compare-returns`, 아침의 목표)만으로 배움 → 굴림 → 판정 → 알림 → 바꿈 → 되돌림을 한 번 잇는다.
+
+### 9.8 실전과 함께 도는 달의 코드
+
+실전 장부를 읽는 곳은 [retrain_live](../../../src/roboframework/agents/retrain_live.py) 하나이고 다시 학습의 모듈만 가져온다. 장부, 실전의 가리키는 파일, 실전의 정책은 **읽기만 한다.** 실전에 넣는 것은 사람이 버튼을 누른 뒤 실전 매매 서비스가 한다([EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)). 저절로 들어가는 길은 없다.
+
+**자리.** `ROBOFRAMEWORK_LIVE_LEDGER_DIR`(실전 장부의 폴더)과 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`(실전의 가리키는 폴더)를 다시 학습의 예약에 읽기 전용으로 준다. 둘 다 없으면([is_alone](../../../src/roboframework/agents/retrain_live.py#is_alone)) 앞과 똑같이 모의만 본다. 가리키는 폴더만 있으면 장부를 빠뜨린 것이라 모름이다.
+
+**지금 실전의 모델.** [live_model](../../../src/roboframework/agents/retrain_live.py#live_model)이 [LiveModel](../../../src/roboframework/agents/retrain_live.py#LiveModel)을 준다.
+
+| 장부와 가리키는 파일 | 답 |
+| --- | --- |
+| 자리를 주지 않음, 장부만 열림, 현금, 규칙, 1층(`attempt`, `experiment_id`, `settings_id`)이나 운용 설정(`setting_id`)이 다름 | 없음. (가)대로 하고 판정, 상태, 알림이 앞과 바이트까지 같다 |
+| 다시 배운 정책이고 1층과 운용 설정이 모의와 같음 | 그 모델. (나)다 |
+| 장부가 없거나 깨짐, 끝맺지 않은 바꾸기, 파일이 장부의 것이 아님, 정책을 읽을 수 없거나 지문이 다름 | [LiveUnknown](../../../src/roboframework/agents/retrain_live.py#LiveUnknown). 판정과 저절로 하는 바꿈을 미루고 `live`(`live_unknown:<까닭>`)로 알린다. 다시 알면 `ok` |
+
+- **상대.** [earlier_model](../../../src/roboframework/agents/retrain_live.py#earlier_model)이 (나)에서는 실전의 모델을, (가)에서는 `previous`를 준다. 모의가 모르는 모델이면 [as_pointer](../../../src/roboframework/agents/retrain_live.py#as_pointer)가 정책을 실전의 폴더에서 `live/policies/`로 옮겨 적는다.
+- **모르는 까닭**(`LiveUnknown.why`)은 여섯이다: `unset`(두 변수 가운데 하나가 빠짐), `unfinished`(끝맺지 않은 바꾸기), `cut`(쓰다 끊긴 장부. `live repair`), `ledger`(장부가 없거나 깨짐), `pointer`(가리키는 파일이 깨졌거나 장부의 것이 아님), `policy`(정책을 읽을 수 없음).
+- **다시 알리기.** 까닭이 달라지면 바로, 같은 까닭이 이어지면 이레마다([UNKNOWN_AGAIN](../../../src/roboframework/agents/retrain_change.py#UNKNOWN_AGAIN))와 달이 바뀐 뒤의 첫 거래일(판정하는 날)에 같은 줄을 새 때로 다시 적는다([last_told](../../../src/roboframework/agents/retrain_state.py#last_told), [tell_again](../../../src/roboframework/agents/retrain_state.py#tell_again)).
+- **미룬 판정과 잃은 판정.** 판정할 것이 있는데 미루면 그달의 보고에 까닭 [LIVE_UNKNOWN](../../../src/roboframework/agents/retrain_change.py#LIVE_UNKNOWN)(`live_unknown`)을 적는다(`asking`, 이미 판정했으면 `judged`). 그달 안에 알게 되면 이어서 한다. 달이 지나면 그 판정은 잃은 것이다: 보고를 `dropped`(까닭 `live_unknown`)로, 그달의 후보를 닫고 `dropped:<달>:<살핌>`으로 알린다. 미룬 사이 되돌리기 따위로 판정할 것이 없어졌으면 까닭은 `policy_changed`다.
+- **돌려 보던 모델은 판정 없이 그대로 돈다**(`added`). 멈추려면 돌아갈 실전의 모델을 알아야 하는데 그것을 모르기 때문이다. 알게 된 뒤의 첫 판정이 그 지난달의 날로 견준다. 잃은 달은 다시 보지 않는다. 그 전에 멈추려면 사람이 모의를 되돌린다.
+- **판정한 뒤 실전이 달라졌으면** 견주지 않은 모델로 바꾸지 않고 그 판정을 버린다(`dropped`, 까닭 `live_changed`).
+- **더해진 모델이 실전에 들어갔으면** 판정 없이 굳히고 `settled_live:<정책>`으로 알린다.
+- **실전 계좌의 수익은 보고에 싣지 않는다.** 다시 학습에는 실전의 계좌 폴더를 주지 않기 때문이다.
+
+**제안.** 더해진 모델이 이겼고 `auto`일 때만, 알림보다 먼저 [offer_to_live](../../../src/roboframework/agents/retrain_live.py#offer_to_live)가 [OFFER_FILE](../../../src/roboframework/trading/live_offer.py#OFFER_FILE)(`live-offer.json`)에 [LiveOffer](../../../src/roboframework/trading/live_offer.py#LiveOffer) 하나를 쓴다. 하나뿐이라 다음 판정의 제안이 앞의 것을 대신한다.
+
+```json
+{"format": "roboframework.live-offer", "format_version": 1, "month": "2027-02", "policy": "2027-01-<지문 앞 12자>",
+ "fingerprint": "<넣을 모델의 지문>", "live_fingerprint": "<판정한 때 실전의 지문>",
+ "offered_at": "2027-03-02T18:20:00+09:00", "until": "2027-03-09", "stage": "open"}
+```
+
+- **기한**(`until`)은 판정한 날 뒤의 다섯째 거래일까지다([OFFER_DAYS](../../../src/roboframework/trading/live_offer.py#OFFER_DAYS)). 그날 24시가 지나면 듣지 않는다.
+- 단계는 [OFFER_STAGES](../../../src/roboframework/trading/live_offer.py#OFFER_STAGES)다. 살핌마다 [current_offer](../../../src/roboframework/agents/retrain_live.py#current_offer)를 읽고 [end_offer](../../../src/roboframework/agents/retrain_live.py#end_offer)로 닫는다.
+
+| 끝난 단계 | 언제 | 모의 계좌 |
+| --- | --- | --- |
+| `entered` | 실전에 그 모델이 듦 | 그대로 |
+| `expired` | 기한이 지남 | 제안한 모델을 돌리고 있으면 지금 실전의 모델로 돌아간다. 새 후보가 더해졌으면 그대로다 |
+| `closed` | 실전이 물러났거나 다른 모델로 바뀜 | 물러났으면((가)) 그대로. 다른 모델로 바뀌었고 제안한 모델을 돌리고 있으면 그 실전의 모델로 돌아간다 |
+
+- 닫으면 `live_offer:<달>`(까닭은 단계)로 알린다. 파일을 읽을 수 없으면 `live_offer_file`(까닭 `broken`)이다.
+- `off`이거나 관문이 닫힌 동안에는 기한 뒤의 돌아가기도 기다린다. 실전 쪽은 기한을 스스로 보므로 그동안에도 넣지 않는다.
+- 실전은 [read_offer](../../../src/roboframework/trading/live_offer.py#read_offer)로 읽는다. 다시 학습 폴더가 링크이거나 소유자 밖의 누가 쓸 수 있으면 읽지 않는다. 폴더의 권한은 0700으로 둔다.
+
+**infra가 이을 것.** 까닭 `live_unknown`과 그 여섯 이름, `live_changed`의 우리말, 예약의 두 변수, `live-offer.json`이 열렸을 때 알림에 붙일 "실전에 넣기" 버튼(글에 넣을 칸은 달, 지문의 앞 16자, 기한, 보고의 `notes.live`), 위의 알림 키 넷의 글이다. 누른 것을 다루는 쪽은 [EngineLive.md 7.6](EngineLive.md#76-실전의-버튼)에 있다. 엔진 API의 답은 달라지지 않는다.
+
+시험은 [agents/test_retrain_live](../../../tests/unit/roboframework/agents/test_retrain_live.py)와, 제안 파일의 [trading/test_live_buttons](../../../tests/unit/roboframework/trading/test_live_buttons.py)다.
 
 ## 10. 정한 것
 

@@ -58,6 +58,13 @@ class LiveLedgerError(Exception):
     """
 
 
+class LiveLedgerCut(LiveLedgerError):
+    """장부나 머리 파일을 쓰다 끊겼다. `live repair`가 맞춘다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+    """
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LiveChange:
     """묶음을 바꾸는 `planned` 한 줄. bundle이 None이면 현금이다.
@@ -67,6 +74,7 @@ class LiveChange:
 
     number: int
     sha256: str
+    at: datetime
     first_day: date
     bundle: Bundle | None
     pointer: str
@@ -230,6 +238,7 @@ class _Replay:
         self.pending = LiveChange(
             number=record["number"],
             sha256=record["sha256"],
+            at=at,
             first_day=first_day,
             bundle=bundle,
             pointer=record["pointer"],
@@ -262,7 +271,7 @@ class _Loaded:
 def _whole(folder: Path, stream: FileIO) -> _Replay:
     found = _load(folder, stream)
     if found.ahead or found.torn:
-        raise LiveLedgerError(f"the last write to {LEDGER_FILE_NAME} was cut short and needs a repair")
+        raise LiveLedgerCut(f"the last write to {LEDGER_FILE_NAME} was cut short and needs a repair")
     if len(found.replay.hashes) == 1:
         raise LiveLedgerError(f"{LEDGER_FILE_NAME} is not opened")
     return found.replay

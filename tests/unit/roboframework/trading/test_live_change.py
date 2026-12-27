@@ -514,6 +514,106 @@ def test_leaving_by_day_waits_for_the_evening(live, capsys) -> None:
             live_change.finish_leave(live.env, lambda: NEXT)
 
 
+def test_a_night_of_failed_leaving_writes_one_line(live, monkeypatch) -> None:
+    """파일을 바꾸지 못하는 동안 30분마다 다시 해도 장부의 `planned`는 그 밤에 하나다. 다음 밤에는 새 줄이 그것을 대신하고, 고쳐지면 끝난다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    _put(live, EXP1)
+    assert live.leave(at=NOON) == 1
+    real = live_pointer_change.write_atomically
+
+    def full(*_: object) -> None:
+        raise OSError("disk is full")
+
+    monkeypatch.setattr(live_pointer_change, "write_atomically", full)
+    for night in (0, 1):
+        for half in range(25):  # 18:30부터 다음 날 06:30까지
+            at = NEXT + timedelta(days=night, minutes=30 * half)
+            with pytest.raises(live_change.NotChanged, match="먼저 고치고"):
+                live_change.finish_leave(live.env, lambda at=at: at)
+        assert live.state()[0] == ["opened", "planned", "entered"] + ["planned"] * (night + 1) and live.state()[1] == "unknown"
+    monkeypatch.setattr(live_pointer_change, "write_atomically", real)
+    done = NEXT + timedelta(days=1, hours=12)
+    assert live_change.finish_leave(live.env, lambda: done) is True
+    assert live.state() == (["opened", "planned", "entered", "planned", "planned", "entered"], "cash", True)
+
+
+@pytest.mark.parametrize("by_loop", [True, False])
+def test_a_request_file_left_behind_has_its_own_error(live, monkeypatch, by_loop: bool) -> None:
+    """현금으로 바꾸고 요청 파일만 지우지 못한 것은 전용 예외다. 다시 하면 줄을 늘리지 않고 파일만 지운다. 바꾸지 못한 것은 그 예외가 아니다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    _put(live, EXP1)
+    assert live.leave(at=NOON) == 1
+    real, request = os.unlink, live.ledger / live_change.LEAVE_REQUEST_FILE
+
+    def stuck(path, *args, **kwargs) -> None:
+        if Path(path) == request:
+            raise PermissionError("no")
+        real(path, *args, **kwargs)
+
+    def go() -> object:
+        if by_loop:
+            return live_change.finish_leave(live.env, lambda: NEXT)
+        return live_change.leave(live_change.open_desk(live.env, lambda: NEXT), "그만")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live_change, "_put_pointer", lambda *_, **__: (_ for _ in ()).throw(live_change.NotChanged("x")))
+        with pytest.raises(live_change.NotChanged) as told:
+            go()
+        assert type(told.value) is live_change.NotChanged
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", stuck)
+        for _ in range(2):
+            with pytest.raises(live_change.LeaveRequestLeft, match="^현금으로 바꿨지만 leave.request.json을 지우지 못했다"):
+                go()
+            assert live.state()[1:] == ("cash", True) and request.exists()
+    lines = live.state()[0]
+    go()
+    assert live.state()[0] == lines and not request.exists()
+
+
+def test_a_mended_ledger_is_told_even_when_the_ledger_fails(live, monkeypatch, capsys) -> None:
+    """끊긴 줄을 맞춘 뒤 장부에 적지 못해도 맞춘 것을 함께 말한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    _cut(monkeypatch, "enter_change", "before")
+    with pytest.raises(KeyboardInterrupt):
+        live.enter()
+    with (live.ledger / "bundles.jsonl").open("ab") as stream:
+        stream.write(b'{"at"')
+
+    def full(*_: object, **__: object) -> None:
+        raise live_ledger.LiveLedgerError("no space")
+
+    monkeypatch.setattr(live_change, "enter_change", full)
+    capsys.readouterr()
+    assert live.run("repair") == 1
+    shown = capsys.readouterr().out
+    assert "쓰다 끊긴 줄을 맞췄다" in shown and "no space" in shown
+
+
+def test_a_leave_request_that_cannot_be_written(live, monkeypatch, capsys) -> None:
+    """낮에 요청을 남기지 못하면 저녁에 저절로 끝나지 않는다고 우리말로 말하고, 다시 칠 때와 /halt를 말한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    _put(live, EXP1)
+
+    def full(*_: object, **__: object) -> None:
+        raise live_change.LivePermitError("leave.request.json cannot be written: OSError")
+
+    monkeypatch.setattr(live_change, "write_own_file", full)
+    capsys.readouterr()
+    assert live.leave(at=NOON) == 1
+    shown = "".join(capsys.readouterr())
+    assert "요청을 남기지 못했다" in shown and "18:00 뒤에 live leave" in shown and "/halt" in shown
+    assert live.state()[1:] == (EXP1, True)
+
+
 def test_leaving_does_not_need_the_calendar(live, capsys) -> None:
     """휴장일을 몰라도 물러난다. 넣기와 되돌리기는 첫 거래일을 알아야 한다. 넣은 적이 없으면 물러날 것이 없다.
 

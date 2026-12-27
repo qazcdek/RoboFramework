@@ -352,9 +352,10 @@ def shadow_problem(places: RetrainPlaces, state: MonthState, fingerprint: str, d
 
 def judge(report: Report, pointer: Pointer, state: MonthState | None, *, places: RetrainPlaces, account: AccountMonth,
           days: Sequence[dt.date], holidays: Mapping[int, frozenset[dt.date]], is_last_try: bool,
-          ask: Callable[[Sequence[str]], ChildResult | str]) -> Report:
+          ask: Callable[[Sequence[str]], ChildResult | str], live: Pointer | None = None) -> Report:
     """days(지난달의 거래일)로 두 판정을 차례로 하고 할 일을 정한다. 답을 얻지 못했으면 `asking` 그대로고, is_last_try면
-    셈할 수 없는 달이라 새 쪽이 이기지 못한 것이다.
+    셈할 수 없는 달이라 새 쪽이 이기지 못한 것이다. live는 실전이 함께 도는 달의 실전의 모델이고, 있으면 그것이 `previous` 대신
+    이전 모델이다. 쓰는 모델이 이미 실전에 들었으면 굳은 것이라 돌려 본 달의 판정을 하지 않는다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
     """
@@ -392,11 +393,14 @@ def judge(report: Report, pointer: Pointer, state: MonthState | None, *, places:
     trial = candidate = None
     winner = pointer
     try:
-        if pointer.stage == "added" and pointer.previous is not None:
+        earlier = pointer.previous if live is None else live
+        if pointer.stage == "added" and earlier is not None and earlier.fingerprint != pointer.fingerprint:
             start = max(second_day, dt.date.fromisoformat(pointer.used_from))
-            trial = verdict(pointer.previous, (pointer.policy, pointer.fingerprint, pointer.training_end), start, None,
+            trial = verdict(earlier, (pointer.policy, pointer.fingerprint, pointer.training_end), start, None,
                             is_trial=True)
-            winner = pointer if trial["won"] else pointer.previous
+            winner = pointer if trial["won"] else earlier
+        elif live is not None:  # 모의가 다른 굳은 모델을 돌려도 이전 모델은 실전의 것이다.
+            winner = live
         if state is not None and state.stage == "checked" and state.check is not None:
             found = state.check
             left = [day for day in days if day.isoformat() > found["on"]]
@@ -419,6 +423,8 @@ def judge(report: Report, pointer: Pointer, state: MonthState | None, *, places:
                              **dict(zip(("account_return", "account_from", "account_to", "account_transferred"),
                                         account.actual or (None,) * 4, strict=True)),
                              "days_off": sum(account.traded.get(day) is None for day in days)}
+    if live is not None:
+        notes["live"] = live.fingerprint
     if state is not None and state.check is not None:
         notes |= {name: state.check.get(name) for name in ("max_weight_gap", "mean_difference", "flags")}
     return replace(report, stage="judged", action=action, next=after, trial=trial, candidate=candidate, reason=None, notes=notes)
