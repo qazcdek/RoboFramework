@@ -68,6 +68,8 @@ def result_record(result: RunResult, *, at: datetime, exit_code: int) -> dict[st
                 "approved": d.approved,
                 "reasons": [r.reason.value for r in d.rejections],
                 "details": [r.detail for r in d.rejections],
+                # 나눌 수 없는 매도에만 붙인다. 없으면 지금까지의 모양 그대로다.
+                **({"unsplittable": True} if d.request.client_order_id in result.unsplittable else {}),
             }
             for d in result.decisions
         ],

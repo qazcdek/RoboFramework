@@ -29,6 +29,16 @@ def parent_order_id(client_order_id: str) -> str:
     return client_order_id if match is None else match[1]
 
 
+def is_unsplittable(order: OrderRequest, state: AccountState, limits: RiskLimits) -> bool:
+    """1주 값이 한도를 넘어 나눌 수 없는 매도인가. 한도를 고치지 않으면 다음 날에도 거부된다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
+    """
+    if order.side is not OrderSide.SELL or order.instrument not in state.last_prices:
+        return False
+    return _value(order, state, Decimal(1)) > _order_limit(limits)
+
+
 def split_sells(
     orders: Sequence[OrderRequest], state: AccountState, limits: RiskLimits
 ) -> list[OrderRequest]:
@@ -81,6 +91,10 @@ def split_sells(
     return [*kept, *pieces, *rest, *buys]
 
 
+def _order_limit(limits: RiskLimits) -> Decimal:
+    return min(limits.max_order_value, limits.max_daily_order_value)
+
+
 def _value(order: OrderRequest, state: AccountState, quantity: Decimal) -> Decimal:
     return quantity * state.last_prices[order.instrument] * order.instrument.multiplier
 
@@ -90,12 +104,10 @@ def _piece_size(order: OrderRequest, state: AccountState, limits: RiskLimits) ->
     instrument = order.instrument
     if order.side is not OrderSide.SELL or instrument not in state.last_prices:
         return None
-    limit = min(limits.max_order_value, limits.max_daily_order_value)
-    if _value(order, state, order.quantity) <= limit:
+    limit = _order_limit(limits)
+    if _value(order, state, order.quantity) <= limit or is_unsplittable(order, state, limits):
         return None
     share = _value(order, state, Decimal(1))
-    if share > limit:
-        return None
     room = 1 + PRICE_LIMITS.get(instrument.asset_class, max(PRICE_LIMITS.values()))
     return max(Decimal(1), limit // (share * room))
 

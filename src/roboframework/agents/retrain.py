@@ -1,5 +1,5 @@
 """한 달마다의 다시 학습의 살핌(단계 4). 밤(20:55)에는 바꾸기를 하고, 정한 밤이면 `retrain.lock`을 정한 길이로 쥔 채 관문과
-자료를 보고 사본 하나로 `deploy-policy`를 불러 밤을 넘겨 잇고 검사한다. 저녁(18:10)에는 바꾸기와 지난달의 판정을 한다.
+자료를 보고 사본 하나로 `deploy-policy`를 불러 밤을 넘겨 잇고 검사한다. 저녁(18:10)에는 모델들을 함께 굴리고, 바꾸기와 지난달의 판정을 한다.
 
 LLM이 없는 믿는 코드다. `ROBOFRAMEWORK_RETRAIN_DIR`이 없으면 꺼져 있고, `ROBOFRAMEWORK_RETRAIN_SWAP`이 `auto`가 아니면 판정해
 알리기만 하고 저절로 바꾸지 않는다. 등록된 정책이 없거나 관문이 닫혔어도 잠금은 같은 길이로 쥔다(에이전트가 쥔 길이로
@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.agents.allocation_run import EXIT_PAUSED, EXIT_REFUSED, hold_retrain_lock
+from roboframework.agents.compute import is_market_day
 from roboframework.agents.errors import AgentError, AgentFileError, AgentRefused
 from roboframework.agents.execute import OVERRUN_SECONDS, ChildResult, Terminated
 from roboframework.agents.files import file_lock, read_json
@@ -48,6 +49,7 @@ from roboframework.agents.retrain_data import (
     evening_done,
     external_datasets,
 )
+from roboframework.agents.retrain_shadow import roll_models
 from roboframework.agents.retrain_state import (
     LAST_DATA_NIGHT,
     NIGHTS,
@@ -103,6 +105,9 @@ _KST = dt.timezone(dt.timedelta(hours=9))
 _OPENS = dt.time(20, 55)
 # 저녁의 계산은 저녁 일봉(20:30)이 시세 파일을 쓰기 앞에 끝낸다.
 _EVENING_ENDS = dt.time(20, 25)
+# 함께 굴리기는 이때까지만 해 요청과 판정에 한 시간을 남긴다. 늦게 불렸으면 부른 때부터 이만큼이다.
+_ROLLING_ENDS = dt.time(19, 25)
+_LATE_ROLLING = dt.timedelta(minutes=30)
 # 다른 부름(잠들었다 깨어 늦은 저녁의 살핌)이 물러나기를 기다리는 길이.
 _BUSY_WAIT = dt.timedelta(minutes=10)
 _DATA_POLL = dt.timedelta(minutes=5)
@@ -228,7 +233,7 @@ def run_night(places: RetrainPlaces, *, holidays: Mapping[int, frozenset[dt.date
 def run_evening(places: RetrainPlaces, *, holidays: Mapping[int, frozenset[dt.date]], environ: Mapping[str, str],
                 now: Callable[[], dt.datetime], sleep: Callable[[float], None] = time.sleep,
                 learner: Learner | None = None, memory: Callable[[], int] = free_memory) -> NightReport:
-    """저녁의 살핌(매일 18:10): 바꾸기, 관문, 지난달의 판정, 밤에 못 한 검사. 18:00~20:55 밖이면 아무것도 하지 않는다
+    """저녁의 살핌(매일 18:10): 함께 굴리기(개장일), 바꾸기, 관문, 지난달의 판정, 밤에 못 한 검사. 18:00~20:55 밖이면 아무것도 하지 않는다
     (`not_now`). 계산은 20:25까지만 하고, 잠들었다 깨어 그때를 넘겼으면 남은 일을 하지 않고
     물러나 밤의 살핌을 막지 않는다.
 
@@ -243,18 +248,29 @@ def run_evening(places: RetrainPlaces, *, holidays: Mapping[int, frozenset[dt.da
         if not alone:
             return NightReport(None, "busy")
         report = NightReport(None, "done")
+        month = f"{check.day:%Y-%m}"
+        last = check.day.replace(day=1) - dt.timedelta(days=1)
+
+        def watcher() -> _Night:
+            # 배우는 밤이 아니라 관문을 보고 함께 굴리기와 남은 검사만 한다.
+            return _Night(places, RetrainNight(month, NIGHTS + 1, check.day, last, now(), until, True),
+                          environ=environ, now=now, sleep=sleep, memory=memory, free_bytes=None, learner=start)
+
+        def roll() -> None:
+            rolling = max(dt.datetime.combine(check.day, _ROLLING_ENDS, _KST), now() + _LATE_ROLLING)
+            report.problem = watcher().roll(read_month(places, month), min(rolling, until))
+
+        # 오늘 아침에 쓴 모델을 굴려야 하므로 바꾸기보다 먼저다. 탈이 나도 바꾸기와 판정은 그대로 한다.
+        _guarded(places, now, report, lambda: end_leftovers(places))
+        if is_market_day(check.day, holidays) and now() < until:
+            _guarded(places, now, report, roll)
         changes = _change(places, holidays, now, report)
         if changes is not None:
             _guarded(places, now, report, lambda: changes.judge(
                 environ=environ, learner=start, sleep=sleep, until=until, memory=memory, least_memory=MEMORY_TO_COMPARE))
-        month = f"{check.day:%Y-%m}"
 
         def look() -> None:
-            state = read_month(places, month)
-            last = check.day.replace(day=1) - dt.timedelta(days=1)
-            # 배우는 밤이 아니라 관문을 보고 남은 검사만 한다.
-            work = _Night(places, RetrainNight(month, NIGHTS + 1, check.day, last, now(), until, True),
-                          environ=environ, now=now, sleep=sleep, memory=memory, free_bytes=None, learner=start)
+            state, work = read_month(places, month), watcher()
             try:
                 work.look(state)
             finally:
@@ -371,20 +387,39 @@ class _Night:
 
     def look(self, state: MonthState | None) -> None:
         """배우지 않는 살핌에서 관문을 보고, 다 배웠는데 검사하지 못한 달이면 검사한다."""
-        self.state = state
-        registered = self._registered()
-        if registered is None:
-            return
-        if state is None or state.ended:
-            closed = closed_gate(self.places, registered, self.now())
-            tell_change(self.places, "gate", closed, self.now())
-        elif self._gate_open(registered) and state.stage == "trained":
+        registered = self._watch(state)
+        if registered is not None and state is not None and state.stage == "trained":
             if state.test_id != registered.test_id:
                 self._end("closed", "registration_changed")
             else:
                 self._compute(registered)
 
+    def roll(self, state: MonthState | None, until: dt.datetime) -> str | None:
+        """그날의 함께 굴리기(9.7). 앞에 등록과 관문을 보고, 닫혔으면 굴리지 않는다. 까닭이 달라질 때만 알린다. 빠진 까닭, 다 적었거나
+        굴릴 것이 없으면 None."""
+        if self._watch(state) is None:
+            return None
+        code = roll_models(self.places, state, self.night.day, env=self.env, learner=self.learner, now=self.now, sleep=self.sleep,
+                           until=until, memory=self.memory, least_memory=MEMORY_TO_COMPARE)
+        if code is None:
+            return None
+        problem = None if code == "ok" else code
+        tell_change(self.places, "shadow", problem, self.now())
+        return None if problem is None else f"shadow:{problem}"
+
     # 등록과 관문
+
+    def _watch(self, state: MonthState | None) -> Registered | None:
+        """등록과 관문을 본다. 닫혔으면 이번 달의 후보를 닫는다. 등록이 있고 열렸으면 그 등록, 아니면 None."""
+        self.state = state
+        registered = self._registered()
+        if registered is None:
+            return None
+        if state is not None and not state.ended:
+            return registered if self._gate_open(registered) else None
+        closed = closed_gate(self.places, registered, self.now())
+        tell_change(self.places, "gate", closed, self.now())
+        return registered if closed is None else None
 
     def _registered(self) -> Registered | None:
         from roboframework.backtest import ResearchSettings

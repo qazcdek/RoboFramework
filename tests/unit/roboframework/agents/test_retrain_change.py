@@ -26,6 +26,7 @@ from roboframework.agents.retrain_judge import (
     AccountMonth,
     Report,
     account_month,
+    account_return,
     compare_command,
     is_bundle_month,
     month_days,
@@ -84,6 +85,7 @@ class _Live:
     clock: dt.datetime
     returns: dict[str, float] = field(default_factory=dict)
     asked: list[list[str]] = field(default_factory=list)
+    rolled: list[list[str]] = field(default_factory=list)
     answer: Callable[[list[str]], ChildResult] | None = None
     number: int = 0
 
@@ -152,7 +154,11 @@ class _Live:
 
     def learner(self, argv, env, fds, deadline, stop, started) -> ChildResult:
         argv = list(argv)
-        assert argv[3] == "compare-returns" and "ROBOFRAMEWORK_RETRAIN_DIR" not in env
+        assert "ROBOFRAMEWORK_RETRAIN_DIR" not in env
+        if argv[3] == "shadow-targets":
+            self.rolled.append(argv)
+            return ChildResult(0)
+        assert argv[3] == "compare-returns"
         self.asked.append(argv)
         return self.reply(argv) if self.answer is None else self.answer(argv)
 
@@ -871,6 +877,76 @@ def test_the_account_is_counted_by_the_same_function(live: _Live, tmp_path: Path
     assert {path: path.stat().st_mtime_ns for path in account.paths.folder.rglob("*")} == before
 
 
+def test_the_return_of_the_account_is_only_shown(live: _Live, tmp_path: Path) -> None:
+    """실제 계좌의 수익은 앞달과 그달의 마지막 평가액에서 그 사이의 입출금을 뺀 것이다. 어느 끝이 없거나, 값을 모르는 종목이 있거나,
+    계좌를 새로 받아들였거나, 기록이 깨졌으면 모름이다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
+    """
+    from roboframework.market import AssetClass, Instrument, Market
+    from roboframework.trading.accounts import AccountPaths
+    from roboframework.trading.records import encode_instrument
+
+    stock = encode_instrument(Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK))
+    file = AccountPaths(tmp_path).journal_file
+
+    def day(at: str, cash: int, price: int | None = 100, status: str = "run_finished") -> list[dict[str, Any]]:
+        money = {"currency": "KRW", "cash": str(cash), "available": str(cash)}
+        held = {"instrument": stock, "quantity": "10", "average_price": "90"}
+        prices = [] if price is None else [{"instrument": stock, "value": str(price)}]
+        taken = f"{at}T09:05:00+09:00"
+        account = {"mode": "paper", "taken_at": taken, "balances": [money], "positions": [held], "open_orders": []}
+        return [{"type": kind, "at": taken, "run": at, **more} for kind, more in (
+            ("run_started", {"day": at}), ("account_state", {"state": {"last_prices": prices}}),
+            ("snapshot", {"phase": "after", "snapshot": account}), (status, {}))]
+
+    def found(*records: Any) -> tuple[float, str, str] | None:
+        file.write_text("".join(json.dumps(line) + "\n" for part in records for line in (part if isinstance(part, list) else [part])))
+        return account_return(tmp_path, MONTH)
+
+    july, early, august = day("2024-07-31", 9_000), day("2024-08-01", 100), day("2024-08-30", 11_000, 150)
+    added = {"type": "transfer", "at": "2024-08-05T10:00:00+09:00", "amount": "2000"}
+    outside = [{**added, "at": f"{at}T10:00:00+09:00", "amount": "999"} for at in ("2024-07-31", "2024-08-31")]
+    # 10,000에서 12,500이 되었고 2,000은 넣은 돈이다. 앞 끝보다 뒤, 뒤 끝보다 앞의 입출금만 뺀다.
+    assert found(july, early, added, august) == (0.05, "2024-07-31", "2024-08-30")
+    assert found(july, early, added, august, outside[1]) == (0.05, "2024-07-31", "2024-08-30")
+    assert found(outside[0], july, added, august)[0] == pytest.approx(0.05 - 0.0999)
+    assert found(july, august, day("2024-08-31", 1, status="error"), day("2024-09-02", 5))[2] == "2024-08-30"
+    assert found(july, day("2024-08-30", 1, None)) is None and found(august) is None and found(july) is None
+    assert found(july, {**added, "type": "adopted"}, august) is None and found(july, {"type": "x"}, august) is None
+    file.write_text("{\n")
+    assert account_return(tmp_path, MONTH) is None and account_return(tmp_path / "none", MONTH) is None
+
+
+def test_the_report_shows_what_is_known(live: _Live, monkeypatch: pytest.MonkeyPatch) -> None:
+    """보고에 실제 계좌의 수익과 그 두 끝의 날, 1층 순위 1위의 번호를 참고로 적는다. 모르면 비우고 판정은 그대로 한다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
+    """
+    from roboframework.experiments.journal import ExperimentJournal
+
+    live.returns[live.candidate()] = 0.02
+    saved = live.places.root.with_name("saved")
+    shutil.copytree(live.places.root, saved)
+    names = ("account_return", "account_from", "account_to", "top_attempt")
+    live.look(FIRST)
+    report = read_report(live.places, MONTH)
+    assert [report.notes[name] for name in names] == [None, None, None, live.world.attempt]
+    shutil.rmtree(live.places.root)
+    shutil.copytree(saved, live.places.root)
+    real = retrain_change.account_month
+    monkeypatch.setattr(retrain_change, "account_month", lambda *given: replace(real(*given), actual=(-0.03, "2024-07-31", "2024-08-30")))
+
+    def broken(*_: object) -> None:
+        raise OSError("x")
+
+    monkeypatch.setattr(ExperimentJournal, "ranking", broken)
+    live.look(FIRST)
+    again = read_report(live.places, MONTH)
+    assert [again.notes[name] for name in names] == [-0.03, "2024-07-31", "2024-08-30", None]
+    assert (again.stage, again.action) == (report.stage, report.action) == ("judged", "add")
+
+
 def test_the_shape_and_the_difference_of_weights() -> None:
     """검사가 보는 비중의 모양과 두 정책의 차이. 수익은 없다.
 
@@ -1072,8 +1148,9 @@ def test_a_broken_month_does_not_register_again(fresh: _Live, tmp_path: Path, br
     assert (fresh.places.root / broken).read_text() == "{"
 
 
+@pytest.mark.parametrize("is_command", [True, False])
 @pytest.mark.parametrize("hours", [-1, 1])
-def test_the_later_of_a_registration_and_a_rollback_wins(live: _Live, tmp_path: Path, hours: int,
+def test_the_later_of_a_registration_and_a_rollback_wins(live: _Live, tmp_path: Path, hours: int, is_command: bool,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     """아직 들어가지 않은 등록은, 그 뒤에 되돌리면 버리고 알린다. 되돌린 뒤의 등록이면 되돌린 다음에 들어간다.
 
@@ -1082,9 +1159,19 @@ def test_the_later_of_a_registration_and_a_rollback_wins(live: _Live, tmp_path: 
     monkeypatch.setattr(retrain_change, "_DEFAULT_ROLL_START", dt.date(2024, 8, 1))
     before, _ = _added(live)
     three = live.learn(tmp_path / "three", "2024-09")
+    request = live.places.root / "requests/command-1.json"
+    if is_command and hours < 0:
+        ask_rollback(live.places, "command-1")
     assert _register(live, tmp_path / "three", three[:16], day=SECOND)["result"] == "waiting"
-    ask_rollback(live.places, "command-1")
-    _touch(live.places.root / "requests/command-1.json", _at(SECOND, dt.time(12 + hours)))
+    if is_command and hours > 0:
+        ask_rollback(live.places, "command-1")
+    if is_command:
+        # 명령은 이름으로 가리므로, 시계가 거꾸로여도 차례대로다.
+        assert "registration" in json.loads(request.read_text())
+        _touch(request, _at(SECOND, dt.time(12 - hours)))
+    else:
+        live.ask("command-1", action="rollback", month=MONTH, fingerprint=before[:16])
+        _touch(request, _at(SECOND, dt.time(12 + hours)))
     live.look(SECOND)
     now, codes = live.now_used, dict(live.notices())
     assert codes["request:command-1"].startswith("rolled_back:") and read_pending(live.places) is None
@@ -1171,6 +1258,36 @@ def test_a_block_with_a_broken_report_settles_the_model_on_trial(live: _Live) ->
     assert (live.now_used.fingerprint, live.now_used.stage, live.now_used.changed_by) == (new, "settled", "block")
 
 
+@pytest.mark.parametrize("name", ["_set_aside_report", "_report_unread", "tell_later", "write_report"])
+def test_a_cut_block_still_renews_the_broken_report(live: _Live, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """돌려 본 모델을 굳힌 앞뒤 어디서 끊겨도, 다음 살핌이 깨진 보고를 막힌 것으로 마저 새로 적고 그달의 후보까지 닫는다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
+    """
+    before, new = _added(live)
+    live.candidate(NEXT)
+    live.returns[before] = 0.05
+    live.look(LATER)
+    path = live.places.root / f"reports/{NEXT}.json"
+    path.write_text("{")
+    live.ask("a", action="block", month=NEXT, fingerprint=before[:16])
+
+    def dead(*_: object, **__: object) -> None:
+        raise _Dead
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Changes if name.startswith("_") else retrain_change, name, dead)
+        with pytest.raises(_Dead):
+            live.look(LATER, NIGHT)
+    assert (live.places.root / "requests/a.json").exists()
+    live.look(month_days("2024-10", HOLIDAYS)[1])
+    report, now = read_report(live.places, NEXT), live.now_used
+    assert (report.stage, report.reason, report.used, report.used_stage) == ("blocked", "report_broken", new, "added")
+    assert (now.fingerprint, now.stage, now.changed_by) == (new, "settled", "block")
+    assert path.with_suffix(".broken.json").read_text() == "{" and read_month(live.places, NEXT).ended
+    assert dict(live.notices())["request:a"] == "blocked" and not (live.places.root / "requests/a.json").exists()
+
+
 def test_strange_files_do_not_hide_a_request(live: _Live) -> None:
     """이름이 틀린 파일 300개와 폴더, 읽을 수 없는 파일 150개가 앞에 있어도 진짜 요청을 바로 듣는다.
 
@@ -1216,6 +1333,31 @@ def test_answers_survive_broken_notices(live: _Live) -> None:
     told = [item for item in live.notices() if item[0].startswith("request:")]
     assert told == [("request:one", f"rolled_back:{back}"), ("request:a-two", f"rolled_back:{live.now_used.policy}")]
     assert not (live.places.root / "untold.jsonl").exists()
+
+
+def test_a_broken_line_does_not_lose_the_other_answers(live: _Live) -> None:
+    """못 적은 알림의 파일에 깨진 줄이 섞여도 읽히는 줄은 옮기고 새 답은 덧붙는다. 깨진 줄은 옆에 남기고 한 번 알린다. 끝의 줄바꿈이
+    없어도 읽히는 줄은 잃지 않는다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
+    """
+    _added(live)
+    path, untold = live.places.root / "notices.jsonl", live.places.root / "untold.jsonl"
+    whole = path.read_text()
+    path.write_text("broken\n" + whole)
+    at = "2024-09-02T00:00:00+09:00"
+    line = lambda key, **more: json.dumps({"key": key, "code": "x", "at": at, **more})  # noqa: E731
+    wrong = ["{", "[]", line("no-code", code=1), line("no-time", at="x"), "\\udc80"]
+    untold.write_text("\n".join([line("one"), *wrong[:3], line("two"), *wrong[3:], "", line("three")]))
+    ask_rollback(live.places, "command-1")
+    live.look(SECOND)  # 알림이 아직 깨져 있어 답을 덧붙이기만 한다
+    assert json.loads(untold.read_text().splitlines()[-1])["key"] == "request:command-1"
+    assert not (live.places.root / "untold.broken.jsonl").exists()
+    path.write_text(whole)
+    live.look(SECOND, NIGHT)
+    keys = [key for key, _ in live.notices()][len(whole.splitlines()):]
+    assert keys == ["one", "two", "three", "request:command-1", f"untold_broken:{SECOND}"] and not untold.exists()
+    assert (live.places.root / "untold.broken.jsonl").read_text().splitlines() == wrong
 
 
 def test_the_answer_of_a_cut_rollback_comes_before_other_requests(live: _Live, monkeypatch: pytest.MonkeyPatch) -> None:

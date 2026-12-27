@@ -4,18 +4,31 @@
 """
 
 import hashlib
+import itertools
 import json
+import re
 import threading
 import time as time_module
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from roboframework.market import Market
+from roboframework.allocation import KisCostModel
+from roboframework.broker import OrderRequest, OrderSide, OrderStatus, OrderType
+from roboframework.market import AssetClass, Instrument, Market
+from roboframework.risk import AccountState, RiskLimits, review_orders
 from roboframework.services.commands import CommandResult
+from roboframework.services.order_preview import (
+    list_summary_message,
+    order_list_messages,
+    read_preview,
+    summary_message,
+)
 from roboframework.services.targets import TargetsLoop, TargetsServiceSettings, result_path
 from roboframework.services.telegram_folder import AutoRequest, StoredAnswer, TelegramFolder
 from roboframework.services.trading import (
@@ -24,6 +37,10 @@ from roboframework.services.trading import (
     TradingLoop,
     TradingServiceSettings,
 )
+from roboframework.trading.preview import preview_record
+from roboframework.trading.results import result_record
+from roboframework.trading.runner import RunStatus
+from roboframework.trading.split import is_unsplittable, split_sells
 
 KST = Market.KR.timezone
 DAY = date(2027, 1, 4)  # 월요일
@@ -1003,6 +1020,179 @@ def test_restart_reruns_an_unfinished_order_but_not_finished_steps(tmp_path: Pat
     world.at(kst(DAY, 9, 40))
 
     assert world.commands.names() == ["targets", "run"]
+
+
+def split_day(limits: RiskLimits, *, placed: int | None = None, statuses: tuple[OrderStatus, ...] = (),
+              held: dict[str, tuple[int, int]] | None = None, status: RunStatus = RunStatus.DONE) -> dict:
+    """주문 구성 요소의 나누기, 위험 관리, 결과 파일 함수로 만든 나눠 판 날의 회차 결과. placed는 낸 주문의 수, held는
+    종목마다 (보유, 가격)이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    given = held or {"000660": (3, 175000), "005930": (3000, 72000)}
+    stocks = [Instrument(symbol=symbol, market=Market.KR, asset_class=AssetClass.STOCK) for symbol in given]
+    prices = {stock: Decimal(given[stock.symbol][1]) for stock in stocks}
+    state = AccountState(
+        cash=Decimal(0), equity=Decimal(300_000_000), day_start_equity=Decimal(300_000_000),
+        baseline_equity=Decimal(300_000_000), holdings={stock: Decimal(given[stock.symbol][0]) for stock in stocks},
+        last_prices=prices, ordered_value_today=Decimal(0), order_count_today=0)
+    orders = [OrderRequest(client_order_id=f"20270104-daily-{number:03d}", instrument=stock, side=OrderSide.SELL,
+                           order_type=OrderType.MARKET, quantity=state.holdings[stock])
+              for number, stock in enumerate(stocks, 1)]
+    orders = split_sells(orders, state, limits)
+    decisions = review_orders(limits, state, orders, halted=False)
+    unsplittable = frozenset(order.client_order_id for order in orders if is_unsplittable(order, state, limits))
+    approved = [decision.request for decision in decisions if decision.approved][:placed]
+    done = [SimpleNamespace(order_id="1", request=request, status=status) for request, status in itertools.zip_longest(
+        approved, statuses[:len(approved)], fillvalue=OrderStatus.FILLED)]
+    result = SimpleNamespace(run_id="r", status=status, dry_run=False, message=None, issues=(), decisions=decisions,
+                             orders=done, adjusted=None, account=state, unsplittable=unsplittable,
+                             allocation=SimpleNamespace(trades={}, target_shares={}))
+    record = result_record(result, at=kst(DAY, 9, 2), exit_code=3)  # type: ignore[arg-type]
+    target = SimpleNamespace(target=SimpleNamespace(weights={}), attempt=None, cash=Decimal(1))
+    shown = preview_record(result, target=target, day=DAY, price_day=DAY, prices=prices,  # type: ignore[arg-type]
+                           cost_model=KisCostModel(stock_fee_rate=Decimal(0), etf_fee_rate=Decimal(0)))
+    return record | {"preview": shown}
+
+
+def result_lines(world: "World", record: dict) -> list[str]:
+    """그 결과 파일로 만든 주문 결과 알림의 첫 줄 뒤.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    (world.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+    return world.loop._result_text(DAY, CommandResult(3, "", ""), kst(DAY, 9, 1)).splitlines()[1:]
+
+
+def test_split_sells_are_told_per_stock(tmp_path: Path) -> None:
+    """나눠 판 매도의 조각은 결과 알림에서 종목마다 묶이고, 못 판 나머지와 낸 기록이 없는 조각을 그 아래에 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+    """
+    world = World(tmp_path)
+    lines = result_lines(world, split_day(RiskLimits(), statuses=(OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED)))
+    assert lines[0] == "주문 000660 sell 3: filled"
+    # 같은 회차의 미리 보기도 종목마다 하나이고 오늘 파는 수와 남는 수가 결과와 같다.
+    path = tmp_path / "preview.json"
+    path.write_text(json.dumps(split_day(RiskLimits())["preview"]))
+    preview = read_preview(path, DAY)
+    assert [(order.symbol, order.approved) for order in preview.orders] == [("000660", True), ("005930", True)]
+    whole = preview.orders[1]
+    assert whole.quantity + whole.rest == 3000 and whole.rest_amount == whole.rest * 72000
+    match = re.fullmatch(r"주문 005930 sell (\d+) \(주문 (\d+)개로 나눔\): partially_filled 1, filled (\d+)", lines[1])
+    assert match is not None and int(match[2]) == int(match[3]) + 1 == whole.pieces and int(match[1]) == whole.quantity
+    assert lines[2:] == [f"- 오늘 못 판 {3000 - int(match[1])}주: 하루 금액 한도. 다음 거래일에 다시 셈해 이어 판다."]
+
+    lines = result_lines(world, split_day(RiskLimits(), placed=2))
+    assert re.fullmatch(r"주문 005930 sell \d+ \(주문 1개로 나눔\): filled 1", lines[1])
+    assert re.fullmatch(r"- 낸 기록이 없는 주문 \d+개, \d+주", lines[2]) and lines[3].startswith("- 오늘 못 판")
+    lines = result_lines(world, split_day(RiskLimits(max_daily_order_value=Decimal(10**9)), placed=0))
+    assert len(lines) == 1 and lines[0].startswith("주문 005930 sell: 낸 기록이 없는 주문") and lines[0].endswith("3000주")
+    record = split_day(RiskLimits())
+    for decision in record["decisions"]:
+        decision |= {"approved": False, "reasons": ["halted"]}
+    assert result_lines(world, record | {"orders": []}) == ["거부 000660 sell 3: halted", "거부 005930 sell 3000: halted"]
+
+
+def test_a_sell_put_off_by_the_daily_limit_is_not_a_job_for_a_person(tmp_path: Path) -> None:
+    """처음 한도에서 16종목을 1,500만 원씩 모두 팔면 세 종목은 한 조각도 들지 못한다. 승인 글, 아침 목록, 결과 알림이 모두
+    하루 한도 때문이고 다음 거래일에 이어 판다고 적고, 주문 하나의 한도를 까닭으로 적지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path)
+    held = {f"{number:06d}": (200, 75000) for number in range(16)}
+    record = split_day(RiskLimits(), held=held)
+    path = tmp_path / "preview.json"
+    path.write_text(json.dumps(record["preview"]))
+    preview = read_preview(path, DAY)
+    assert [order.symbol for order in preview.orders if order.is_put_off] == ["000013", "000014", "000015"]
+    (listing,) = order_list_messages(preview, {})
+    assert "(매도 16, 매수 0)" in listing
+    assert listing.count("[오늘 못 팖: 하루 금액 한도. 다음 거래일에 이어 판다]") == 3
+    approval = summary_message(preview, {}, nth=1, total=3, expires_at=kst(DAY, 9))
+    morning = list_summary_message(preview, {}, order_at=kst(DAY, 9, 1))
+    for text in (listing, approval, morning):
+        assert "order_value" not in text and "주문 하나의 금액 한도" not in text
+    for text in (approval, morning):
+        assert "위험 관리: 16건 중 13건 통과, 3건 막힘\n오늘 다 팔지 못하는 종목: 16종목" in text
+        assert "이어 판다. 한도를 고치지 않아도 된다." in text
+    put_off = [line for line in result_lines(world, record) if line.startswith("오늘 못 판")]
+    assert put_off == [f"오늘 못 판 0000{number} sell 200: 하루 금액 한도. 다음 거래일에 다시 셈해 이어 판다." for number in (13, 14, 15)]
+
+
+@pytest.mark.parametrize("daily", [10**9, 10**7, 12 * 10**6])
+def test_a_sell_that_cannot_be_split_is_a_job_for_a_person(tmp_path: Path, daily: int) -> None:
+    """1주 값이 한도를 넘는 매도는 하루 한도에 함께 걸려도 이어 판다고 하지 않고 직접 팔라고 적는다. 표시가 없는 옛 파일의 글은 앞과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path)
+    record = split_day(RiskLimits(max_daily_order_value=Decimal(daily)), held={"000001": (3, 11_000_000)})
+    words = "1주 값이 한도를 넘어 내일도 팔리지 않는다. 증권사 앱에서 직접 판다"
+    assert result_lines(world, record) == [f"오늘 못 판 000001 sell 3: {words}."]
+    path = tmp_path / "preview.json"
+
+    def texts() -> tuple[str, str, str]:
+        path.write_text(json.dumps(record["preview"]))
+        preview = read_preview(path, DAY)
+        (listing,) = order_list_messages(preview, {})
+        return (listing, summary_message(preview, {}, nth=1, total=3, expires_at=kst(DAY, 9)),
+                list_summary_message(preview, {}, order_at=kst(DAY, 9, 1)))
+
+    listing, *summaries = texts()
+    assert f"[오늘 못 팖: {words}]" in listing
+    for text in summaries:
+        assert f"- 000001 매도: {words}" in text
+        assert "직접 팔아야 하는 종목: 1종목 (000001). 판 뒤에는 계좌를 다시 받아들여야" in text
+        assert "이어 판다" not in text and "오늘 다 팔지 못하는 종목" not in text
+
+    (shown,), (decision,) = record["preview"]["orders"], record["decisions"]
+    decision["reasons"] = ["halted"]
+    assert result_lines(world, record) == [f"오늘 못 판 000001 sell 3: halted. {words}."]
+    decision["reasons"] = shown["reasons"]
+    del shown["unsplittable"], decision["unsplittable"]
+    old = "\n".join([*texts(), *result_lines(world, record)])
+    assert words not in old and "직접 팔아야" not in old
+    assert ("이어 판다" in old) is (daily < 10**9)
+
+
+@pytest.mark.parametrize("reason", ["daily_loss", "total_loss"])
+def test_a_day_stopped_by_losses_still_asks_and_runs(tmp_path: Path, reason: str) -> None:
+    """매수가 모두 손실 한도에 막혀 나갈 주문이 없는 날에도 승인을 묻고, 승인하면 회차를 돌린 뒤 까닭을 한 번 쉬운 말로 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path)
+    world.commands.dry_run = CommandResult(3, "", "")
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    assert world.outbox()[-1]["kind"] == "confirmation"
+    world.answer("approved")
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    refused = [{"symbol": symbol, "side": "buy", "quantity": "1", "approved": False, "reasons": [reason]}
+               for symbol in ("005930", "000660")]
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "done", "orders": [], "decisions": refused, "issues": []}
+    first, *lines = result_lines(world, record)
+    which = "하루" if reason == "daily_loss" else "누적"
+    assert first.startswith(f"{which} 손실 한도에 닿아 오늘은 새로 사지 않았다. 매도는 막지 않는다. ")
+    assert ("오늘의 평가액을 적었으므로 더 잃지 않으면 다음 거래일에 풀린다." in first) is (reason == "daily_loss")
+    assert lines == [f"거부 {symbol} buy 1: {which} 손실 한도에 닿음" for symbol in ("005930", "000660")]
+
+
+@pytest.mark.parametrize(("status", "words"), [
+    (RunStatus.HALTED, "긴급 정지를 풀면 다음 거래일에"), (RunStatus.AUTO_OFF, "자동 투자를 다시 켜면 다음 거래일에")])
+def test_a_stopped_day_does_not_promise_to_go_on(tmp_path: Path, status: RunStatus, words: str) -> None:
+    """멈춘 날의 결과 알림은 다시 켜야 이어 판다고 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+    """
+    world = World(tmp_path)
+    held = {f"{number:06d}": (200, 75000) for number in range(14)} | {"000099": (3000, 72000)}
+    lines = [line for line in result_lines(world, split_day(RiskLimits(), held=held, status=status, placed=3))
+             if "이어 판다" in line]
+    assert len(lines) >= 2 and all(words in line for line in lines)
 
 
 def test_order_failure_without_result_file_is_reported(tmp_path: Path) -> None:

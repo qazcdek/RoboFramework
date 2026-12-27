@@ -4,6 +4,8 @@
 """
 
 import datetime as dt
+import json
+import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
@@ -41,8 +43,12 @@ _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _OPENS = dt.time(20, 55)
 _ENDS = dt.time(1)
 _KST = dt.timezone(dt.timedelta(hours=9))
+# 함께 굴리기의 1층 모델을 두는, 그달의 폴더 안의 자리. 아침의 모델 폴더와 다르다.
+# @doc: knowledge/semantic/design/EngineRetrain.md#97-함께-굴리기의-코드
+SHADOW_MODELS = "shadow-models"
 _TEST_FILE = "policy_test.json"
 _UNTOLD = "untold.jsonl"
+_UNTOLD_BROKEN = "untold.broken.jsonl"
 
 
 @dataclass(frozen=True)
@@ -268,7 +274,7 @@ def drop_copy(places: RetrainPlaces, month: str) -> None:
 
 def tidy_months(places: RetrainPlaces, month: str, at: dt.datetime) -> None:
     """month 앞의 달을 정리한다: 다 배우지 못한 채 남은 달(마지막 밤에 꺼져 있었음)은 `not_finished`로 건너뛴 것으로 하고,
-    끝난 달은 상태만 남긴다. 다 배우거나 검사를 지난 달은 판정이 끝날 때까지 사본만 지운다. 그래서 사본은 많아야 하나다.
+    끝난 달은 상태만 남긴다. 다 배우거나 검사를 지난 달은 판정이 끝날 때까지 사본과 함께 굴리기의 1층 모델만 지운다. 그래서 사본은 많아야 하나다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#94-단계-4의-코드
     """
@@ -283,6 +289,7 @@ def tidy_months(places: RetrainPlaces, month: str, at: dt.datetime) -> None:
         if state is not None and state.stage in ("data", "training"):
             state = end_month(places, state, "skipped", "not_finished", at)
         drop_copy(places, folder.name)
+        shutil.rmtree(folder / SHADOW_MODELS, ignore_errors=True)
         if state is not None and state.ended:
             for item in folder.iterdir():
                 if item.is_dir() and not item.is_symlink():
@@ -322,7 +329,7 @@ def tell_once(places: RetrainPlaces, key: str, code: str, at: dt.datetime) -> bo
 
 def tell_later(places: RetrainPlaces, key: str, code: str, at: dt.datetime) -> None:
     """이미 한 일을 알린다. `notices.jsonl`이 깨져 적을 수 없으면 `untold.jsonl`에 두고, 다음 살핌이 옮겨 적는다. 사람의 되돌리기와
-    막기가 깨진 알림에 막히지 않고, 답도 잃지 않게 한다.
+    막기가 깨진 알림에 막히지 않고, 답도 잃지 않게 한다. 그 파일에 깨진 줄이 섞여 있어도 덧붙인다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
     """
@@ -330,24 +337,51 @@ def tell_later(places: RetrainPlaces, key: str, code: str, at: dt.datetime) -> N
         tell_once(places, key, code, at)
     except (AgentFileError, ValueError):
         path = places.root / _UNTOLD
-        trim_unfinished_line(path)
-        if not any(line.get("key") == key for line in read_lines(path, _MAX_BYTES)):
+        # 줄바꿈 없이 끝난 줄에 새 줄이 붙지 않게 한다. 잘라 내지 않는다(읽히는 줄일 수 있음).
+        if path.is_file() and not path.is_symlink() and path.read_bytes()[-1:] not in (b"", b"\n"):
+            with path.open("ab") as stream:
+                stream.write(b"\n")
+        if not any(line["key"] == key for line in _read_untold(path)[0]):
             append_line(path, {"key": key, "code": code, "at": at.isoformat()})
 
 
-def tell_untold(places: RetrainPlaces) -> None:
-    """`untold.jsonl`의 줄을 알릴 일로 옮긴다. 아직 적을 수 없으면 그대로 둔다. 옮기다 끊겨도 같은 줄은 한 번이다.
+def _read_untold(path: Path) -> tuple[list[Mapping[str, str]], list[bytes]]:
+    """`untold.jsonl`의 읽히는 줄과 깨진 줄. 줄바꿈 없이 끝난 마지막 줄도 깨진 줄로 본다."""
+    good, broken = [], []
+    for raw in path.read_bytes().splitlines() if path.is_file() and not path.is_symlink() else ():
+        try:
+            line = json.loads(raw)
+            if not all(isinstance(line[name], str) for name in ("key", "code", "at")):
+                raise ValueError("wrong line")
+            dt.datetime.fromisoformat(line["at"])
+        except (KeyError, RecursionError, TypeError, ValueError):
+            broken.append(raw)
+        else:
+            good.append(line)
+    return good, [raw for raw in broken if raw.strip()]
+
+
+def tell_untold(places: RetrainPlaces, at: dt.datetime) -> None:
+    """`untold.jsonl`의 줄을 알릴 일로 옮긴다. 아직 적을 수 없으면 그대로 둔다. 옮기다 끊겨도 같은 줄은 한 번이다. 깨진 줄은
+    `untold.broken.jsonl`에 덧붙여 남기고 알린다.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
     """
     path = places.root / _UNTOLD
+    good, broken = _read_untold(path)
     try:
-        lines = read_lines(path, _MAX_BYTES)
-        for line in lines:
+        for line in good:
             tell_once(places, line["key"], line["code"], dt.datetime.fromisoformat(line["at"]))
-    except (AgentFileError, KeyError, TypeError, ValueError):
+        if broken:
+            tell_once(places, f"untold_broken:{at.astimezone(_KST):%Y-%m-%d}", "broken", at)
+    except (AgentFileError, ValueError):
         return
-    if lines:
+    if broken:
+        with (places.root / _UNTOLD_BROKEN).open("ab") as aside:
+            aside.write(b"".join(raw + b"\n" for raw in broken))
+            aside.flush()
+            os.fsync(aside.fileno())
+    if good or broken:
         path.unlink()
 
 

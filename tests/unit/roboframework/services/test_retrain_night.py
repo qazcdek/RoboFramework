@@ -8,6 +8,7 @@
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -284,7 +285,7 @@ def test_a_failure_is_told_once_and_not_where_agents_read(on: dict[str, str]) ->
         for name in ("retrain", "retrain-evening"):
             assert cli("ended", failed, FakeSystemctl(), job=name, now=now)[0] == 0
     assert root.stat().st_mode & 0o777 == 0o700
-    texts = [retrain_notices.write_up(notice, root, is_auto=False)[0] for notice in retrain_notices.read_notices(root)]
+    texts = [retrain_notices.write_up(notice, root, is_auto=False)[0] for notice in retrain_notices.NoticeReader(root).read(math.inf)]
     assert len(texts) == 4 and all("시간 한도" in text for text in texts)
     assert "저녁(18:10)" in texts[1] and "roboframework-agent-retrain-evening" in texts[1]
     assert list(Path(on["ROBOFRAMEWORK_AGENTS_DIR"]).iterdir()) == []

@@ -79,6 +79,8 @@ def preview_record(
             entry["original_quantity"] = (
                 entry["quantity"] if request.side is OrderSide.SELL else _text(abs(original.get(instrument, 0)))
             )
+        if request.client_order_id in result.unsplittable:
+            entry["unsplittable"] = True
         parent = parent_order_id(request.client_order_id)
         if parent != request.client_order_id:
             whole = merged.setdefault((parent, decision.approved), entry)

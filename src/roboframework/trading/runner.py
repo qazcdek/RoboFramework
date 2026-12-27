@@ -38,7 +38,7 @@ from roboframework.trading.records import (
     encode_snapshot,
     encode_state,
 )
-from roboframework.trading.split import split_sells
+from roboframework.trading.split import is_unsplittable, split_sells
 
 _SEOUL = ZoneInfo("Asia/Seoul")
 _RUN_NAME = re.compile(r"[a-z0-9-]+")
@@ -85,6 +85,7 @@ class RunResult:
     account: AccountState | None = None
     allocation: Allocation | None = None
     adjusted: AdjustedTrades | None = None
+    unsplittable: frozenset[str] = frozenset()
 
 
 class _Stop(Exception):
@@ -337,6 +338,9 @@ class OrderRunner:
         limits = self._gate.limits()
         if limits is not None:
             orders = split_sells(orders, state, limits)
+            progress.unsplittable = frozenset(
+                order.client_order_id for order in orders if is_unsplittable(order, state, limits)
+            )
         decisions = self._gate.review(state, orders)
         progress.decisions = decisions
         if self._gate.is_halted():
@@ -527,6 +531,7 @@ class _Progress:
         self.account: AccountState | None = None
         self.allocation: Allocation | None = None
         self.adjusted: AdjustedTrades | None = None
+        self.unsplittable: frozenset[str] = frozenset()
 
     def result(self) -> RunResult:
         return RunResult(
@@ -539,4 +544,5 @@ class _Progress:
             account=self.account,
             allocation=self.allocation,
             adjusted=self.adjusted,
+            unsplittable=self.unsplittable,
         )

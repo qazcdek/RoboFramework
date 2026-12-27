@@ -13,9 +13,10 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -25,13 +26,19 @@ from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import (
     PreviewError,
+    goes_on,
+    is_put_off,
+    limit_text,
     list_summary_message,
+    loss_notes,
     order_list_messages,
     read_names,
     read_preview,
     read_previous_day,
+    reason_names,
     summary_message,
     target_method,
+    unsplittable_text,
 )
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.session_check import (
@@ -51,6 +58,7 @@ from roboframework.services.telegram_folder import (
 )
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
+from roboframework.trading.split import parent_order_id
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -151,6 +159,8 @@ ASKED_UNWRITTEN = "asked targets unwritten"
 # 그날을 끝낸다는 것을 상태 파일에 적지 못했고 아직 이어 갈 시간이 있을 때 알림에 붙이는 글(13.5.3).
 # @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
 RESTART_TEXT = "상태를 적지 못했으므로 서비스를 다시 띄우면 이어 간다."
+# 하루 손실로 막힌 날의 회차가 돈 뒤. 그 회차가 평가액을 적어 다음 거래일의 기준이 된다(EngineTrading.md 5.1).
+_FREED_AFTER_RUN = "오늘의 평가액을 적었으므로 더 잃지 않으면 다음 거래일에 풀린다."
 _APPROVALS = (None, "approved", "rejected", "expired", "skipped")
 _FEEDBACK_REQUEST_ID = re.compile(r"(?:trade|list)-([0-9]{4}-[0-9]{2}-[0-9]{2})-([rc])[1-9][0-9]{0,2}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -1459,18 +1469,43 @@ class TradingLoop:
         lines = [f"[매매] {day} 주문 결과: {record.get('status')} (종료 코드 {code})"]
         if record.get("message"):
             lines.append(f"메시지: {record['message']}")
+        refused = [item for item in record.get("decisions") or [] if not item.get("approved", True)]
+        lines += loss_notes(
+            [str(reason) for item in refused for reason in item.get("reasons") or []], _FREED_AFTER_RUN, is_past=True
+        )
+        split = _split_lines(record)
         for order in record.get("orders") or []:
+            if (whole := _whole_name(order)) is not None:
+                lines += split.pop(whole, [])
+                continue
             lines.append(
                 f"주문 {order.get('symbol')} {order.get('side')} {order.get('quantity')}: "
                 f"{order.get('status')}"
             )
         for decision in record.get("decisions") or []:
             if not decision.get("approved", True):
-                reasons = ", ".join(decision.get("reasons") or [])
+                if (whole := _whole_name(decision)) is not None:
+                    lines += split.pop(whole, [])
+                    continue
+                if decision.get("unsplittable") is True and decision.get("side") == "sell":
+                    lines.append(
+                        f"오늘 못 판 {decision.get('symbol')} sell {decision.get('quantity')}: "
+                        f"{unsplittable_text(decision.get('reasons') or [])}."
+                    )
+                    continue
+                if is_put_off(decision.get("side"), decision.get("quantity"), decision.get("reasons") or []):
+                    lines.append(
+                        f"오늘 못 판 {decision.get('symbol')} {decision.get('side')} {decision.get('quantity')}: "
+                        f"{limit_text(decision['reasons'])}.{_later(record)}"
+                    )
+                    continue
+                reasons = reason_names(decision.get("reasons") or [])
                 lines.append(
                     f"거부 {decision.get('symbol')} {decision.get('side')} "
                     f"{decision.get('quantity')}: {reasons}"
                 )
+        for left in split.values():  # 하나도 내지 못한 나눈 매도
+            lines += left
         for issue in record.get("issues") or []:
             lines.append(f"문제 {issue.get('kind')} {issue.get('symbol') or '-'}: {issue.get('detail')}")
         if result.code not in (0, 3) and result.last_error_line:
@@ -1602,6 +1637,65 @@ def _write_problem(error: Exception) -> str:
 
 def _order_started(state: TradingDayState) -> bool:
     return (state.order or {}).get("status") == "started"
+
+
+def _whole_name(item: Mapping[str, Any]) -> str | None:
+    """나눠 판 매도의 조각이면 나누기 앞의 이름. 아니면 None이다."""
+    name = item.get("client_order_id")
+    if not isinstance(name, str) or "." not in name:
+        return None
+    whole = parent_order_id(name)
+    return None if whole == name else whole
+
+
+def _split_lines(record: Mapping[str, Any]) -> dict[str, list[str]]:
+    """나눠 판 매도마다 결과 알림의 줄(13.5). 나눈 것이 없으면 비었다."""
+    orders: dict[str, list[Mapping[str, Any]]] = {}
+    decisions: dict[str, list[Mapping[str, Any]]] = {}
+    for found, items in ((orders, record.get("orders") or []), (decisions, record.get("decisions") or [])):
+        for item in items:
+            if (whole := _whole_name(item)) is not None:
+                found.setdefault(whole, []).append(item)
+    lines = {}
+    for whole in dict.fromkeys([*orders, *decisions]):
+        placed, judged = orders.get(whole, []), decisions.get(whole, [])
+        first = (placed or judged)[0]
+        about = f"{first.get('symbol')} {first.get('side')}"
+        told = []
+        if placed:
+            counts: dict[str, int] = {}
+            for order in placed:
+                counts[str(order.get("status"))] = counts.get(str(order.get("status")), 0) + 1
+            shown = ", ".join(f"{status} {n}" for status, n in counts.items())
+            told.append(f"주문 {about} {_quantity(placed)} (주문 {len(placed)}개로 나눔): {shown}")
+        names = {order.get("client_order_id") for order in placed}
+        lost = [item for item in judged if item.get("approved", True) and item.get("client_order_id") not in names]
+        if lost:
+            # 내지 않았거나 답을 모르는 것이다. 어느 쪽인지는 결과 파일이 가르지 않는다.
+            told.append(f"{'- ' if placed else f'주문 {about}: '}낸 기록이 없는 주문 {len(lost)}개, {_quantity(lost)}주")
+        refused = [item for item in judged if not item.get("approved", True)]
+        if refused:
+            reasons = list(dict.fromkeys(str(reason) for item in refused for reason in item.get("reasons") or []))
+            if not placed and not lost:
+                told.append(f"거부 {about} {_quantity(refused)}: {', '.join(reasons)}")
+            else:
+                later = _later(record) if goes_on(reasons) else ""
+                told.append(f"- 오늘 못 판 {_quantity(refused)}주: {limit_text(reasons)}.{later}")
+        lines[whole] = told
+    return lines
+
+
+def _later(record: Mapping[str, Any]) -> str:
+    # 멈춘 날에는 저절로 이어지지 않는다. 사람이 풀어야 다음 거래일의 회차가 돈다.
+    start = {"halted": "긴급 정지를 풀면 ", "auto_off": "자동 투자를 다시 켜면 "}.get(str(record.get("status")), "")
+    return f" {start}다음 거래일에 다시 셈해 이어 판다."
+
+
+def _quantity(items: Sequence[Mapping[str, Any]]) -> str:
+    try:
+        return f"{sum((Decimal(str(item.get('quantity'))) for item in items), Decimal(0)).normalize():f}"
+    except ArithmeticError:
+        return "?"
 
 
 def _command_failure(result: CommandResult) -> str:

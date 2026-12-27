@@ -6,6 +6,7 @@
 import random
 import statistics
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +22,8 @@ from roboframework.trading import OrderJournal, OrderRunner, RunStatus
 from roboframework.trading.adjust import OrderAdjust
 from roboframework.trading.compare import CompareRow, DayComparison, summarize
 from roboframework.trading.preview import preview_record
-from roboframework.trading.split import PRICE_LIMITS, parent_order_id, split_sells
+from roboframework.trading.results import result_record
+from roboframework.trading.split import PRICE_LIMITS, is_unsplittable, parent_order_id, split_sells
 from roboframework.trading.targets import TargetFile
 
 NOW = datetime(2026, 12, 24, 0, 0, tzinfo=UTC)
@@ -330,6 +332,52 @@ def test_preview_shows_one_line_per_stock(account, adjusted: bool) -> None:
         for i, q in ((B, 100), (A, 769), (A, 769))
     )
     assert Decimal(record["cash_after"]) == Decimal(1_000_000) + Decimal(16_380_000) - costs
+
+
+def test_unsplittable_only_when_one_share_is_over_the_limit() -> None:
+    """1주 값이 두 한도 가운데 작은 쪽을 넘는 매도만 나눌 수 없다. 매수와 가격을 모르는 매도는 아니다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
+    """
+    state = _state({A: 10_000_000, B: 10_000_001}, {A: 3, B: 1, C: 1})
+    limits = RiskLimits()
+    assert not is_unsplittable(_order(A, 3, 1), state, limits)
+    assert is_unsplittable(_order(B, 1, 2), state, limits)
+    assert not is_unsplittable(_order(B, 1, 2, OrderSide.BUY), state, limits)
+    assert not is_unsplittable(_order(C, 1, 3), state, limits)
+    assert is_unsplittable(_order(A, 1, 1), state, RiskLimits(max_daily_order_value=Decimal(9_000_000)))
+
+
+def test_unsplittable_mark_is_the_only_difference(account) -> None:
+    """나눌 수 없는 매도의 항목에만 칸 하나가 붙는다. 없는 날은 칸이 없고, 주문 기록에는 어느 날에도 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
+    """
+    day = date(2026, 12, 24)
+    target = TargetFile(attempt=None, target=CASH_ONLY, cash=Decimal(1))
+
+    def shown(result) -> tuple[list[dict], list[dict]]:
+        preview = preview_record(result, target=target, day=day, price_day=day, prices=account.prices,
+                                 cost_model=ZeroCostModel())
+        return preview["orders"], result_record(result, at=NOW, exit_code=3)["decisions"]
+
+    plain = account.run(dry_run=True)
+    assert plain.unsplittable == frozenset()
+    assert not any("unsplittable" in item for items in shown(plain) for item in items)
+
+    # B 1주가 1,000만 1원이 되었다. A는 앞처럼 나뉜다.
+    account.prices = {A: PRICE, B: Decimal(10_000_001)}
+    result = account.run()
+    assert result.unsplittable == {"20261224-daily-002"}
+    orders, decisions = shown(result)
+    for items in (orders, decisions):
+        marked = [item for item in items if "unsplittable" in item]
+        assert [(item["symbol"], item["approved"], item["unsplittable"]) for item in marked] == [("000002", False, True)]
+        # 칸을 떼면 표시가 없던 때와 같다.
+        for item in items:
+            item.pop("unsplittable", None)
+    assert (orders, decisions) == shown(replace(result, unsplittable=frozenset()))
+    assert "unsplittable" not in account.journal.path.read_text(encoding="utf-8")
 
 
 def test_compare_counts_the_pieces_as_one_order() -> None:

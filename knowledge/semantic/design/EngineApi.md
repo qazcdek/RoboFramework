@@ -220,7 +220,7 @@
 - `settings_ok`: 위험 관리 설정이 읽히는지. 거짓이면 `"status": "broken"`이고 `halt`·`limits`·`used`는 `null`, `problem`에 까닭이 있다. `halted`는 경우에 따라 다르다.
   - 설정 파일이 있지만 망가짐: 매매 회차도 같은 파일을 읽어 모든 주문을 거부하므로 `halted`가 참이다(2.7의 `stop_failed_settings_broken`과 같은 사정).
   - API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없음: API는 매매 쪽의 설정을 모르므로 `halted`가 `null`(정지 여부 모름)이다. 화면은 `null`을 "정지 여부 모름"으로 보인다. 이때 2.7은 `stop_not_applied`다.
-- `used`: 오늘(한국 날짜) 낸 주문 금액과 수(결과를 모르는 주문 포함), 오늘의 하루 시작 평가액(오늘 회차가 없으면 `null`), 기준 평가액.
+- `used`: 오늘(한국 날짜) 낸 주문 금액과 수(결과를 모르는 주문 포함), 오늘의 하루 시작 평가액(앞 거래일의 평가액에 그 뒤의 입출금을 더한 값, [주문 5.1](EngineTrading.md#51-기준-평가액과-하루-시작-평가액). 오늘 평가액을 남긴 회차가 없으면 `null`), 기준 평가액.
 
 ### 2.7 POST /v1/safety/stop
 

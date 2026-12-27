@@ -25,6 +25,7 @@ from roboframework.services.order_preview import (
     read_names,
     read_preview,
     read_previous_day,
+    revised_summary_message,
     summary_message,
     target_method,
 )
@@ -127,6 +128,107 @@ def test_first_day_with_buys_only(tmp_path: Path) -> None:
     assert lines[-4:] == ["기준가 2026-12-23 종가, 모델 시도 33", RULE_NOTE, "", "위험 관리: 2건 중 2건 통과, 0건 막힘"]
 
 
+def split_sell(quantity: str, price: str, pieces: int, *, held: str, rest: str = "0", reasons: tuple[str, ...] = ()) -> list[dict]:
+    """나눠 파는 매도의 미리 보기 항목(통과한 합과, 있으면 막힌 나머지).
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    items = [order("005930", "sell", quantity, price) | {"pieces": pieces}]
+    if rest != "0":
+        items.append(order("005930", "sell", rest, price, approved=False, reasons=reasons) | {"pieces": 1})
+    return [item | {"held_before": held, "target_weight": "0"} for item in items]
+
+
+def test_a_partly_sold_stock_is_one_line(tmp_path: Path) -> None:
+    """하루 한도에 걸려 일부만 파는 종목은 한 종목으로 세고, 오늘 파는 수와 남는 수와 까닭을 적는다. 현금 줄의 합은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    names = read_names(_data_with_names(tmp_path), DAY)
+    sells = split_sell("1300", "72000", 13, held="3000", rest="1700", reasons=("order_value", "daily_order_value"))
+    orders = [sells[0], order("000660", "sell", "3", "175000") | {"held_before": "3", "target_weight": "0"}, sells[1]]
+    content = preview(orders, equity="216525000", cash_before="0", cash_after="94000000", target_cash="1")
+    loaded = read_preview(_written(tmp_path, content), DAY)
+    previous = PreviousDay(day=date(2026, 12, 23), equity=Decimal(216525000), transfers=Decimal(0))
+
+    (listing,) = order_list_messages(loaded, names)
+    assert listing.splitlines() == [
+        "[매매] 2026-12-24 주문 목록 (매도 2, 매수 0)", "매도",
+        "- 삼성전자(005930) 매도 1300주 93,600,000원 (3000주 → 1700주) [주문 13개로 나눔]"
+        " [남는 1700주 122,400,000원은 오늘 못 팖: 하루 금액 한도]",
+        "- SK하이닉스(000660) 매도 3주 525,000원 (3주 → 0주)",
+    ]
+    lines = summary_message(loaded, names, nth=1, total=3, expires_at=EXPIRES, previous=previous).splitlines()
+    assert "매수 0종목 0원 / 매도 2종목 94,125,000원 (위험 관리를 통과한 것만)" in lines
+    assert "모두 파는 종목: 1종목 (SK하이닉스(000660))" in lines
+    assert "- 위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: -122,400,000원" in lines
+    assert "- 그 밖(막힌 매수, 주 단위 나머지, 수수료·세금 등): -125,000원" in lines
+    assert "- 오늘 다 팔지 못하는 종목이 1개 있다. 다음 거래일에 그날의 보유와 목표로 다시 셈해 이어 판다. 한도를 고치지 않아도 된다." in lines
+    assert lines[-3:] == [
+        "위험 관리: 2건 중 2건 통과, 0건 막힘", "오늘 다 팔지 못하는 종목: 1종목",
+        "- 삼성전자(005930) 오늘 1300주, 남는 1700주(하루 금액 한도)"]
+
+
+def test_split_sells_only_promise_what_holds(tmp_path: Path) -> None:
+    """다 팔리는 나눈 매도에는 남는 수가 없고, 하루 한도가 아닌 까닭이면 이어 판다고 하지 않는다. 모두 막히면 막힌 매도 하나다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    def texts(orders: list[dict]) -> tuple[str, str]:
+        loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+        return order_list_messages(loaded, {})[0], summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+
+    listing, summary = texts(split_sell("300", "72000", 3, held="300"))
+    assert listing.splitlines()[-1] == "- 005930 매도 300주 21,600,000원 (300주 → 0주) [주문 3개로 나눔]"
+    assert "다 팔지 못하는" not in summary and "경고" not in summary
+    listing, summary = texts(split_sell("100", "72000", 1, held="300", rest="200", reasons=("daily_order_count", "oversell")))
+    assert "하루 주문 수 한도, oversell" in listing and "나눔" not in listing
+    assert "다 팔지 못하는 종목이 1개 있다." in summary and "이어 판다" not in summary
+    halted = split_sell("300", "72000", 3, held="300")[0] | {"approved": False, "reasons": ["halted"]}
+    listing, summary = texts([halted])
+    assert "(매도 1, 매수 0)" in listing and "[위험 관리가 막음: halted]" in listing
+    assert "1건 중 0건 통과, 1건 막힘" in summary
+
+
+def test_a_single_share_over_the_limit_is_not_put_off(tmp_path: Path) -> None:
+    """1주짜리 매도와 매수는 두 한도에 함께 걸려도 이어 판다고 하지 않고, 하루 한도에만 걸린 작은 매도의 글은 앞과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    both = ("order_value", "daily_order_value")
+    orders = [order("005930", "sell", "1", "11000000", approved=False, reasons=both),
+              order("000660", "buy", "9", "2000000", approved=False, reasons=both),
+              order("247540", "sell", "9", "20000", approved=False, reasons=("daily_order_value",))]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+    (listing,) = order_list_messages(loaded, {})
+    assert listing.count("[위험 관리가 막음: order_value, daily_order_value]") == 2
+    assert "[위험 관리가 막음: daily_order_value]" in listing
+    assert "이어 판다" not in listing + summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+
+
+def test_a_day_of_many_split_sells_still_fits(tmp_path: Path) -> None:
+    """현금만 드는 날에 많은 종목이 나뉘어도 요약은 길이 한도에 든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [item | {"symbol": f"{number:06d}"} for number in range(60) for item in split_sell(
+        "100", "72000", 2, held="300", rest="200", reasons=("order_value", "daily_order_value", "daily_order_count"))]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+    names = {f"{number:06d}": "이름이아주아주긴종목" * 3 for number in range(60)}
+    summary = summary_message(loaded, names, nth=1, total=3, expires_at=EXPIRES)
+    assert "- 외 55종목" in summary and "오늘 다 팔지 못하는 종목: 60종목" in summary
+
+
+@pytest.mark.parametrize("pieces", ["2", True, -1, None])
+def test_wrong_pieces_are_refused(tmp_path: Path, pieces: object) -> None:
+    """`pieces`가 0 이상의 정수가 아니면 메시지를 만들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    with pytest.raises(PreviewError, match="pieces"):
+        read_preview(_written(tmp_path, preview([order("005930", "sell", "1", "1") | {"pieces": pieces}])), DAY)
+
+
 def test_day_with_sells_lists_sells_first(tmp_path: Path) -> None:
     """매도가 섞인 날: 매도를 먼저, 각각 금액이 큰 차례로 적고 요약에 매도 수와 금액이 있다.
 
@@ -225,6 +327,37 @@ def test_blocked_orders_are_marked_and_warned(tmp_path: Path) -> None:
     assert "- 주문 뒤 현금이 모자랄 수 있다(-500,000원)." in summary
     assert "- 기준가가 9일 전 것이다." in summary
     assert "- 주문 명령이 알린 문제: stale_price 000660 old" in summary
+
+
+@pytest.mark.parametrize(("reasons", "names", "is_daily", "is_total"), [
+    (("daily_loss",), "하루 손실 한도에 닿음", True, False),
+    (("total_loss", "cash"), "누적 손실 한도에 닿음, cash", False, True),
+    (("daily_loss", "total_loss"), "하루 손실 한도에 닿음, 누적 손실 한도에 닿음", True, True),
+    (("cash",), "cash", False, False),
+])
+def test_a_loss_limit_is_told_in_plain_words(
+    tmp_path: Path, reasons: tuple[str, ...], names: str, is_daily: bool, is_total: bool
+) -> None:
+    """손실 한도로 매수가 막힌 날은 코드 이름 대신 쉬운 말로 적고, 하루 손실이면 승인해야 풀린다는 것을 승인 글에만 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [order(symbol, "buy", "3", "72000", approved=False, reasons=reasons) for symbol in ("005930", "000660")]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+    (listing,) = order_list_messages(loaded, {})
+    assert listing.count(f"[위험 관리가 막음: {names}]") == 2
+    approval = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    morning = list_summary_message(loaded, {}, order_at=EXPIRES)
+    revised = revised_summary_message(loaded, {})
+    for text in (approval, morning, revised):
+        assert f"- 005930 매수: {names}" in text
+        assert text.count("- 하루 손실 한도에 닿아 오늘은 새로 사지 않는다.") == is_daily
+        assert text.count("- 누적 손실 한도에 닿아 오늘은 새로 사지 않는다.") == is_total
+        assert text.count("더 잃지 않으면 다음 거래일에 풀린다.") == is_daily
+        assert "daily_loss" not in text and "total_loss" not in text
+    assert ("나갈 주문이 없어도 승인해야 오늘의 평가액이 남아" in approval) is is_daily
+    assert "승인해야" not in morning + revised
+    assert ("오늘의 주문 회차가 돌면" in morning) is is_daily
 
 
 def test_unfilled_reasons_and_missing_attempt(tmp_path: Path) -> None:

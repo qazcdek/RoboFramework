@@ -98,6 +98,18 @@ def check_at(moment: dt.datetime) -> Check | None:
     return Check(local.date(), f"{local.date()} {'evening' if local.time() < _NIGHT else 'night'}")
 
 
+# 요청에 등록의 이름이 없다(버튼).
+_UNNAMED: Any = object()
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """되돌리라고 한 때와, 그때 기다리던 등록의 이름(명령만 적는다. 없었으면 None)."""
+
+    at: dt.datetime
+    registration: Any
+
+
 class Changes:
     """살핌 하나에서 하는 바꾸기. `run.lock`을 쥔 채로만 부른다.
 
@@ -114,7 +126,7 @@ class Changes:
         """앞의 바꾸기를 마저 적고, 요청, 기다리는 등록, 앞 살핌의 판정의 차례로 한다. 가리키는 파일이 깨졌으면 아무것도 바꾸지
         않는다(등록을 읽는 쪽이 `registration_broken`으로 알림). 요청 앞에서 하는 일은 깨진 보고, 상태, 알림에 멈추지 않는다."""
         drop_leftovers(self.places)
-        tell_untold(self.places)
+        tell_untold(self.places, self.now())
         if not self._is_readable():
             return
         self._finish_registered()
@@ -171,31 +183,38 @@ class Changes:
                 action, month, start = found["action"], found["month"], found["fingerprint"]
                 if action not in REQUESTS or not isinstance(month, str) or not re.fullmatch(r"[0-9a-f]{16}", start):
                     raise ValueError("wrong request")
+                # 명령은 그때 기다리던 등록의 이름(없으면 None)을 적는다. 버튼에는 없어 요청 파일의 시각으로 가린다.
+                named = found.get("registration", _UNNAMED)
+                if named is not _UNNAMED and named is not None and not isinstance(named, str):
+                    raise ValueError("wrong registration")
             except (AgentFileError, KeyError, TypeError, ValueError):
                 broken.append(path)
             else:
-                good.append((path, action, month, start))
+                good.append((path, action, month, start, named))
         # 바꾼 바로 뒤에 끊긴 요청의 답이 먼저다. 다른 요청이 가리키는 파일을 또 바꾸면 그 답을 알 수 없다.
         good.sort(key=lambda item: (item[0].stem != done, item[0].name))
-        for path, action, month, start in good[:_MOST_REQUESTS]:
-            asked_at = dt.datetime.fromtimestamp(path.lstat().st_mtime, dt.UTC)
-            tell_later(self.places, f"request:{path.stem}", self._answer(path.stem, action, month, start, asked_at), self.now())
+        for path, action, month, start, named in good[:_MOST_REQUESTS]:
+            asked = _Asked(dt.datetime.fromtimestamp(path.lstat().st_mtime, dt.UTC), named)
+            tell_later(self.places, f"request:{path.stem}", self._answer(path.stem, action, month, start, asked), self.now())
             path.unlink(missing_ok=True)
         for path in sorted(broken)[:_MOST_REQUESTS]:
             tell_later(self.places, f"request:{path.stem}", "broken", self.now())
             path.unlink(missing_ok=True)
 
-    def _answer(self, name: str, action: str, month: str, start: str, asked_at: dt.datetime) -> str:
+    def _answer(self, name: str, action: str, month: str, start: str, asked: "_Asked") -> str:
         pointer = read_pointer(self.places)
         if pointer is None:
             return "stale"
         if pointer.request == name:  # 바꾼 바로 뒤에 끊겼다.
-            return "blocked" if pointer.changed_by == "block" else f"rolled_back:{pointer.policy}"
+            if pointer.changed_by != "block":
+                return f"rolled_back:{pointer.policy}"
+            self._finish_block(pointer)
+            return "blocked"
         if action == "block":
             try:
                 report = read_report(self.places, month) if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month) else None
             except AgentFileError:
-                return self._block_unread(pointer, name, month, start, asked_at)
+                return self._block_unread(pointer, name, month, start, asked)
             if report is None or report.next is None or report.next[:16] != start or report.action not in ("add", "rollback",
                                                                                                            "settle"):
                 return "stale"
@@ -211,15 +230,15 @@ class Changes:
                 return "stale"
         elif pointer.previous is None or pointer.month != month or pointer.previous.fingerprint[:16] != start:
             return "stale"
-        return self._roll_back(pointer, name, asked_at)
+        return self._roll_back(pointer, name, asked)
 
-    def _roll_back(self, pointer: Pointer, name: str, asked_at: dt.datetime) -> str:
-        self._drop_earlier_registration(asked_at)
+    def _roll_back(self, pointer: Pointer, name: str, asked: "_Asked") -> str:
+        self._drop_earlier_registration(asked)
         back = swapped_back(pointer, by="rollback", at=self.now(), used_from=self._used_from, request=name)
         write_pointer(self.places, back)
         return f"rolled_back:{back.policy}"
 
-    def _drop_earlier_registration(self, asked_at: dt.datetime) -> None:
+    def _drop_earlier_registration(self, asked: "_Asked") -> None:
         """되돌리라고 하기 앞에 한 등록은 넣지 않는다. 넣으면 사람이 방금 되돌린 것이 뒤집힌다. 읽을 수 없는 등록도 치운다."""
         try:
             waiting = read_pending(self.places)
@@ -227,7 +246,11 @@ class Changes:
             tell_later(self.places, f"registration_dropped:{self.check.slot}", "broken", self.now())
             set_aside_pending(self.places)
             return
-        if waiting is not None and dt.datetime.fromisoformat(waiting.changed_at) <= asked_at:
+        if waiting is None:
+            return
+        is_earlier = dt.datetime.fromisoformat(waiting.changed_at) <= asked.at if asked.registration is _UNNAMED else \
+            waiting.request == asked.registration
+        if is_earlier:
             tell_later(self.places, f"registration_dropped:{waiting.request}", "rolled_back", self.now())
             (self.places.root / "pending.json").unlink()
 
@@ -238,25 +261,42 @@ class Changes:
                 pointer, stage="settled", changed_at=self.now().isoformat(), changed_by="block", judged_month=month,
                 request=name))
 
-    def _block_unread(self, pointer: Pointer, name: str, month: str, start: str, asked_at: dt.datetime) -> str:
+    def _block_unread(self, pointer: Pointer, name: str, month: str, start: str, asked: "_Asked") -> str:
         """보고가 깨진 달의 막기. 이미 그 판정대로 바뀌었으면 가리키는 파일로 알아 되돌리고, 지난달의 판정이면 막힌 것으로 새로
         적어 뒤에 보고가 고쳐져도 그 판정대로 바뀌지 않게 한다. 깨진 보고는 옆에 남긴다."""
         if pointer.judged_month == month:
             is_undone = pointer.changed_by in ("add", "rule_back") and pointer.previous is not None
-            return self._roll_back(pointer, name, asked_at) if is_undone and pointer.fingerprint[:16] == start else "stale"
+            return self._roll_back(pointer, name, asked) if is_undone and pointer.fingerprint[:16] == start else "stale"
         if month != self.last_month:
             return "stale"
+        self._set_aside_report(month)
+        self._stay(pointer, name, month)
+        self._report_unread(pointer, month)
+        return "blocked"
+
+    def _finish_block(self, pointer: Pointer) -> None:
+        """굳힌 바로 뒤에 끊긴 막기의 보고를 마저 적는다. 읽히는 보고는 끊긴 바꾸기를 마저 적을 때 이미 적었다."""
+        month = str(pointer.judged_month)
+        try:
+            report = read_report(self.places, month)
+        except AgentFileError:
+            self._set_aside_report(month)
+            report = None
+        if report is None:
+            self._report_unread(replace(pointer, stage="added"), month)  # 막아서 굳은 것은 돌려 보던 것뿐이다.
+
+    def _set_aside_report(self, month: str) -> None:
         path = self.places.root / "reports" / f"{month}.json"
         aside = path.with_suffix(".broken.json")
         if path.is_file() and not path.is_symlink():  # 새로 적기 앞에 끊겨도 깨진 보고가 그 자리에 있어 다시 막는다.
             shutil.copyfile(path, aside)
         else:
             os.replace(path, aside)
+
+    def _report_unread(self, pointer: Pointer, month: str) -> None:
         report = Report(month=month, stage="judged", slot=self.check.slot, at=self.now().isoformat(), used=pointer.fingerprint,
                         used_stage=pointer.stage, trial_count=0)
-        self._stay(pointer, name, month)
         self._end_report(report, "blocked", "report_broken")
-        return "blocked"
 
     @staticmethod
     def _is_unchanged(report: Report, pointer: Pointer) -> bool:
@@ -373,6 +413,17 @@ class Changes:
         if report is not None and report.ended and state is not None and not state.ended:
             end_month(self.places, state, "closed", "judged", self.now(), tell=False)
 
+    def _top_attempt(self, pointer: Pointer) -> int | None:
+        """지금 분기의 1층 순위 1위의 번호. 참고라, 읽을 수 없으면 판정을 막지 않고 None이다."""
+        from roboframework.experiments.journal import ExperimentJournal, quarter_at
+        from roboframework.storage.files import StorageError
+
+        try:
+            ranked = ExperimentJournal(self.places.journal_dir).ranking(pointer.prediction["settings_id"], quarter_at(self.now()))
+            return ranked.attempts[0].number if ranked.attempts else None
+        except (ArithmeticError, AttributeError, LookupError, OSError, StorageError, TypeError, ValueError):
+            return None
+
     def _closed_gate(self) -> str | None:
         closed = closed_gate(self.places, read_registered(self.places, self._used_from), self.now())
         tell_change(self.places, "gate", closed, self.now())
@@ -444,6 +495,8 @@ class Changes:
             account = account_month(self.places, self.last_month, self.check.day, self.holidays)
             found = judge(report, pointer, state, places=self.places, account=account, days=days, holidays=self.holidays,
                           is_last_try=is_last, ask=ask)
+            if found.stage == "judged":
+                found = replace(found, notes={**found.notes, "top_attempt": self._top_attempt(pointer)})
         finally:
             if isinstance(held, int):
                 os.close(held)
@@ -472,16 +525,21 @@ def _to_judge(folder: Path) -> Registered:
 
 
 def ask_rollback(places: RetrainPlaces, name: str) -> str:
-    """사람의 명령으로 되돌리기의 요청을 쓴다(버튼과 같은 길). 다음 살핌에 바뀐다. 돌아갈 정책의 이름을 준다. 앞 모델이 없으면
-    AgentRefused.
+    """사람의 명령으로 되돌리기의 요청을 쓴다(버튼과 같은 길). 다음 살핌에 바뀐다. 지금 기다리는 등록의 이름을 함께 적어, 시계와
+    관계없이 그 등록이 버려지게 한다. 돌아갈 정책의 이름을 준다. 앞 모델이 없으면 AgentRefused.
 
     @doc: knowledge/semantic/design/EngineRetrain.md#95-바꾸기와-되돌리기의-코드
     """
     pointer = read_pointer(places)
     if pointer is None or pointer.previous is None:
         raise AgentRefused("there is no earlier policy to go back to")
+    try:
+        waiting = read_pending(places)
+        named = {"registration": None if waiting is None else waiting.request}
+    except (AgentFileError, ValueError):  # 읽을 수 없는 등록은 되돌릴 때 치운다.
+        named = {}
     write_json(places.root / "requests" / f"{name}.json", {
-        "action": "rollback", "month": pointer.month, "fingerprint": pointer.previous.fingerprint[:16]})
+        "action": "rollback", "month": pointer.month, "fingerprint": pointer.previous.fingerprint[:16], **named})
     return pointer.previous.policy
 
 

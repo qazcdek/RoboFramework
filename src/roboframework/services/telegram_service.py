@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
@@ -568,14 +568,20 @@ class BotLoop:
 
         @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
         """
+        self._ask_retrain("answer_presses", None)
+        if not self._receiving_down and not self._sending_blocked():
+            self._ask_retrain("show_notice", None)
+        self._ask_retrain("post_new", None)
+
+    def _ask_retrain(self, name: str, otherwise: Any, *given: object) -> Any:
+        """창구를 부르는 한 자리. 끈 때와 창구의 어떤 예외에도 otherwise를 준다. 긴급 정지와 승인이 창구에 묶이지 않는다."""
         if self._retrain is None:
-            return
+            return otherwise
         try:
-            if not self._receiving_down and not self._sending_blocked():
-                self._retrain.show_notice()
-            self._retrain.post_new()
-        except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 승인과 정지는 그대로 돈다(14.8).
-            _LOG.error("the retraining desk failed: %s", type(failure).__name__)
+            return getattr(self._retrain, name)(*given)
+        except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 고리는 그대로 돈다(14.8.6).
+            _LOG.error("the retraining desk failed in %s: %s", name, type(failure).__name__)
+            return otherwise
 
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
         """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
@@ -619,7 +625,7 @@ class BotLoop:
         if self._agents is not None and self._agents.take(event):
             # 에이전트 창구의 버튼과 명령은 줄에 넣기만 한다. 답은 창구가 뒤에 보낸다(14.7.2).
             return None
-        if self._retrain is not None and self._retrain.take(event):
+        if self._ask_retrain("take", False, event):
             return None
         if isinstance(event, ConfirmationAnswer):
             if event.expired and self._confirmation_waiting(event.request_id):
@@ -791,7 +797,7 @@ class BotLoop:
             text = content["text"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("malformed text")
-            line, rows = self._retrain.buttons(content) if self._retrain is not None else ("", [])
+            line, rows = self._ask_retrain("buttons", ("", []), content)
             if tries.pieces is None or tries.pieces_done == 0:  # 첫 조각을 보낼 때의 늦음으로 정한다
                 tries.pieces = _pieces([text + line + self._late_note(item)])
             self._send_pieces(tries.pieces, tries, started, timeout, rows)

@@ -12,8 +12,10 @@ import itertools
 import json
 import os
 import shutil
+import stat
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -208,6 +210,46 @@ def test_the_month_is_told_once_with_its_numbers_and_buttons(tmp_path: Path) -> 
     assert len(world.sent()) == 1
 
 
+@pytest.mark.parametrize(("more", "told", "untold"), [
+    ({}, [], ["실제 수익", "순위 1위"]),
+    ({"account_return": -0.0123, "account_from": "2027-01-29", "account_to": "2027-02-26", "top_attempt": 41},
+     ["실제 수익(참고) -1.2% (2027-01-29부터 2027-02-26까지, 입출금은 뺌)", "1층은 시도 33번 (지금 순위 1위는 시도 41번)"], []),
+    ({"account_return": 0.0, "account_from": "2027-01-29", "account_to": "2027-02-26", "top_attempt": 33},
+     ["실제 수익(참고) +0.0%"], ["순위 1위"]),
+    (dict.fromkeys(("account_return", "account_from", "account_to", "top_attempt")),
+     ["실제 수익(참고)은 알 수 없다", "(순위 1위는 알 수 없음)"], []),
+    ({"account_return": 10**400, "account_from": ["x"], "account_to": 3, "top_attempt": {"a": 1}},
+     ["실제 수익(참고)은 알 수 없다", "(순위 1위는 알 수 없음)"], []),
+])
+def test_the_month_tells_the_account_and_the_top(tmp_path: Path, more: dict, told: list[str], untold: list[str]) -> None:
+    """달의 알림에 계좌의 실제 수익과 순위 1위를 싣고, 모르면 모른다고 적는다. 칸이 없는 옛 보고의 글은 앞과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+    """
+    world = World(tmp_path)
+    judged(world.places)
+    path = world.root / "reports" / "2027-02.json"
+    report = json.loads(path.read_text())
+    report["notes"] |= more
+    path.write_text(json.dumps(report))
+    world.turn()
+    text = world.sent()[0]["text"].replace("\\", "")
+    assert "1층은 시도 33번" in text
+    assert all(words in text for words in told) and not any(words in text for words in untold)
+
+
+def test_a_lost_answer_names_the_model_in_use(tmp_path: Path) -> None:
+    """답이 빠졌을 수 있다는 글은 지금 쓰는 모델의 이름을 싣고, 모르면 모른다고 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+    """
+    world = World(tmp_path)
+    notice = notices.Notice("untold_broken:2027-03-02", "broken", NOW)
+    assert "지금 쓰는 모델은 알 수 없다" in notices.write_up(notice, world.root, is_auto=True)[0]
+    now = pointed(world.places)
+    assert f"지금 쓰는 모델은 {now.policy}({now.month}에 배운 것)다." in notices.write_up(notice, world.root, is_auto=True)[0]
+
+
 def test_switched_off_says_it_would_have_changed(tmp_path: Path) -> None:
     """저절로 바꾸기가 꺼졌으면 바꿨을 것이라고만 적고 막기 버튼은 없다. 되돌리기는 있다. 그대로 두는 판정도 막을 것이 없다.
 
@@ -298,11 +340,12 @@ def test_the_first_start_skips_only_what_is_old(tmp_path: Path) -> None:
     with (world.root / "notices.jsonl").open("a") as stream:
         stream.write('{"key": 3}\n[]\nnot json\n{"key": "half')
     world.turn()
-    assert ["2027-02" in item["text"].replace("\\", "") for item in world.sent()] == [True]
+    assert ["2027-02" in item["text"].replace("\\", "") for item in world.sent()] == [True, False]
+    assert "읽지 못한 줄" in world.sent()[1]["text"]
     (tmp_path / "telegram" / "retrain" / "told.json").write_text("{")
     world.restart()
     world.turn()
-    assert len(world.sent()) == 2
+    assert len(world.sent()) == 3
 
 
 def test_an_answer_kept_aside_is_told_once(tmp_path: Path) -> None:
@@ -315,10 +358,13 @@ def test_an_answer_kept_aside_is_told_once(tmp_path: Path) -> None:
     tell_later(world.places, "request:tg-1", "stale", NOW)
     world.turn()
     (world.root / "notices.jsonl").write_text("")
-    tell_untold(world.places)
+    tell_untold(world.places, NOW)
     world.turn()
-    assert not (world.root / "untold.jsonl").exists() and len(notices.read_notices(world.root)) == 1
-    assert len(world.sent()) == 1 and "지난 버튼" in world.sent()[0]["text"]
+    assert not (world.root / "untold.jsonl").exists() and (world.root / "notices.jsonl").read_text()
+    texts = [item["text"].replace("\\", "") for item in world.sent()]
+    assert len(texts) == 2 and "지난 버튼" in texts[0]
+    assert "읽지 못한 줄이 있다(notices.jsonl). 읽은 것은 모두 보내고 버튼도 그대로 듣는다." in texts[1]
+    assert "다시 띄운다" not in texts[1] and "듣지 못한다" not in texts[1]
 
 
 def test_the_same_gate_is_told_each_time_it_changes(tmp_path: Path) -> None:
@@ -349,6 +395,12 @@ def test_the_same_gate_is_told_each_time_it_changes(tmp_path: Path) -> None:
     ("registration", "settings_changed", "사람이 고쳐야", 0),
     ("registration_dropped:register-1", "rolled_back", "되돌리라고 했다", 0),
     ("registration_dropped:2027-03-02 evening", "broken", "읽을 수 없었다", 0),
+    ("untold_broken:2027-03-02", "broken", "빠졌을 수 있다. 지금 쓰는 모델은", 0),
+    ("shadow", "low_memory", "함께 굴리지 못하고 있다: 남은 메모리", 0),
+    ("shadow", "refused", "명령이 거절됨. 매매는 그대로다", 0),
+    ("shadow", "stale_quotes", "결정하는 날의 원주가를 아직 받지 못함", 0),
+    ("shadow", "stale_new_kind", "있다: stale_new_kind.", 0),
+    ("shadow", "ok", "다시 된다", 0),
     (f"blocked:2027-02:{SLOT}", "report_broken", "보고를 읽을 수 없었음", 0),
     ("pending", "test_missing", "아직 쓰지 못한다", 0),
     ("no_retrain_lock:2027-03-02", "no_retrain_lock", "잠금을 쥐지 못함", 0),
@@ -547,6 +599,160 @@ def test_the_halt_is_heard_whatever_the_folder_is(tmp_path: Path, monkeypatch: p
         assert not target.exists()  # 봇이 폴더를 만들지 않는다.
 
 
+def _bad_action(world: World) -> None:
+    write_json(world.root / "reports" / "2027-02.json", {
+        "month": "2027-02", "next": NEXT, "action": ["add"], "stage": {"judged": 1}, "slot": SLOT})
+
+
+def _nested(world: World) -> None:
+    (world.root / "live" / "current.json").write_text("[" * 200_000)
+
+
+def _odd_folders(world: World) -> None:
+    for name in ("tg-000000000001.json", "tg-000000000090.json"):
+        os.mkfifo(world.root / "requests" / name)
+    (world.root / "requests" / "tg-000000000002.json").symlink_to(world.root / "pipe")
+    os.mkfifo(world.root / "pipe")
+    os.mkfifo(world.root / "notices.jsonl")
+
+
+@pytest.mark.parametrize("spoil", [_bad_action, _nested, _odd_folders])
+def test_odd_files_never_lose_the_halt(tmp_path: Path, spoil: Any) -> None:
+    """같은 묶음의 긴급 정지는 보고, 가리키는 파일, 요청 폴더에 무엇이 있어도 실행되고 고리는 돈다. 파이프와 링크는 열지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
+    """
+    world = World(tmp_path)
+    pointed(world.places)
+    spoil(world)
+    world.turn(press(BLOCK, 90), press(ROLLBACK, 91), halt(92))
+    assert len(world.commands) == 1 and len(world.answers()) == 1
+    if spoil is _odd_folders:
+        assert stat.S_ISFIFO(os.lstat(world.root / "requests" / "tg-000000000001.json").st_mode)
+        assert (world.root / "requests" / "tg-000000000002.json").is_symlink()
+        asked = json.loads((world.root / "requests" / "tg-000000000091.json").read_text())
+        assert asked["action"] == "rollback"
+
+
+@pytest.mark.parametrize("name", ["take", "answer_presses", "show_notice", "post_new", "buttons"])
+def test_no_failure_of_the_desk_leaves_its_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """창구의 어느 함수가 어떤 예외를 내도 고리는 끝나지 않고, 긴급 정지와 매매의 알림은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
+    """
+    world = World(tmp_path)
+    pointed(world.places)
+
+    def broken(*args: Any) -> None:
+        raise RuntimeError("any")
+
+    monkeypatch.setattr(RetrainDesk, name, broken)
+    world.folder.post_text("매매의 알림", offer="rollback")
+    world.turn(press(ROLLBACK, 90), halt(91))
+    assert len(world.commands) == 1
+    assert any("매매의 알림" in item["text"] for item in world.sent())
+
+
+@pytest.mark.parametrize("junk", ["many", "braces", "one_line", "quoted"])
+def test_a_flood_does_not_hold_the_halt(tmp_path: Path, junk: str) -> None:
+    """새 알릴 일 3,000줄이나 16MB의 쓰레기가 있어도 한 고리는 2초 안에 끝나고, 매매의 알림이 밀리지 않으며, 뒤의 것은 이어서 간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
+    """
+    world = World(tmp_path)
+    good = "".join(json.dumps({"key": f"error:{number}", "code": "x", "at": NOW.isoformat()}) + "\n" for number in range(3000))
+    size = 16 * 1024 * 1024
+    text = {"many": good, "braces": "{\n" * (size // 2), "one_line": "{" * size + "\n", "quoted": '{"\n' * (size // 24)}[junk]
+    if junk != "many":
+        text += json.dumps({"key": "gate", "code": "disk", "at": NOW.isoformat()}) + "\n"
+    (world.root / "notices.jsonl").write_text(text)
+    slowest = 0.0
+    for number in range(4):
+        started = time.monotonic()
+        world.turn(halt(100 + number))  # 고리 둘
+        slowest = max(slowest, time.monotonic() - started)
+        assert len(world.commands) == number + 1
+        assert len(list(world.folder.outbox())) <= telegram_retrain.OUTBOX_ROOM
+    assert slowest < 4  # 고리 하나에 2초
+    if junk == "many":
+        assert len(world.sent()) == 4 + 7 * telegram_retrain.POSTS_PER_ROUND
+        return
+    for _ in range(200):
+        if any("디스크" in item["text"] for item in world.sent()):
+            break
+        world.turn()
+    texts = [item["text"].replace("\\", "") for item in world.sent()]
+    assert sum("남은 디스크가 모자람" in text for text in texts) == 1
+    assert sum("읽지 못한 줄이 있다" in text for text in texts) == 1
+
+
+def test_a_stuck_outbox_and_a_long_file_are_left_for_later(tmp_path: Path) -> None:
+    """보내지 못하는 동안 보낼 함에 정한 수까지만 쌓이고, 읽기는 정한 때에 멈췄다가 그 자리에서 이어진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
+    """
+    world = World(tmp_path)
+    world.refuse = 500
+    line = json.dumps({"key": "error:1", "code": "x", "at": NOW.isoformat()})
+    lines = [line.replace("error:1", f"error:{number}") + "\n" for number in range(5000)]
+    (world.root / "notices.jsonl").write_text("".join(lines))
+    for _ in range(5):
+        world.turn()
+    assert len(list(world.folder.outbox())) == telegram_retrain.OUTBOX_ROOM
+    ticks = itertools.count()
+    reader = notices.NoticeReader(world.root, monotonic=lambda: float(next(ticks)))
+    first = reader.read(2.0)
+    assert 0 < len(first) < 5000
+    assert [notice.key for notice in [*first, *reader.read(10**9)]] == [f"error:{number}" for number in range(5000)]
+
+
+def test_one_odd_notice_does_not_stop_the_next(tmp_path: Path) -> None:
+    """글로 만들 수 없는 알릴 일도 이름만이라도 가고, 읽지 못한 줄은 사람이 알며, 뒤의 것이 막히지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+    """
+    world = World(tmp_path)
+    judged(world.places)
+    report = json.loads((world.root / "reports" / "2027-02.json").read_text())
+    for name in ("trial", "candidate"):
+        report[name] = {"won": True, "days": 10**400, **dict.fromkeys(
+            ("second_return", "first_return", "difference", "luck_width"), 10**400)}
+    (world.root / "reports" / "2027-02.json").write_text(json.dumps(report))
+    with (world.root / "notices.jsonl").open("ab") as stream:
+        stream.write(b'{"key": "gate", "code": 1' + b"0" * 400 + b', "at": "x"}\n{"key": "\xff\xfe"}\n')
+        stream.write(json.dumps({"key": "gate\ud800", "code": "disk", "at": NOW.isoformat()}).encode() + b"\n")
+        later = (NOW + dt.timedelta(seconds=1)).isoformat()
+        stream.write(json.dumps({"key": "error:2027-03-02", "code": "error:ValueError", "at": later}).encode() + b"\n")
+    world.now = NOW + dt.timedelta(minutes=5)
+    for _ in range(3):
+        world.turn()
+    texts = [item["text"].replace("\\", "") for item in world.sent()]
+    assert any("2027-02 모의 계좌의 판정" in text for text in texts)
+    assert any("살핌에서 탈이 났다" in text for text in texts)
+    assert sum("읽지 못한 줄이 있다(notices.jsonl)" in text for text in texts) == 1
+
+
+def test_a_notice_that_cannot_be_written_up_goes_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """글 만들기가 어떤 예외를 내도 받은 이름이 가고 다음 알릴 일이 이어진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+    """
+    world = World(tmp_path)
+    real = notices.write_up
+
+    def odd(notice: notices.Notice, *args: Any, **options: Any) -> Any:
+        if notice.key == "strange:1":
+            raise OverflowError
+        return real(notice, *args, **options)
+
+    monkeypatch.setattr(notices, "write_up", odd)
+    tell_once(world.places, "strange:1", "why", NOW)
+    tell_once(world.places, "error:2027-03-02", "error:ValueError", NOW)
+    world.turn()
+    texts = [item["text"].replace("\\", "") for item in world.sent()]
+    assert len(texts) == 2 and "strange:1: why" in texts[0] and "살핌에서 탈이 났다" in texts[1]
+
+
 def test_a_mended_folder_works_again_and_old_notices_stay_old(tmp_path: Path) -> None:
     """빈 폴더로 떴다가 고쳐지면 저절로 다시 쓴다. 이레보다 오래된 줄은 그때도 보내지 않는다. 같은 탈은 하루 뒤에만 다시 알린다.
 
@@ -584,7 +790,7 @@ def test_a_folder_removed_under_the_mount_is_a_trouble(tmp_path: Path, monkeypat
     held = os.open(world.root / "requests", os.O_RDONLY)
     (world.root / "requests").rmdir()
     (world.root / "requests").mkdir()  # 컨테이너에서는 지운 폴더의 자리가 그대로 보인다
-    monkeypatch.setattr(telegram_retrain.os, "stat", lambda path, real=os.stat, **options: real(
+    monkeypatch.setattr(telegram_retrain.os, "lstat", lambda path, real=os.stat, **options: real(
         held if str(path).endswith("requests") else path, **options))
     assert "requests/" in str(find_trouble(world.root))
     os.close(held)

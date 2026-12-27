@@ -1245,7 +1245,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 아침 목록(승인이 필요 없는 거래일, 08:00) | 주문 목록에 이어 버튼 없는 요약. 13.5.2 |
 | 아침 목록을 보내지 못한 채 주문함 | 주문 결과 알림의 첫 줄이 `[매매] <날짜> 아침 목록을 보내지 못한 채 주문했어요.`(낸 주문이 없으면 `[매매] <날짜> 아침 목록을 보내지 못했어요.`)이고(목록을 만들지 못했으면 다음 줄에 `까닭: <까닭>`, 늦음은 `개장이 지나 만들지 않음`이나 `개장이 지나 보내지 않음`), 그 뒤에 `주문 결과: …`부터 그대로 붙는다. 13.5.2 |
 | 승인 없음 | `[매매] <날짜> 승인이 없어(<거절\|만료>) 오늘은 주문하지 않았다.` |
-| 주문 뒤 | `[매매] <날짜> 주문 결과: <status> (종료 코드 <n>)`와 `last_result.json`([주문 구성 요소 설계 9.6절](EngineTrading.md#96-회차-결과-파일))의 낸 주문(체결 상태), 위험 관리가 거부한 주문과 까닭, 맞춰 보기 문제, 메시지. 그 파일이 이번 회차의 것이 아니면(종료 코드 `2`, 멈춤 등으로 쓰지 않음) 표준 오류의 마지막 줄을 붙인다. |
+| 주문 뒤 | `[매매] <날짜> 주문 결과: <status> (종료 코드 <n>)`와 `last_result.json`([주문 구성 요소 설계 9.6절](EngineTrading.md#96-회차-결과-파일))의 낸 주문(체결 상태), 위험 관리가 거부한 주문과 까닭, 맞춰 보기 문제, 메시지. 나눠 판 매도는 조각의 이름(`parent_order_id`)으로 묶어 종목마다 `주문 005930 sell 1300 (주문 13개로 나눔): filled 12, partially_filled 1` 한 줄이고, 그 아래에 `- 낸 기록이 없는 주문 <n>개, <a>주`(도중에 멈춰 내지 않았거나 답을 모름)와 `- 오늘 못 판 <b>주: <까닭>. 다음 거래일에 다시 셈해 이어 판다.`를 적는다. 한 조각도 들지 못한 큰 매도와 나눌 수 없는 매도(13.5.1)는 `오늘 못 판 <종목> sell <수>: …` 한 줄이다. 손실 한도로 막힌 매수가 있으면 주문 줄들 앞에 `하루 손실 한도에 닿아 오늘은 새로 사지 않았다. 매도는 막지 않는다. 오늘의 평가액을 적었으므로 더 잃지 않으면 다음 거래일에 풀린다.`(누적은 13.5.1의 경고와 같은 말)를 한 번 적는다. 긴급 정지나 스위치로 멈춘 날에는 `긴급 정지를 풀면`이나 `자동 투자를 다시 켜면`을 앞에 붙인다. 그 파일이 이번 회차의 것이 아니면(종료 코드 `2`, 멈춤 등으로 쓰지 않음) 표준 오류의 마지막 줄을 붙인다. |
 | 휴장일 파일 문제, 상태 파일이 깨짐, 늦게 켜짐 | `[매매] <날짜> …` 한 줄 |
 | 체결 적기나 올리기가 끝내 실패함(하루 한 번) | 13.8 |
 
@@ -1260,13 +1260,25 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | `format`, `format_version` | `roboframework.order-preview`, `1` |
 | `day`, `price_day`, `attempt` | 주문일, 기준가의 날짜, 목표 파일의 모델 시도 번호 |
 | `equity`, `cash_before`, `cash_after`, `target_cash` | 평가금액, 주문 전 현금, 주문 뒤 현금(기준가로 어림, 수수료·세금 포함, 위험 관리를 통과한 주문만 셈), 목표 파일의 현금 비중 |
-| `orders[]` | `symbol`, `side`(`buy`·`sell`), `quantity`, `price`, `amount`, `held_before`, `target_weight`, `approved`(위험 관리 통과), `reasons`(막은 까닭) |
+| `orders[]` | `symbol`, `side`(`buy`·`sell`), `quantity`, `price`, `amount`, `held_before`, `target_weight`, `approved`(위험 관리 통과), `reasons`(막은 까닭). 나눠 판 매도에만 `pieces`(합친 주문의 수), 나눌 수 없는 매도에만 `unsplittable`(`true`) |
 | `unfilled[]` | 목표 비중은 있는데 주문이 없는 종목: `symbol`, `target_weight`, `price`, `allotted`(배정 금액), `reason`(`below_skip_threshold`, `below_one_share`, `budget_short`) |
 | `issues[]` | 주문 명령이 알린 문제(글이거나 `kind`·`symbol`·`detail`) |
 
 주문 명령은 위험 판단까지 가지 못하면 파일을 쓰지 않고, 판단 뒤에 멈추면 파일이 있어도 종료 코드 `1`이다. 그래서 종료 코드가 `0`·`3`이 아니면 파일이 있어도 쓰지 않는다(미리 보기 실패). 서비스는 부르기 전에 그날의 미리 보기 파일을 지운다. 지난 회차의 파일로 메시지를 만들지 않기 위해서다. 파일이 없거나, JSON이 아니거나, 형식·판이 다르거나, `day`가 그날이 아니거나, 필드가 틀리면 메시지를 만들지 않고 확인 요청도 보내지 않으며 `[매매] <날짜> 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: <까닭>`을 알리고 그날 멈춘다. 내용을 모르는 채 승인받지 않게 하기 위해서다.
 
 **종목 이름**은 데이터 폴더의 마스터 파일(`kospi_code.mst`, `kosdaq_code.mst`, [Data.md](Data.md)의 마스터 파일 저장)에서 그날까지 받은 마지막 것을 읽는다. 줄의 앞 9자가 단축 코드, 21번째 글자부터 끝의 고정 길이 꼬리(코스피 227자, 코스닥 221자) 앞까지가 이름이다([커넥터 설계 6.11.3](Connectors.md)의 배치와 같다). 데이터 폴더가 없거나 파일이 없거나 깨졌거나 이름이 없는 종목은 코드만 적는다. 이름을 못 읽는 것은 승인 요청을 막지 않는다.
+
+**나눠 파는 매도**([주문 구성 요소 설계 6.4](EngineTrading.md#64-한도를-넘는-매도-나누기))는 글에서 늘 한 종목이다. 미리 보기에는 통과한 몫과 하루 한도에 걸린 나머지가 두 항목(둘 다 `pieces`가 있음)으로 오는데, 읽을 때 `PreviewOrder` 하나로 합친다. 수량과 금액은 오늘 파는 몫이고 나머지는 `rest*`에 둔다.
+
+- 매도의 수, 위험 관리의 건수, 모두 파는 종목에 하나로 세고, 통과한 것으로 센다(오늘 나가는 주문이 있으므로).
+- 주문 목록의 줄 끝에 `[주문 13개로 나눔]`과, 남는 것이 있으면 `[남는 1700주 122,400,000원은 오늘 못 팖: 하루 금액 한도]`를 붙인다. 보유의 바뀜은 오늘 파는 몫만 셈한다.
+- 요약의 맨 뒤에 `오늘 다 팔지 못하는 종목: <n>종목`과 종목마다 `오늘 <a>주, 남는 <b>주(<까닭>)`를 다섯까지 적는다.
+- 까닭은 [LIMIT_NAMES](../../../src/roboframework/services/order_preview.py#LIMIT_NAMES)의 쉬운 이름이다([limit_text](../../../src/roboframework/services/order_preview.py#limit_text)). 나머지는 한 주문으로 묶여 주문 하나의 한도(`order_value`)에도 걸리지만, 다른 까닭이 있으면 그것은 적지 않는다.
+- 경고에 이어 판다는 것과 한도를 고치지 않아도 된다는 것을 적는다. 하루 한도에만 걸린 때([goes_on](../../../src/roboframework/services/order_preview.py#goes_on))만이다.
+- **한 조각도 들지 못한 큰 매도**([is_put_off](../../../src/roboframework/services/order_preview.py#is_put_off)): 앞의 종목들이 하루 한도를 다 쓰면 나누기 앞의 주문 그대로 오고 까닭에 `order_value`와 하루 한도가 함께 있다. 처음 한도에서 16종목을 1,500만 원씩 모두 팔면 세 종목이 그렇다. 위험 관리의 건수에는 막힌 것으로 세지만, 막힌 주문의 목록에 넣지 않고 `오늘 다 팔지 못하는 종목`에 `오늘 0주`로 적는다. 주문 목록에는 `[오늘 못 팖: 하루 금액 한도. 다음 거래일에 이어 판다]`를 붙인다. 까닭에 `order_value`를 적으면 한도를 풀거나 직접 팔아야 하는 것으로 읽히기 때문이다.
+  - 1주짜리 매도는 나눌 수 없으므로 여기 들지 않는다.
+- **나눌 수 없는 매도**: 1주 값이 한도를 넘으면 다음 거래일에도 팔리지 않는다. 미리 보기의 `orders[]`와 결과의 `decisions[]`에 `unsplittable: true`가 붙어 온다([6.4](EngineTrading.md#64-한도를-넘는-매도-나누기)). 하루 한도에 함께 걸렸어도 이어 판다고 하지 않는다. 막힌 주문으로 세고, 목록과 요약과 결과 알림에 [UNSPLITTABLE_TEXT](../../../src/roboframework/services/order_preview.py#UNSPLITTABLE_TEXT)(`1주 값이 한도를 넘어 내일도 팔리지 않는다. 증권사 앱에서 직접 판다`)를 적는다. 긴급 정지 같은 다른 까닭이 있으면 그 앞에 함께 적는다. 표시가 없는 옛 파일은 까닭만으로 가르던 앞의 글 그대로다.
+- 조각이 모두 다른 까닭(긴급 정지 등)으로 막혔으면 막힌 매도 하나다. 나눈 매도가 없는 날의 글은 이 규칙이 없을 때와 같다.
 
 **첫째 메시지: 주문 목록**(보통 글). 모든 주문을 매도, 매수 차례로, 각각 금액이 큰 것부터 적는다.
 
@@ -1297,7 +1309,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
    - `못 사서 남은 돈`: `unfilled`의 배정 금액 합
    - `목표보다 많지만 차이가 작아 그대로 둔 보유: -<원>`(적으면 `목표보다 적지만 차이가 작아 그대로 둔 보유: <원>`): 주문 없이 그대로 두는 보유분이 그 목표 금액보다 많은 만큼 현금이 줄어든다. 그대로 두는 보유의 금액은 `equity − cash_before − Σ(주문이 있는 종목의 held_before × price)`, 그 목표 금액은 `equity × (1 − target_cash − Σ 주문의 target_weight − Σ unfilled의 target_weight)`다(목표 비중은 주문, 못 사는 종목, 그대로 두는 보유, 현금으로 나뉘기 때문이다). 그대로 두는 보유가 없거나(첫날) 차이가 0원이면 넣지 않는다.
    - `그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등)`: 나머지. 위험 관리가 막은 주문의 돈, 주 단위로 사서 남은 돈, 수수료·세금, 평가금액과 배분 기준 금액의 작은 차이가 든다.
-   - 막힌 매도가 있고 `그 밖`이 음수면 `위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: -<원>`을 그 위에 따로 적고, 그 밖은 `그 밖(막힌 매수, 주 단위 나머지, 수수료·세금 등)`이 된다. 음수의 까닭을 알 수 있게 하기 위해서다. 줄들의 합은 그대로다.
+   - 막힌 매도(나눠 파는 매도의 남는 몫도)가 있고 `그 밖`이 음수면 `위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: -<원>`을 그 위에 따로 적고, 그 밖은 `그 밖(막힌 매수, 주 단위 나머지, 수수료·세금 등)`이 된다. 음수의 까닭을 알 수 있게 하기 위해서다. 줄들의 합은 그대로다.
 6. 못 사는 종목 수와 목표 비중의 합, 이름 다섯까지(비중이 큰 차례, 나머지는 `외 n`), 까닭마다의 수(`below_skip_threshold` 비중이 작아 건너뜀, `below_one_share` 1주 값이 배정 금액보다 큼, `budget_short` 돈이 모자람. 모르는 까닭은 그대로)
 7. 큰 주문 다섯(금액 차례). 줄마다 평가금액에 대한 비중(%)을 적고, 이미 든 종목(`held_before` > 0)이면 `(5주 → 7주)`처럼 주문 전후 수량을 적는다. 주문 목록의 줄에도 같은 전후 수량을 붙인다.
 8. 경고(아래 규칙에 걸린 것만). `issues`는 다섯까지 적고 나머지는 `외 n건`이다.
@@ -1307,11 +1319,22 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 | 경고 규칙 | 글 |
 | --- | --- |
+| 하루 손실 한도(`daily_loss`)로 막힌 매수가 있음 | `하루 손실 한도에 닿아 오늘은 새로 사지 않는다. 매도는 막지 않는다.` 뒤에, 승인 요청이면 `나갈 주문이 없어도 승인해야 오늘의 평가액이 남아, 더 잃지 않으면 다음 거래일에 풀린다. 승인하지 않으면 다음 거래일에도 같은 기준으로 막힌다.`, 아침 목록과 바뀐 안이면 `오늘의 주문 회차가 돌면 오늘의 평가액이 남아, 더 잃지 않으면 다음 거래일에 풀린다.` |
+| 누적 손실 한도(`total_loss`)로 막힌 매수가 있음 | `누적 손실 한도에 닿아 오늘은 새로 사지 않는다. 매도는 막지 않는다. 평가금액이 한도 위로 되돌아오기 전에는 다음 거래일에도 막힌다.` |
+| 나눌 수 없는 매도가 있음 | `기다려도 팔리지 않아 직접 팔아야 하는 종목: <n>종목 (<이름 다섯까지> 외 m). 판 뒤에는 계좌를 다시 받아들여야 다음 주문이 나간다(Deploy.md 13.7.4).` |
 | 막힌 주문이 있음 | `위험 관리가 막은 주문 <n>건은 승인해도 나가지 않는다.` |
+| 나눠 파는 매도에 남는 몫이 있음 | `오늘 다 팔지 못하는 종목이 <n>개 있다.` 하루 한도에만 걸렸으면 `다음 거래일에 그날의 보유와 목표로 다시 셈해 이어 판다. 한도를 고치지 않아도 된다.`를 더한다. |
 | 주문 뒤 현금이 0보다 적음 | `주문 뒤 현금이 모자랄 수 있다(<금액>).` |
 | 못 사서 남은 돈이 평가금액의 5% 이상 | `못 사서 남은 돈이 평가금액의 <x>%다.` |
 | 기준가 날짜가 주문일보다 5일 넘게 앞섬 | `기준가가 <n>일 전 것이다.` |
 | `issues`가 있음 | `주문 명령이 알린 문제: …`(하나씩) |
+
+**손실 한도에 닿은 날**(I95). 하루 손실의 기준은 앞 거래일의 회차가 적은 평가액이다([주문 구성 요소 설계 5.1](EngineTrading.md#51-기준-평가액과-하루-시작-평가액)).
+
+- 막힌 매수의 까닭은 목록, 요약, 결과 알림에서 코드 이름 대신 [LOSS_NAMES](../../../src/roboframework/services/order_preview.py#LOSS_NAMES)의 `하루 손실 한도에 닿음`, `누적 손실 한도에 닿음`으로 적는다. 다른 까닭은 이름 그대로다. `LIMIT_NAMES`에는 넣지 않는다. 그것은 못 판 나머지를 이어 판다는 판단에 쓰이기 때문이다.
+- 설명은 종목마다 되풀이하지 않고 경고에 한 번 적는다([loss_notes](../../../src/roboframework/services/order_preview.py#loss_notes)). 이 한도에 걸린 주문이 없는 날의 글은 앞과 같다.
+- **나갈 주문이 하나도 없는 날에도 승인을 묻는다.** 매매 서비스는 주문의 수를 보지 않고 확인 요청을 보내고, 승인하면 주문 회차를 돌린다. 그 회차가 오늘의 평가액을 적으므로, 팔 것이 없어도 승인하면 다음 거래일의 기준이 새로 잡힌다.
+- 거절, 만료, 꺼진 자동 투자, 긴급 정지로 미리 보기가 실패한 날은 회차가 돌지 않아 평가액이 남지 않는다. 다음 거래일에도 앞의 기준으로 견주므로 막힌 채일 수 있다. 막힌 날을 풀려고 한도를 고칠 필요는 없고, 다음에 묻는 날에 승인하면 된다.
 
 **전날 회차.** 계좌 폴더의 주문 기록(`journal.jsonl`)에서 그날보다 앞선 마지막 `run_started` 줄과 같은 회차의 `account_state` 줄의 `state.equity`(그 회차의 평가금액)를 읽는다. 시험 회차(`--dry-run`)는 주문 기록에 쓰지 않으므로 세지 않는다. 그 `run_started`의 `at`보다 뒤의 `transfer` 줄의 `amount` 합이 입출금이다(입금 +, 출금 −). 달라진 금액은 `오늘 미리 보기의 equity − 전날 equity − 입출금`이고 %는 전날 평가금액에 대한 것이다. 기록을 읽을 수 없거나 깨졌으면(시각이 깨짐, 시간대가 없는 시각, NaN 같은 숫자가 아닌 값, 0 이하의 평가금액) 이 줄들만 빼고 승인 요청은 막지 않는다(계좌 종류를 모르면 위의 머리말 규칙이 막는다).
 
@@ -1489,7 +1512,12 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - `none`인 서비스는 결과를 한 번 더 본다. `chosen_by`가 `"none"`이면서 `attempt` 칸이 있고 `null`이며, 종목과 `allocation`이 없어야 한다(`is_cash`). 아니면 그날은 `failed`다. 번호를 잃은 깨진 파일을 "없음"으로 받지 않기 위해서다. 띄울 때 그날 파일이 다르게 만들어져 있으면 13.7.3처럼 경고한다.
 - 승인 글은 `모델 시도` 대신 `예측 모델 없음`이라 적고, 목표 방법은 [CASH_NOTE](../../../src/roboframework/services/order_preview.py#CASH_NOTE)다: `목표: 쓰는 예측 모델이 없어 현금만 든다. 들고 있는 종목은 모두 파는 것이 목표다.` 현금 줄은 `목표 현금 100.0%`다. "없음"이라 적혔는데 번호나 종목이 남은 파일이면 [BROKEN_CASH_NOTE](../../../src/roboframework/services/order_preview.py#BROKEN_CASH_NOTE)로 깨졌다고 적는다.
 - 시작 로그는 `layer 1 attempt: none (only cash; an allocation attempt is not used)`다.
-- **첫날에 다 팔지 못할 수 있다.** 매도도 위험 관리의 한도에 걸린다. 처음 값은 주문 하나 1,000만 원(`max_order_value`), 하루 합 1억 원(`max_daily_order_value`), 하루 100건(`max_daily_order_count`)이다. 하루 한도에 걸린 매도는 다음 거래일의 현금 목표가 다시 낸다. **주문 하나의 한도를 넘는 종목은 나눠 팔지 않으므로 날마다 막힌다.** 승인 글의 막힌 주문에서 까닭이 `order_value`면 사람이 한도를 고치거나 직접 판다.
+- **첫날에 다 팔지 못할 수 있다.** 매도도 위험 관리의 한도에 걸린다. 처음 값은 주문 하나 1,000만 원(`max_order_value`), 하루 합 1억 원(`max_daily_order_value`), 하루 100건(`max_daily_order_count`)이다. **한도를 풀 필요는 없다.**
+  - 주문 하나의 한도를 넘는 매도는 여러 주문으로 나눠 낸다([6.4](EngineTrading.md#64-한도를-넘는-매도-나누기)). 오늘 하루 한도에 들지 않는 몫은 승인 글에 `오늘 다 팔지 못하는 종목`으로 나오고(한 조각도 들지 못한 종목은 `오늘 0주`), 다음 거래일의 현금 목표가 그날의 보유로 다시 셈해 이어 판다. 그래서 보유가 크면 며칠에 걸쳐 판다.
+  - 한도는 잘못된 큰 주문을 막는 것이다. 빨리 팔려고 올리면 매수의 한도도 함께 풀린다.
+  - 사람이 볼 것은 **`1주 값이 한도를 넘어 내일도 팔리지 않는다`**고 적힌 종목이다. 날마다 막히므로 이 종목만은 증권사 앱에서 직접 파는 것이 한도를 고치는 것보다 낫다. 직접 팔면 보유가 주문 기록과 달라 다음 회차가 맞춰 보기에서 멈춘다. 체결된 뒤 `python -m roboframework.trading adopt`로 계좌를 다시 받아들인다.
+  - `다음 거래일에 이어 판다`고 적힌 것은 손대지 않는다. 같은 종목이 며칠째 `오늘 0주`여도 앞의 종목들이 하루 한도를 쓰는 것이라 기다린다.
+  - 손실 한도는 매수만 막으므로 손실이 큰 날에도 현금 목표의 매도는 나간다. 현금 목표에는 매수가 없어 손실 한도의 글(13.5.1)도 나오지 않는다.
 - **매매 컨테이너도 새 이미지여야 한다.** 승인 글은 매매 이미지가 만든다. 옛 이미지는 현금 목표대로 모두 파는 주문을 내면서 방법을 `1층 예측과 고정 규칙`이라 적는다. `none`으로 바꾸기 앞에 목표와 매매 컨테이너를 함께 새 이미지로 띄운다.
 - **되돌리기**: 번호를 다시 적고 목표 컨테이너를 다시 띄운다. 주문을 마친 뒤부터 다음 거래일 07:30 전까지 하면 다음 거래일부터 새 번호다.
 - **그날 되돌리기**: `none`으로 이미 `done`이 된 날(07:30 뒤)은 번호로 바꿔 띄워도 그날의 목표가 현금 그대로라 **보유를 모두 판다**. 목표 서비스는 끝난 날을 다시 만들지 않고, 매매 서비스는 `done`을 본 지 30초 안에 사본을 떠서 그것으로 주문하기 때문이다. 시작 로그의 경고(`… (only cash), not 33; if they are used, every holding is sold. …`)가 이것이다. 둘 가운데 하나를 한다. **주문이 나간 뒤(그날 상태 파일의 `order`가 있음)에는 되돌리지 않는다.** 상태 파일을 치우면 그날의 주문을 잊어 새 목표로 다시 주문할 수 있다.
@@ -2160,7 +2188,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 #### 14.8.2 알릴 일을 글로
 
-봇은 고리마다(길어야 10초쯤) 아래 파일이 바뀌었는지([file_marks](../../../src/roboframework/services/retrain_notices.py#file_marks)) 보고, 바뀌었으면 새 줄([Notice](../../../src/roboframework/services/retrain_notices.py#Notice), [read_notices](../../../src/roboframework/services/retrain_notices.py#read_notices))을 글([write_up](../../../src/roboframework/services/retrain_notices.py#write_up))로 만들어 보낼 함(14.3)에 둔다([RetrainDesk](../../../src/roboframework/services/telegram_retrain.py#RetrainDesk)의 `post_new`). 보내기, 다시 보내기, 늦은 글의 만든 때는 다른 알림과 같다(14.2). 버튼은 마지막 조각에 단다.
+봇은 고리마다(길어야 10초쯤) 아래 파일의 새 줄([Notice](../../../src/roboframework/services/retrain_notices.py#Notice))을 앞에 읽은 자리에서 이어 읽어([NoticeReader](../../../src/roboframework/services/retrain_notices.py#NoticeReader)) 글([write_up](../../../src/roboframework/services/retrain_notices.py#write_up))로 만들어 보낼 함(14.3)에 둔다([RetrainDesk](../../../src/roboframework/services/telegram_retrain.py#RetrainDesk)의 `post_new`). 보내기, 다시 보내기, 늦은 글의 만든 때는 다른 알림과 같다(14.2). 버튼은 마지막 조각에 단다.
 
 | 파일 | 쓰는 쪽 |
 | --- | --- |
@@ -2172,10 +2200,11 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
   - 두고 나서 적기 앞에 꺼지면 다시 켠 뒤 그 글 하나가 한 번 더 간다. 잃는 것보다 낫다.
   - 표시를 적지 못하는 동안(디스크가 가득 참)에는 더 옮기지 않는다. 다시 켤 때마다 여럿이 거듭 가지 않게 한다.
   - 보냈는지 모르는 실패는 14.2대로 다시 보낸다. 10번 뒤에는 한 시간마다로 늦추고, 둔 날이 끝나고 12시간도 지나면 `failed/`로 옮긴다.
-- **처음 켤 때**(표시가 없거나 깨짐)에는 이레([FIRST_BACK](../../../src/roboframework/services/telegram_retrain.py#FIRST_BACK))보다 오래된 줄을 보내지 않고 지난 것으로 친다.
-- **판정의 글**은 보고(`reports/<달>.json`, [read_judged](../../../src/roboframework/services/retrain_notices.py#read_judged))에서 만든다: 할 일, 바꾸는 때, 견줌마다 이겼는지와 두 순수익, 차이, 우연의 폭, 견준 날과 매매한 날, 매매하지 않은 날, 비중 차이의 평균, 씨앗의 갈림, 1층의 번호. 코드는 알릴 일을 보고보다 먼저 적으므로, 보고가 아직이면([is_early](../../../src/roboframework/services/retrain_notices.py#is_early)) [REPORT_WAIT](../../../src/roboframework/services/telegram_retrain.py#REPORT_WAIT)(2분)까지 기다리고, 그래도 없으면 수익 없이 보낸다.
-  - 실제 계좌의 수익과 순위 1위의 번호는 보고에 아직 없어 싣지 못한다(engine의 몫).
-- **까닭**은 이름을 사람의 말로 바꾼다([reason_text](../../../src/roboframework/services/retrain_notices.py#reason_text)). 모르는 이름이나 새로 생긴 알릴 일도 버리지 않고 이름 그대로 보낸다. 깨진 줄은 건너뛴다.
+- **처음 켤 때**(표시가 없거나 깨짐)에는 이레([FIRST_BACK](../../../src/roboframework/services/telegram_retrain.py#FIRST_BACK))보다 오래된 줄을 보내지 않는다. 그 시각을 표시에 `since`로 남긴다.
+- **판정의 글**은 보고(`reports/<달>.json`, [read_judged](../../../src/roboframework/services/retrain_notices.py#read_judged))에서 만든다: 할 일, 바꾸는 때, 견줌마다 이겼는지와 두 순수익, 차이, 우연의 폭, 견준 날과 매매한 날, 매매하지 않은 날, 비중 차이의 평균, 씨앗의 갈림, 모의 계좌의 실제 수익과 두 끝의 날(참고), 1층의 번호와 다를 때의 순위 1위의 번호. 코드는 알릴 일을 보고보다 먼저 적으므로, 보고가 아직이면([is_early](../../../src/roboframework/services/retrain_notices.py#is_early)) [REPORT_WAIT](../../../src/roboframework/services/telegram_retrain.py#REPORT_WAIT)(2분)까지 기다리고, 그래도 없으면 수익 없이 보낸다.
+  - 계좌의 수익(`account_return`, `account_from`, `account_to`)과 순위 1위(`top_attempt`)는 보고의 `notes`에 있다([9.6](EngineRetrain.md#96-판정의-코드)). `null`이거나 모양이 틀리면 알 수 없다고 적는다. 칸이 없는 옛 보고면 줄을 넣지 않는다.
+- **까닭**은 이름을 사람의 말로 바꾼다([reason_text](../../../src/roboframework/services/retrain_notices.py#reason_text)). 모르는 이름이나 새로 생긴 알릴 일도 버리지 않고 이름 그대로 보낸다.
+- **읽지 못한 것이 뒤의 것을 막지 않는다.** 깨진 줄(64KB보다 긴 줄도)은 건너뛰고, 그런 파일이 있다고 한 번 알린다(14.8.6). 창구는 쉬지 않으므로 버튼을 듣지 못한다거나 봇을 다시 띄우라고 적지 않는다. 답이 깨져 옆에 치워졌다는 알림(`untold_broken`)에는 지금 쓰는 모델의 이름을 싣고, 모르면 모른다고 적는다. 파일이 새로 쓰였으면 처음부터 다시 읽고, 이미 보낸 줄은 표시로 거른다. 읽었지만 글로 만들지 못한 알릴 일은 이름과 까닭만이라도 보낸다. 보고를 기다리는 판정은 다음 것을 막지 않는다.
 - 폴더를 읽지 못하거나 창구가 예외를 내도 고리는 돈다(`BotLoop`의 `retrain_round`, 14.8.6).
 
 ```
@@ -2183,8 +2212,9 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 다음 살핌(보통 오늘 20:55)에 바꾸고 그다음 거래일부터 쓴다. 막으려면 그 전에 누른다.
 - 새로 배운 후보: 새 모델이 이겼다. 견준 날 18일.
   새 모델 +1.9%, 이전 모델 +1.2%, 차이 +0.7%. 두 모델의 실력이 같아도 한 달에 ±1.3%쯤은 우연으로 난다(세 번에 두 번은 이 안).
+- 모의 계좌의 실제 수익(참고) +0.9% (2027-01-29부터 2027-02-26까지, 입출금은 뺌)
 - 매매하지 않은 날 2일
-- 1층은 시도 33번
+- 1층은 시도 33번 (지금 순위 1위는 시도 41번)
 ```
 
 (지어낸 수다.)
@@ -2196,10 +2226,11 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 이번에는 바꾸지 않기 | 바꾸려는 판정(저절로 바꾸기가 켜졌고 아직 바꾸지 않았을 때) | `rt:n:<판정한 달>:<판정 뒤에 쓸 모델의 지문 앞 16자>` |
 | 이전 모델로 되돌리기([rollback_row](../../../src/roboframework/services/retrain_notices.py#rollback_row)) | 판정, 바꿨다는 글(등록과 되돌리기도), 꺼져 있어 바꾸지 않은 글, 아침의 거부. 돌아갈 모델이 있을 때만 | `rt:b:<가리키는 파일의 month>:<돌아갈 모델의 지문 앞 16자>` |
 
-- 앞말([PREFIX](../../../src/roboframework/services/retrain_notices.py#PREFIX))과 동작([BUTTON_ACTIONS](../../../src/roboframework/services/retrain_notices.py#BUTTON_ACTIONS))은 여기서 정하고, 연결에는 켰을 때만 `button_prefixes`로 준다(14.7.4의 자리). 받기는 [RetrainReceiver](../../../src/roboframework/services/telegram_retrain.py#RetrainReceiver)가 `rt:` 버튼만 [RetrainPress](../../../src/roboframework/services/telegram_retrain.py#RetrainPress)로 가른다. 에이전트 창구와 함께 켜도 섞이지 않는다.
+- 앞말([PREFIX](../../../src/roboframework/services/retrain_notices.py#PREFIX))과 동작([BUTTON_ACTIONS](../../../src/roboframework/services/retrain_notices.py#BUTTON_ACTIONS))은 여기서 정하고, 연결에는 켰을 때만 `button_prefixes`로 준다(14.7.4의 자리). 받기는 [RetrainReceiver](../../../src/roboframework/services/telegram_retrain.py#RetrainReceiver)가 `rt:` 버튼만 [RetrainPress](../../../src/roboframework/services/telegram_retrain.py#RetrainPress)로 가른다. 버튼은 줄에 넣기만 하고, 파일을 보고 쓰는 일은 그 묶음의 긴급 정지와 승인을 모두 다루고 답까지 보낸 뒤에 한다. 에이전트 창구와 함께 켜도 섞이지 않는다.
 - **누른 사람**이 등록한 1:1 대화의 사용자가 아니면 버리고 답하지 않는다.
 - **지난 버튼**은 요청을 쓰지 않고 `지난 버튼이라 듣지 않습니다`를 띄운다([parse_button](../../../src/roboframework/services/retrain_notices.py#parse_button)이 가른 [Button](../../../src/roboframework/services/retrain_notices.py#Button)을 [is_stale](../../../src/roboframework/services/retrain_notices.py#is_stale)이 지금의 가리키는 파일([Pointed](../../../src/roboframework/services/retrain_notices.py#Pointed), [read_pointed](../../../src/roboframework/services/retrain_notices.py#read_pointed))과 보고에 견줌). 바뀐 뒤에 누른 막기는 되돌리기로 다뤄지므로 지난 것이 아니다. 상태나 보고를 읽지 못하면 봇이 버리지 않는다. 믿는 코드가 살핌에서 한 번 더 본다.
-- **요청**은 `requests/tg-<받은 번호 12자리>.json`이고 내용은 [9.5](EngineRetrain.md#95-바꾸기와-되돌리기의-코드)의 `{"action", "month", "fingerprint"}`다. 같은 누름이 다시 와도 이름이 같아 두 번 하지 않는다. 아직 처리되지 않은 같은 요청이 있으면 새로 쓰지 않고 그 파일의 수정 시각만 지금으로 바꾼다. 믿는 코드가 그 시각을 되돌리라고 한 때로 보고, 그보다 앞선 기다리는 등록을 버리기 때문이다. 둘이면 둘째가 "지난 버튼"으로 답해 헷갈린다.
+- **요청**은 `requests/tg-<받은 번호 12자리>.json`이고 내용은 [9.5](EngineRetrain.md#95-바꾸기와-되돌리기의-코드)의 `{"action", "month", "fingerprint"}`다. 같은 누름이 다시 와도 이름이 같아 두 번 하지 않는다. 아직 처리되지 않은 같은 요청이 있으면 새로 쓰지 않고 그 파일의 수정 시각만 지금으로 바꾼다. 믿는 코드가 그 시각을 되돌리라고 한 때로 보고, 그보다 앞선 기다리는 등록을 버리기 때문이다. 둘이면 둘째가 "지난 버튼"으로 답해 헷갈린다. 보는 것은 봇이 쓴 이름의 작은 보통 파일뿐이고(200개까지) 파이프와 링크는 열지 않는다.
+- **요청의 때는 누른 때가 아니라 봇이 받은 때다.** 텔레그램은 버튼을 누른 때를 주지 않는다. 봇이 꺼졌거나 텔레그램이 끊긴 동안 누르면 나중에 받은 때가 적힌다. 그 사이에 새 정책을 등록했으면(되돌리기를 누름 → 등록함 → 봇이 받음) 믿는 코드는 등록을 되돌리기보다 앞선 것으로 보고 버린다. 버렸다는 알림(`registration_dropped`)이 오니 다시 등록한다. 봇이 꺼져 있었으면 등록하기 앞에 봇을 켜고 누른 것의 답을 먼저 본다.
 - 요청을 쓴 뒤에 `받았습니다`를 띄운다. 받은 지 [NOTICE_KEEP](../../../src/roboframework/services/telegram_retrain.py#NOTICE_KEEP)(10초)가 지났으면 띄우지 않는다. 쓰지 못했으면 다시 눌러 달라고 띄운다. 아무 알림도 없었으면 다시 누른다. 한 일은 살핌 뒤에 `request:` 알릴 일로 온다.
 
 #### 14.8.4 아침의 거부 알림
@@ -2221,7 +2252,9 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - **붙일 때**: 두 폴더는 `create_host_path: true`로 붙인다. 없으면 Docker가 root의 755 빈 폴더로 만들어 봇이 뜬다. 상위 폴더를 붙이지 않으므로 봇이 쓸 수 있는 곳은 여전히 `requests/`뿐이다.
   - 에이전트의 `control/`(14.7)과 다르게 고른 까닭: 빈 `control/`은 `STOP`이 풀린 것으로 읽히지만, 빈 `requests/`는 요청이 없다는 뜻이라 해가 없다.
 - **켤 때**: 폴더가 있는지는 보지 않는다. 값의 모양이 틀리면(상대 경로, 모르는 `SWAP`) 창구만 끄고 봇은 띄운다.
-- **도는 동안**: 고리마다 [find_trouble](../../../src/roboframework/services/telegram_retrain.py#find_trouble)이 폴더를 본다. 없음, 읽거나 쓸 수 없음, 붙인 뒤 호스트에서 지움(링크 수 0), 가득 참이면 탈이다. 알릴 일을 읽지 못했거나 마지막 요청을 쓰지 못한 것도 탈이다. 봇은 다시 학습 폴더에 빠진 폴더를 만들지 않는다.
+- **도는 동안**: 고리마다 [find_trouble](../../../src/roboframework/services/telegram_retrain.py#find_trouble)이 폴더를 본다. 없음, 읽거나 쓸 수 없음, 붙인 뒤 호스트에서 지움(링크 수 0), 가득 참이면 탈이다. 링크인 폴더도 쓰지 않는다. 알릴 일을 읽지 못했거나, 읽지 못한 줄이 있거나, 마지막 요청을 쓰지 못한 것도 탈이다. 봇은 다시 학습 폴더에 빠진 폴더를 만들지 않는다.
+- **부르는 자리는 하나다.** 봇의 고리는 창구를 `_ask_retrain` 한 곳으로만 부르고, 거기서 어떤 예외도 막는다. 버튼을 붙이지 못하면 글만 보낸다. 창구가 읽는 것은 256KB까지의 보통 파일뿐이다.
+- **시간과 수의 한도.** 한 고리에서 버튼과 알릴 일에 저마다 0.5초([ROUND_BUDGET](../../../src/roboframework/services/telegram_retrain.py#ROUND_BUDGET))까지 쓰고, 알릴 일은 다섯([POSTS_PER_ROUND](../../../src/roboframework/services/telegram_retrain.py#POSTS_PER_ROUND))까지 옮긴다. 보낼 함에 스물([OUTBOX_ROOM](../../../src/roboframework/services/telegram_retrain.py#OUTBOX_ROOM))이 쌓였으면 기다린다. 새 알릴 일이 수천이거나 파일이 쓰레기로 16MB여도 긴급 정지와 매매의 알림이 밀리지 않는다. 남은 것은 다음 고리가 이어서 한다. 디스크가 멈춰 읽기 하나가 돌아오지 않는 것은 막지 못한다.
 - **알림**: [TroubleTeller](../../../src/roboframework/services/telegram_retrain.py#TroubleTeller)가 까닭을 보낼 함에 한 번 둔다. 알린 때를 `<텔레그램 폴더>/retrain/trouble.json`에 적어 다시 켜도 거듭 알리지 않고, 풀렸다 다시 난 같은 탈은 하루([TROUBLE_AGAIN](../../../src/roboframework/services/telegram_retrain.py#TROUBLE_AGAIN))가 지나야 다시 알린다. 풀린 것은 로그에만 남긴다. 텔레그램 폴더까지 가득 차면 알릴 길이 없어 로그에만 남는다.
 
 **고치는 차례.** 까닭을 받았으면 `agents check retrain`으로 자리를 본다.

@@ -10,7 +10,8 @@ import math
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -32,10 +33,15 @@ PREFIX = "rt"
 BUTTON_ACTIONS = {"n": "block", "b": "rollback"}
 BLOCK_LABEL = "이번에는 바꾸지 않기"
 ROLLBACK_LABEL = "이전 모델로 되돌리기"
-_MAX_BYTES = 16 * 1024 * 1024
+# 가리키는 파일, 판정의 보고, 요청 파일. 이보다 크면 우리 것이 아니다.
+_MAX_BYTES = 256 * 1024
+# 알릴 일의 파일을 한 번에 읽는 크기. 이보다 긴 줄은 깨진 줄이다.
+_CHUNK = 64 * 1024
+_TAIL = 64
 _BUTTON = re.compile(rf"{PREFIX}:([nb]):([0-9]{{4}}-(?:0[1-9]|1[0-2])):([0-9a-f]{{16}})")
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _HEX = re.compile(r"[0-9a-f]{64}")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _POLICY = re.compile(r"[A-Za-z0-9-]{1,64}")
 # 알릴 일의 이름과 까닭에서 글에 싣는 글자. 나머지는 `?`로 바꾼다.
 _ODD = re.compile(r"[^A-Za-z0-9가-힣 _:.+-]")
@@ -96,6 +102,15 @@ _REASONS = {
     "few_decisions": "함께 굴리며 정한 날이 모자람",
     "bad_weights": "후보의 비중이 틀림",
     "not_checked": "후보의 검사를 마치지 못함",
+    "crashed": "셈하던 프로그램이 죽음",
+    "memory": "메모리의 한도를 넘음",
+    "overrun": "정한 시각까지 끝내지 못함",
+    "no_time": "남은 시간이 모자람",
+    "child_running": "앞에 띄운 셈이 아직 끝나지 않음",
+    "stale_calendar": "직전 거래일의 지수 종가가 없거나 휴장일 목록과 다름",
+    "stale_quotes": "결정하는 날의 원주가를 아직 받지 못함",
+    "stale_adjusted": "마지막 날의 수정주가가 아직 모자람",
+    "no_policy": "쓰는 정책을 읽을 수 없음",
 }
 _STAGES = ("asking", "judged", "applied", "blocked", "held", "dropped")
 _FLAGS = {"wide_seeds": "씨앗마다 답이 많이 갈린다", "big_change": "비중이 많이 바뀐다"}
@@ -147,39 +162,91 @@ class Button:
 Rows = list[list[list[str]]]
 
 
-def read_notices(root: Path) -> list[Notice]:
-    """알릴 일과 단위의 실패의 줄을 적은 때의 차례로. 쓰다 만 마지막 줄과 깨진 줄은 건너뛴다. 파일을 읽지 못하면 OSError.
+@dataclass(slots=True)
+class _Place:
+    """파일 하나에서 어디까지 읽었는가."""
+
+    inode: tuple[int, int] = (0, 0)
+    offset: int = 0
+    tail: bytes = b""  # 읽은 끝의 몇 글자. 달라졌으면 파일이 새로 쓰인 것이라 처음부터 읽는다.
+    is_skipping: bool = False  # 너무 긴 줄을 버리는 중
+    is_broken: bool = False
+
+
+class NoticeReader:
+    """알릴 일과 단위의 실패의 새 줄을 정한 시간 안에서 이어 읽는다. 다 읽지 못했으면 다음에 그 자리부터 읽는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
     """
-    found = []
-    for name in _FILES:
-        for piece in (_read(root / name) or b"").split(b"\n")[:-1]:
+
+    def __init__(self, root: Path, *, monotonic: Callable[[], float] = time.monotonic) -> None:
+        self._root, self._monotonic = root, monotonic
+        self._places = {name: _Place() for name in _FILES}
+        self.unread: tuple[str, str] | None = None  # 열지 못한 파일과 까닭
+
+    @property
+    def broken(self) -> list[str]:
+        """읽지 못한 줄이 있는 파일의 이름.
+
+        @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+        """
+        return [name for name, place in self._places.items() if place.is_broken]
+
+    def read(self, until: float) -> list[Notice]:
+        """새 줄들. 쓰다 만 마지막 줄은 두고, 깨진 줄은 건너뛰고 적어 둔다. 한 파일을 읽지 못해도 다른 파일은 읽는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+        """
+        found: list[Notice] = []
+        self.unread = None
+        for name in _FILES:
             try:
-                row = json.loads(piece)
-                at = datetime.fromisoformat(row["at"])
-                key, code = (_ODD.sub("?", row[item])[:_LONGEST] for item in ("key", "code"))
-            except (KeyError, TypeError, ValueError, RecursionError):
-                continue
-            if at.tzinfo is not None:
-                found.append(Notice(key, code, at))
-    return sorted(found, key=lambda notice: notice.at)
+                self._read_file(name, found, until)
+            except OSError as error:
+                self.unread = (name, type(error).__name__)
+        return found
 
-
-def file_marks(root: Path) -> tuple[object, ...]:
-    """읽는 파일들이 바뀌었는지 볼 표시(크기, 고친 때, inode). 없는 파일은 None이다.
-
-    @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
-    """
-    marks: list[object] = []
-    for name in _FILES:
+    def _read_file(self, name: str, found: list[Notice], until: float) -> None:
+        descriptor = _open(self._root / name)
+        if descriptor is None:
+            self._places[name] = _Place()
+            return
         try:
-            info = os.lstat(root / name)
-        except FileNotFoundError:
-            marks.append(None)
-        else:
-            marks.append((info.st_size, info.st_mtime_ns, info.st_ino))
-    return tuple(marks)
+            info, place = os.fstat(descriptor), self._places[name]
+            inode, start = (info.st_dev, info.st_ino), place.offset - len(place.tail)
+            if place.inode != inode or os.pread(descriptor, len(place.tail), start) != place.tail:
+                place = self._places[name] = _Place(inode=inode)
+            while self._monotonic() < until:
+                chunk = os.pread(descriptor, _CHUNK, place.offset)
+                end = chunk.rfind(b"\n") + 1
+                if end == 0:
+                    if len(chunk) < _CHUNK:
+                        return  # 다 읽었거나 쓰다 만 줄이다.
+                    end, place.is_skipping, place.is_broken = len(chunk), True, True
+                else:
+                    pieces = chunk[: end - 1].split(b"\n")
+                    for piece in pieces[1:] if place.is_skipping else pieces:
+                        notice = _notice(piece)
+                        if notice is not None:
+                            found.append(notice)
+                        elif piece.strip():
+                            place.is_broken = True
+                    place.is_skipping = False
+                place.offset, place.tail = place.offset + end, chunk[:end][-_TAIL:]
+        finally:
+            os.close(descriptor)
+
+
+def _notice(piece: bytes) -> Notice | None:
+    if not piece.startswith(b'{"'):  # 쓰는 쪽의 모양이 아니다. 엉뚱한 큰 파일에서 시간을 쓰지 않는다.
+        return None
+    try:
+        row = json.loads(piece)
+        at = datetime.fromisoformat(row["at"])
+        key, code = (_ODD.sub("?", row[item])[:_LONGEST] for item in ("key", "code"))
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return None if at.utcoffset() is None else Notice(key, code, at)
 
 
 def read_pointed(root: Path) -> Pointed | None:
@@ -241,7 +308,8 @@ def is_stale(root: Path, button: Button) -> bool:
     if report is None:
         return False
     following, action, stage = report.get("next"), report.get("action"), report.get("stage")
-    if not isinstance(following, str) or action not in _ACTIONS or stage not in _STAGES:
+    if not all(isinstance(value, str) for value in (following, action, stage)) or action not in _ACTIONS \
+            or stage not in _STAGES:
         return False
     if following[:16] != button.fingerprint or action == "keep":
         return True
@@ -318,12 +386,24 @@ def write_up(notice: Notice, root: Path, *, is_auto: bool) -> tuple[str, Rows]:
         "registration": "등록된 정책의 탈이 풀렸다." if code == "ok" else
                         f"등록된 정책으로 다시 배울 수 없다: {why}. 사람이 고쳐야 한다.",
         "pending": "기다리는 등록을 막던 것이 풀렸다." if code == "ok" else f"기다리는 등록을 아직 쓰지 못한다: {why}.",
+        "shadow": "견줄 모델을 함께 굴리는 일이 다시 된다." if code == "ok" else
+                  f"견줄 모델을 함께 굴리지 못하고 있다: {'명령이 거절됨' if code == 'refused' else why}. 매매는 그대로다. "
+                  "빠진 날이 많으면 달 끝에 새 모델을 더하지 않는다.",
+        "untold_broken": "적어 두었던 답 가운데 읽을 수 없는 줄이 있어 옆(untold.broken.jsonl)에 치웠다. 누른 버튼의 답이 "
+                         "빠졌을 수 있다. " + _now_used(root),
         "unit": retrain_failure_text(about, code),
         "error": f"{about}의 살핌에서 탈이 났다: {code.removeprefix('error:')}. 까닭은 서버의 저널로 본다.",
     }
     if kind in plain:
         return f"{_TAG} {plain[kind]}", []
     return f"{_TAG} {about}: {why}." if kind in (code, "") else f"{_TAG} {notice.key}: {why}", []
+
+
+def _now_used(root: Path) -> str:
+    pointed = read_pointed(root)
+    if pointed is None:
+        return "지금 쓰는 모델은 알 수 없다(없거나 읽지 못함)."
+    return f"지금 쓰는 모델은 {pointed.policy}({pointed.month}에 배운 것)다."
 
 
 def reason_text(code: str) -> str:
@@ -401,7 +481,7 @@ def _verdict(title: str, verdict: Mapping[str, Any]) -> list[str]:
 
 
 def _notes(notes: Mapping[str, Any]) -> list[str]:
-    lines = []
+    lines = _account(notes)
     if type(notes.get("days_off")) is int:
         lines.append(f"- 매매하지 않은 날 {notes['days_off']}일")
     for name, text in (("mean_difference", "쓰던 모델과의 비중 차이의 평균"),
@@ -413,29 +493,64 @@ def _notes(notes: Mapping[str, Any]) -> list[str]:
     if isinstance(flags, list):
         lines += [f"- 주의: {text}" for name, text in _FLAGS.items() if name in flags]
     if type(notes.get("attempt")) is int:
-        lines.append(f"- 1층은 시도 {notes['attempt']}번")
+        lines.append(f"- 1층은 시도 {notes['attempt']}번{_top(notes)}")
     return lines
+
+
+def _account(notes: Mapping[str, Any]) -> list[str]:
+    if "account_return" not in notes:
+        return []
+    value, ends = _number(notes["account_return"]), [notes.get("account_from"), notes.get("account_to")]
+    if value is None or not all(isinstance(day, str) and _DAY.fullmatch(day) for day in ends):
+        return ["- 모의 계좌의 실제 수익(참고)은 알 수 없다."]
+    return [f"- 모의 계좌의 실제 수익(참고) {value:+.1f}% ({ends[0]}부터 {ends[1]}까지, 입출금은 뺌)"]
+
+
+def _top(notes: Mapping[str, Any]) -> str:
+    """순위 1위가 굳힌 1층과 다르거나 모를 때만 붙인다."""
+    if "top_attempt" not in notes or notes["top_attempt"] == notes["attempt"]:
+        return ""
+    top = notes["top_attempt"]
+    return f" (지금 순위 1위는 시도 {top}번)" if type(top) is int else " (순위 1위는 알 수 없음)"
 
 
 def _number(value: object) -> float | None:
     """비율을 백분율로. 유한한 수가 아니면 None."""
-    return value * 100 if type(value) in (int, float) and math.isfinite(value) else None  # type: ignore[arg-type, operator]
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value) * 100  # type: ignore[arg-type]
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _read_object(path: Path) -> dict[str, Any] | None:
-    raw = _read(path)
+    raw = read_small(path)
     found = None if raw is None else json.loads(raw)
     return found if isinstance(found, dict) else None
 
 
-def _read(path: Path) -> bytes | None:
-    """보통 파일의 내용. 없으면 None. 링크, 파이프, 너무 큰 파일은 OSError다."""
+def read_small(path: Path) -> bytes | None:
+    """작은 보통 파일의 내용. 없으면 None. 링크, 파이프, 너무 큰 파일은 열어 기다리지 않고 OSError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1486-폴더의-탈이-봇을-막지-않게
+    """
+    descriptor = _open(path)
+    if descriptor is None:
+        return None
+    with os.fdopen(descriptor, "rb") as stream:
+        if os.fstat(descriptor).st_size > _MAX_BYTES:
+            raise OSError(f"{path.name} is too large")
+        return stream.read(_MAX_BYTES)
+
+
+def _open(path: Path) -> int | None:
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
-            raise OSError(f"{path.name} is not a small regular file")
-        return stream.read(_MAX_BYTES)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise OSError(f"{path.name} is not a regular file")
+    return descriptor

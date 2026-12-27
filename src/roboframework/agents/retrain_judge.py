@@ -13,13 +13,14 @@ import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from roboframework.agents.compute import is_market_day
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.execute import ChildResult
-from roboframework.agents.files import read_json, write_json
+from roboframework.agents.files import read_json, read_lines, write_json
 from roboframework.agents.retrain_pointer import Pointer
 from roboframework.agents.retrain_state import MonthState, RetrainPlaces
 
@@ -38,6 +39,7 @@ RETRY_REASONS = frozenset({
 _FORMAT = "roboframework.retrain-report"
 _VERSION = 1
 _MAX_BYTES = 16 * 1024 * 1024
+_JOURNAL_MAX_BYTES = 512 * 1024 * 1024
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _SHADOW = ("roboframework.retrain-shadow", 1)
 
@@ -132,7 +134,7 @@ def month_days(month: str, holidays: Mapping[int, frozenset[dt.date]]) -> list[d
 @dataclass(frozen=True, kw_only=True)
 class AccountMonth:
     """모의 계좌의 한 달: 거래일마다 그날 쓴 목표의 정책의 지문(매매하지 않았거나 모르면 None)과, 견줌에 묶음을 알려 줄 목표
-    파일의 사본(가리키는 파일로 만든 그달의 마지막 것)과 그 내용.
+    파일의 사본(가리키는 파일로 만든 그달의 마지막 것)과 그 내용. actual은 실제 수익과 그 두 끝의 날이다(모르면 None).
 
     @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
     """
@@ -140,6 +142,86 @@ class AccountMonth:
     traded: Mapping[dt.date, str | None]
     targets: Path | None = None
     file: Mapping[str, Any] | None = None
+    actual: tuple[float, str, str] | None = None
+
+
+def day_targets(places: RetrainPlaces, day: dt.date) -> Mapping[str, Any] | None:
+    """매매 서비스가 계좌 폴더에 남긴 그날 목표의 사본. 계좌 폴더를 모르거나 없거나 읽을 수 없으면 None. 아침의 목표 폴더는 읽지
+    않는다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#97-함께-굴리기의-코드
+    """
+    if places.trading_dir is None:
+        return None
+    try:
+        found = read_json(_account_paths(places.trading_dir).service_targets_dir / f"{day.isoformat()}.json", _MAX_BYTES)
+    except AgentFileError:
+        return None
+    return found if isinstance(found, dict) and found.get("day") == day.isoformat() else None
+
+
+def _account_paths(folder: Path) -> Any:
+    from roboframework.trading.accounts import AccountPaths
+
+    return AccountPaths(folder)
+
+
+def account_return(folder: Path, month: str) -> tuple[float, str, str] | None:
+    """계좌 폴더의 기록에서 그달의 실제 수익과 두 끝의 날: 앞달의 마지막 평가액에서 그달의 마지막 평가액까지의 변화에서 그 사이의
+    입출금을 뺀 비율. 참고로만 쓴다. 어느 끝이 없거나, 그 사이 계좌를 새로 받아들였거나(계좌가 초기화됐을 수 있음), 기록을 읽을 수 없으면
+    None.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#96-판정의-코드
+    """
+    first = dt.date.fromisoformat(f"{month}-01")
+    earliest = f"{first - dt.timedelta(days=1):%Y-%m}"
+    try:
+        records = read_lines(_account_paths(folder).journal_file, _JOURNAL_MAX_BYTES)
+        valued = {day: found for day, found in _day_ends(records).items() if earliest <= day[:7] <= month}
+        start = max((day for day in valued if day[:7] == earliest), default=None)
+        end = max((day for day in valued if day[:7] == month), default=None)
+        if start is None or end is None:
+            return None
+        (base, since), (last, until) = valued[start], valued[end]
+        between = [item for item in records if since < dt.datetime.fromisoformat(item["at"]) <= until]
+        if base <= 0 or any(item["type"] == "adopted" for item in between):
+            return None
+        moved = sum(Decimal(item["amount"]) for item in between if item["type"] == "transfer")
+        return float((last - moved) / base - 1), start, end
+    except (AgentFileError, ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def _day_ends(records: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Decimal, dt.datetime]]:
+    """날마다 마지막으로 끝난 회차의 주문 뒤 평가액(원화 현금과 그 회차의 종가로 센 보유)과 계좌를 읽은 때. 값을 모르는 종목이 있는
+    날은 없다."""
+    from roboframework.market import Currency
+    from roboframework.trading.records import decode_instrument, decode_snapshot
+
+    runs: dict[str, dict[str, Any]] = {}
+    ended = {}
+    for item in records:
+        kind, run = item["type"], item.get("run")
+        if kind == "run_started":
+            runs[str(run)] = {"day": item["day"]}
+        elif run in runs and kind == "account_state":
+            runs[run]["prices"] = item["state"].get("last_prices")
+        elif run in runs and kind == "snapshot" and item.get("phase") == "after":
+            runs[run]["after"] = item["snapshot"]
+        elif run in runs and kind == "run_finished":
+            ended[runs[run]["day"]] = runs[run]
+    found = {}
+    for day, run in ended.items():
+        if run.get("prices") is None or run.get("after") is None:
+            continue
+        account = decode_snapshot(run["after"])
+        prices = {decode_instrument(item["instrument"]): Decimal(item["value"]) for item in run["prices"]}
+        held = [item for item in account.positions if item.instrument.currency is Currency.KRW]
+        if all(item.instrument in prices for item in held):
+            value = sum((item.cash for item in account.balances if item.currency is Currency.KRW), Decimal(0))
+            value += sum(item.quantity * prices[item.instrument] * item.instrument.multiplier for item in held)
+            found[day] = (value, account.taken_at)
+    return found
 
 
 def account_month(places: RetrainPlaces, month: str, today: dt.date, holidays: Mapping[int, frozenset[dt.date]]) -> AccountMonth:
@@ -149,7 +231,6 @@ def account_month(places: RetrainPlaces, month: str, today: dt.date, holidays: M
     """
     if places.trading_dir is None:
         return AccountMonth(traded={})
-    from roboframework.trading.accounts import AccountPaths
     from roboframework.trading.bundle_month import MonthSources, count_month
 
     class Calendar:
@@ -159,7 +240,7 @@ def account_month(places: RetrainPlaces, month: str, today: dt.date, holidays: M
                 raise LookupError(day.year)
             return found
 
-    paths = AccountPaths(places.trading_dir)
+    paths = _account_paths(places.trading_dir)
     counted = count_month(MonthSources(paths=paths, calendar=Calendar()), month, today=today)
     traded: dict[dt.date, str | None] = {}
     targets, file = None, None
@@ -167,7 +248,7 @@ def account_month(places: RetrainPlaces, month: str, today: dt.date, holidays: M
         traded[item.day] = item.fingerprint if item.is_traded else None
         if item.file is not None and (item.file.get("allocation") or {}).get("source") == "deployed":
             targets, file = paths.service_targets_dir / f"{item.day.isoformat()}.json", item.file
-    return AccountMonth(traded=traded, targets=targets, file=file)
+    return AccountMonth(traded=traded, targets=targets, file=file, actual=account_return(places.trading_dir, month))
 
 
 def compare_command(places: RetrainPlaces, account: AccountMonth, first: str, second: str, month: str, used_from: dt.date,
@@ -331,6 +412,7 @@ def judge(report: Report, pointer: Pointer, state: MonthState | None, *, places:
     else:
         action, after = "keep", pointer.fingerprint
     notes: dict[str, Any] = {"attempt": pointer.prediction["attempt"], "previous": winner.fingerprint,
+                             **dict(zip(("account_return", "account_from", "account_to"), account.actual or (None,) * 3, strict=True)),
                              "days_off": sum(account.traded.get(day) is None for day in days)}
     if state is not None and state.check is not None:
         notes |= {name: state.check.get(name) for name in ("max_weight_gap", "mean_difference", "flags")}

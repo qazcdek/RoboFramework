@@ -9,7 +9,7 @@ import io
 import json
 import zipfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -59,6 +59,25 @@ UNFILLED_REASONS = {
     "below_one_share": "1주 값이 배정 금액보다 큼",
     "budget_short": "돈이 모자람",
 }
+# 나눠 판 매도의 나머지가 걸린 한도의 쉬운 이름. 이것뿐이면 다음 거래일의 회차가 이어 판다.
+# @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+LIMIT_NAMES = {
+    "daily_order_value": "하루 금액 한도",
+    "daily_order_count": "하루 주문 수 한도",
+    "order_value": "주문 하나의 금액 한도",
+}
+# 손실 한도의 쉬운 이름. 매수만 막는다. 이어 판다는 판단(goes_on)에 쓰이는 LIMIT_NAMES와 섞지 않는다.
+# @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+LOSS_NAMES = {"daily_loss": "하루 손실 한도에 닿음", "total_loss": "누적 손실 한도에 닿음"}
+# 하루 손실로 막힌 것이 언제 풀리는지. 진짜 회차가 돌아야 오늘의 평가액이 다음 거래일의 기준으로 남는다(EngineTrading.md 5.1).
+_FREED = "더 잃지 않으면 다음 거래일에 풀린다."
+_FREED_IF_APPROVED = (
+    f"나갈 주문이 없어도 승인해야 오늘의 평가액이 남아, {_FREED} 승인하지 않으면 다음 거래일에도 같은 기준으로 막힌다."
+)
+_FREED_IF_RUN = f"오늘의 주문 회차가 돌면 오늘의 평가액이 남아, {_FREED}"
+# 주문 명령이 `unsplittable`을 붙인 매도(EngineTrading.md 6.4)의 글. 이어 판다고 하지 않는다.
+# @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+UNSPLITTABLE_TEXT = "1주 값이 한도를 넘어 내일도 팔리지 않는다. 증권사 앱에서 직접 판다"
 # 마스터 파일의 줄: 단축 코드 9자, 표준 코드 12자, 이름, 고정 길이 꼬리(Connectors.md 6.11.3).
 _NAME_START = 21
 _MASTER_TAILS = {"kospi_code.mst": 227, "kosdaq_code.mst": 221}
@@ -73,7 +92,9 @@ class PreviewError(Exception):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PreviewOrder:
-    """미리 보기의 주문 하나.
+    """미리 보기의 주문 하나. 나눠 파는 매도는 종목마다 하나이고, `rest*`는 오늘 한도에 걸려 못 파는 몫이다.
+    `is_put_off`는 하루 한도 때문에 오늘 한 주도 못 팔고 다음 거래일로 밀린 매도다.
+    `is_unsplittable`은 1주 값이 한도를 넘어 다음 거래일에도 팔리지 않는 매도다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
@@ -87,6 +108,12 @@ class PreviewOrder:
     approved: bool
     reasons: tuple[str, ...]
     target_weight: Decimal = Decimal(0)
+    pieces: int = 0
+    rest: Decimal = Decimal(0)
+    rest_amount: Decimal = Decimal(0)
+    rest_reasons: tuple[str, ...] = ()
+    is_put_off: bool = False
+    is_unsplittable: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -206,7 +233,7 @@ def read_preview(path: Path, day: date) -> OrderPreview:
         cash_after=_number(content, "cash_after"),
         cash_before=_number(content, "cash_before"),
         target_cash=_number(content, "target_cash"),
-        orders=tuple(_order(item) for item in _list(content, "orders")),
+        orders=_orders(_list(content, "orders")),
         unfilled=tuple(_unfilled(item) for item in _list(content, "unfilled")),
         issues=tuple(_issue(item) for item in _list(content, "issues")),
     )
@@ -358,7 +385,9 @@ def summary_message(
         f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
     ]
-    return _summary(preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous)
+    return _summary(
+        preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous, freed=_FREED_IF_APPROVED
+    )
 
 
 def list_summary_message(
@@ -412,6 +441,7 @@ def _summary(
     method: str,
     listed: int,
     previous: PreviousDay | None,
+    freed: str = _FREED_IF_RUN,
 ) -> str:
     # 주문 뒤 현금처럼 위험 관리를 통과한 주문만 센다. 막힌 주문은 위험 관리 줄에 따로 적는다.
     passed = [order for order in preview.orders if order.approved]
@@ -425,7 +455,11 @@ def _summary(
     # 원 단위로 적은 줄들의 합이 적은 주문 뒤 현금과 꼭 같도록 그 밖을 반올림한 값들로 셈한다.
     other = _rounded(preview.cash_after) - _rounded(model_cash) - _rounded(leftover) + _rounded(kept)
     rest = "막힌 주문"
-    unsold = _rounded(_total([order for order in blocked if order.side == "sell"]))
+    partly = [order for order in passed if order.rest] + [order for order in blocked if order.is_put_off]
+    unsold = _rounded(
+        _total([order for order in blocked if order.side == "sell"])
+        + sum((order.rest_amount for order in passed), Decimal(0))
+    )
     if unsold == 0 or other >= 0:
         unsold = Decimal(0)
     else:
@@ -438,7 +472,7 @@ def _summary(
         *_previous_lines(preview, previous, passed, names),
         "",
         f"매수 {len(buys)}종목 {_won(_total(buys))} / 매도 {len(sells)}종목 {_won(_total(sells))}"
-        + (" (위험 관리를 통과한 것만)" if blocked else ""),
+        + (" (위험 관리를 통과한 것만)" if blocked or partly else ""),
         f"주문 뒤 현금(어림): {_won(preview.cash_after)} (평가금액 {_won(equity)}의 "
         f"{_percent(_share(preview.cash_after, equity))})",
         f"- {'목표' if method == CASH_NOTE else '모델이 정한'} 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
@@ -472,7 +506,9 @@ def _summary(
                 f"{n}. {_name(order.symbol, names)} {side} {_won(order.amount)} "
                 f"(평가금액의 {share}){_held_change(order)}"
             )
-    warnings = _warnings(preview, blocked, leftover)
+    warnings = loss_notes([reason for order in blocked for reason in order.reasons], freed)
+    warnings += _unsplittable_notes([order for order in blocked if order.is_unsplittable], names)
+    warnings += _warnings(preview, blocked, partly, leftover)
     if warnings:
         lines += ["", "경고:"] + [f"- {text}" for text in warnings]
     lines += [
@@ -483,12 +519,24 @@ def _summary(
         "",
         f"위험 관리: {len(preview.orders)}건 중 {len(passed)}건 통과, {len(blocked)}건 막힘",
     ]
-    for order in blocked[:LISTED_BLOCKED]:
+    listed_blocked = [order for order in blocked if not order.is_put_off]
+    for order in listed_blocked[:LISTED_BLOCKED]:
         side = _SIDES.get(order.side, order.side)
-        reasons = ", ".join(order.reasons) or "까닭 없음"
+        reasons = unsplittable_text(order.reasons) if order.is_unsplittable else reason_names(order.reasons) or "까닭 없음"
         lines.append(f"- {_name(order.symbol, names)} {side}: {reasons}")
-    if len(blocked) > LISTED_BLOCKED:
-        lines.append(f"- 외 {len(blocked) - LISTED_BLOCKED}건")
+    if len(listed_blocked) > LISTED_BLOCKED:
+        lines.append(f"- 외 {len(listed_blocked) - LISTED_BLOCKED}건")
+    if partly:
+        lines.append(f"오늘 다 팔지 못하는 종목: {len(partly)}종목")
+        for order in _by_amount(partly)[:LISTED_BLOCKED]:
+            today, rest, reasons = (
+                ("0", order.quantity, order.reasons)
+                if order.is_put_off
+                else (_plain(order.quantity), order.rest, order.rest_reasons)
+            )
+            lines.append(f"- {_name(order.symbol, names)} 오늘 {today}주, 남는 {_plain(rest)}주({limit_text(reasons)})")
+        if len(partly) > LISTED_BLOCKED:
+            lines.append(f"- 외 {len(partly) - LISTED_BLOCKED}종목")
     lines += list(tail)
     text = "\n".join(lines)
     if len(text) > MESSAGE_LIMIT:
@@ -573,10 +621,93 @@ def _held_change(order: PreviewOrder) -> str:
     return f" ({_plain(order.held_before)}주 → {_plain(after)}주)"
 
 
-def _warnings(preview: OrderPreview, blocked: Sequence[PreviewOrder], leftover: Decimal) -> list[str]:
+def limit_text(reasons: Sequence[str]) -> str:
+    """나눠 판 매도의 나머지가 막힌 까닭의 글. 모르는 까닭은 이름 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    # 나머지는 한 주문으로 묶여 주문 하나의 한도에도 걸리지만, 진짜 까닭은 하루 한도다(EngineTrading.md 6.4).
+    shown = [reason for reason in reasons if reason != "order_value"] or list(reasons)
+    return ", ".join(LIMIT_NAMES.get(reason, reason) for reason in shown) or "까닭 없음"
+
+
+def reason_names(reasons: Sequence[str]) -> str:
+    """막힌 주문의 까닭들. 손실 한도만 쉬운 말로 바꾸고 나머지는 이름 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    return ", ".join(LOSS_NAMES.get(reason, reason) for reason in reasons)
+
+
+def loss_notes(reasons: Sequence[str], freed: str, *, is_past: bool = False) -> list[str]:
+    """손실 한도에 닿아 매수가 막힌 날의 설명. 걸리지 않았으면 비었다. `freed`는 하루 손실이 언제 풀리는지다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    stopped = "사지 않았다" if is_past else "사지 않는다"
+    notes = []
+    if "daily_loss" in reasons:
+        notes.append(f"하루 손실 한도에 닿아 오늘은 새로 {stopped}. 매도는 막지 않는다. {freed}")
+    if "total_loss" in reasons:
+        notes.append(
+            f"누적 손실 한도에 닿아 오늘은 새로 {stopped}. 매도는 막지 않는다. "
+            "평가금액이 한도 위로 되돌아오기 전에는 다음 거래일에도 막힌다."
+        )
+    return notes
+
+
+def unsplittable_text(reasons: Sequence[str]) -> str:
+    """나눌 수 없는 매도의 글. 금액과 수의 한도가 아닌 까닭(긴급 정지 등)이 있으면 앞에 함께 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    others = [reason for reason in reasons if reason not in LIMIT_NAMES]
+    return f"{reason_names(others)}. {UNSPLITTABLE_TEXT}" if others else UNSPLITTABLE_TEXT
+
+
+def _unsplittable_notes(orders: Sequence[PreviewOrder], names: Mapping[str, str]) -> list[str]:
+    if not orders:
+        return []
+    # 직접 팔면 보유가 기록과 달라 다음 회차의 맞춰 보기가 멈춘다. 그날에 놀라지 않게 함께 적는다.
+    return [
+        f"기다려도 팔리지 않아 직접 팔아야 하는 종목: {_symbols(orders, names)}. "
+        "판 뒤에는 계좌를 다시 받아들여야 다음 주문이 나간다(Deploy.md 13.7.4)."
+    ]
+
+
+def goes_on(reasons: Sequence[str]) -> bool:
+    """나머지가 하루 한도에만 걸렸는가. 그러면 사람이 한도를 고치지 않아도 다음 거래일에 이어 판다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    return bool(set(reasons) & {"daily_order_value", "daily_order_count"}) and set(reasons) <= LIMIT_NAMES.keys()
+
+
+def is_put_off(side: object, quantity: object, reasons: Sequence[str]) -> bool:
+    """주문 하나의 한도와 하루 한도에 함께 걸린 매도인가. 나눠 팔 매도가 오늘은 한 조각도 들지 못한 것이다.
+
+    1주짜리는 나눌 수 없어 내일도 막히므로 아니다. `unsplittable`이 붙은 매도에는 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    try:
+        is_single = Decimal(str(quantity)) <= 1
+    except InvalidOperation:
+        return False
+    return side == "sell" and not is_single and "order_value" in reasons and goes_on(reasons)
+
+
+def _warnings(
+    preview: OrderPreview, blocked: Sequence[PreviewOrder], partly: Sequence[PreviewOrder], leftover: Decimal
+) -> list[str]:
     warnings = []
     if blocked:
         warnings.append(f"위험 관리가 막은 주문 {len(blocked)}건은 승인해도 나가지 않는다.")
+    if partly:
+        text = f"오늘 다 팔지 못하는 종목이 {len(partly)}개 있다."
+        if all(order.is_put_off or goes_on(order.rest_reasons) for order in partly):
+            text += " 다음 거래일에 그날의 보유와 목표로 다시 셈해 이어 판다. 한도를 고치지 않아도 된다."
+        warnings.append(text)
     if preview.cash_after < 0:
         warnings.append(f"주문 뒤 현금이 모자랄 수 있다({_won(preview.cash_after)}).")
     if preview.equity > 0 and leftover / preview.equity >= LEFTOVER_WARNING:
@@ -594,8 +725,16 @@ def _order_line(order: PreviewOrder, names: Mapping[str, str]) -> str:
     side = _SIDES.get(order.side, order.side)
     line = f"{_name(order.symbol, names)} {side} {_plain(order.quantity)}주 {_won(order.amount)}"
     line += _held_change(order)
-    if not order.approved:
-        line += f" [위험 관리가 막음: {', '.join(order.reasons) or '까닭 없음'}]"
+    if order.is_unsplittable:
+        line += f" [오늘 못 팖: {unsplittable_text(order.reasons)}]"
+    elif order.is_put_off:
+        line += f" [오늘 못 팖: {limit_text(order.reasons)}. 다음 거래일에 이어 판다]"
+    elif not order.approved:
+        line += f" [위험 관리가 막음: {reason_names(order.reasons) or '까닭 없음'}]"
+    elif order.pieces > 1:
+        line += f" [주문 {order.pieces}개로 나눔]"
+    if order.rest:
+        line += f" [남는 {_plain(order.rest)}주 {_won(order.rest_amount)}은 오늘 못 팖: {limit_text(order.rest_reasons)}]"
     return line
 
 
@@ -676,6 +815,25 @@ def _symbol(item: Mapping[str, Any]) -> str:
     return symbol.strip()
 
 
+def _orders(items: Sequence[object]) -> tuple[PreviewOrder, ...]:
+    """주문들. 나눠 파는 매도의 통과한 항목과 막힌 나머지(둘 다 `pieces`가 있음)는 한 종목으로 합친다."""
+    orders = [_order(item) for item in items]
+    split = [order for order in orders if order.side == "sell" and order.pieces]
+    rests = {order.symbol: order for order in split if not order.approved}
+    sold = {order.symbol for order in split if order.approved}
+    merged = []
+    for order in orders:
+        if order.side == "sell" and order.pieces and order.symbol in rests and order.symbol in sold:
+            if not order.approved:
+                continue
+            rest = rests[order.symbol]
+            order = replace(order, rest=rest.quantity, rest_amount=rest.amount, rest_reasons=rest.reasons)
+        elif not order.approved and not order.is_unsplittable and is_put_off(order.side, order.quantity, order.reasons):
+            order = replace(order, is_put_off=True)
+        merged.append(order)
+    return tuple(merged)
+
+
 def _order(item: object) -> PreviewOrder:
     item = _mapping(item, "orders")
     side = item.get("side")
@@ -684,6 +842,9 @@ def _order(item: object) -> PreviewOrder:
     reasons = item.get("reasons") or []
     if not isinstance(reasons, list):
         raise PreviewError("미리 보기의 reasons가 목록이 아님")
+    pieces = item.get("pieces", 0)
+    if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 0:
+        raise PreviewError(f"미리 보기의 pieces={pieces!r}이 틀림")
     return PreviewOrder(
         symbol=_symbol(item),
         side=side,
@@ -694,6 +855,9 @@ def _order(item: object) -> PreviewOrder:
         approved=item.get("approved") is True,
         reasons=tuple(str(reason) for reason in reasons),
         target_weight=_number(item, "target_weight"),
+        pieces=pieces,
+        # 표시가 없는 옛 파일은 거짓이다. 통과한 주문이나 매수에 붙은 것은 보지 않는다.
+        is_unsplittable=item.get("unsplittable") is True and side == "sell" and item.get("approved") is not True,
     )
 
 

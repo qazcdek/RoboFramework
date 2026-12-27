@@ -701,11 +701,12 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
         code = file.read_text(encoding="utf-8")
         found = [code.splitlines()[int(item.split(":")[1]) - 1].strip() for item in _reaches_bundle_month(code, module)]
-        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 센다.
-        allowed = {"env.py": 1, "retrain_judge.py": 3}.get(file.name, 0)
+        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 세고 실제 수익(참고)을 읽는다.
+        allowed = {"env.py": 1, "retrain_judge.py": 4}.get(file.name, 0)
         assert len(found) == allowed, (module, found)
         if file.name == "retrain_judge.py":
             assert found == ["from roboframework.trading.accounts import AccountPaths",
+                             "from roboframework.trading.records import decode_instrument, decode_snapshot",
                              "from roboframework.trading.bundle_month import MonthSources, count_month",
                              "from roboframework.trading.bundle_month import enough_days"]
     assert {"ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR"} <= {*FORBIDDEN_ENV}
