@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.secrets import SecretPaths, SecretStore
+from roboframework.services.engine_api import UNVERIFIED_TEXT
 
 REPO = Path(__file__).resolve().parents[4]
 SCRIPT = REPO / "deploy" / "setup.sh"
@@ -1309,7 +1310,8 @@ def _engine_python(computer: Computer, output: str, code: int) -> None:
     [
         ("떠 있지 않음. 앱이 띄운다\\n", 0, "ok"),
         ("떠 있음 (127.0.0.1)\\n", 0, "ok"),
-        ("떠 있지 않음. 앱이 띄운다(긴급 정지가 매매 컨테이너에 닿는지 끝까지 확인하지 못함)\\n-> 권한\\n", 0, "warning"),
+        (f"떠 있지 않음. 앱이 띄운다({UNVERIFIED_TEXT}, 포트 8731)\\n-> 권한\\n", 0, "warning"),
+        (f"떠 있음 (127.0.0.1, 토큰 파일 /t, {UNVERIFIED_TEXT})\\n", 0, "warning"),
         ("매매 컨테이너와 폴더가 달라 띄우지 않음\\n-> 매매 컨테이너의 /trading는 /a\\n", 5, "action"),
         ("포트 8731을 다른 프로그램이 씀\\n-> 그 프로그램을 끈다.\\n", 4, "action"),
         ("설정이 틀려 띄울 수 없음\\n-> ROBOFRAMEWORK_TRADING_DIR is not set\\n", 2, "action"),

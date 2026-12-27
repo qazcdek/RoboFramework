@@ -57,6 +57,7 @@
 | [roboframework.services.session_check](../../../src/roboframework/services/session_check.py) | 매매 서비스의 회원 로그인 확인. 13.9절 |
 | [roboframework.services.mount_reach](../../../src/roboframework/services/mount_reach.py) | 긴급 정지 파일이 매매 컨테이너에 정말 닿는지 보기(읽기만). 17.5절 |
 | [roboframework.services.engine_api](../../../src/roboframework/services/engine_api.py) | 엔진 API를 매매 컨테이너와 같은 폴더로 띄우기(호스트 명령). 17절 |
+| [roboframework.services.engine_service](../../../src/roboframework/services/engine_service.py) | 엔진 API를 따로 켜 두는 systemd 서비스를 깔고 바꾸고 지우기(호스트 명령). 19절 |
 | [roboframework.services.docker_cleanup](../../../src/roboframework/services/docker_cleanup.py) | 쓰지 않는 Docker 이미지와 빌드 캐시 정리(호스트 명령). 16절 |
 | [roboframework.services.agent_schedule](../../../src/roboframework/services/agent_schedule.py) | 에이전트를 정한 때 돌리는 사용자 systemd timer(호스트 명령). 18절 |
 
@@ -314,6 +315,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나, 열쇠·저장소를 쓸 수 없거나, 실전 주문용 키의 자리가 틀리면 `2` |
 | `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
+| `engine-api <install\|update\|status\|uninstall>` | 엔진 API를 앱과 따로 켜 두는 사용자 systemd 서비스를 깔고, 새 판으로 바꾸고, 보고, 지운다(19절). 저장소에서 부른다. | 19.3절 |
 | `live-check [--paper-env-file <파일>] [--live-env-file <파일>]` | 모의와 실전의 설정을 나란히 놓고 폴더, 저장 파일, 구성의 이름이 겹치지 않는지 본다. 아무것도 쓰거나 만들지 않는다(13.14절). | 통과 `0`, 문제 `1`, 인자가 틀림 `2`, 모름 `3`, 준비되지 않음 `4` |
 | `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `agents <install [--dry-run]\|status\|stop\|uninstall\|run <이름>\|quiet> [--json]` | 에이전트의 사용자 systemd timer를 설치하거나(미리 보기 포함) 보고, 멈추고, 지운다. `run`과 `quiet`는 단위가 부른다(18절). | 됨 `0`, systemctl이 없거나 실패 `1`, 환경이 틀림 `2`. `run`은 에이전트의 종료 코드 |
@@ -352,9 +354,10 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
 | [test_compose_files](../../../tests/unit/roboframework/services/test_compose_files.py) | 3절: 이미지를 쓰는 모든 구성에 `pull_policy: never`가 있고(블록 꼴과 한 줄 꼴 모두), 구성·설치 스크립트·이 문서의 `docker run`과 `docker create`가 우리 이미지에 `--pull never`를 준다 |
-| [test_live_check](../../../tests/unit/roboframework/services/test_live_check.py) | 13.14 두 계좌의 설정 확인(지어낸 설정과 임시 폴더): 통과, 같은 폴더·안에 든 폴더·링크·하드 링크·다른 자리에 붙인 폴더, 빠짐·없음·상대 경로·느슨한 권한, 모름의 종료 코드, 준비되지 않음, 키의 값과 틀린 값이 출력에 없음, 아무것도 바꾸지 않음, 구성의 경로 변수를 모두 앎 |
+| [test_live_check](../../../tests/unit/roboframework/services/test_live_check.py) | 13.14 두 계좌의 설정 확인(지어낸 설정과 임시 폴더): 통과, 같은 폴더·안에 든 폴더·링크·하드 링크·다른 자리에 붙인 폴더, 빠짐·없음·상대 경로·느슨한 권한, 모름의 종료 코드, 준비되지 않음, 키의 값과 틀린 값이 출력에 없음, 아무것도 바꾸지 않음, 구성의 경로 변수를 모두 앎, 붙인 자리의 목록(`/proc`)이 없으면 모름으로 막음. 통과를 보는 시험 12개와 틀린 바이트의 파일 이름은 Linux에서만 돈다. Mac에서는 이 확인이 늘 모름이기 때문이다 |
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
+| [test_engine_service](../../../tests/unit/roboframework/services/test_engine_service.py) | 19절 까는 도구(가짜 systemd·프로세스·시계, 임시 폴더, 진짜 git): 19.6의 목록. 단계마다 죽인 뒤의 `update`, `--recover`, `install`. 가짜는 [Machine](../../../tests/unit/roboframework/services/test_engine_service.py#Machine), [machine](../../../tests/unit/roboframework/services/test_engine_service.py#machine), [Killed](../../../tests/unit/roboframework/services/test_engine_service.py#Killed)다 |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 17.5의 여섯 때와 링크·`tmpfs`·덮어 붙임은 `no`, 볼 수 없거나 바뀌는 중이거나 다른 데몬이면 `unknown`(가짜 `/proc`), 넘기는 `.env`의 경로와 `current` 링크 풀기. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
 | [test_bundle_settle](../../../tests/unit/roboframework/services/test_bundle_settle.py) | 13.13 지난달의 묶음 굳히기(가짜 명령과 가짜 시계): 부르는 때와 수, 세는 달이 없으면 알리지 않음, 글마다의 때, 수치와 자리를 싣지 않음, 실패·예외·멈춤·쓰지 못함과 열 번의 한도, 같은 글은 한 번, 빈 폴더를 하나씩 붙인 달은 진짜 명령으로도 굳지 않음, 끄면 앞과 같음 |
 | [test_telegram_retrain](../../../tests/unit/roboframework/services/test_telegram_retrain.py) | 14.8 다시 학습의 알림과 버튼(가짜 HTTP, 다시 학습의 코드가 쓴 파일과 읽은 요청으로 두 쪽의 약속을 봄) |
@@ -2815,6 +2818,7 @@ uv run --extra api python -m roboframework.services engine-api check   # 떠 있
 - `run`은 확인이 되면 1의 환경 변수를 더한 환경으로 `python -m roboframework.api --host 127.0.0.1 --port <포트>`를 같은 프로세스에서 실행한다(`exec`). 그래서 앱이 띄운 프로세스가 곧 엔진 API이고, `SIGTERM`이 바로 닿는다. `--extra api`의 묶음이 없으면 엔진 API가 오류로 끝난다.
 - `--json`이면 띄우기 전에 아래의 JSON 한 줄을 쓴다. 글이면 첫 줄에 상태를, 할 일이 있으면 둘째 줄에 `-> <할 일>`을 쓴다(9절의 `engine_api`가 이 두 줄을 읽는다). `run`은 `.env`의 절대 경로를 `ROBOFRAMEWORK_ENGINE_ENV_FILE`로 넘기고, 자기 파이썬이 `current` 링크를 거친 것이면 그 링크만 푼다(19.2, 19.4).
 - JSON에는 아래의 칸 말고도 `stop_reach`와 `findings`가 있다(17.5).
+- `check --show-passed`는 JSON에 `passed`를 더한다. 엔진 API가 받을 환경 변수와, 넘기지 않아 기본 자리로 정해지는 경로(키 저장소, 열쇠, 세션, Docker 정리의 설정·기록, 단위 폴더)다. 까는 도구가 두 환경을 견줄 때 쓴다(19.3). 우리가 아는, 키가 아닌 이름(`KNOWN_NAMES`)만 값을 내고, 키나 모르는 이름은 있다는 것만 적는다.
 
 ```json
 {"state": "ready", "port": 8731, "token_file": "/home/me/RoboFramework/private/trading/api/token",
@@ -3196,7 +3200,7 @@ uv run python -m roboframework.services agents uninstall                        
 
 ## 19. 엔진 API를 앱과 따로 띄우기
 
-**19.6의 차례 1만 코드가 있다.** `run`이 `.env`의 경로를 넘기고 링크를 푼 자리로 띄운다. 이 절의 다른 명령과 단위 파일은 아직 없다. 17절의 방법은 앱이 저장소에서 `uv run … engine-api run`을 부른다. 설치한 앱(M7-T5)은 저장소도 `uv`도 모르므로 그렇게 띄울 수 없고, 이미 떠 있는 엔진 API에 붙기만 한다. 여기서는 그 엔진 API를 누가 어떻게 띄우는지 정한다. 저장소에서 켠 개발용 앱은 17절 그대로다.
+**19.6의 차례 1~4까지 코드가 있고, 진짜 컴퓨터에는 아직 깔지 않았다(차례 5).** 까는 도구는 [engine_service](../../../src/roboframework/services/engine_service.py)다. 17절의 방법은 앱이 저장소에서 `uv run … engine-api run`을 부른다. 설치한 앱(M7-T5)은 저장소도 `uv`도 모르므로 그렇게 띄울 수 없고, 이미 떠 있는 엔진 API에 붙기만 한다. 여기서는 그 엔진 API를 누가 어떻게 띄우는지 정한다. 저장소에서 켠 개발용 앱은 17절 그대로다.
 
 저장소와 `uv`가 없는 것은 **앱**이지 엔진이 도는 컴퓨터가 아니다. 매매 컨테이너를 띄우는 Ubuntu 컴퓨터에는 `.env`와 저장소가 이미 있다. 그래서 그 컴퓨터에 서비스 하나를 까는 것으로 충분하다.
 
@@ -3267,7 +3271,8 @@ WantedBy=default.target
 - **`KillMode=process`인 까닭.** 기본값은 서비스를 멈출 때 자식까지 끝낸다([systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)). 그러면 화면에서 시작한 Docker 정리가 지우다 멈춘다. 엔진 API는 꺼져도 정리 자식은 끝까지 돌게 정해져 있다(EngineApi.md 2.24). systemd 문서는 이 값을 권하지 않으므로 대가를 적는다: 엔진 API가 갑자기 죽으면 자료를 읽던 자식이 잠시 남을 수 있다. 정상으로 끌 때는 엔진 API가 그 자식들을 먼저 끝낸다.
 - **`NoNewPrivileges`와 snap의 docker.** snap으로 깐 `docker`는 켤 때 권한을 올리므로 이 속성 아래에서 돌지 않을 수 있다. 9절은 snap의 Docker를 이미 받지 않는다. 짐작하지 않고, 깔 때 같은 속성으로 돌려 본다(19.3의 2). 안 되면 속성을 빼지 않고 까는 것을 멈춘다.
 - `UMask=`는 정하지 않는다. 정지 파일처럼 매매 컨테이너가 읽는 파일의 권한이 앱이 띄운 때와 달라질 수 있어서다. 만들 때 두 방법의 파일 권한을 견주어 본다.
-- 값의 따옴표와 `%`는 18.6의 규칙을 따른다.
+- 값의 따옴표와 `%`는 18.6의 규칙을 따른다. 따옴표, 역빗금, `$`, 줄바꿈이 든 경로는 받지 않는다.
+- 글은 [UnitValues](../../../src/roboframework/services/engine_service.py#UnitValues)가 만들고, 깔린 단위에서 폴더·`.env`의 자리·포트·셸에서 온 값을 다시 읽는다. 지우는 이름에는 키의 이름도 넣는다. systemd가 물려받은 키가 엔진 API에 들어가지 않게 하기 위해서다.
 
 ### 19.3 명령, 업데이트, 로그, 끄기
 
@@ -3287,9 +3292,14 @@ WantedBy=default.target
 
 `install`, `update`, `uninstall`은 시작할 때 `update.lock`을 쥔다. 다른 것이 쥐고 있으면 기다리지 않고 아무것도 바꾸지 않은 채 끝난다. 둘이 함께 쉬는 쪽을 고쳐 쓰지 않게 하기 위해서다.
 
+- [run_cli](../../../src/roboframework/services/engine_service.py#run_cli)가 해석하고 [EngineTool](../../../src/roboframework/services/engine_service.py#EngineTool)이 한다. 실패는 [ToolError](../../../src/roboframework/services/engine_service.py#ToolError)의 까닭 한 줄과 종료 코드(확인이 막은 것은 17.3의 코드, 그 밖은 `1`)로 끝난다. 자리는 [Places](../../../src/roboframework/services/engine_service.py#Places)가 정한다. 바깥의 명령은 모두 [Runner](../../../src/roboframework/services/engine_service.py#Runner)([run_command](../../../src/roboframework/services/engine_service.py#run_command))로 부르고 셸을 쓰지 않는다. 떴는지 볼 때의 `/v1/health`는 [fetch_health](../../../src/roboframework/services/engine_service.py#fetch_health)가 프록시 없이 부른다.
+- 이 명령들은 **저장소에서, 저장소의 파이썬으로** 부른다(`uv run --extra api python -m roboframework.services engine-api install`). 부른 폴더의 저장소에서 커밋을 꺼내고 그 폴더의 `.env`를 쓴다. 엔진 폴더의 파이썬으로 부르면 자기가 쓰는 환경을 고치게 되므로 멈춘다.
+- 새 판의 단위 파일은 새 환경의 파이썬이 만든다(안에서만 쓰는 `engine-api unit`). 그래서 이 도구가 없는 옛 커밋으로는 깔거나 바꿀 수 없다. 만든 글의 폴더, 포트, 셸에서 온 값이 지금 것과 다르면 바꾸지 않는다.
+- `docker-cleanup enable`이 적을 파이썬은 [steady_python](../../../src/roboframework/services/engine_service.py#steady_python)이 정한다.
+
 **까는 차례**
 
-1. **토큰 파일의 잠금을 다른 엔진 API가 쥐고 있으면 멈춘다**(앱이나 사람이 띄운 것). 그대로 깔면 서비스는 `3`으로 되풀이만 하고, 확인할 때 남의 것이 답한다. 먼저 그것을 끄라고 알린다.
+1. **토큰 파일의 잠금을 다른 엔진 API가 쥐고 있으면 멈춘다**(앱이나 사람이 띄운 것). 그대로 깔면 서비스는 `3`으로 되풀이만 하고, 확인할 때 남의 것이 답한다. 먼저 그것을 끄라고 알린다. 포트를 다른 프로그램이 쓰는 때도 여기서 멈춘다.
 2. 환경을 만든다. 그다음 새 환경의 `check`를 두 번 돌린다: 지금 셸에서, 그리고 단위와 같은 환경과 속성의 일회용 서비스(`systemd-run --user --wait --pipe --collect`에 `NoNewPrivileges=yes`, `Environment=`, `UnsetEnvironment=`, `WorkingDirectory=`를 똑같이 줌)에서.
 3. **두 결과를 통째로 견준다.** `state`, `container`, `stop_reach`, `settings`뿐 아니라 엔진 API에 넘길 환경 변수 전체, 그리고 넘기지 않아 기본 자리로 정해지는 것(키 저장소, 열쇠 파일, 세션 파일, Docker 정리의 설정과 기록)의 경로를 본다. `check`에 이것을 내는 선택(`--show-passed`)을 더한다. 다르면 다른 **이름**을 알리고 깔지 않는다. 같아도 종료 코드가 `0`이 아니면 깔지 않는다. 셸에만 있는 옛 값이 여기서 걸린다.
 4. 단위를 쓰고 `daemon-reload`, `enable --now`를 한 뒤 아래의 "떴는지 보기"를 한다. 실패하면 16.3처럼 되돌리고, 엔진은 깔기 전처럼 없다고 말한다.
@@ -3426,6 +3436,8 @@ mkdir -p -m 700 ~/.roboframework
 | 6 | 앱 담당 | 설치 앱이 19.4의 경로로 폴더를 묻는다 | 404와 `unknown`을 "같다"로 보이지 않는지 |
 
 **17.5의 시험.** 가짜 docker와 가짜 `/proc`으로 표의 여섯이 저마다 `no`와 `5`인지, 심볼릭 링크, `tmpfs`로 덮음, 위험 관리 파일만 덮어 붙임, `bind`가 아닌 붙임, 컨테이너 둘 가운데 하나만 어긋남을 본다. `/proc`을 볼 수 없음, 보는 사이에 컨테이너가 바뀜, 데몬이 다른 컴퓨터, 망가진 위험 관리 파일은 `unknown`이어야 한다. 바른 기본 구성은 `yes`여야 한다. 통합 시험([test_mount_reach](../../../tests/integration/test_mount_reach.py))은 네트워크 없는 시험용 컨테이너로 바른 구성, 잠시 멈춤, 폴더를 옮기고 새로 만든 때, `tmpfs`, 다른 사용자의 컨테이너를 진짜로 보고 그 컨테이너만 지운다. 매매 컨테이너의 이름표를 붙이지 않는다. 붙이면 도는 앱의 확인이 시험용을 매매 컨테이너로 센다.
+
+**차례 4의 시험.** [test_engine_service](../../../tests/integration/test_engine_service.py)가 지금 작업 트리의 코드를 임시 저장소에 커밋하고 도구가 하는 그대로 환경을 만들어([Engine](../../../tests/integration/test_engine_service.py#Engine), [engine](../../../tests/integration/test_engine_service.py#engine), [started](../../../tests/integration/test_engine_service.py#started) 픽스처) 빈 포트에 띄운다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. docker가 없는 `PATH`로 띄워 도는 매매 컨테이너와 견주지 않는다. 패키지는 이 컴퓨터의 `uv` 보관함에서 먼저 찾는다. systemd는 부르지 않으므로 단위의 속성 아래에서 도는지는 차례 5에서 본다.
 
 **까는 도구의 시험.** 가짜 systemctl, 임시 폴더, 지어낸 프로세스로 한다.
 

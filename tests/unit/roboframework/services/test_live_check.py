@@ -5,6 +5,7 @@
 
 import os
 import re
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,6 +18,10 @@ from roboframework.services.live_check import check_live_settings, describe, liv
 
 ROOT = Path(__file__).resolve().parents[4]
 FAKE = "PSfake0123456789secret"
+IS_LINUX = sys.platform == "linux"
+# 붙인 자리의 목록이 없으면 확인은 늘 모름이라, 통과를 보는 시험은 Linux에서만 뜻이 있다.
+# 그때 정말 막는지는 test_without_a_mount_list_nothing_passes가 모든 컴퓨터에서 본다.
+needs_mounts = pytest.mark.skipif(not IS_LINUX, reason="이 컴퓨터에는 /proc/self/mountinfo가 없어 확인이 모름으로 끝난다")
 
 
 class World:
@@ -104,6 +109,7 @@ def _snapshot(root: Path) -> dict[str, tuple[int, int, int]]:
     return {str(path): (s.st_mode, s.st_mtime_ns, s.st_size) for path in root.rglob("*") for s in [path.lstat()]}
 
 
+@needs_mounts
 def test_separate_accounts_pass(world: World) -> None:
     """겹치지 않으면 통과이고, 아무것도 바꾸지 않는다.
 
@@ -195,6 +201,33 @@ def test_bind_mounts_are_found(world: World, monkeypatch: pytest.MonkeyPatch) ->
     assert world.check().state is State.UNKNOWN
 
 
+def test_without_a_mount_list_nothing_passes(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Mac처럼 /proc이 없으면 나머지가 다 맞아도 모름이고, 허가도 명령도 막는다. 찾은 문제는 그대로 문제다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1314-두-계좌의-설정-확인live-check
+    """
+    real = Path.read_text
+
+    def without_proc(self: Path, *args: str | None, **options: str | None) -> str:
+        if self.is_relative_to("/proc"):
+            raise FileNotFoundError(self)
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(Path, "read_text", without_proc)
+    monkeypatch.setattr(live_check, "_DEPLOY", world.deploy)
+    found = world.check()
+    assert found.state is State.UNKNOWN and found.problems == ()
+    assert [line for line in found.unknowns if "mountinfo" in line] == list(found.unknowns)
+    paper = str(world.paper_file())
+    assert "mountinfo" in str(live_check_problem(world.live | {live_check.PAPER_ENV_FILE_ENV: paper}))
+    assert main(["live-check", "--paper-env-file", paper], environ=world.live) == 3
+    assert "mountinfo" in capsys.readouterr().out
+    world.live["ROBOFRAMEWORK_TRADING_DIR"] = world.paper["ROBOFRAMEWORK_TRADING_DIR"]
+    assert world.check().state is State.PROBLEM
+
+
 def test_live_places_are_compared_with_each_other_and_shared_ones(world: World) -> None:
     """실전의 자리끼리 겹침, 실전만 쓰는 함께 쓰는 폴더와 겹침, 다른 데로 이어진 링크, 느슨한 열쇠 파일.
 
@@ -230,6 +263,7 @@ def test_same_inode_is_the_same_place(world: World) -> None:
     assert live_check._relation(outer, inner) == live_check._AROUND
 
 
+@needs_mounts
 def test_missing_paper_places_are_unknown(world: World) -> None:
     """적은 모의의 자리가 없거나 파일이면 모름이다. 적어 둔 저장 파일도 같고, 함께 쓰는 폴더는 알리기만 한다.
 
@@ -247,6 +281,7 @@ def test_missing_paper_places_are_unknown(world: World) -> None:
     assert found.state is State.PASSED and any("ROBOFRAMEWORK_LLM_DIR" in note for note in found.notes)
 
 
+@needs_mounts
 def test_live_pointer_is_only_live_account(world: World) -> None:
     """실전의 가리키는 파일은 다시 학습 폴더의 live-account뿐이다. 다시 학습 폴더를 모르면 모름이다.
 
@@ -303,6 +338,7 @@ def test_an_unread_live_file_is_not_called_unset(world: World) -> None:
     assert found.state is State.PROBLEM and any("줄 번호 1)" in unknown for unknown in found.unknowns)
 
 
+@needs_mounts
 def test_ordinary_lines_are_read(world: World) -> None:
     """주석, 빈 줄, export, 따옴표, CRLF, 안 쓰는 이름의 역슬래시는 걸리지 않는다.
 
@@ -316,6 +352,7 @@ def test_ordinary_lines_are_read(world: World) -> None:
     assert (found.state, found.unknowns) == (State.PASSED, ())
 
 
+@needs_mounts
 def test_shell_values_that_differ_are_unknown(world: World) -> None:
     """두 파일을 견줄 때 셸에 다른 값이 있으면 모름이다. 같은 값과, 이 확인이 쓰지 않는 이름은 괜찮다.
 
@@ -358,6 +395,7 @@ def test_values_that_are_not_places_are_not_shown(world: World) -> None:
     assert fake not in describe(world.check())
 
 
+@needs_mounts
 def test_links_in_shared_folders_and_open_parents(world: World) -> None:
     """함께 쓰는 폴더 안에서 실전으로 이어진 링크와, 남이 바꿀 수 있는 부모 폴더. sticky면 괜찮다.
 
@@ -377,6 +415,7 @@ def test_links_in_shared_folders_and_open_parents(world: World) -> None:
     assert world.check().state is State.PASSED
 
 
+@pytest.mark.skipif(not IS_LINUX, reason="macOS는 UTF-8이 아닌 바이트가 든 파일 이름을 만들지 못하게 한다")
 def test_file_names_cannot_forge_lines(world: World) -> None:
     """파일 이름의 줄바꿈, 제어 문자, UTF-8이 아닌 바이트는 이스케이프로 나온다.
 
@@ -421,6 +460,7 @@ def test_key_stores(world: World) -> None:
     assert "같은 곳" in problems()
 
 
+@needs_mounts
 def test_key_stores_are_never_opened(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """권한이 없어 열 수 없는 저장 파일도 그대로 본다. 여는 파일은 환경 변수 파일, 붙인 자리, 구성뿐이다.
 
@@ -498,6 +538,7 @@ def test_unreadable_folder_is_unknown(world: World) -> None:
             folder.chmod(0o700)
 
 
+@needs_mounts
 def test_project_names(world: World) -> None:
     """구성의 이름이 모의나 우리의 다른 구성과 같으면 문제다.
 
@@ -513,6 +554,7 @@ def test_project_names(world: World) -> None:
     assert world.check().state is State.PROBLEM
 
 
+@needs_mounts
 def test_accounts_and_pointed_places(world: World) -> None:
     """계좌의 이름, 모의가 읽는 실전의 자리, 실전 목표의 사본, 같은 환경 변수 파일.
 
@@ -535,6 +577,7 @@ def test_accounts_and_pointed_places(world: World) -> None:
     assert "모의와 실전의 환경 변수 파일이 같은 파일이다" in found.problems
 
 
+@needs_mounts
 def test_limit_file_and_paper_notes(world: World) -> None:
     """실전의 한도 파일이 없으면 문제이고, 모의의 느슨한 권한은 알림일 뿐이다.
 
@@ -547,6 +590,7 @@ def test_limit_file_and_paper_notes(world: World) -> None:
     assert any("한도 파일이 없다" in problem for problem in world.check().problems)
 
 
+@needs_mounts
 def test_function_for_the_permit(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """engine이 부르는 함수: 통과면 None, 모의의 파일을 모르면 지금 폴더의 .env를 찾지 않고 까닭을 준다.
 
@@ -563,6 +607,7 @@ def test_function_for_the_permit(world: World, monkeypatch: pytest.MonkeyPatch) 
     assert "준비되지 않음" in str(live_check_problem({}))
 
 
+@needs_mounts
 def test_command_exit_codes(world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """명령의 종료 코드 넷. 실전의 셸에서 불러도 모의의 값은 파일에서만 읽는다.
 
