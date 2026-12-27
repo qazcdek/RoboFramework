@@ -39,7 +39,7 @@ export interface StartOptions {
   auth?: AuthSource;
   // 키 관리(4.7). 주면 그 채널 셋을 등록한다.
   keys?: KeySource;
-  // 모델 관리(4.8). 주면 그 채널 셋을 등록한다.
+  // 모델 관리(4.8). 주면 그 채널 넷을 등록한다.
   models?: ModelSource;
   // 자동 투자 켜기·끄기(4.10). 주면 그 채널 둘을 등록한다.
   autoTrading?: AutoTradingSource;

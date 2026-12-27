@@ -224,20 +224,42 @@ function answerLine(current: ScoreboardContest, arm: string): string {
               <div><dt>실험</dt><dd>{{ arm.n }}회 · 값 없음 {{ arm.without_value }}회</dd></div>
               <div><dt>관문 1 통과</dt><dd>{{ arm.passed }}회 · {{ formatPercent(arm.pass_rate) }}</dd></div>
               <div><dt>새것</dt><dd>{{ arm.new }}개 · {{ formatPercent(arm.new_share) }}</dd></div>
-              <template v-if="arm.agent === 'model'">
-                <div><dt>쓴 돈</dt><dd>{{ arm.spent_krw === null ? "확인할 수 없음" : `${won.format(arm.spent_krw)}원` }}</dd></div>
-                <div><dt>버린 비율</dt><dd>{{ arm.drop_rate === null ? "확인할 수 없음" : formatPercent(arm.drop_rate) }}</dd></div>
-                <div v-if="arm.checked !== null || arm.dropped !== null">
-                  <dt>검사·폐기</dt><dd>{{ formatNumber(arm.checked) }}개 검사 · {{ formatNumber(arm.dropped) }}개 폐기</dd>
-                </div>
+              <template v-if="board.costs === undefined">
+                <template v-if="arm.agent === 'model'">
+                  <div><dt>쓴 돈</dt><dd>{{ arm.spent_krw === null ? "확인할 수 없음" : `${won.format(arm.spent_krw)}원` }}</dd></div>
+                  <div><dt>버린 비율</dt><dd>{{ arm.drop_rate === null ? "확인할 수 없음" : formatPercent(arm.drop_rate) }}</dd></div>
+                  <div v-if="arm.checked !== null || arm.dropped !== null">
+                    <dt>검사·폐기</dt><dd>{{ formatNumber(arm.checked) }}개 검사 · {{ formatNumber(arm.dropped) }}개 폐기</dd>
+                  </div>
+                </template>
+                <div v-else><dt>LLM 비용</dt><dd>해당 없음</dd></div>
               </template>
-              <div v-else><dt>LLM 비용</dt><dd>해당 없음</dd></div>
             </dl>
             <p v-if="arm.unscored" class="scoreboard__warning">성적표 줄이 아직 없는 실험 {{ arm.unscored }}회</p>
             <details v-if="records.weekly[arm.arm]?.length" class="scoreboard__detail">
               <summary>전체 기간의 주마다 차이</summary>
               <ScoreboardWeeks :rows="records.weekly[arm.arm]" />
             </details>
+          </section>
+        </div>
+      </div>
+
+      <div v-if="board.costs !== undefined" class="scoreboard__block" data-test="scoreboard-costs">
+        <h3>모델 지시문 판별 비용</h3>
+        <p v-if="board.costs.length === 0" class="small muted">기록 없음</p>
+        <div v-else class="scoreboard__grid scoreboard__grid--arms">
+          <section v-for="cost in board.costs" :key="cost.arm" data-test="scoreboard-cost">
+            <h4>{{ cost.version }}판</h4>
+            <p v-if="cost.state === 'none'" class="small muted">기록 없음</p>
+            <p v-else-if="cost.state === 'broken'" class="scoreboard__warning">읽지 못함</p>
+            <template v-else-if="cost.state === 'ok'">
+              <dl class="scoreboard__data">
+                <div><dt>쓴 돈</dt><dd>{{ won.format(cost.spent_krw) }}원</dd></div>
+                <div><dt>버린 비율</dt><dd>{{ cost.drop_rate === null ? "검사한 제안 없음" : formatPercent(cost.drop_rate) }}</dd></div>
+                <div><dt>검사·폐기</dt><dd>{{ cost.checked }}개 검사 · {{ cost.dropped }}개 폐기</dd></div>
+              </dl>
+              <p v-if="cost.unknown_calls" class="scoreboard__warning">값을 모르는 호출 {{ cost.unknown_calls }}번</p>
+            </template>
           </section>
         </div>
       </div>

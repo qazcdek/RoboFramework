@@ -45,7 +45,7 @@ function engine(handler: (path: string, init?: RequestInit, search?: string) => 
 }
 
 describe("에이전트의 엔진 쪽", () => {
-  it.each(["off", "open", "judged", "broken"])("성적표 %s 예시를 GET으로 읽고 받은 값을 그대로 돌려준다", async (scene) => {
+  it.each(["off", "open", "judged", "broken", "cost-broken"])("성적표 %s 예시를 GET으로 읽고 받은 값을 그대로 돌려준다", async (scene) => {
     const sample = await sampleScoreboard(scene).loadAgentScoreboard();
     const { fetchImpl, source } = engine((path, init, search) => {
       expect(path).toBe("/v1/agents/scoreboard");
@@ -57,6 +57,15 @@ describe("에이전트의 엔진 쪽", () => {
     });
     expect(await source.loadAgentScoreboard()).toEqual(sample);
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("costs 없이 응답하는 옛 엔진에서도 성적표를 읽는다", async () => {
+    const { data } = await sampleScoreboard("open").loadAgentScoreboard();
+    if (!data) throw new Error("예시 자료가 필요하다");
+    const legacy = { ...data };
+    delete legacy.costs;
+    const { source } = engine(() => json(legacy));
+    expect(await source.loadAgentScoreboard()).toEqual({ data: legacy, failure: null });
   });
 
   it("성적표의 판정과 숫자의 모양이 틀리면 읽을 수 없는 답으로 본다", async () => {

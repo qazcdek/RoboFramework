@@ -2,6 +2,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#7-테스트
 
 import { describe, expect, it, vi } from "vitest";
+import { sampleCandidates } from "../../../../src/desktop/main/sampleCandidates";
 
 import { connectionNotMade, createEngineSource } from "../../../../src/desktop/main/engine";
 import { createPendingTracker, stopOutcome, trackMoneySources } from "../../../../src/desktop/main/pending";
@@ -462,6 +463,24 @@ describe("로그인 제한 시간의 기본값", () => {
 });
 
 describe("모델 관리", () => {
+  it.each(["empty", "confirmed", "broken", "in-use"])("모델 후보 %s의 GET은 부분 읽기 결과와 순서를 보존한다", async (scene) => {
+    const sample = await sampleCandidates(scene).loadModelCandidates();
+    const fetchImpl = engineFetch({ "/v1/models/candidates": () => json(sample.data) });
+    expect(await source(fetchImpl).loadModelCandidates()).toEqual(sample);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [[url, init]] = fetchImpl.mock.calls;
+    expect(String(url)).toBe("http://127.0.0.1:8731/v1/models/candidates");
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.body).toBeUndefined();
+  });
+
+  it("모델 후보 404와 모양이 틀린 200을 구분한다", async () => {
+    const old = source(engineFetch({ "/v1/models/candidates": () => json({ error: { code: "not_found", message: "" } }, 404) }));
+    expect((await old.loadModelCandidates()).failure?.code).toBe("not_found");
+    const invalid = source(engineFetch({ "/v1/models/candidates": () => json({ next: [] }) }));
+    expect((await invalid.loadModelCandidates()).failure?.code).toBe("bad_response");
+  });
+
   it("세 경로를 토큰과 함께 GET으로 부르고 JSON을 그대로 돌려준다", async () => {
     const list = { kind: "allocation", attempt_count: 1, broken_count: 0, attempts: [{ number: 2, status: "succeeded" }] };
     const fetchImpl = engineFetch({

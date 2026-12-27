@@ -92,6 +92,8 @@ describe("진짜 엔진 API에 이어 본 자료층", () => {
     expect(missing.failure?.code).toBe("attempt_not_found");
     const current = await engine.loadCurrentModels();
     expect(current.failure).toBeNull();
+    const candidates = await engine.loadModelCandidates();
+    expect(candidates).toMatchObject({ failure: null, data: { now: { paper: null, live: null }, next: [], blocked: [] } });
     const view = currentView(current.data ?? {});
     expect(view.prediction).toBe("모름");
     expect(view.allocationState).toBe("unknown");

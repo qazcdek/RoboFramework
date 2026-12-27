@@ -22,6 +22,7 @@ describe("에이전트 성적표", () => {
     expect(wrapper.get("[data-test=scoreboard-records]").text()).toBe("아직 성적표 기록이 없습니다.");
     expect(wrapper.get("[data-test=scoreboard-usage]").text()).toContain("0 / 13회");
     expect(wrapper.get("[data-test=scoreboard-left]").text()).toBe("남은 제안 없음");
+    expect(wrapper.get("[data-test=scoreboard-cost]").text()).toContain("기록 없음");
     expect(wrapper.find("[data-test=scoreboard-contest]").exists()).toBe(false);
     expect(wrapper.findAll("button").map((button) => button.text())).toEqual(["성적표 다시 읽기"]);
     wrapper.unmount();
@@ -36,10 +37,13 @@ describe("에이전트 성적표", () => {
     expect(wrapper.get("[data-test=scoreboard-usage]").text()).toContain("전체4 / 35회");
     expect(wrapper.get("[data-test=scoreboard-left]").text()).toContain("모델 에이전트 1개");
     const arms = wrapper.findAll("[data-test=scoreboard-arm]");
-    expect(arms[0].text()).toContain("쓴 돈1,520.4원");
-    expect(arms[0].text()).toContain("버린 비율21.9%");
+    const cost = wrapper.get("[data-test=scoreboard-cost]");
+    expect(cost.text()).toContain("쓴 돈1,520.4원");
+    expect(cost.text()).toContain("버린 비율21.9%");
+    expect(wrapper.findAll("[data-test=scoreboard-cost]")).toHaveLength(1);
+    expect(arms[0].text()).not.toContain("쓴 돈");
     expect(arms[0].text()).toContain("새것2개 · 12.5%");
-    expect(arms[1].text()).toContain("LLM 비용해당 없음");
+    expect(arms[1].text()).not.toContain("LLM 비용");
     expect(wrapper.get("[data-test=scoreboard-weeks]").text()).toContain("+0.4");
     expect(wrapper.get('time[datetime="2027-01-18T12:00:00+00:00"]').text()).toContain("21:00");
     expect(wrapper.get('time[datetime="2026-12-30T03:00:00+00:00"]').text()).toContain("12:00");
@@ -62,6 +66,7 @@ describe("에이전트 성적표", () => {
     expect(wrapper.get("[data-test=scoreboard-usage]").text()).toContain("2 / 13회");
     expect(wrapper.get("[data-test=scoreboard-left]").text()).toBe("남은 제안 없음");
     expect(wrapper.find("[data-test=scoreboard-arm]").exists()).toBe(false);
+    expect(wrapper.get("[data-test=scoreboard-cost]").text()).toContain("1,520.4원");
     wrapper.unmount();
   });
 
@@ -97,7 +102,7 @@ describe("에이전트 성적표", () => {
     const { data } = await sampleScoreboard("judged").loadAgentScoreboard();
     if (!data) throw new Error("판정 예가 필요하다");
     const partial: AgentScoreboard = {
-      ...data, enabled: false, versions: null, week: null, left: null, unreadable: ["versions", "week", "left"],
+      ...data, costs: undefined, enabled: false, versions: null, week: null, left: null, unreadable: ["versions", "week", "left"],
       arms: data.arms.map((arm) => ({ ...arm, spent_krw: null, checked: null, dropped: null, drop_rate: null })),
     };
     const wrapper = mount(AgentScoreboardPanel, { props: { load: async () => ({ data: partial, failure: null }), active: true } });
@@ -109,6 +114,45 @@ describe("에이전트 성적표", () => {
     expect(wrapper.text()).toContain("남은 제안을 읽을 수 없습니다.");
     expect(wrapper.get("[data-test=scoreboard-arm]").text()).toContain("쓴 돈확인할 수 없음");
     expect(wrapper.get("[data-test=scoreboard-arm]").text()).toContain("버린 비율확인할 수 없음");
+    wrapper.unmount();
+  });
+
+  it("비용이 읽히지 않으면 예전 arms의 금액을 대신 보이지 않는다", async () => {
+    const wrapper = await scoreboard("cost-broken");
+    expect(wrapper.get("[data-test=scoreboard-cost]").text()).toContain("읽지 못함");
+    expect(wrapper.get("[data-test=scoreboard]").text()).not.toContain("1,520.4원");
+    expect(wrapper.get("[data-test=scoreboard-contest-state]").text()).toContain("진행 중");
+    wrapper.unmount();
+  });
+
+  it("성적표 없이 비용만 오면 확인한 0원과 금액을 모르는 호출 수를 함께 보인다", async () => {
+    const { data } = await sampleScoreboard("off").loadAgentScoreboard();
+    if (!data) throw new Error("예시 자료가 필요하다");
+    const found: AgentScoreboard = {
+      ...data,
+      costs: [{ arm: "model:1", version: 1, state: "ok", spent_krw: 0, checked: 0, dropped: 0, drop_rate: null, unknown_calls: 2 }],
+    };
+    const wrapper = mount(AgentScoreboardPanel, { props: { load: async () => ({ data: found, failure: null }), active: true } });
+    await flushPromises();
+    expect(wrapper.get("[data-test=scoreboard-records]").text()).toContain("아직 성적표 기록이 없습니다.");
+    const costs = wrapper.get("[data-test=scoreboard-cost]");
+    expect(costs.text()).toContain("0원");
+    expect(costs.text()).toContain("검사한 제안 없음");
+    expect(costs.text()).toContain("값을 모르는 호출 2번");
+    wrapper.unmount();
+  });
+
+  it("costs 칸이 없는 옛 엔진은 arms의 비용을 그대로 보인다", async () => {
+    const { data } = await sampleScoreboard("open").loadAgentScoreboard();
+    if (!data) throw new Error("예시 자료가 필요하다");
+    const legacy = { ...data };
+    delete legacy.costs;
+    const wrapper = mount(AgentScoreboardPanel, { props: { load: async () => ({ data: legacy, failure: null }), active: true } });
+    await flushPromises();
+    expect(wrapper.find("[data-test=scoreboard-costs]").exists()).toBe(false);
+    const arms = wrapper.findAll("[data-test=scoreboard-arm]");
+    expect(arms[0].text()).toContain("쓴 돈1,520.4원");
+    expect(arms[1].text()).toContain("LLM 비용해당 없음");
     wrapper.unmount();
   });
 

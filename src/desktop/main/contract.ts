@@ -3,6 +3,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 
 import type { AgentScoreboard } from "./agentScoreboard.js";
+import type { ModelCandidates } from "./modelCandidates.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export type DataStatus = "ok" | "empty" | "broken";
@@ -484,14 +485,20 @@ export interface ModelResult<T> {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
-export interface ModelSource {
+export interface ModelSource extends Partial<ModelCandidatesSource> {
   loadCurrentModels(): Promise<ModelResult<CurrentModels>>;
   listAttempts(kind: ModelKind): Promise<ModelResult<AttemptList>>;
   showAttempt(kind: ModelKind, number: number): Promise<ModelResult<AttemptDetail>>;
 }
 
+// @doc: knowledge/semantic/design/Desktop.md#481-모델-후보-읽기
+export interface ModelCandidatesSource {
+  loadModelCandidates(): Promise<ModelResult<ModelCandidates>>;
+}
+
 export const MODEL_CHANNELS = {
   current: "models:current",
+  candidates: "models:candidates",
   list: "models:list",
   show: "models:show",
 } as const;

@@ -231,7 +231,10 @@ describe("화면마다 비었을 때와 실패할 때", () => {
     const cards = await engine().listAgentCards(null);
     expect(listNotes(cards.data ?? { count: 0, cards: [], broken: [], broken_decisions: [], dropped: 0 }, false, 0).empty).toBe("아직 모은 카드가 없다.");
     expect(await engine().loadAgentScoreboard()).toMatchObject({
-      data: { enabled: false, records: "none", unreadable: [], arms: [], left: {}, week: { model: { used: 0 } } },
+      data: {
+        enabled: false, records: "none", unreadable: [], arms: [], left: {}, week: { model: { used: 0 } },
+        costs: [{ arm: "model:1", version: 1, state: "none", spent_krw: null, unknown_calls: null }],
+      },
       failure: null,
     });
     const missing = await engine().showAgentCard("not-a-card");
