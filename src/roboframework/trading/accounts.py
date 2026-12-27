@@ -60,6 +60,14 @@ class AccountPaths:
         return self.folder / JOURNAL_FILE_NAME
 
     @property
+    def account_file(self) -> Path:
+        """실전 계좌의 짝. 첫 받아들이기가 만들고, 모의의 폴더에는 없다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+        """
+        return self.folder / "account.json"
+
+    @property
     def lock_file(self) -> Path:
         return self.folder / LOCK_FILE_NAME
 

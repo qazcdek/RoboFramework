@@ -1,4 +1,4 @@
-"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session, auto, bundle.
+"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session, auto, bundle, live.
 
 @doc: knowledge/semantic/design/EngineTrading.md#9-명령
 """
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from roboframework.accounts import AccountError, AccountFailure, SupabaseAuth
 from roboframework.allocation import CostModel, KisCostModel
 from roboframework.broker import AccountMode, BrokerClient, BrokerError
-from roboframework.market import Currency
+from roboframework.market import Currency, Instrument
 from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
 from roboframework.marketdata.http import HttpRequest, HttpResponse
@@ -25,8 +25,9 @@ from roboframework.trading.accounts import AccountPaths, named_account
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 from roboframework.trading.fills import FillReport, WrongAccountError, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
-from roboframework.trading.live_guard import LiveGuard, LiveInputs
+from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermitError
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
+from roboframework.trading import live_commands, terminal
 from roboframework.trading.member import require_email, sign_in_member, sign_out_member
 from roboframework.trading.session_keeper import (
     SessionCheck,
@@ -35,6 +36,7 @@ from roboframework.trading.session_keeper import (
     password_stamp,
     stored_credentials,
 )
+from roboframework.trading.open_broker import open_broker
 from roboframework.trading.owner import OwnerError, check_owner
 from roboframework.trading.prices import MarketView, StalePricesError, read_market
 from roboframework.trading.results import (
@@ -58,34 +60,8 @@ class _UsageError(Exception):
     pass
 
 
-class _NoLiveBroker(Exception):
-    pass
-
-
 class _LiveRefused(Exception):
     pass
-
-
-def _default_broker(paths: AccountPaths, market: MarketView) -> BrokerClient:
-    from roboframework.broker.kis import KisPaperBroker
-
-    return KisPaperBroker.from_env(
-        token_path=paths.token_file,
-        order_journal_path=paths.broker_orders_file,
-        instrument_for=market.instrument_for,
-    )
-
-
-def _broker_factory(given: BrokerFactory | None, account: AccountMode) -> BrokerFactory:
-    """증권사 연결을 만드는 함수. 실전 구현이 없으므로 실전이면 만들지 않고 멈춘다(S43).
-
-    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
-    """
-    if given is not None:
-        return given
-    if account is not AccountMode.PAPER:
-        raise _NoLiveBroker(f"there is no broker for a {account.value} account")
-    return _default_broker
 
 
 def main(
@@ -113,18 +89,29 @@ def main(
             raise _UsageError("--adjust-sha256 needs --adjust")
         if args.command == "run" and args.adjust is not None and args.adjust_sha256 is None and not args.dry_run:
             raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
+        if args.command == "live":
+            return live_commands.run(args, env, now())
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
-        live = None
-        if account is AccountMode.LIVE:
+        live = access = None
+        if account is AccountMode.PAPER:
+            if args.command in ("adopt", "run", "fills", "transfer") or (args.command, getattr(args, "action", None)) == ("auto", "on"):
+                _refuse_live_folder(paths)
+        else:
             if args.command == "run" and (args.name is not None or args.adjust is not None):
                 raise _UsageError("--name and --adjust cannot be used with a live account")
             if args.command in ("adopt", "run", "fills"):
-                live = LiveGuard.from_env(paths, live_inputs or LiveInputs(), env)
+                if live_inputs is None:
+                    # 장부와 묶음은 실전에서만 올린다.
+                    from roboframework.trading.live_access import LiveAccess
+
+                    access = LiveAccess(paths, env, now, is_adopting=args.command == "adopt")
+                live = LiveGuard.from_env(paths, live_inputs or access.inputs(), env)
                 refusal = live.permit_refusal(now().astimezone(_SEOUL).date())
                 if refusal is not None:
                     raise _LiveRefused(refusal)
+        make_broker = broker_factory or (lambda paths, market: open_broker(paths, market, env, access))
         if args.command == "transfer" or (args.command == "auto" and args.action != "status"):
             is_turning_off = args.command == "auto" and args.action == "off"
             _require_own_journal(paths, account, is_turning_off=is_turning_off)
@@ -137,7 +124,7 @@ def main(
         if args.command == "auto":
             return _auto(paths, args, now(), account)
         if args.command == "fills":
-            return _fills(paths, env, args, now, _broker_factory(broker_factory, account), account)
+            return _fills(paths, env, args, now, make_broker, account)
         if args.command == "compare":
             return _compare(paths, env, args, now)
         if args.command == "bundle":
@@ -146,8 +133,17 @@ def main(
             return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt, now=now)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
         cost_model = KisCostModel.bankis()
+        try:
+            broker = make_broker(paths, market)
+        except WrongAccountError as error:
+            if args.command != "run":
+                raise
+            if args.preview_out is not None:
+                Path(args.preview_out).unlink(missing_ok=True)  # 남은 파일이 이번 것으로 읽히지 않게 한다
+            wrong = RunResult(status=RunStatus.WRONG_ACCOUNT, message=str(error), dry_run=args.dry_run)
+            return _finish_run(wrong, paths, market, at=now(), named=named)
         runner = OrderRunner(
-            broker=_broker_factory(broker_factory, account)(paths, market),
+            broker=broker,
             gate=RiskGate.from_env(env, account),
             journal=OrderJournal(paths.folder),
             cost_model=cost_model,
@@ -157,17 +153,26 @@ def main(
             live=live,
         )
         if args.command == "adopt":
-            return _adopt(runner, paths, market, args)
-        return _run(runner, paths, market, args, now, cost_model, named)
+            return _adopt(runner, paths, market, args, account)
+        return _run(runner, paths, market, args, now, cost_model, named, live)
     except WrongAccountError as error:
         print(f"stopped: {error}", file=sys.stderr)
         return EXIT_STOPPED
     except (_UsageError, TargetsError, AdjustError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    except (StalePricesError, BrokerError, JournalError, JournalLockedError, _NoLiveBroker, _LiveRefused) as error:
+    except (StalePricesError, BrokerError, JournalError, JournalLockedError, LivePermitError, _LiveRefused) as error:
         print(f"stopped: {type(error).__name__.lstrip('_')}: {error}", file=sys.stderr)
         return EXIT_STOPPED
+
+
+def _refuse_live_folder(paths: AccountPaths) -> None:
+    """모의 명령이 실전 계좌의 폴더를 만나면 WrongAccountError다. account.json은 실전의 폴더에만 있다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    if os.path.lexists(paths.account_file):
+        raise WrongAccountError(f"the folder has {paths.account_file.name}, so it is not of a {AccountMode.PAPER} account")
 
 
 def _require_own_journal(paths: AccountPaths, account: AccountMode, *, is_turning_off: bool) -> None:
@@ -227,6 +232,7 @@ def _build_parser() -> argparse.ArgumentParser:
     auto = commands.add_parser("auto", help="turn the daily auto trading on or off, or show it")
     auto.add_argument("action", choices=("on", "off", "status"))
     auto.add_argument("--reason", help="why (up to 200 characters)")
+    live_commands.add_parser(commands)
     return parser
 
 
@@ -326,10 +332,11 @@ def _data_dir(env: Mapping[str, str]) -> Path:
         raise _UsageError(str(error)) from None
 
 
-def _adopt(runner: OrderRunner, paths: AccountPaths, market: MarketView, args: argparse.Namespace) -> int:
+def _adopt(runner: OrderRunner, paths: AccountPaths, market: MarketView, args: argparse.Namespace, account: AccountMode) -> int:
     baseline = None if args.baseline is None else _amount(args.baseline, "--baseline")
+    confirm = _confirm_sale if account is AccountMode.LIVE else None
     try:
-        snapshot = runner.adopt(prices=market.prices, baseline_equity=baseline, note=args.note)
+        snapshot = runner.adopt(prices=market.prices, baseline_equity=baseline, note=args.note, confirm=confirm)
     except ValueError as error:
         print(f"stopped: adopt refused: {error}", file=sys.stderr)
         return EXIT_STOPPED
@@ -340,6 +347,16 @@ def _adopt(runner: OrderRunner, paths: AccountPaths, market: MarketView, args: a
     return EXIT_OK
 
 
+def _confirm_sale(instrument: Instrument, held: Decimal, recorded: Decimal) -> bool:
+    """기록보다 많은 종목 하나를 엔진이 팔아도 되는지 사람에게 묻는다. 터미널이 아니면 거짓이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
+    """
+    print(f"{instrument.symbol}: 계좌에 {held}주, 기록에 {recorded}주가 있다. 받아들이면 다음 회차에 엔진이 이것을 팔 수 있다.")
+    print("팔고 싶지 않으면 받아들이기 앞에 다른 계좌로 옮긴다. 분할이나 권리로 늘어난 수량도 여기에 보인다.")
+    return terminal.ask("그래도 되면 '팔아도 됨'이라고 친다: ") == "팔아도 됨"
+
+
 def _run(
     runner: OrderRunner,
     paths: AccountPaths,
@@ -348,6 +365,7 @@ def _run(
     now: Callable[[], datetime],
     cost_model: CostModel,
     named: AccountMode | None,
+    live: LiveGuard | None,
 ) -> int:
     day = now().astimezone(_SEOUL).date()
     target = load_target_file(Path(args.targets), market, day=day)
@@ -365,7 +383,13 @@ def _run(
         # 남은 파일이 이번 시험 회차의 것으로 읽히지 않게 먼저 지운다.
         preview.unlink(missing_ok=True)
     account = named or AccountMode.PAPER
-    if target.is_for(account):
+    wrong = None
+    if not target.is_for(account):
+        owner = "no account" if target.account is None else f"the account {target.account.value}"
+        wrong = f"the targets name {owner}, not {account.value}"
+    elif live is not None:
+        wrong = live.wrong_targets(Path(args.targets), target.sha256, day)
+    if wrong is None:
         result = runner.run_once(
             target=target.target,
             prices=market.prices,
@@ -376,16 +400,8 @@ def _run(
         )
     else:
         # 증권사를 부르지 않고 주문 기록에도 남기지 않는다. 바른 목표가 오면 그날 다시 돌 수 있다.
-        owner = "no account" if target.account is None else f"the account {target.account.value}"
-        result = RunResult(
-            status=RunStatus.WRONG_ACCOUNT,
-            message=f"the targets name {owner}, not {account.value}",
-            dry_run=args.dry_run,
-        )
-    code = exit_code_for(result)
-    if not result.dry_run:
-        write_result(paths, result_record(result, at=now(), exit_code=code, account=named))
-    _print_result(result, code, market)
+        result = RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong, dry_run=args.dry_run)
+    code = _finish_run(result, paths, market, at=now(), named=named)
     if preview is not None:
         record = preview_record(
             result,
@@ -401,6 +417,15 @@ def _run(
             except OSError as error:
                 print(f"error: cannot write preview {preview}: {type(error).__name__}", file=sys.stderr)
                 return EXIT_STOPPED
+    return code
+
+
+def _finish_run(result: RunResult, paths: AccountPaths, market: MarketView, *, at: datetime, named: AccountMode | None) -> int:
+    """결과 파일을 쓰고(시험 회차는 빼고) 보인 뒤 종료 코드를 돌려준다."""
+    code = exit_code_for(result)
+    if not result.dry_run:
+        write_result(paths, result_record(result, at=at, exit_code=code, account=named))
+    _print_result(result, code, market)
     return code
 
 

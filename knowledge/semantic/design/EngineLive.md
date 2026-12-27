@@ -1,6 +1,6 @@
 # 실전 투자를 켜는 절차 설계
 
-이 문서는 실제 돈으로 매매하는 계좌를 켜고, 지키고, 멈추고, 되돌리는 절차(M7-T4)의 설계다. **설계만 있고 코드는 없다. 지금 실전 주문은 코드로 막혀 있고, 이 문서는 그것을 풀지 않는다.** 이름에 "초안"이 없어도 아직 없는 명령, 변수, 파일은 모두 초안이며, 이미 있는 것은 2절에만 모았다. 무엇을 실전에 넣을지의 자격은 [평가·진화 순환 설계 7절](EngineEvolution.md#7-실전-후보-고르기)이, 달마다의 교체는 [다시 학습 설계 5.3](EngineRetrain.md#53-판정)이 정한다. 주문은 [주문 구성 요소 설계](EngineTrading.md), 한도는 [위험 관리 설계](EngineRisk.md), 키는 [키 보관 설계](EngineSecrets.md), 서비스는 [배포 설계 13절](Deploy.md#13-매매-서비스)에 있다. 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 실제 돈으로 매매하는 계좌를 켜고, 지키고, 멈추고, 되돌리는 절차(M7-T4)의 설계다. **8절의 1~5단계 가운데 엔진과 증권사 연결의 몫은 코드가 있고, 주문하는 코드는 없다. 실전 주문은 막혀 있고, 이 문서는 그것을 풀지 않는다.** 이름에 "초안"이 없어도 아직 없는 명령, 변수, 파일은 모두 초안이다. 이미 있는 것은 2절과, 코드를 링크한 절([3.4](#34-허가와-실전-연결의-코드), [6.1](#61-장부의-코드))에 있다. 무엇을 실전에 넣을지의 자격은 [평가·진화 순환 설계 7절](EngineEvolution.md#7-실전-후보-고르기)이, 달마다의 교체는 [다시 학습 설계 5.3](EngineRetrain.md#53-판정)이 정한다. 주문은 [주문 구성 요소 설계](EngineTrading.md), 한도는 [위험 관리 설계](EngineRisk.md), 키는 [키 보관 설계](EngineSecrets.md), 서비스는 [배포 설계 13절](Deploy.md#13-매매-서비스)에 있다. 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
@@ -21,10 +21,10 @@
 
 | | 막는 것 | 있는 곳 | 켤 때 |
 | --- | --- | --- | --- |
-| 1 | 실전에 주문하는 구현이 없다. `KisPaperBroker`뿐이고, 모의 주소와 `V`로 시작하는 거래 코드만 쓰며 `mode`가 늘 `PAPER`다. 다른 환경이면 만들어지지 않는다 | `broker/kis.py`([외부 연결 설계 5.5.2](Connectors.md#552-모의만-부르기)) | **그대로 둔다.** 실전은 다른 모듈에 새로 만든다 |
+| 1 | 실전에 주문하는 구현이 없다. 모의의 `KisPaperBroker`는 모의 주소와 `V`로 시작하는 거래 코드만 쓰며 `mode`가 늘 `PAPER`다. 다른 환경이면 만들어지지 않는다 | `broker/kis.py`([외부 연결 설계 5.5.2](Connectors.md#552-모의만-부르기)) | **그대로 둔다.** 실전은 다른 모듈에 새로 만든다. 조회만 하는 것(`broker/kis_live.py`)은 5단계에서 만들었다 |
 | 2 | 그 모듈의 소스에 실전 주소와 거래 코드가 없는지 보는 시험 | `test_kis.py` | 그대로 둔다. 새 모듈의 시험을 더한다(8절) |
-| 3 | `BrokerClient`는 실전 계좌이고 `allow_live`가 거짓이면 모든 조회와 주문을 거절한다. 기본값이 거짓이고, 엔진에서 참으로 주는 곳이 없다 | `broker/client.py`([5.3](Connectors.md#53-실전-계좌-보호)) | 유효한 허가가 있을 때만 참 |
-| 4 | 주문 명령은 `KisPaperBroker`만 만든다. 바꾸는 인자나 변수가 없다 | `trading/cli.py`의 `_default_broker` | 계좌 이름과 허가를 보고 하나를 만드는 함수로 바꾼다(3.3) |
+| 3 | `BrokerClient`는 실전 계좌이고 `allow_live`가 거짓이면 모든 조회와 주문을 거절한다. 기본값이 거짓이고, 참으로 주는 곳은 허가를 읽은 `open_broker` 하나다([3.4](#34-허가와-실전-연결의-코드)) | `broker/client.py`([5.3](Connectors.md#53-실전-계좌-보호)) | 유효한 허가가 있을 때만 참 |
+| 4 | 주문 명령은 계좌 이름이 `live`이고 쓸 수 있는 허가가 있을 때만 실전 연결을 만든다. 지금은 허가를 만들 수 없다 | `trading/open_broker.py`([3.4](#34-허가와-실전-연결의-코드)) | 뒤 단계가 조건을 보는 코드를 넣은 뒤 사람이 허가를 만든다 |
 | 5 | 회차가 실전 계좌를 만나면 `LIVE_ACCOUNT`로 멈춘다. 계좌 받아들이기와 체결 적기도 거절한다 | `trading/runner.py`, `trading/fills.py` | "모의가 아니면"을 "**정한 계좌가 아니면**"으로 바꾼다. 정하지 않으면 모의다 |
 | 6 | 자동 투자 스위치를 실전 계좌에서 켜지 못한다(409 `live_account`) | `trading/auto_switch.py`, [엔진 API](EngineApi.md#219-get-v1auto-trading) | 명령에서만, 허가가 있을 때 풀린다. 앱과 텔레그램에서는 끄기만 된다 |
 | 7 | 실전 주문용 키와 계좌번호의 이름이 없다. `KIS_APP_KEY`, `KIS_APP_SECRET`은 "시세에만 쓴다"로 적혀 있다 | `api/keys.py`, [배포 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소) | 이름이 다른 주문용 키 셋을 새로 둔다(4.5) |
@@ -148,6 +148,60 @@
 - 실전 구현은 `place_order`와 `cancel_order`에서 상수와 허가를 **다시** 본다. 주문 구성 요소의 검사가 틀려도 여기서 막는다.
 - 취소는 멈춘 뒤에도 필요하므로 긴급 정지로는 막지 않는다([위험 관리 설계 5.3](EngineRisk.md#53-켜져-있을-때)). 허가와 상수는 본다. 허가가 없으면 사람이 증권사 앱에서 취소한다.
 
+### 3.4 허가와 실전 연결의 코드
+
+5단계에서 만든 것이다. **주문하는 코드는 없다.** 지금은 어떤 허가도 만들어지지 않으므로(아래) 실전 연결도 만들어지지 않는다.
+
+| 모듈 | 하는 일 |
+| --- | --- |
+| [live_release](../../../src/roboframework/trading/live_release.py) | 상수 둘. [LIVE_ORDERS_RELEASED](../../../src/roboframework/trading/live_release.py#LIVE_ORDERS_RELEASED)(거짓. 결정 나 앞에는 바꾸지 않는다. 8단계의 주문 구현이 본다)와 [LIVE_RELEASE](../../../src/roboframework/trading/live_release.py#LIVE_RELEASE)(처음 값 1) |
+| [live_permit](../../../src/roboframework/trading/live_permit.py) | 허가 파일과 `account.json`을 읽고 쓰고, 계좌의 확인값을 셈한다 |
+| [live_access](../../../src/roboframework/trading/live_access.py) | [LiveAccess](../../../src/roboframework/trading/live_access.py#LiveAccess): 허가, 계좌의 짝, 장부를 파일에서 물을 때마다 새로 읽어 [LiveGuard](EngineTrading.md#82-실전에서만-보는-것)에 답한다 |
+| [open_broker](../../../src/roboframework/trading/open_broker.py) | 증권사 연결을 만드는 함수 하나 |
+| [live_commands](../../../src/roboframework/trading/live_commands.py) | `live permit`, `live revoke` |
+
+**허가 파일의 모양.** 3.2의 칸에 `format`(`roboframework.live-permit`), `format_version`(1), `image`(번호를 읽은 이미지의 ID)를 더한다. 칸은 꼭 이것뿐이다.
+
+```json
+{"format": "roboframework.live-permit", "format_version": 1, "account": "live", "account_check": "<64자>",
+ "level": "read", "max_account_value": "3600000", "from": "2027-01-04", "until": "2027-02-17", "release": 1,
+ "image": "sha256:<64자>", "confirmed": [{"name": "rehearsal", "at": "2027-01-04T10:00:00+09:00", "note": "…"}],
+ "created_at": "2027-01-04T10:05:00+09:00", "reason": "…"}
+```
+
+- [read_permit](../../../src/roboframework/trading/live_permit.py#read_permit)`(folder, *, now, release=LIVE_RELEASE) -> PermitFile`이 읽는다. 아래 가운데 하나라도 어긋나면 [LivePermitError](../../../src/roboframework/trading/live_guard.py#LivePermitError)이고 허가가 없는 것이다. 글에는 어긋난 칸의 이름만 담는다.
+  - 폴더는 링크가 아니고, 파일은 링크도, 다른 이름과 이어진 파일(하드 링크)도 아닌 보통 파일이다. 둘 다 주인이 이 프로세스의 사용자나 root이고, 다른 사용자가 쓸 수 없다. 64KB를 넘지 않는다.
+  - 칸이 빠지거나 남거나 겹치지 않는다. 종류가 다른 값(`true`를 1로, `1.0`을 1로)을 받지 않는다.
+  - `release`가 이미지의 번호와 같다.
+  - `from`은 만든 날보다 앞서지 않고, 길이는 양 끝 날을 넣어 단계마다의 날 수([MAX_DAYS](../../../src/roboframework/trading/live_permit.py#MAX_DAYS))까지다. `created_at`은 지금보다 뒤가 아니다. 오늘이 기간 안인지는 `LiveGuard`가 본다.
+  - `confirmed`에 그 단계의 확인([CONFIRMATIONS](../../../src/roboframework/trading/live_permit.py#CONFIRMATIONS))이 차례대로 모두 있고 저마다 한 줄이 적혀 있다.
+- **확인값**은 [account_check](../../../src/roboframework/trading/live_permit.py#account_check)`(account_number, key)`가 낸다. 계좌번호를 `여덟 자리-두 자리`로 맞춘 뒤 열쇠 파일의 열쇠로 HMAC-SHA256을 셈한다. 열쇠를 새로 만들면 허가와 `account.json`이 함께 안 맞아 멈춘다.
+- **`account.json`**([AccountPaths.account_file](../../../src/roboframework/trading/accounts.py#AccountPaths.account_file))도 같은 규칙(링크, 주인, 권한, 칸)으로 읽는다([read_account](../../../src/roboframework/trading/live_permit.py#read_account)). 첫 받아들이기만 새로 만들고([record_account](../../../src/roboframework/trading/live_permit.py#record_account)), 있는 파일은 덮어쓰지 않는다. 모양은 `{"format": "roboframework.live-account", "format_version": 1, "account": "live", "account_check": "<64자>"}`이다.
+  - 받아들인 기록이 있는데 이 파일이 없으면 `WRONG_ACCOUNT`다. 다시 만들지 않는다. 파일만 만들고 끊긴 첫 받아들이기는 확인값이 같으면 이어서 한다.
+  - 모의는 자기 폴더에 이 파일이 있으면([_refuse_live_folder](../../../src/roboframework/trading/cli.py#_refuse_live_folder)) `adopt`, `run`, `fills`, `transfer`, `auto on`을 거절한다. 모의 폴더에는 이 파일이 생기지 않으므로 지금의 동작은 그대로다.
+
+**연결을 만드는 함수.** [open_broker](../../../src/roboframework/trading/open_broker.py#open_broker)`(paths, market, environ, access) -> BrokerClient`. 계좌 이름을 환경에서 스스로 읽는다. 비었거나 `paper`면 지금의 모의 구현이다. `live`면 차례로 본다.
+
+1. 허가가 있고 오늘이 기간 안이다. 아니면 키를 읽지 않고 멈춘다.
+2. 키 셋을 한 번의 파일 읽기로 얻는다([read_live_order_keys](../../../src/roboframework/secrets/live_order.py#read_live_order_keys)). 하나라도 없으면 멈춘다.
+3. 키에서 셈한 확인값이 허가와 `account.json`의 것과 같다(4.2의 2). 아니면 `WRONG_ACCOUNT`다. 그 뒤 주문마다 허가를 새로 읽을 때도 이 확인값과 견준다.
+4. 실전 구현(`broker/kis_live.py`)을 가져와 `allow_live`를 참으로 주어 만든다. 저장소에서 이 둘을 하는 곳은 여기 하나이고, [시험](../../../tests/unit/roboframework/trading/test_open_broker.py)이 소스를 훑어 본다. 만드는 것만으로는 증권사를 부르지 않는다.
+
+**목표의 묶음(4.2의 3).** `LiveAccess`가 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`의 장부와 `ROBOFRAMEWORK_LIVE_POLICY_POINTER` 폴더의 `current.json`을 읽는다. 장부의 지금 줄이 오늘부터 쓰이는 것이고, 가리키는 파일이 그 줄의 것이고, 목표 파일의 묶음([read_target_bundle](../../../src/roboframework/trading/bundle_sources.py#read_target_bundle))이 장부의 묶음과 같아야 한다. 묶음의 칸을 몰라 같은지 정할 수 없는 것도 다른 것이다. 장부가 현금이면 목표에 종목이 하나도 없어야 한다. 현금을 가리키는 파일과 목표에 더 적을 칸은 7단계에서 정한다. `run` 허가가 세는 첫 거래일도 이 줄의 `from`이다.
+
+**명령.** 터미널(입력과 출력 모두)에서만 된다([terminal](../../../src/roboframework/trading/terminal.py)). 다른 인자나 파일로 답을 넘기는 길은 없다.
+
+```bash
+python -m roboframework.trading live permit --level read --max-account-value 3600000 --until 2027-02-17 --image <이미지> --reason "첫 조회"
+python -m roboframework.trading live revoke
+```
+
+- `live permit`은 `ROBOFRAMEWORK_ACCOUNT=live`에서만 된다. 먼저 [conditions](../../../src/roboframework/trading/live_commands.py#conditions)가 3.2의 기계가 보는 조건을 모두 보이고, 하나라도 어긋나거나 모르면 묻지도 만들지도 않고 1로 끝난다.
+- **아직 볼 수 없는 조건은 모름이다**([NOT_BUILT](../../../src/roboframework/trading/live_commands.py#NOT_BUILT)): 연습(11단계. **모든 단계의 허가에 든다**), `live-check`, 시험 회차 세 날, 묶음의 오늘의 자격, 승인한 날의 수. 그래서 지금은 어떤 허가도 만들어지지 않는다. 뒤의 단계가 조건을 보는 코드를 넣을 때 목록에서 뺀다. 빼는 것은 조건을 보는 코드와 시험이 함께 있을 때만이다.
+- 조건을 지나면 번호를 이미지에서 읽어([read_image_release](../../../src/roboframework/trading/live_commands.py#read_image_release). 이미지의 ID를 먼저 얻고 그 ID를 네트워크, 키, 붙인 폴더 없이 띄운다. 이미지를 받아 오지 않는다) 앞 허가의 번호와 나란히 보이고, 계좌번호의 끝 네 자리를 묻고, 사람의 확인을 하나씩 묻고, 쓴 파일을 다시 읽어 본다. 허가는 오늘부터다.
+- 허가 파일과 명령의 시험은 [test_live_permit](../../../tests/unit/roboframework/trading/test_live_permit.py)이다.
+- `live revoke`는 허가 폴더의 변수만 있으면 된다. 파일이 깨졌거나 링크여도 지운다(가리키는 파일은 건드리지 않음). 없으면 없다고 말하고 0으로 끝난다.
+
 ## 4. 계좌마다 가르기
 
 [다시 학습 설계 9.3](EngineRetrain.md#93-m7-t4로-넘기는-것-계좌마다-갈라야-하는-것)의 표를 하나씩 정한다. 계좌의 이름은 `paper`와 `live` 둘이고, 프로세스마다 변수 `ROBOFRAMEWORK_ACCOUNT` 하나로 정한다. 비었으면 `paper`, 다른 값이면 시작하지 않는다.
@@ -222,7 +276,7 @@
 
 - 이름은 `KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`다. `KIS_LIVE_ORDER_`로 시작하면 비밀로 보게 `import-env`의 규칙도 고친다.
 - **환경 변수에서는 읽지 않는다.** 지금의 `get_secret`은 저장 파일에 없으면 환경 변수를 읽는다. 이 셋은 저장 파일에서만 읽고, `KIS_LIVE_ORDER_`로 시작하는 환경 변수가 하나라도 있으면 읽기를 거절한다([키 보관 설계 5](EngineSecrets.md#5-키를-읽는-한-곳)).
-- **셋은 한 번의 파일 읽기로 함께 얻는다(5단계에서 만든다).** 쓰는 쪽은 파일을 한 번에 바꾸지만([replace_all](EngineSecrets.md#4-저장소)), `get_secret`을 세 번 부르면 부를 때마다 파일을 새로 읽으므로 그 사이에 바뀐 파일에서 옛것과 새것이 섞일 수 있다. 하나라도 없으면 셋 다 없는 것이다.
+- **셋은 한 번의 파일 읽기로 함께 얻는다**([read_live_order_keys](../../../src/roboframework/secrets/live_order.py#read_live_order_keys)). 쓰는 쪽은 파일을 한 번에 바꾸지만([replace_all](EngineSecrets.md#4-저장소)), `get_secret`을 세 번 부르면 부를 때마다 파일을 새로 읽으므로 그 사이에 바뀐 파일에서 옛것과 새것이 섞일 수 있다. 하나라도 없으면 셋 다 없는 것이다.
 - 실전 매매용 저장 파일에만 든다. 수집, 실시간, 모의 매매, 봇, 피드백에는 넣지 않는다. 넣거나 바꾸는 것은 명령으로만 한다. 엔진 API는 이 이름들을 모르는 이름(404 `unknown_key`)으로 거절한다. 키 화면에 "들어 있음"을 보이는 것은 응답이 바뀌므로 10단계에서 화면과 함께 정한다.
 - **시세 키와 주문 키는 서로 다른 계좌의 것이기를 권한다**(9절의 1). 실전의 호출 한도는 계좌마다 1초에 18건이고 웹소켓은 앱키마다 하나라([호출 유량 안내](../../../reference/api/kis/호출유량안내.md)), 같은 계좌면 장중 수집과 주문이 한도를 나눠 쓴다. 시세 키는 컨테이너 여럿에 들어 있어 새기도 더 쉽다.
 - 에이전트의 금지 목록에 실전의 변수를 더한다: 계좌 폴더 `ROBOFRAMEWORK_LIVE_TRADING_DIR`, 허가 폴더 `ROBOFRAMEWORK_LIVE_PERMIT_DIR`, 실전 장부 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`, 실전 목표의 사본 `ROBOFRAMEWORK_LIVE_TARGETS_DIR`, 실전의 가리키는 파일 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`. 실전의 폴더를 다른 프로세스에 줄 때 이 이름을 쓴다(실전 컨테이너 자신의 계좌 폴더는 모의와 같은 `ROBOFRAMEWORK_TRADING_DIR`이고 이미 금지되어 있다). 키는 지금의 허락 목록이 이미 막는다.
@@ -242,7 +296,8 @@
 7. 실전 계좌가 **비어 있다**(보유 종목과 미체결 주문이 없음). 엔진은 목표에 없는 보유를 판다. 사용자가 따로 산 주식이 있는 계좌를 받아들이면 그것을 팔게 된다. 그래서 **첫 받아들이기**가 조회해 보고, 보유나 미체결이 있으면 거절한다. 그 뒤의 받아들이기는 엔진이 산 주식이 있으므로 비었는지를 보지 않는다. 대신 **우리 기록에 없던 종목과, 기록보다 많은 수량**을 하나씩 보인다.
    - 그대로 받아들이면 다음 회차에 엔진이 그것을 판다(목표에 없거나 목표보다 많으므로). 명령이 종목마다 이 말을 하고, 사람이 하나마다 `팔아도 됨`이라고 쳐야 한다. 하나라도 치지 않으면 받아들이지 않는다.
    - 팔고 싶지 않으면 받아들이기 앞에 다른 계좌로 옮긴다. 엔진에는 "이 종목은 두라"는 길이 없다.
-   - 분할이나 권리로 늘어난 수량도 여기에 보인다.
+   - 분할이나 권리로 늘어난 수량도 여기에 보인다. 우리가 낸 매수가 마지막 조회 뒤에 체결된 만큼은 기록이 아는 것이라 묻지 않는다.
+   - 코드와 묻는 방법은 [주문 구성 요소 4.3](EngineTrading.md#43-계좌-받아들이기)에 있다.
 
 ### 5.2 사람이 하는 차례
 
@@ -431,7 +486,7 @@
 | **결정 가** | **사용자가 `S43`을 새 결정으로 대체한다**(3.3). 묻는 것은 조회와, 상수로 막아 둔 주문 코드를 만드는 것까지다. 주문은 아니다. 답을 사실·결정 목록에 적기 전에는 5로 가지 않는다 | 사용자, 리드 | 시험이 아니라 결정이다 |
 | 5 | 조회만 하는 실전 구현과 `open_broker`, 허가(이미지에서 번호 읽기), `account.json`, 받아들이기의 확인(5.1의 7), `live-check`. **증권사의 오늘 주문을 모두 읽는 함수**: 체결, 미체결, 취소, 거부, 앱에서 낸 것까지. 4.4의 "증권사 쪽의 하루 한 번"이 쓴다. 지금 있는 것은 미체결 목록과 체결 합계뿐이다 | connectors(구현), engine(허가, 받아들이기), infra(확인 명령) | 가짜 HTTP로 주소와 거래 코드를 봄. 주문 함수를 부르면 보내지 않고 실패. 허가의 칸을 하나씩 틀리게 함. 기록에 없는 오늘 주문이 한 건 있으면 멈춤. 여러 쪽으로 나뉜 답을 끝까지 읽고, 다 읽지 못하면 모름 |
 | 6 | 텔레그램: 계좌마다의 폴더, 글머리, 버튼, 함께 멈추기, 실전의 피드백 끄기 | connectors(글, 버튼), infra(봇, 매매 서비스) | 같은 날 두 계좌에 물어 답을 엇갈리게 누름. 한쪽 정지 파일을 쓸 수 없을 때. 피드백을 켠 채로는 실전 서비스가 뜨지 않음 |
-| 7 | 실전의 가리키는 파일(규칙, 현금), 실전 목표의 차례와 시간, 1층의 `length` 줄을 두 목표가 함께 읽기, 장부를 못 읽는 아침의 모의 목표, 실전 구성. **실전을 켠 뒤 [장부의 덧댐 구성](Deploy.md#13131-실전-장부-붙이기켤-때만)을 빼고 모의 매매를 띄우면 막는 검사**(빼면 아무 말 없이 "실전 없음"으로 세어 진 달이 틀리게 굳는다) | backtest(명령), infra(서비스, 구성, 검사) | 장부에 묶음이 들어간 뒤 덧댐 없이 띄우면 멈추고, 실전을 켜기 앞이면 앞처럼 뜸. 지어낸 시세로 두 목표를 차례로 만듦. 실제 자료로 시간과 메모리를 잼(주문 없음) |
+| 7 | 실전의 가리키는 파일(규칙, 현금), 실전 목표의 차례와 시간, 1층의 `length` 줄을 두 목표가 함께 읽기, 장부를 못 읽는 아침의 모의 목표, 실전 구성. **실전을 켠 뒤 [장부의 덧댐 구성](Deploy.md#13131-실전-장부-붙이기켤-때만)을 빼고 모의 매매를 띄우면 막는 검사**(빼면 아무 말 없이 "실전 없음"으로 세어 진 달이 틀리게 굳는다). **같은 검사가 엔진 API의 구성도 본다**(API에 장부의 폴더를 빠뜨리면 10단계의 `now.live`가 실제로 돌고 있는데도 "실전 없음"으로 보인다) | backtest(명령), infra(서비스, 구성, 검사) | 장부에 묶음이 들어간 뒤 매매나 엔진 API를 덧댐 없이 띄우면 멈추고, 실전을 켜기 앞이면 앞처럼 뜸. 지어낸 시세로 두 목표를 차례로 만듦. 실제 자료로 시간과 메모리를 잼(주문 없음) |
 | 8 | 주문과 취소를 하는 실전 구현. 상수는 거짓 | connectors | 모의 구현의 시험을 거래 코드의 표만 바꿔 그대로 돌림. 상수가 거짓이면 요청이 0건 |
 | 9 | 스스로 잠그기, `live enter`·`rollback`·`leave`·`clear`·`repair`, 다시 학습의 (나)와 "실전에 넣기" 버튼 | engine, infra(버튼) | 바꾸기의 사이마다 끊고 다시 침(7.2의 표). 자격을 잃은 묶음에서 물러나 모두 팔림 |
 | 10 | 엔진 API와 화면의 계좌 고르기, 장중 감시의 계좌 이름. `GET /v1/models/candidates`가 `live_ledger`를 넘겨 `now.live`를 채움(아래) | engine(API), infra(감시), 앱 담당(화면) | 실전에서 켜는 요청을 모두 거절 |

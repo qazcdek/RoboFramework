@@ -13,6 +13,7 @@ from roboframework.secrets import (
     SecretStore,
     create_key,
     get_secret,
+    read_live_order_keys,
 )
 
 
@@ -94,3 +95,26 @@ def test_other_keys_do_not_look_at_live_names(environ: dict[str, str]) -> None:
     """
     env = {**environ, LIVE[0]: "x", "KIS_APP_KEY": "from-env"}
     assert get_secret("KIS_APP_KEY", environ=env) == "from-env"
+
+
+def test_live_order_keys_are_read_together(environ: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """셋을 파일을 한 번만 읽어 얻는다. 하나라도 없으면 셋 다 없는 것이고, 값은 repr과 글에 없다.
+
+    @doc: knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳
+    """
+    store = SecretStore(SecretPaths.from_env(environ))
+    values = {name: f"value-{number}" for number, name in enumerate(LIVE)}
+    store.replace_all(values)
+    reads = []
+    read = SecretStore._read
+    monkeypatch.setattr(SecretStore, "_read", lambda self: reads.append(1) or read(self))
+    keys = read_live_order_keys(environ)
+    assert keys.values == values and keys.account_number == "value-2" and len(reads) == 1
+    assert "value" not in repr(keys).replace("values", "")
+    with pytest.raises(SecretEnvironmentError):
+        read_live_order_keys({**environ, "KIS_LIVE_ORDER_LATER": "x"})
+    for name in LIVE:
+        store.replace_all({**values, name: " "})
+        with pytest.raises(SecretNotFoundError, match=name) as caught:
+            read_live_order_keys(environ)
+        assert "value" not in str(caught.value)

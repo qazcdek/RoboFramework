@@ -69,6 +69,23 @@ class ReconcileIssue:
     detail: str
 
 
+def extra_positions(known: KnownAccount, snapshot: AccountSnapshot) -> tuple[tuple[Instrument, Decimal, Decimal], ...]:
+    """기록에 없던 종목과 기록보다 많은 수량: (종목, 지금 수량, 기록이 아는 가장 많은 수량). 우리가 낸 매수는 아는 것이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
+    """
+    most = dict(known.positions)
+    for pending in known.pending:
+        if pending.side is OrderSide.BUY:
+            most[pending.instrument] = most.get(pending.instrument, _ZERO) + pending.quantity
+    found = [
+        (position.instrument, position.quantity, most.get(position.instrument, _ZERO))
+        for position in snapshot.positions
+        if position.quantity > most.get(position.instrument, _ZERO)
+    ]
+    return tuple(sorted(found, key=lambda item: item[0].symbol))
+
+
 def reconcile(known: KnownAccount, snapshot: AccountSnapshot) -> tuple[ReconcileIssue, ...]:
     """증권사 계좌를 기록과 견줘 문제를 모두 낸다.
 

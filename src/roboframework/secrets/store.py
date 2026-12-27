@@ -15,7 +15,7 @@ import re
 import stat
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -220,10 +220,20 @@ class SecretStore:
 
         @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
         """
-        require_name(name)
+        return self.get_together((name,)).get(name)
+
+    def get_together(self, names: Iterable[str]) -> dict[str, str]:
+        """이름 여럿을 파일을 한 번만 읽어 푼다. 없는 이름은 빠진다. 짝이 맞아야 하는 키의 옛것과 새것이 섞이지 않는다.
+
+        @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
+        """
+        wanted = [require_name(name) for name in names]
         document = self._read()
-        if document is None or name not in document["entries"]:
-            return None
+        if document is None:
+            return {}
+        return {name: self._decrypt(document, name) for name in wanted if name in document["entries"]}
+
+    def _decrypt(self, document: dict, name: str) -> str:
         key = self._matching_key(document, name)
         entry = document["entries"][name]
         try:

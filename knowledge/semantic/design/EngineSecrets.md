@@ -83,6 +83,7 @@ UTF-8 JSON 하나다. 권한 600으로, 같은 폴더의 임시 파일에 쓰고
 - 값은 비지 않은 문자열이다. 아니면 `TypeError`나 `ValueError`이고, 메시지에 값을 담지 않는다.
 - [SecretStore.names](../../../src/roboframework/secrets/store.py#SecretStore.names)`() -> tuple[str, ...]`: 저장된 이름을 정렬해 돌려준다. 저장 파일이 없으면 빈 튜플이다. 열쇠를 읽지 않는다.
 - [SecretStore.get](../../../src/roboframework/secrets/store.py#SecretStore.get)`(name: str) -> str | None`: 값을 풀어 돌려준다. 이름이 없으면 `None`이다. 열쇠가 없거나 틀리면(`key_id`가 다르거나 복호화 실패) 이름을 담은 `SecretKeyError`다.
+- [SecretStore.get_together](../../../src/roboframework/secrets/store.py#SecretStore.get_together)`(names) -> dict[str, str]`: 이름 여럿을 **파일을 한 번만 읽어** 푼다. 없는 이름은 빠진다. 부를 때마다 새로 읽는 `get`을 여러 번 부르면 그 사이에 바뀐 파일의 옛것과 새것이 섞일 수 있어, 짝이 맞아야 하는 키에 쓴다. 오류는 `get`과 같다.
 - [SecretStore.set](../../../src/roboframework/secrets/store.py#SecretStore.set)`(name: str, value: str) -> None`: 값을 넣거나 바꾼다. 저장 파일과 열쇠가 모두 없으면 열쇠를 새로 만든다(`create_key`). 저장 파일이 있는데 열쇠가 없으면 새로 만들지 않고 `SecretKeyError`다. 새 열쇠로는 있는 값을 풀 수 없기 때문이다. 열쇠가 저장 파일의 `key_id`와 다르면 `SecretKeyError`다.
 - [SecretStore.delete](../../../src/roboframework/secrets/store.py#SecretStore.delete)`(name: str) -> bool`: 지우고 참을, 없었으면 거짓을 돌려준다. 열쇠를 읽지 않는다.
 - [SecretStore.replace_all](../../../src/roboframework/secrets/store.py#SecretStore.replace_all)`(values: Mapping[str, str]) -> None`: 든 것을 모두 `values`로 바꾼다. 비었으면 모두 지운다. 파일을 한 번만 바꾸므로 끊겨도 옛것과 새것이 섞이지 않는다. 짝이 맞아야 하는 키를 서비스마다의 파일로 나눌 때 쓴다([배포 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)).
@@ -98,6 +99,8 @@ UTF-8 JSON 하나다. 권한 600으로, 같은 폴더의 임시 파일에 쓰고
 3. 둘 다 없으면 이름을 담은 `SecretNotFoundError`다.
 
 **실전 주문용 키는 환경 변수에서 읽지 않는다.** 이름이 [LIVE_ORDER_PREFIX](../../../src/roboframework/secrets/envfile.py#LIVE_ORDER_PREFIX)(`KIS_LIVE_ORDER_`)로 시작하면 1의 저장 파일만 보고, 없으면 바로 3이다. 읽기 앞에 환경을 보아 그 말로 시작하는 이름이 비지 않은 값으로 **하나라도** 있으면, 저장 파일에 값이 있어도 [SecretEnvironmentError](../../../src/roboframework/secrets/store.py#SecretEnvironmentError)로 거절한다(메시지에는 이름만). `.env`에 남은 줄이나 컨테이너의 환경으로 샌 것을 그대로 쓰지 않기 위해서다. 다른 이름의 읽기는 이 검사를 하지 않고 앞과 같다.
+
+**실전 주문용 키 셋은 함께 얻는다.** [read_live_order_keys](../../../src/roboframework/secrets/live_order.py#read_live_order_keys)`(environ) -> LiveOrderKeys`가 [LIVE_ORDER_NAMES](../../../src/roboframework/secrets/live_order.py#LIVE_ORDER_NAMES)의 셋을 `get_together`로 읽는다. 환경의 검사는 위와 같고([refuse_live_order_environment](../../../src/roboframework/secrets/access.py#refuse_live_order_environment)), 하나라도 없거나 비었으면 없는 이름을 담은 `SecretNotFoundError`다. [LiveOrderKeys](../../../src/roboframework/secrets/live_order.py#LiveOrderKeys)의 `repr`에는 값이 없다. 실전 연결을 만드는 자리([실전 절차 설계 3.4](EngineLive.md#34-허가와-실전-연결의-코드))와 허가를 만드는 명령만 쓴다.
 
 - 지금 키를 읽는 곳(수집 서비스의 설정 등)을 `get_secret`으로 바꾸는 일은 그 코드의 범위(서비스)에서 한다([7. 서비스와 Docker에 붙이는 계약](#7-서비스와-docker에-붙이는-계약)).
 

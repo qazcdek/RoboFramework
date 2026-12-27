@@ -19,7 +19,7 @@ from roboframework.risk import RiskGate
 from roboframework.trading import OrderJournal, OrderRunner, cli
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import AutoSwitch, AutoSwitchError, read_auto_switch, set_auto_switch
-from roboframework.trading.live_guard import LiveGuard, LiveInputs, PermitLevel, live_request_id
+from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermitError, PermitLevel, live_request_id
 from roboframework.trading.runner import RunStatus
 
 KST = "+09:00"
@@ -34,7 +34,7 @@ def live(make_world, targets):
     @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
     world = make_world("live", "live", AccountMode.LIVE)
-    assert world.run("adopt") == 0
+    world.begin()
     world.day = targets(account="live")
     world.digest = hashlib.sha256(Path(world.day).read_bytes()).hexdigest()
     world.reads, world.lines = world.broker.reads, world.journal()
@@ -218,7 +218,7 @@ def test_run_asks_for_three_trading_days_after_a_change(live) -> None:
     live.live.since = date(2026, 12, 21)
     assert live.run("run", "--targets", live.day) == 0
 
-    guard = LiveGuard.from_env(live.paths, LiveInputs(permit=lambda: live.live.permit, bundle_since=lambda: date(2026, 12, 18)), live.env)
+    guard = LiveGuard.from_env(live.paths, replace(live.answers(), bundle_since=lambda: date(2026, 12, 18)), live.env)
     asks = {
         day: guard.refusal(now=OPEN.replace(day=day), targets_sha256="a" * 64, cash_only=False, dry_run=False)
         for day in (21, 22, 23)
@@ -245,7 +245,7 @@ def test_buys_are_refused_under_a_sell_permit(live) -> None:
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
     live.level(PermitLevel.SELL)
-    guard = LiveGuard.from_env(live.paths, LiveInputs(permit=lambda: live.live.permit), live.env)
+    guard = LiveGuard.from_env(live.paths, live.answers(), live.env)
     asked = {"now": OPEN, "targets_sha256": None, "cash_only": True, "dry_run": False}
     assert guard.refusal(**asked, placing=OrderSide.SELL) is None
     assert "selling" in guard.refusal(**asked, placing=OrderSide.BUY)
@@ -373,7 +373,7 @@ def test_a_live_runner_cannot_be_made_without_the_checks(live) -> None:
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
     risk = Path(live.env["ROBOFRAMEWORK_RISK_SETTINGS"])
-    guard = LiveGuard.from_env(live.paths, LiveInputs(permit=lambda: live.live.permit), live.env)
+    guard = LiveGuard.from_env(live.paths, live.answers(), live.env)
     whole = {
         "broker": live.broker, "gate": RiskGate(risk, AccountMode.LIVE), "journal": OrderJournal(live.paths.folder),
         "cost_model": ZeroCostModel(), "account": AccountMode.LIVE, "live": guard,
@@ -390,11 +390,15 @@ def test_the_command_line_cannot_give_a_permit(live, monkeypatch) -> None:
 
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
-    assert LiveInputs().permit() is None and LiveInputs().bundle_since() is None
+    unknown = LiveInputs()
+    assert unknown.permit() is None and unknown.bundle_since() is None
+    assert unknown.wrong_account() and unknown.wrong_targets(Path("x"), None, date(2026, 12, 24))
+    with pytest.raises(LivePermitError):
+        unknown.record_account()
     entry = Path(inspect.getfile(cli)).with_name("__main__.py").read_text(encoding="utf-8")
     assert "live_inputs" not in entry
     made = []
-    monkeypatch.setattr(cli, "_default_broker", lambda paths, market: made.append(paths))
+    monkeypatch.setattr("roboframework.broker.kis.KisPaperBroker.from_env", lambda **options: made.append(options))
     for command in (("run", "--targets", live.day), ("run", "--targets", live.day, "--dry-run"), ("adopt",), ("fills",)):
         assert live.run(*command, inputs=False) == 1
         assert live.run(*command, own_broker=False) == 1

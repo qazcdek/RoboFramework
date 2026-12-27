@@ -17,6 +17,7 @@ from roboframework.broker import (
     BrokerClient,
     BrokerError,
     CashBalance,
+    DayOrder,
     Order,
     OrderFillSummary,
     OrderRequest,
@@ -55,6 +56,8 @@ class FakeBroker(BrokerClient):
         self.on_place: Callable[[OrderRequest], None] | None = None
         self.fill_summaries: list[OrderFillSummary] = []
         self.fail_fills = False
+        self.day_orders: list[DayOrder] = []
+        self.fail_day_orders = False
 
     @property
     def mode(self) -> AccountMode:
@@ -80,6 +83,11 @@ class FakeBroker(BrokerClient):
             raise BrokerError("fill query down")
         return list(self.fill_summaries)
 
+    def _get_day_orders(self, day) -> Iterable[DayOrder]:
+        if self.fail_day_orders:
+            raise BrokerError("day orders down")
+        return list(self.day_orders)
+
     def _place_order(self, request: OrderRequest) -> Order:
         if self.fail_place_at is not None and len(self.placed) + 1 == self.fail_place_at:
             raise BrokerError("order refused")
@@ -94,6 +102,7 @@ class FakeBroker(BrokerClient):
             submitted_at=NOW,
         )
         self.open.append(order)
+        self.day_orders.append(DayOrder(order=order))
         return order
 
     def _cancel_order(self, order_id: str) -> Order:
@@ -192,6 +201,9 @@ def make_world(tmp_path: Path, broker_class):
                               first=date(2026, 12, 1), until=date(2027, 1, 31)),
             since=date(2026, 12, 1),
             calls=0,
+            wrong_account=None,
+            wrong_targets=None,
+            recorded=0,
         )  # fmt: skip
         if name == "live":
             _live_files(tmp_path, env, paths)
@@ -200,15 +212,37 @@ def make_world(tmp_path: Path, broker_class):
             live.calls += 1
             return live.permit
 
+        def record() -> None:
+            live.recorded += 1
+
+        def answers() -> LiveInputs:
+            return LiveInputs(
+                permit=permit, bundle_since=lambda: live.since, wrong_account=lambda: live.wrong_account,
+                wrong_targets=lambda path, sha256, day: live.wrong_targets, record_account=record,
+            )  # fmt: skip
+
         clock = SimpleNamespace(now=NOW)
 
         def run(*argv: str, now: datetime | None = None, own_broker: bool = True, inputs: bool = True) -> int:
             clock.now = now or NOW
             factory = (lambda paths, market: broker) if own_broker else None
-            given = LiveInputs(permit=permit, bundle_since=lambda: live.since) if inputs else None
+            given = answers() if inputs else None
             return main(list(argv), environ=env, clock=lambda: clock.now, broker_factory=factory, live_inputs=given)
 
+        def begin() -> None:
+            """주식이 든 계좌를 받아들인다. 실전이면 빈 계좌를 처음 받아들인 뒤, 사람이 확인한 것으로 하고 다시 받아들인다."""
+            if mode is AccountMode.PAPER:
+                assert run("adopt") == 0
+                return
+            held, broker.positions = broker.positions, {}
+            assert run("adopt") == 0
+            broker.positions = held
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr("roboframework.trading.terminal.ask", lambda question: "팔아도 됨")
+                assert run("adopt") == 0
+
         return SimpleNamespace(
+            begin=begin, answers=answers,
             broker=broker, env=env, paths=paths, run=run, live=live, clock=clock,
             journal=lambda: paths.journal_file.read_bytes() if paths.journal_file.exists() else b"",
             last=lambda: json.loads(paths.last_result_file.read_text(encoding="utf-8")),

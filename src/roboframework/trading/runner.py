@@ -28,8 +28,9 @@ from roboframework.models import TargetWeights
 from roboframework.risk import AccountState, RiskDecision, RiskGate
 from roboframework.trading.adjust import AdjustedTrades, OrderAdjust, adjust_trades
 from roboframework.trading.auto_switch import AutoSwitch
+from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
-from roboframework.trading.reconcile import ReconcileIssue, reconcile
+from roboframework.trading.reconcile import ReconcileIssue, extra_positions, reconcile
 from roboframework.trading.records import (
     encode_decision,
     encode_instrument,
@@ -202,8 +203,11 @@ class OrderRunner:
         prices: Mapping[Instrument, Decimal],
         baseline_equity: Decimal | None = None,
         note: str = "",
+        confirm: Callable[[Instrument, Decimal, Decimal], bool] | None = None,
     ) -> AccountSnapshot:
         """지금 증권사 계좌를 기록이 아는 계좌로 받아들인다.
+
+        실전이면 첫 받아들이기는 빈 계좌만 되고, 그 뒤에는 기록보다 많은 종목마다 confirm(종목, 지금 수량, 기록의 수량)에 묻는다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
         """
@@ -213,6 +217,8 @@ class OrderRunner:
         with self._journal.lock():
             view = self._journal.view()
             wrong = self._wrong_account(view)
+            if wrong is None and self._live is not None:
+                wrong = self._live.wrong_account()
             if wrong is not None:
                 raise ValueError(wrong)
             snapshot = self._broker.snapshot()
@@ -228,6 +234,10 @@ class OrderRunner:
                 baseline_equity = view.baseline_equity if view.adopted else equity
             if baseline_equity is None or baseline_equity <= 0:
                 raise ValueError("baseline equity must be positive")
+            if self._live is not None:
+                self._confirm_live(view, snapshot, confirm)
+                if not view.adopted:
+                    self._live.record_account()
             self._write(
                 "adopted",
                 snapshot=encode_snapshot(snapshot),
@@ -235,6 +245,20 @@ class OrderRunner:
                 note=note,
             )
         return snapshot
+
+    @staticmethod
+    def _confirm_live(
+        view: JournalView,
+        snapshot: AccountSnapshot,
+        confirm: Callable[[Instrument, Decimal, Decimal], bool] | None,
+    ) -> None:
+        if not view.adopted:
+            if snapshot.positions:
+                raise ValueError("the first adoption needs an empty live account; it holds stocks the engine would sell")
+            return
+        for instrument, held, recorded in extra_positions(view.known, snapshot):
+            if confirm is None or confirm(instrument, held, recorded) is not True:
+                raise ValueError(f"{instrument.symbol} was not confirmed to be sold")
 
     def record_transfer(self, amount: Decimal, *, note: str = "") -> None:
         """입출금을 남긴다. 입금은 양수, 출금은 음수다.
@@ -305,6 +329,11 @@ class OrderRunner:
         wrong = self._wrong_account(view)
         if wrong is not None:
             return RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong)
+        if live is not None and live.guard.permit_refusal(day) is None:
+            # 허가가 없는 것은 아래의 거절이 말한다.
+            wrong = live.guard.wrong_account()
+            if wrong is not None:
+                return RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong)
         if run_id in view.runs:
             return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="run already started")
         if live is not None:
@@ -379,6 +408,8 @@ class OrderRunner:
         )
         if progress.issues:
             raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(progress.issues)} reconcile issues")
+        if self._account is AccountMode.LIVE:
+            self._check_day_orders(day)
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
         progress.account = state
@@ -412,6 +443,20 @@ class OrderRunner:
             if decision.approved:
                 self._place(progress, decision.request, prices)
         self._snapshot(run_id, "after", fail=False)
+
+    def _check_day_orders(self, day: date) -> None:
+        """증권사의 오늘 주문 가운데 기록에 없는 것이 있거나 다 읽지 못하면 멈춘다."""
+        try:
+            orders = self._broker.get_day_orders(day)
+        except BrokerError as error:
+            raise _Stop(RunStatus.BROKER_ERROR, f"orders of the day are unknown: {type(error).__name__}") from None
+        try:
+            unknown = unknown_day_orders(self._journal.records(), orders, day)
+        except (JournalError, KeyError, TypeError, ValueError, ArithmeticError) as error:
+            raise _Stop(RunStatus.JOURNAL_ERROR, f"orders in the journal are unknown: {type(error).__name__}") from None
+        if unknown:
+            shown = ", ".join(order.order.order_id for order in unknown[:5])
+            raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(unknown)} orders today are not in the journal: {shown}")
 
     def _snapshot(self, run_id: str, phase: str, *, fail: bool) -> AccountSnapshot | None:
         try:

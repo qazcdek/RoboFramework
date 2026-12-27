@@ -16,6 +16,16 @@ from roboframework.secrets.store import (
 )
 
 
+def refuse_live_order_environment(environ: Mapping[str, str]) -> None:
+    """환경에 실전 주문용 키가 하나라도 있으면 SecretEnvironmentError다. 글에는 이름만 있다.
+
+    @doc: knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳
+    """
+    leaked = sorted(key for key, value in environ.items() if key.startswith(LIVE_ORDER_PREFIX) and value)
+    if leaked:
+        raise SecretEnvironmentError(f"live order keys must not be in the environment: {', '.join(leaked)}")
+
+
 def get_secret(name: str, *, environ: Mapping[str, str] | None = None) -> str:
     """저장 파일의 값, 없으면 같은 이름의 환경 변수. 둘 다 없으면 SecretNotFoundError다.
 
@@ -27,9 +37,7 @@ def get_secret(name: str, *, environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
     live_order = name.startswith(LIVE_ORDER_PREFIX)
     if live_order:
-        leaked = sorted(key for key, value in env.items() if key.startswith(LIVE_ORDER_PREFIX) and value)
-        if leaked:
-            raise SecretEnvironmentError(f"live order keys must not be in the environment: {', '.join(leaked)}")
+        refuse_live_order_environment(env)
     stored = SecretStore(SecretPaths.from_env(env)).get(name)
     if stored is not None:
         return stored

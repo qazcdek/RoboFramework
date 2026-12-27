@@ -726,6 +726,8 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 막기를 걸기 전에 `from socket import getaddrinfo`처럼 함수를 따로 잡아 둔 코드, 파이썬의 `socket`을 거치지 않는 C 확장(`_socket`을 바로 쓰는 것 포함).
 - 시험 밖에서 도는 코드(모듈을 가져올 때, 이 막기보다 먼저 걸리는 session 범위의 fixture).
 
+같은 `tests/conftest.py`가 키 저장 파일의 두 경로를 없는 자리로 돌려, 경로를 정하지 않은 시험이 이 컴퓨터의 진짜 키를 읽지 못하게 한다. 시험 밖에서 코드를 돌려 견줄 때는 막아 주지 않으므로 `HOME`과 두 경로를 지어낸 자리로 정하고 돌린다.
+
 #### 5.6.5 확인하지 못한 것
 
 실전 키로 불러 본 것은 없다. 모두 공식 문서의 표와 예에서 온 **추정**이다. 처음 실제로 볼 때 아래를 확인한다. 어긋나면 틀린 값을 내지 않고 `MALFORMED`(모름)로 실패하는 쪽이다.

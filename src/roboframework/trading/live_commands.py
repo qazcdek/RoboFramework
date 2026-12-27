@@ -1,0 +1,250 @@
+"""`live permit`, `live revoke`: 실전 허가를 만들고 없앤다. 터미널에서 사람만 한다.
+
+볼 수 없는 조건이 하나라도 있으면 만들지 않는다. 아직 만들지 않은 것을 보는 조건(NOT_BUILT)이 모든 단계에 들어 있으므로 지금은 어떤
+허가도 만들어지지 않는다.
+
+@doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+"""
+
+import argparse
+import re
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+from roboframework.broker import AccountMode
+from roboframework.risk import RiskGate, RiskSettingsError
+from roboframework.secrets import SecretError, SecretPaths, load_key, read_live_order_keys
+from roboframework.trading import terminal
+from roboframework.trading.accounts import AccountPaths, named_account
+from roboframework.trading.journal import JournalError, OrderJournal
+from roboframework.trading.live_guard import LivePermitError, PermitLevel
+from roboframework.trading.live_permit import (
+    CONFIRMATIONS,
+    account_check,
+    permit_folder,
+    previous_release,
+    read_account,
+    remove_permit,
+    write_permit,
+)
+
+# 아직 볼 수 없는 조건과, 그것을 보는 코드를 만들 단계(EngineLive.md 8절). 조건을 보는 코드와 시험을 함께 넣을 때만 뺀다.
+# @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+NOT_BUILT: Mapping[str, str] = {
+    "rehearsal": "가짜 증권사로 한 연습을 모두 지났다(11단계)",
+    "live_check": "띄우기 앞의 확인 live-check를 지났다",
+    "trial_runs": "read 허가로 시험 회차를 세 거래일 마쳤다",
+    "bundle_qualified": "장부의 묶음이 오늘도 자격이 있다(9단계)",
+    "approved_days": "승인해서 탈 없이 매매한 날이 정한 수를 채웠다",
+    "release_days": "그 가운데 지금의 번호로 매매한 날이 세 거래일 이상이다",
+}
+_CONDITIONS: Mapping[PermitLevel, tuple[str, ...]] = {
+    PermitLevel.READ: ("rehearsal", "keys", "ledger", "limits", "live_check"),
+    PermitLevel.ASK: ("rehearsal", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs"),
+    PermitLevel.RUN: (
+        "rehearsal", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs", "approved_days", "release_days",
+    ),  # fmt: skip
+    PermitLevel.SELL: ("rehearsal", "keys", "adopted"),
+}
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_PRINT_RELEASE = "from roboframework.trading.live_release import LIVE_RELEASE; print(LIVE_RELEASE)"
+_DOCKER_SECONDS = 60
+
+
+class _NotMade(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Condition:
+    """허가의 조건 하나. problem이 None이면 지난 것이고, 글이면 어긋나거나 모르는 까닭이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+
+    text: str
+    problem: str | None
+
+
+def add_parser(commands: argparse._SubParsersAction) -> None:
+    """`live`의 인자를 더한다. 사람의 확인과 계좌번호를 넘기는 인자는 없다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    live = commands.add_parser("live", help="make or remove the live permit (only in a terminal, only by a person)")
+    actions = live.add_subparsers(dest="action", required=True)
+    permit = actions.add_parser("permit", help="make a live permit after checking every condition")
+    permit.add_argument("--level", required=True, choices=[level.value for level in PermitLevel])
+    permit.add_argument("--max-account-value", required=True, help="total account value in won the engine may run")
+    permit.add_argument("--until", required=True, help="last day YYYY-MM-DD; the permit starts today")
+    permit.add_argument("--image", required=True, help="the image that will run; its order code release is read from it")
+    permit.add_argument("--reason", required=True, help="why (up to 200 characters)")
+    actions.add_parser("revoke", help="remove the live permit")
+
+
+def run(args: argparse.Namespace, environ: Mapping[str, str], now: datetime) -> int:
+    """`live` 명령을 돌리고 종료 코드를 돌려준다. 만들지 못하면 1이다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    try:
+        if not terminal.is_terminal():
+            raise _NotMade("live permit과 live revoke는 터미널에서 사람이 친다")
+        if args.action == "revoke":
+            is_removed = remove_permit(permit_folder(environ))
+            print("실전 허가를 없앴다." if is_removed else "실전 허가가 없다.")
+            return 0
+        _make(args, environ, now)
+    except (_NotMade, LivePermitError, SecretError) as error:
+        print(f"멈춤: {error}")
+        return 1
+    return 0
+
+
+def conditions(level: PermitLevel, environ: Mapping[str, str]) -> tuple[Condition, ...]:
+    """그 단계의 허가에 앞서 기계가 보는 조건 모두.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    checks: Mapping[str, tuple[str, Callable[[Mapping[str, str]], str | None]]] = {
+        "keys": ("실전 주문용 키 셋을 읽고 계좌의 확인값을 셈할 수 있다", _keys_problem),
+        "ledger": ("실전 장부가 열려 있다", _ledger_problem),
+        "limits": ("실전 한도 파일에 빠진 것이 없다", _limits_problem),
+        "adopted": ("첫 받아들이기를 마쳤다", _adopted_problem),
+    }
+    found = []
+    for name in _CONDITIONS[level]:
+        if name in NOT_BUILT:
+            found.append(Condition(NOT_BUILT[name], "아직 볼 수 없어 모른다"))
+        else:
+            text, check = checks[name]
+            found.append(Condition(text, check(environ)))
+    return tuple(found)
+
+
+def read_image_release(
+    image: str, *, call: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+) -> tuple[str, int]:
+    """이미지의 ID와 그 안의 LIVE_RELEASE. 네트워크, 키, 붙인 폴더 없이 한 번 띄운다. 읽지 못하면 LivePermitError다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    if not image or image.startswith("-"):
+        raise LivePermitError("the image name is wrong")
+
+    def docker(*args: str) -> str:
+        try:
+            done = call(["docker", *args], capture_output=True, text=True, timeout=_DOCKER_SECONDS, check=True, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as error:
+            raise LivePermitError(f"the release cannot be read from the image: {type(error).__name__}") from None
+        return done.stdout.strip()
+
+    # 이름이 그 사이에 다른 이미지를 가리키게 되어도 읽은 번호와 적은 ID가 같은 이미지의 것이게 한다.
+    found = docker("image", "inspect", "--format", "{{.Id}}", image)
+    if not _IMAGE_ID.fullmatch(found):
+        raise LivePermitError("the image has no ID")
+    printed = docker(
+        "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--entrypoint", "python", found, "-c", _PRINT_RELEASE,
+    )  # fmt: skip
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", printed):
+        raise LivePermitError("the image did not print its release")
+    return found, int(printed)
+
+
+def _make(args: argparse.Namespace, environ: Mapping[str, str], now: datetime) -> None:
+    if named_account(environ) is not AccountMode.LIVE:
+        raise _NotMade("ROBOFRAMEWORK_ACCOUNT가 live일 때만 만든다")
+    level, amount, until = PermitLevel(args.level), _amount(args.max_account_value), _until(args.until)
+    found = conditions(level, environ)
+    for item in found:
+        print(f"[{'지남' if item.problem is None else '안 됨'}] {item.text}" + (f": {item.problem}" if item.problem else ""))
+    if any(item.problem is not None for item in found):
+        raise _NotMade("지나지 못했거나 모르는 조건이 있어 허가를 만들지 않았다")
+    folder = permit_folder(environ)
+    previous = previous_release(folder)
+    image, release = read_image_release(args.image)
+    print(f"이미지의 주문 코드 번호: {release}. 앞 허가의 번호: {'없거나 읽을 수 없음' if previous is None else previous}")
+    keys = read_live_order_keys(environ)
+    check = account_check(keys.account_number, load_key(SecretPaths.from_env(environ).key_file))
+    print(f"단계 {level.value}, 굴려도 되는 총자산 {amount}원, 오늘부터 {until}까지. 까닭: {args.reason}")
+    if terminal.ask("이 계좌번호 여덟 자리의 끝 네 자리를 친다: ") != keys.account_number.strip()[4:8]:
+        raise _NotMade("끝 네 자리가 다르다. 허가를 만들지 않았다")
+    confirmed = _confirm_each(CONFIRMATIONS[level], now)
+    write_permit(
+        folder, level=level, check=check, max_account_value=amount, until=until,
+        release=release, image=image, confirmed=confirmed, reason=args.reason, at=now,
+    )  # fmt: skip
+    print(f"실전 허가({level.value})를 만들었다.")
+
+
+def _confirm_each(questions: Mapping[str, str], now: datetime) -> Sequence[Mapping[str, str]]:
+    confirmed = []
+    for name, text in questions.items():
+        print(f"- {text}")
+        if terminal.ask("  맞으면 '확인'이라고 친다: ") != "확인":
+            raise _NotMade("확인하지 않은 것이 있어 허가를 만들지 않았다")
+        note = terminal.ask("  무엇을 보았는지 한 줄로 적는다: ")
+        if not note:
+            raise _NotMade("무엇을 보았는지 적지 않아 허가를 만들지 않았다")
+        confirmed.append({"name": name, "at": now.isoformat(), "note": note})
+    return confirmed
+
+
+def _amount(text: str) -> Decimal:
+    if not re.fullmatch(r"[1-9][0-9]{0,14}", text):
+        raise _NotMade("--max-account-value는 원 단위의 자연수다")
+    return Decimal(text)
+
+
+def _until(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise _NotMade("--until은 YYYY-MM-DD다") from None
+
+
+def _keys_problem(environ: Mapping[str, str]) -> str | None:
+    try:
+        keys = read_live_order_keys(environ)
+        account_check(keys.account_number, load_key(SecretPaths.from_env(environ).key_file))
+    except (SecretError, ValueError) as error:
+        return str(error)
+    return None
+
+
+def _ledger_problem(environ: Mapping[str, str]) -> str | None:
+    # 모의 명령은 장부와 묶음의 모듈을 올리지 않는다.
+    from roboframework.trading.live_access import LEDGER_DIR_ENV
+    from roboframework.trading.live_ledger import LiveLedgerError, read_ledger
+
+    folder = environ.get(LEDGER_DIR_ENV, "").strip()
+    if not folder:
+        return f"{LEDGER_DIR_ENV} is not set"
+    try:
+        read_ledger(Path(folder))
+    except LiveLedgerError as error:
+        return str(error)
+    return None
+
+
+def _limits_problem(environ: Mapping[str, str]) -> str | None:
+    try:
+        return RiskGate.from_env(environ, AccountMode.LIVE).settings_problem()
+    except RiskSettingsError as error:
+        return str(error)
+
+
+def _adopted_problem(environ: Mapping[str, str]) -> str | None:
+    try:
+        paths = AccountPaths.from_env(environ)
+        if read_account(paths.account_file) is None:
+            return "account.json does not exist"
+        view = OrderJournal(paths.folder).view()
+    except (LivePermitError, JournalError, ValueError) as error:
+        return str(error)
+    return None if view.adopted_mode == AccountMode.LIVE.value else "the live account was not adopted"

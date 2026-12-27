@@ -50,10 +50,10 @@
 
 ### M7-T4 → engine
 
-- 목표: 실전 준비의 5단계 가운데 engine의 몫. 사용자가 허가한 기간의 조회와 잠근 주문 코드 만들기를 허락했다(S79). **실제 주문은 허락하지 않았다.**
-- 범위: `src/roboframework/trading/**`, `src/roboframework/secrets/**`, `src/roboframework/risk/**`, 그 시험, `knowledge/semantic/design/Engine*.md`
-- 완료 조건: (1) 허가 파일(EngineLive.md 3.2)의 읽기와 검사: 칸마다 틀림, 기간, 단계, `release`, 확인값(HMAC), 링크, 권한. 없거나 모르면 거절이다. `live_guard`가 회차의 시작과 주문마다 새로 읽는다. (2) `open_broker` 하나만 실전 구현을 만들고, 계좌 이름이 `live`이고 허가가 있을 때만 `allow_live`를 준다. 다른 곳에서 실전 모듈을 가져오거나 `allow_live=True`를 주면 실패하는 시험을 둔다. 키 셋은 한 번의 파일 읽기로 얻는다. (3) `account.json`과 첫 받아들이기(5.1의 7): 비어 있지 않으면 거절, 그 뒤의 받아들이기는 종목마다 사람의 확인. (4) 증권사의 오늘 주문(connectors가 만드는 함수)을 4.4의 "하루 한 번"에 잇는다. 기록에 없는 주문이 한 건이라도 있거나 모르면 멈춘다. (5) 목표의 묶음을 장부와 견준다(4.2). (6) `live permit`, `live revoke`: 터미널에서만. **조건을 볼 수 없는 것(뒤 단계의 것)이 하나라도 있으면 만들지 않는다.** 지금은 연습(11단계)이 없으므로 어떤 허가도 만들어지지 않는 것이 맞다. (7) `LIVE_ORDERS_RELEASED`(거짓)와 `LIVE_RELEASE`를 둔다. 주문 구현은 없다. (8) 정하지 않은 모의와 `paper`는 앞과 바이트까지 같다.
-- 참고: EngineLive.md 3~5, 7, 8, EngineTrading.md 8.2, S79. connectors가 `broker/kis_live.py`를 함께 만드는 중이다(blackboard `### M7-T4 → connectors`). 그 전에는 가짜 `BrokerClient`로 시험한다. 진짜 증권사, `.env`, `private/`, 진짜 저장 파일은 쓰지 않는다. 크면 (1)·(2)·(7)과 나머지로 갈라 보고한다
+- 목표: 받아들인 실전 준비 5단계의 다듬기. **M5-T2의 3단계를 마친 뒤에 한다.**
+- 범위: `src/roboframework/trading/**`, 그 시험, EngineLive.md
+- 완료 조건: (1) 실전 구현과 `allow_live`를 찾는 훑는 시험이 `def f(allow_live=True): make(allow_live=allow_live)`와 `allow_live: bool = True`도 잡는다. 일부러 피하는 꼴은 한계로 적는다. (2) 오늘 주문의 조회에서 `BrokerError`가 아닌 예외도 `BROKER_ERROR`로 묶어 결과 파일을 남긴다. (3) 손으로 쓴 허가 파일로 조회까지는 된다는 것과, 8단계가 `LIVE_ORDERS_RELEASED`를 보는 코드와 시험을 주문 구현과 함께 넣어야 한다는 것을 EngineLive.md 3.4에 적는다. (4) infra의 `live-check`를 받아들이면 `live_check_problem`을 허가의 조건에 잇고 `NOT_BUILT`에서 뺀다. 연습은 그대로 남는다.
+- 참고: EngineLive.md 3.4, 8, S79
 
 ### M5-T4 → infra
 

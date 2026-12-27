@@ -4,6 +4,7 @@
 """
 
 from roboframework.secrets.access import get_secret
+from roboframework.secrets.live_order import LIVE_ORDER_NAMES, LiveOrderKeys, read_live_order_keys
 from roboframework.secrets.store import (
     KEY_FILE_ENV,
     STORE_FILE_ENV,
@@ -21,7 +22,9 @@ from roboframework.secrets.store import (
 
 __all__ = [
     "KEY_FILE_ENV",
+    "LIVE_ORDER_NAMES",
     "STORE_FILE_ENV",
+    "LiveOrderKeys",
     "SecretEnvironmentError",
     "SecretError",
     "SecretKeyError",
@@ -32,5 +35,6 @@ __all__ = [
     "create_key",
     "get_secret",
     "load_key",
+    "read_live_order_keys",
     "require_name",
 ]

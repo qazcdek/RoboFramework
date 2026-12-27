@@ -1,0 +1,472 @@
+"""실전 연결을 만드는 하나와, 진짜 파일로 이은 허가·계좌의 짝·장부의 단위 테스트. 증권사는 가짜이고 키는 지어낸 것이다.
+
+@doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+"""
+
+import ast
+import json
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.broker import AccountMode, BrokerError, DayOrder, Order, OrderRequest, OrderSide, OrderStatus, OrderType
+from roboframework.experiments import PortfolioChoice
+from roboframework.market import AssetClass, Instrument, Market
+from roboframework.secrets import LIVE_ORDER_NAMES, SecretPaths, SecretStore, load_key
+from roboframework.trading import OrderJournal, live_ledger
+from roboframework.trading.bundle_sources import read_target_bundle
+from roboframework.trading.fills import unknown_day_orders
+from roboframework.trading.live_access import LiveAccess
+from roboframework.trading.live_guard import LivePermitError, PermitLevel
+from roboframework.trading.live_permit import CONFIRMATIONS, account_check, record_account, write_permit
+from roboframework.trading.live_release import LIVE_ORDERS_RELEASED, LIVE_RELEASE
+from roboframework.trading.open_broker import open_broker
+from roboframework.trading.prices import MarketView
+
+NUMBER = "98765432-01"
+MADE = datetime(2026, 12, 23, 0, 0, tzinfo=UTC)
+ALPHA = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
+BETA = Instrument(market=Market.KR, symbol="000002", asset_class=AssetClass.STOCK)
+SOURCES = Path(__file__).parents[4] / "src"
+
+
+def _allocation(trial: int = 7) -> dict[str, object]:
+    choices = {
+        name: {**PortfolioChoice(strategy=strategy).resolved(), "candidate_id": None}
+        for name, strategy in (("a", "low_volatility"), ("b", "market_wide"))
+    }
+    setting = {"rule": "equal_weight", "values": {}, "rebalance_days": 5 + trial, "settings_days": 60, "setting_id": None, "predictions": None}
+    return {"rule": "equal_weight", "trial": trial, "fingerprint": None, "weights": {"a": "0.5", "b": "0.5"},
+            "choices": choices, "rule_setting": setting}  # fmt: skip
+
+
+@pytest.fixture
+def live(make_world, targets, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """키, 허가(ask), 장부, 가리키는 파일을 진짜 파일로 갖춘 빈 실전 계좌. 실전 구현만 가짜로 바꾼다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    world = make_world("live", "live", AccountMode.LIVE)
+    world.paths.folder.chmod(0o700)
+    world.broker.positions = {}
+    folders = {name: tmp_path / name for name in ("permit", "ledger", "pointer", "secrets")}
+    for folder in folders.values():
+        folder.mkdir(mode=0o700)
+    world.env |= {
+        "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(folders["secrets"] / "key"),
+        "ROBOFRAMEWORK_SECRETS_FILE": str(folders["secrets"] / "store.json"),
+        "ROBOFRAMEWORK_LIVE_PERMIT_DIR": str(folders["permit"]),
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR": str(folders["ledger"]),
+        "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(folders["pointer"]),
+    }
+    secrets = SecretPaths.from_env(world.env)
+    world.keys = lambda number=NUMBER: SecretStore(secrets).replace_all(
+        dict(zip(LIVE_ORDER_NAMES, ("made-up-key", "made-up-secret", number), strict=True))
+    )
+    world.keys()
+    world.key = load_key(secrets.key_file)
+    world.folders, world.made = folders, []
+
+    def permit(level: PermitLevel = PermitLevel.READ, number: str = NUMBER) -> None:
+        write_permit(
+            folders["permit"], level=level, check=account_check(number, world.key), max_account_value=Decimal(12_000_000),
+            until=date(2027, 1, 20), release=LIVE_RELEASE, image="sha256:" + "a" * 64, reason="시험", at=MADE,
+            confirmed=[{"name": name, "at": MADE.isoformat(), "note": "봄"} for name in CONFIRMATIONS[level]],
+        )  # fmt: skip
+
+    world.permit = permit
+    permit()
+    named = {"account": "live", "experiment_id": "1" * 64, "chosen_by": "user"}
+    world.targets = lambda **changes: targets(**(named | {"allocation": _allocation()} | changes))
+
+    def enter(bundle: object, at: datetime = datetime(2026, 12, 20, tzinfo=UTC), first_day: date = date(2026, 12, 21)) -> None:
+        document = {"account": "live", "what": "made up"}
+        why = {"reason": "그만둠"} if bundle is None else {"month": "2026-11"}
+        change = live_ledger.plan_change(
+            folders["ledger"], bundle=bundle, first_day=first_day, pointer=live_ledger.pointer_digest(document), by="command", at=at, **why
+        )
+        (folders["pointer"] / "current.json").write_text(json.dumps(document | {"planned": change.sha256}), encoding="utf-8")
+        live_ledger.enter_change(folders["ledger"], change.number, at=at)
+
+    world.enter = enter
+    live_ledger.open_ledger(folders["ledger"], at=datetime(2026, 12, 1, tzinfo=UTC))
+    world.day = world.targets()
+    enter(read_target_bundle(json.loads(Path(world.day).read_text(encoding="utf-8")), world.paths, None))
+
+    def make(**options: object) -> object:
+        world.made.append(options)
+        return world.broker
+
+    monkeypatch.setattr("roboframework.broker.kis_live.KisLiveBroker.from_env", make)
+    world.go = lambda *command: world.run(*command, own_broker=False, inputs=False)
+    return world
+
+
+def _order(broker_id: str, day: datetime = MADE) -> DayOrder:
+    request = OrderRequest(
+        instrument=ALPHA, side=OrderSide.BUY, quantity=Decimal(1), order_type=OrderType.MARKET, client_order_id=f"app-{broker_id}"
+    )
+    return DayOrder(
+        order=Order(order_id=broker_id, request=request, status=OrderStatus.CANCELLED, filled_quantity=Decimal(0), submitted_at=day)
+    )
+
+
+def test_the_first_look_and_a_dry_run(live) -> None:
+    """빈 계좌를 받아들이고 시험 회차까지 간다. 키는 한 번에 넘기고 주문은 없다. 회차마다 새로 만든다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    assert live.go("adopt") == 0
+    record = json.loads(live.paths.account_file.read_text(encoding="utf-8"))
+    assert record["account"] == "live" and record["account_check"] == account_check("98765432", live.key)
+    assert "98765432" not in live.paths.account_file.read_text(encoding="utf-8")
+    assert live.go("run", "--targets", live.day, "--dry-run") == 0
+    assert live.go("fills") == 0
+    assert live.go("run", "--targets", live.day) == 1  # read 허가는 주문하지 못한다
+    assert live.last()["status"] == "live_refused"
+    assert live.broker.placed == [] and all(made["allow_live"] is True for made in live.made)
+    assert [live.made[0]["lookup"](name) for name in LIVE_ORDER_NAMES] == ["made-up-key", "made-up-secret", NUMBER]
+
+
+def test_without_a_permit_the_keys_are_not_read(live, capsys, monkeypatch) -> None:
+    """허가가 없거나, 깨졌거나, 폴더를 정하지 않았으면 키를 읽지 않고 연결도 만들지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    monkeypatch.setattr("roboframework.trading.open_broker.read_live_order_keys", lambda environ: pytest.fail("read"))
+    place = live.folders["permit"] / "live-permit.json"
+
+    def refused() -> None:
+        for command in (("adopt",), ("fills",), ("run", "--targets", live.day, "--dry-run")):
+            assert live.go(*command) == 1
+            assert "there is no live permit" in capsys.readouterr().err
+
+    place.write_text("{", encoding="utf-8")
+    refused()
+    place.unlink()
+    refused()
+    del live.env["ROBOFRAMEWORK_LIVE_PERMIT_DIR"]
+    refused()
+    assert live.made == [] and live.journal() == b"" and not live.paths.account_file.exists()
+    # 명령을 거치지 않고 바로 불러도 같다.
+    for access in (None, LiveAccess(live.paths, live.env, lambda: MADE)):
+        with pytest.raises(LivePermitError):
+            open_broker(live.paths, MarketView(last_day=date(2026, 12, 23)), live.env, access)
+    live.env["ROBOFRAMEWORK_LIVE_PERMIT_DIR"] = str(live.folders["permit"])
+    live.permit()
+    late = LiveAccess(live.paths, live.env, lambda: datetime(2027, 1, 21, tzinfo=UTC), is_adopting=True)
+    with pytest.raises(LivePermitError, match="2027-01-20"):
+        open_broker(live.paths, MarketView(last_day=date(2026, 12, 23)), live.env, late)
+
+
+def test_keys_of_another_account_are_refused(live, capsys) -> None:
+    """허가, account.json, 키 가운데 하나만 다른 계좌의 것이어도 연결을 만들지 않는다. 글에 번호가 없다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#42-틀린-계좌로-주문하는-길을-막는-검사
+    """
+    live.keys("11112222")
+    assert live.go("adopt") == 1 and live.made == [] and not live.paths.account_file.exists()
+    live.keys()
+    assert live.go("adopt") == 0
+    made = len(live.made)
+    live.keys("11112222")
+    assert live.go("run", "--targets", live.day) == 1
+    assert live.last()["status"] == "wrong_account" and live.last()["run_id"] is None
+    assert live.go("fills") == 1 and live.go("adopt") == 1
+    live.permit(number="11112222")  # 키와 허가가 함께 바뀌어도 account.json이 막는다
+    preview = live.folders["secrets"] / "preview.json"
+    preview.write_text("앞의 것", encoding="utf-8")
+    assert live.go("run", "--targets", live.day, "--dry-run", "--preview-out", str(preview)) == 1 and not preview.exists()
+    live.keys()
+    live.permit()
+    live.env["KIS_LIVE_ORDER_APP_KEY"] = "leaked"
+    assert live.go("run", "--targets", live.day) == 1
+    del live.env["KIS_LIVE_ORDER_APP_KEY"]
+    live.paths.account_file.unlink()
+    for command in (("adopt",), ("run", "--targets", live.day, "--dry-run")):
+        assert live.go(*command) == 1  # 받아들인 기록이 있는데 짝이 없으면 다시 만들지 않는다
+    assert len(live.made) == made and not live.paths.account_file.exists()
+    shown = "".join(capsys.readouterr())
+    assert not any(text in shown for text in ("11112222", "98765432", "leaked", "made-up"))
+
+
+def test_the_first_adoption_needs_an_empty_account(live) -> None:
+    """보유가 있으면 거절하고 아무것도 남기지 않는다. 짝만 만들고 끊긴 첫 받아들이기는 이어진다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
+    """
+    live.broker.positions = {ALPHA: Decimal(1)}
+    assert live.go("adopt") == 1 and live.journal() == b"" and not live.paths.account_file.exists()
+    live.broker.positions = {}
+    record_account(live.paths.account_file, account_check(NUMBER, live.key))
+    assert live.go("adopt") == 0
+
+
+def test_more_stocks_than_recorded_are_asked_one_by_one(live, monkeypatch, capsys) -> None:
+    """그 뒤의 받아들이기는 기록보다 많은 종목마다 묻는다. 줄어든 것은 묻지 않고, 터미널이 아니면 거절이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
+    """
+    assert live.go("adopt") == 0
+    before = live.journal()
+    live.broker.positions = {ALPHA: Decimal(3), BETA: Decimal(5)}
+    assert live.go("adopt") == 1 and live.journal() == before
+    asked: list[str] = []
+    answers = iter(["팔아도 됨", "확인"])
+    monkeypatch.setattr("roboframework.trading.terminal.ask", lambda question: asked.append(question) or next(answers))
+    assert live.go("adopt") == 1 and len(asked) == 2 and live.journal() == before
+    monkeypatch.setattr("roboframework.trading.terminal.ask", lambda question: "팔아도 됨")
+    assert live.go("adopt") == 0 and "000001: 계좌에 3주, 기록에 0주" in capsys.readouterr().out
+    monkeypatch.setattr("roboframework.trading.terminal.ask", lambda question: pytest.fail("asked"))
+    live.broker.positions = {ALPHA: Decimal(2), BETA: Decimal(5)}
+    assert live.go("adopt") == 0
+
+
+def test_targets_of_another_bundle_are_refused(live) -> None:
+    """장부의 묶음, 가리키는 파일, 목표가 하나라도 다르거나 모르면 부르기 앞에 멈춘다. 현금이면 종목이 없어야 한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#42-틀린-계좌로-주문하는-길을-막는-검사
+    """
+    assert live.go("adopt") == 0
+    reads, before = live.broker.reads, live.journal()
+    pointer, ledger = live.folders["pointer"] / "current.json", live.folders["ledger"] / live_ledger.LEDGER_FILE_NAME
+
+    def refused(path: str, why: str) -> None:
+        assert live.go("run", "--targets", path, "--dry-run") == 1
+        assert live.go("run", "--targets", path) == 1
+        assert live.last()["status"] == "wrong_account" and why in live.last()["message"]
+        assert live.broker.reads == reads and live.journal() == before
+
+    refused(live.targets(allocation=_allocation(8)), "not of the bundle")
+    refused(live.targets(experiment_id="2" * 64), "not of the bundle")
+    unsaid = {name: value for name, value in _allocation().items() if name != "choices"}
+    refused(live.targets(allocation=unsaid), "not of the bundle")  # 같은지 정할 수 없는 것도 다른 것이다
+    refused(live.targets(allocation=None), "bundle of the targets is unknown")
+    for path in (pointer, ledger):
+        kept = path.read_text(encoding="utf-8")
+        path.write_text(kept.replace("made up", "changed") if path is pointer else kept[:-20], encoding="utf-8")
+        refused(live.day, "live policy pointer" if path is pointer else "live ledger is unknown")
+        path.unlink()
+        refused(live.day, "unknown")
+        path.write_text(kept, encoding="utf-8")
+    assert live.go("run", "--targets", live.day, "--dry-run") == 0
+    reads = live.broker.reads
+
+    live.enter(None, at=datetime(2026, 12, 22, tzinfo=UTC), first_day=date(2026, 12, 23))
+    refused(live.day, "holds cash")
+    assert live.go("run", "--targets", live.targets(target={"weights": [], "cash": "1"}), "--dry-run") == 0
+    reads = live.broker.reads
+    live.enter(None, at=datetime(2026, 12, 23, tzinfo=UTC), first_day=date(2026, 12, 28))
+    refused(live.targets(target={"weights": [], "cash": "1"}), "starts on 2026-12-28")
+
+
+def test_orders_of_the_day_are_matched_with_the_journal(live) -> None:
+    """번호, 종목, 방향, 수량, 날이 모두 같은 것만 우리 주문이다. 앱에서 낸 정정과 취소는 새 번호라 모르는 주문이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    assert live.go("adopt") == 0
+    assert live.run("run", "--targets", live.day) == 0
+    records = OrderJournal(live.paths.folder).records()
+    today, (ours,) = date(2026, 12, 24), live.broker.day_orders
+    assert unknown_day_orders(records, [ours], today) == () == unknown_day_orders(records, [], today)
+    request = ours.order.request
+    others = [
+        replace(ours, order=replace(ours.order, **change))
+        for change in (
+            {"order_id": "B2"},
+            {"request": replace(request, instrument=BETA)},
+            {"request": replace(request, side=OrderSide.SELL)},
+            {"request": replace(request, quantity=request.quantity + 1)},
+        )
+    ]
+    cancel = replace(_order("APP1"), original_order_id=ours.order.order_id)
+    assert unknown_day_orders(records, [others[0], ours, cancel], today) == (others[0], cancel)
+    for other in others:
+        assert unknown_day_orders(records, [other], today) == (other,)
+    assert unknown_day_orders(records, [ours], date(2026, 12, 23)) == (ours,)
+
+
+@pytest.mark.parametrize("trying", [True, False])
+def test_unknown_orders_of_the_day_stop_the_run(live, trying: bool, capsys) -> None:
+    """다 읽지 못한 것도 0건으로 보지 않는다. 시험 회차도 같다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    assert live.go("adopt") == 0
+    live.broker.fail_day_orders = True
+    assert live.run("run", "--targets", live.day, *(["--dry-run"] if trying else [])) == 1
+    assert "broker_error" in capsys.readouterr().out and live.broker.placed == []
+    live.broker.fail_day_orders, live.broker.day_orders = False, [_order("APP1")]
+    assert live.run("run", "--targets", live.day, "--dry-run") == (1 if trying else 0)
+    shown = capsys.readouterr().out
+    assert ("1 orders today are not in the journal: APP1" in shown) is trying  # 앞의 회차가 그날의 한 번을 썼다
+
+
+def test_an_unknown_order_stops_a_real_run_before_any_order(live) -> None:
+    """앱에서 낸 주문이 있는 날의 회차는 주문하지 않고, 그날의 한 번을 쓴다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    assert live.go("adopt") == 0
+    live.broker.day_orders = [_order("APP1")]
+    assert live.run("run", "--targets", live.day) == 1
+    assert live.last()["status"] == "reconcile_stopped" and live.broker.placed == []
+    assert OrderJournal(live.paths.folder).view().runs == {"2026-12-24-daily": "reconcile_stopped"}
+
+
+@pytest.mark.parametrize("change", ["none", "revoked", "other", "pair"])
+def test_the_files_are_read_again_before_each_order(live, change: str, monkeypatch) -> None:
+    """진짜 파일로 이은 회차가 주문마다 허가와 짝을 새로 읽는다. 첫 주문 뒤에 바뀌면 남은 주문을 내지 않는다.
+
+    실전 구현에는 주문이 없으므로 가짜 증권사가 받는다. 팔기만 하는 허가와 현금 장부라 승인은 묻지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    assert live.go("adopt") == 0
+    live.broker.positions = {ALPHA: Decimal(10), BETA: Decimal(10)}
+    monkeypatch.setattr("roboframework.trading.terminal.ask", lambda question: "팔아도 됨")
+    assert live.go("adopt") == 0
+    live.enter(None, at=datetime(2026, 12, 22, tzinfo=UTC), first_day=date(2026, 12, 23))
+    live.permit(PermitLevel.SELL)
+
+    def after_the_first(request: OrderRequest) -> None:
+        if change == "revoked":
+            assert live.run("live", "revoke") == 1  # 터미널이 아니면 명령으로도 못 지운다
+            (live.folders["permit"] / "live-permit.json").unlink()
+        elif change == "other":
+            live.permit(PermitLevel.SELL, "11112222")
+        elif change == "pair":
+            live.paths.account_file.unlink()
+
+    live.broker.on_place = after_the_first
+    code = live.go("run", "--targets", live.targets(target={"weights": [], "cash": "1"}))
+    if change == "none":
+        assert code == 0 and [order.side for order in live.broker.placed] == [OrderSide.SELL] * 2
+    else:
+        assert code == 1 and len(live.broker.placed) == 1 and live.last()["status"] == "live_refused"
+
+
+def test_paper_refuses_the_folder_of_the_live_account(make_world, targets) -> None:
+    """모의 명령은 account.json이 있는 폴더에 쓰지 않는다. 끄기와 보기는 된다. 모의 폴더에는 이 파일이 없다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    world = make_world("paper")
+    world.begin()
+    assert not world.paths.account_file.exists()
+    world.paths.account_file.write_text("{}", encoding="utf-8")
+    before = world.journal()
+    for command in (("adopt",), ("run", "--targets", targets()), ("fills",), ("transfer", "--amount", "5"), ("auto", "on")):
+        assert world.run(*command) == 1
+    assert world.journal() == before and world.broker.placed == []
+    assert world.run("auto", "off") == 0 and world.run("status") == 0
+
+
+def test_paper_is_made_as_before(make_world, monkeypatch) -> None:
+    """이름이 비었거나 paper면 모의 구현을 같은 인자로 만든다. 허가는 보지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    made = []
+    monkeypatch.setattr("roboframework.broker.kis.KisPaperBroker.from_env", lambda **options: made.append(options))
+    market = MarketView(last_day=date(2026, 12, 23))
+    for name in (None, "paper"):
+        world = make_world("paper", name)
+        open_broker(world.paths, market, world.env)
+    wanted = {"token_path": world.paths.token_file, "order_journal_path": world.paths.broker_orders_file,
+              "instrument_for": market.instrument_for}  # fmt: skip
+    assert made == [wanted, wanted]
+
+
+def test_broken_keys_do_not_show_values(live, capsys) -> None:
+    """번호의 꼴이 틀리거나 키가 빠지면 이름만 말하고 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    live.keys("12-34")
+    assert live.go("adopt") == 1
+    SecretStore(SecretPaths.from_env(live.env)).delete(LIVE_ORDER_NAMES[1])
+    assert live.go("adopt") == 1
+    shown = capsys.readouterr().err
+    assert BrokerError.__name__ in shown and LIVE_ORDER_NAMES[1] in shown
+    assert "12-34" not in shown and "made-up" not in shown and live.made == []
+
+
+# ---- 소스 훑기 ---------------------------------------------------------------------------
+
+
+def _reaches_live(text: str) -> list[str]:
+    """실전 모듈의 이름을 적은 곳과, allow_live를 켤 수 있는 곳. 받은 값을 그대로 넘기는 allow_live=allow_live는 뺀다."""
+    found = []
+    tree = ast.parse(text)
+    docs = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef) and node.body and isinstance(node.body[0], ast.Expr)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [getattr(node, "module", None) or "", *(alias.name for alias in node.names)]
+            if any("kis_live" in name or "KisLiveBroker" in name for name in names):
+                found.append("import")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            if "kis_live" in node.value or "KisLiveBroker" in node.value or node.value in ("allow_live", "_allow_live"):
+                found.append("text")
+        elif isinstance(node, ast.keyword) and node.arg == "allow_live":
+            is_passing = isinstance(node.value, ast.Name) and node.value.id == "allow_live"
+            is_off = isinstance(node.value, ast.Constant) and node.value.value is False
+            if not is_passing and not is_off:
+                found.append("allow")
+        elif isinstance(node, ast.Attribute) and node.attr == "_allow_live" and isinstance(node.ctx, ast.Store):
+            found.append("set")
+        elif isinstance(node, ast.Assign) and any(isinstance(item, ast.Name) and item.id == "allow_live" for item in node.targets):
+            found.append("assign")
+    return found
+
+
+def test_only_one_place_reaches_the_live_broker() -> None:
+    """실전 모듈을 가져오거나 allow_live를 참으로 주는 곳은 open_broker 하나다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    for text, kinds in (
+        ("from roboframework.broker import kis_live", ["import"]),
+        ("import roboframework.broker.kis_live as x", ["import"]),
+        ("import importlib\nimportlib.import_module('roboframework.broker.kis_live')", ["text"]),
+        ("make(allow_live=True)", ["allow"]),
+        ("make(allow_live=is_on)", ["allow"]),
+        ("make(**{'allow_live': True})", ["text"]),
+        ("broker._allow_live = True", ["set"]),
+        ("setattr(broker, '_allow_live', True)", ["text"]),
+        ("allow_live = True\nmake(allow_live=allow_live)", ["assign"]),
+        ("def make(allow_live=False):\n    '''allow_live'''\n    return super().make(allow_live=allow_live)", []),
+    ):
+        assert _reaches_live(text) == kinds, text
+    found = {
+        path.relative_to(SOURCES).as_posix(): set(kinds)
+        for path in sorted(SOURCES.rglob("*.py"))
+        if (kinds := _reaches_live(path.read_text(encoding="utf-8")))
+    }
+    allowed = {
+        "roboframework/broker/client.py": {"set", "text"},  # 받는 곳: 생성자와 속성
+        "roboframework/broker/kis_live.py": {"text"},  # 자기 이름(repr)
+        "roboframework/trading/open_broker.py": {"allow", "import"},
+    }
+    assert found == allowed
+
+
+def test_orders_are_not_released() -> None:
+    """결정 나 앞에는 상수가 거짓이다. 키의 이름은 세 모듈이 같다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    from roboframework.broker import kis_live
+    from roboframework.services import secret_split
+
+    assert LIVE_ORDERS_RELEASED is False and LIVE_RELEASE == 1
+    assert LIVE_ORDER_NAMES == secret_split.LIVE_ORDER_NAMES
+    assert LIVE_ORDER_NAMES == (kis_live.APP_KEY_NAME, kis_live.APP_SECRET_NAME, kis_live.ACCOUNT_NAME)

@@ -29,6 +29,14 @@ ASK_DAYS_AFTER_CHANGE = 3
 _REQUEST_FORMAT = ("roboframework.live-request", 1)
 
 
+class LivePermitError(Exception):
+    """쓸 수 있는 허가나 계좌의 짝이 없다. 까닭의 글에는 값이 없다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+
+
 class PermitLevel(enum.StrEnum):
     """허가의 단계.
 
@@ -43,7 +51,7 @@ class PermitLevel(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LivePermit:
-    """유효한지 확인된 허가에서 회차가 쓰는 값. 파일을 읽고 확인하는 코드는 아직 없다.
+    """유효한지 확인된 허가에서 회차가 쓰는 값. 파일은 live_permit이 읽고 확인한다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
@@ -64,15 +72,33 @@ def _unknown() -> None:
     return None
 
 
+def _account_unknown() -> str:
+    return "the live account is unknown"
+
+
+def _targets_unknown(path: Path, sha256: str | None, day: date) -> str:
+    return "the live bundle is unknown"
+
+
+def _cannot_record() -> None:
+    raise LivePermitError("the live account is unknown")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LiveInputs:
-    """뒤 단계가 채우는 입력. 모르면 None을 주고, 기본은 모두 모름이라 실전은 언제나 거절된다.
+    """밖에서 받는 답. 기본은 모두 모름이라 주지 않으면 언제나 거절된다. 명령은 LiveAccess.inputs를 준다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
 
     permit: Callable[[], LivePermit | None] = _unknown
     bundle_since: Callable[[], date | None] = _unknown
+    # 허가, account.json, 연결을 만든 키가 한 계좌의 것이 아니면 까닭.
+    wrong_account: Callable[[], str | None] = _account_unknown
+    # (목표 파일, 읽은 바이트의 해시, 날) → 목표의 묶음이 장부의 지금 것이 아니면 까닭.
+    wrong_targets: Callable[[Path, str | None, date], str | None] = _targets_unknown
+    # 첫 받아들이기가 첫 줄을 쓰기 앞에 부른다.
+    record_account: Callable[[], None] = _cannot_record
 
 
 class LiveGuard:
@@ -108,15 +134,43 @@ class LiveGuard:
 
         @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
         """
-        return _period_refusal(self._inputs.permit(), day)
+        permit, problem = self._permit()
+        return problem or _period_refusal(permit, day)
 
     def account_cap(self) -> Decimal | None:
         """허가의 max_account_value. 허가가 없으면 None이다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
         """
-        permit = self._inputs.permit()
+        permit, _ = self._permit()
         return None if permit is None else permit.max_account_value
+
+    def wrong_account(self) -> str | None:
+        """허가, account.json, 연결을 만든 키가 한 계좌의 것이 아니면 까닭.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+        """
+        return self._inputs.wrong_account()
+
+    def wrong_targets(self, path: Path, sha256: str | None, day: date) -> str | None:
+        """목표 파일의 묶음이 실전 장부의 지금 것이 아니면 까닭.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+        """
+        return self._inputs.wrong_targets(path, sha256, day)
+
+    def record_account(self) -> None:
+        """첫 받아들이기의 account.json을 만든다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+        """
+        self._inputs.record_account()
+
+    def _permit(self) -> tuple[LivePermit | None, str | None]:
+        try:
+            return self._inputs.permit(), None
+        except LivePermitError as error:
+            return None, f"there is no live permit: {error}"
 
     def refusal(
         self,
@@ -132,10 +186,13 @@ class LiveGuard:
         @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
         """
         day = require_aware(now, "now").astimezone(_SEOUL).date()
-        permit = self._inputs.permit()
-        problem = _period_refusal(permit, day)
+        permit, problem = self._permit()
+        problem = problem or _period_refusal(permit, day)
         if problem is not None or permit is None:
             return problem
+        wrong = self._inputs.wrong_account()
+        if wrong is not None:
+            return wrong
         if permit.level is PermitLevel.READ and not dry_run:
             return "the live permit only allows reading"
         if permit.level is PermitLevel.SELL and (not cash_only or placing is OrderSide.BUY):

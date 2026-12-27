@@ -4,13 +4,14 @@
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from roboframework.allocation import CostModel, TradeSide
-from roboframework.broker import AccountMode, BrokerClient, OrderFillSummary, OrderSide
+from roboframework.broker import AccountMode, BrokerClient, DayOrder, OrderFillSummary, OrderSide
 from roboframework.market import require_aware
 from roboframework.trading.journal import OrderJournal, other_account
 from roboframework.trading.records import decode_request, encode_instrument
@@ -146,6 +147,22 @@ def record_fills(
                     )
                 )
     return FillReport(written=tuple(written), unchanged=unchanged, issues=tuple(issues))
+
+
+def unknown_day_orders(records: list[dict[str, Any]], orders: Iterable[DayOrder], day: date) -> tuple[DayOrder, ...]:
+    """증권사의 그날 주문 가운데 그날의 placed 줄과 번호, 종목, 방향, 수량이 모두 같은 것이 없는 주문.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    ours = {order_id: decode_request(request) for (at, order_id), request in _our_orders(records).items() if at == day.isoformat()}
+
+    def is_ours(order: DayOrder) -> bool:
+        known, found = ours.get(order.order.order_id), order.order.request
+        return known is not None and (known.instrument.symbol, known.side, known.quantity) == (
+            found.instrument.symbol, found.side, found.quantity
+        )  # fmt: skip
+
+    return tuple(order for order in orders if not is_ours(order))
 
 
 def _our_orders(records: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:

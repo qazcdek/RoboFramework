@@ -48,7 +48,7 @@ def test_targets_of_another_account_are_refused(
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     world = make_world("account", name, mode)
-    assert world.run("adopt") == 0
+    world.begin()
     reads, journal, bad = world.broker.reads, world.journal(), targets(**wrong)
 
     preview = world.paths.folder / "preview.json"
@@ -82,7 +82,7 @@ def test_a_paper_broker_is_not_used_for_live(make_world, targets) -> None:
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     live = make_world("live", "live", AccountMode.LIVE)
-    assert live.run("adopt") == 0
+    live.begin()
     before, reads, live.broker.account_mode = live.journal(), live.broker.reads, AccountMode.PAPER
     assert live.run("run", "--targets", targets(account="live")) == 1
     assert live.last()["status"] == "wrong_account"
@@ -103,7 +103,7 @@ def test_the_journal_of_another_account_is_refused(make_world, targets, first: s
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     owner = make_world("shared", first, AccountMode(first))
-    assert owner.run("adopt") == 0
+    owner.begin()
     other = make_world("shared", then, AccountMode(then))
     before = owner.journal()
     assert other.run("run", "--targets", targets(account=then)) == 1
@@ -137,22 +137,22 @@ def test_only_a_named_account_adds_fields(make_world, targets, capsys: pytest.Ca
 
 
 def test_naming_live_reaches_no_broker(make_world, targets, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """실전 구현이 없으므로 live로 정한 명령은 모의 연결도 만들지 않고 멈춘다. 주문과 조회는 0건이다.
+    """허가 파일이 없으므로 live로 정한 명령은 모의 연결도 만들지 않고 멈춘다. 주문과 조회는 0건이다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     made = []
-    monkeypatch.setattr("roboframework.trading.cli._default_broker", lambda paths, market: made.append(paths))
+    monkeypatch.setattr("roboframework.broker.kis.KisPaperBroker.from_env", lambda **options: made.append(options))
     world = make_world("account", "live", AccountMode.LIVE)
     day = targets(account="live")
-    assert world.run("adopt") == 0
+    world.begin()
     before = world.journal()
     for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
         assert world.run(*command, own_broker=False, inputs=False) == 1
         assert "there is no live permit" in capsys.readouterr().err
     for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
         assert world.run(*command, own_broker=False, now=NOW + timedelta(minutes=5)) == 1
-        assert "there is no broker for a live account" in capsys.readouterr().err
+        assert "there is no live permit" in capsys.readouterr().err
     assert made == [] and world.journal() == before and world.broker.placed == []
 
 
@@ -163,7 +163,7 @@ def test_other_folders_are_not_written(make_world, first: str, then: str | None)
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     owner = make_world("shared", first, AccountMode(first))
-    assert owner.run("adopt") == 0
+    owner.begin()
     other = make_world("shared", then)
 
     def files() -> dict:
@@ -186,7 +186,7 @@ def test_a_broken_line_does_not_stop_the_paper_fills(make_world, snapshot: str) 
     """
     for name, code in ((None, 0), ("live", 1 if snapshot == "gone" else 0)):
         world = make_world(f"folder-{name}", name, AccountMode(name or "paper"))
-        assert world.run("adopt") == 0
+        world.begin()
         journal = OrderJournal(world.paths.folder)
         with journal.lock():
             journal.append("transfer", at=NOW, amount="not a number", note="")
@@ -215,7 +215,7 @@ def test_targets_nested_too_deeply_are_refused(make_world, tmp_path, name: str |
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
     world = make_world("deep", name, AccountMode(name or "paper"))
-    assert world.run("adopt") == 0
+    world.begin()
     reads, journal = world.broker.reads, world.journal()
     path = tmp_path / "deep.json"
     path.write_text("[" * 100_000, encoding="utf-8")

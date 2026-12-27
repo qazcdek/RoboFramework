@@ -1,6 +1,6 @@
 """묶음의 한 달이 밖에서 받는 답을 실험 쪽에 잇는다: 목표 파일의 선택과 설정, 날마다의 자격, 남은 순수익 견줌의 답.
 
-실험 쪽은 `bundle` 명령이 부를 때만 올린다. 매매 회차와 매매 서비스는 이 모듈을 가져오지 않는다.
+실험 쪽은 `bundle` 명령과 실전 회차의 견줌이 부를 때만 올린다. 모의 회차와 매매 서비스는 이 모듈을 가져오지 않는다.
 
 @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
 """
@@ -51,6 +51,30 @@ _LIVE_POINTER = "ROBOFRAMEWORK_LIVE_POLICY_POINTER"
 _JUDGED_AT = time(18, 10, tzinfo=ZoneInfo("Asia/Seoul"))
 
 
+def _choices(file: Mapping[str, Any]) -> Mapping[str, object] | None:
+    from roboframework.experiments import candidates
+
+    found = candidates.read_bundle(file).portfolios
+    if any(item is None for item in found.values()):
+        return None
+    # 후보 ID는 이름에 넣지 않는다. 같은 전략을 다시 확인해도 같은 묶음이다.
+    return {name: item.resolved for name, item in found.items()}  # type: ignore[union-attr]
+
+
+def _setting(file: Mapping[str, Any]) -> object | None:
+    from roboframework.experiments import candidates
+
+    return candidates.read_bundle(file).rule_setting
+
+
+def read_target_bundle(file: Mapping[str, Any], paths: AccountPaths, calendar: TradingDayCalendar) -> Bundle:
+    """목표 파일 하나의 묶음. 한 달을 셀 때와 같은 이름이다. 실전 회차가 장부의 묶음과 견줄 때 쓴다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    return read_bundle(file, MonthSources(paths=paths, calendar=calendar, choices=_choices, setting=_setting))
+
+
 def month_sources(
     paths: AccountPaths,
     calendar: TradingDayCalendar,
@@ -76,16 +100,6 @@ def month_sources(
         # 장부만 빠뜨리면 "실전 없음"으로 세어 진 달이 틀리게 굳는다.
         raise ValueError(f"{_LIVE_LEDGER} is not set although {_LIVE_TARGETS} or {_LIVE_POINTER} is")
 
-    def choices(file: Mapping[str, Any]) -> Mapping[str, object] | None:
-        found = candidates.read_bundle(file).portfolios
-        if any(item is None for item in found.values()):
-            return None
-        # 후보 ID는 이름에 넣지 않는다. 같은 전략을 다시 확인해도 같은 묶음이다.
-        return {name: item.resolved for name, item in found.items()}  # type: ignore[union-attr]
-
-    def setting(file: Mapping[str, Any]) -> object | None:
-        return candidates.read_bundle(file).rule_setting
-
     def qualify(files: Mapping[date, Mapping[str, Any]]) -> Mapping[date, Qualification] | None:
         if journal is None:
             return None
@@ -104,7 +118,7 @@ def month_sources(
         )
         return {day: _qualification(found) for day, found in candidates.judge_bundles(sources, bundles).items()}
 
-    found = MonthSources(paths=paths, calendar=calendar, choices=choices, setting=setting, qualify=qualify)
+    found = MonthSources(paths=paths, calendar=calendar, choices=_choices, setting=_setting, qualify=qualify)
     if live_ledger is not None:
         found = replace(found, live=lambda month: read_ledger(live_ledger).month_bundle(month, calendar))
         if live_targets is None:
