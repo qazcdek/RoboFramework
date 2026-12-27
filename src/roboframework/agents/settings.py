@@ -61,6 +61,9 @@ class AgentSettings:
     )
     wall_seconds: int = 1800
     calls_per_item: int = 2
+    # 변환이 계산 코드를 받는 수와 고치게 하는 수의 하루 한도. 무료의 하루 몫을 식과 나눠 쓴다(19.8.2).
+    code_per_day: int = 5
+    code_repairs_per_day: int = 5
     # [choices]: 11절의 사용자 결정(S69의 답이 처음 값).
     reading_tier: str = "free"
     sources: tuple[str, ...] = ("alpha_list", "arxiv")
@@ -79,7 +82,7 @@ class AgentSettings:
     def __post_init__(self) -> None:
         for name in ("weekly_new_candidates", "weekly_runs", "weekly_allocations", "weekly_per_source",
                      "weekly_model_runs", "weekly_random_runs", "model_expire_days", "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
-                     "card_expire_days", "wall_seconds", "calls_per_item", "human_approval_weeks"):
+                     "card_expire_days", "wall_seconds", "calls_per_item", "code_per_day", "code_repairs_per_day", "human_approval_weeks"):
             _count(getattr(self, name), name)
         if not isinstance(self.model_agent, bool):
             raise TypeError("model_agent must be true or false")
@@ -140,7 +143,8 @@ _SECTIONS: Mapping[str, Mapping[str, str]] = {
                "model_runs": "weekly_model_runs", "random_runs": "weekly_random_runs"},
     "backlog": {name: name for name in ("tools_stop", "tools_resume", "cards_stop", "cards_resume",
                                         "tool_expire_days", "card_expire_days", "model_expire_days")},
-    "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item"},
+    "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item",
+            "code_per_day": "code_per_day", "code_repairs_per_day": "code_repairs_per_day"},
     "choices": {name: name for name in ("reading_tier", "sources", "raw_keep_days", "human_approval", "human_approval_weeks",
                                         "notify", "compute_hours_trading_night", "compute_hours_holiday")},
     "enable": {"model_agent": "model_agent", "trade_agent": "trade_agent", "code_tools": "code_tools"},

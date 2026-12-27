@@ -16,7 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import create_json, parse_json, read_bytes, read_json, write_json
+from roboframework.agents.files import (
+    create_json,
+    parse_json,
+    read_bytes,
+    read_json,
+    write_bytes,
+    write_json,
+)
 from roboframework.agents.paths import AgentPaths, check_folders, keep_control
 
 # 식 툴(convert의 TOOL_FORMAT)과 같은 이름이다. 그 모듈은 LLM까지 가져오므로 여기 따로 적는다.
@@ -87,6 +94,21 @@ class CodeTool:
     tool_sha256: str
 
 
+@dataclass(frozen=True)
+class ListedTool:
+    """`tool.json`만 읽은 코드 툴. repaired는 고치기를 이미 썼는지이고, 적혀 있지 않으면 쓴 것으로 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+
+    tool_id: str
+    created_at: str
+    card_ids: tuple[str, ...]
+    repair_of: str | None
+    repaired: bool
+    record: Mapping[str, Any]
+
+
 def load_code_tool(paths: AgentPaths, tool_id: str) -> CodeTool:
     """코드 툴 하나를 읽는다. 없거나, 부품의 해시가 폴더 이름과 다르거나, 칸이 틀리면 AgentFileError.
 
@@ -111,13 +133,64 @@ def load_code_tool(paths: AgentPaths, tool_id: str) -> CodeTool:
     kind = record.get("feature_kind")
     if kind not in _FEATURE_KINDS:
         raise AgentFileError("tool.json has a wrong feature_kind")
-    listed = record.get("examples")
+    examples = read_examples(record.get("examples"), kind)
+    return CodeTool(tool_id, kind, examples, part, hashlib.sha256(raw).hexdigest())
+
+
+def read_examples(listed: object, kind: str) -> tuple[ToolExample, ...]:
+    """`tool.json`의 `examples`를 검사해 읽는다. 모양이 틀리거나 같은 설정값이 두 번이면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
     if not isinstance(listed, list) or not 1 <= len(listed) <= _MAX_EXAMPLES:
         raise AgentFileError(f"tool.json must have 1 to {_MAX_EXAMPLES} examples")
     examples = tuple(_read_example(item, kind) for item in listed)
     if len({json.dumps(dict(e.params), sort_keys=True) for e in examples}) != len(examples):
         raise AgentFileError("tool.json has the same example twice")
-    return CodeTool(tool_id, kind, examples, part, hashlib.sha256(raw).hexdigest())
+    return examples
+
+
+def list_code_tools(paths: AgentPaths) -> list[ListedTool]:
+    """코드 툴을 만든 차례로 읽는다. `tool.json`을 읽을 수 없는 것과 다른 종류의 툴은 건너뛴다. 부품은 보지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    try:
+        names = os.listdir(paths.tools_dir)
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        try:
+            record = read_json(paths.tools_dir / name / "tool.json", _MAX_FILE_BYTES)
+        except AgentFileError:
+            continue
+        if not isinstance(record, dict) or (record.get("format"), record.get("kind"), record.get("tool_id")) != (
+                CODE_TOOL_FORMAT, "code", name):
+            continue
+        cards = record.get("card_ids")
+        repair_of = record.get("repair_of")
+        found.append(ListedTool(
+            name, str(record.get("created_at", "")),
+            tuple(card for card in cards if isinstance(card, str)) if isinstance(cards, list) else (),
+            repair_of if isinstance(repair_of, str) else None,
+            record.get("repaired") is not False, record))
+    return sorted(found, key=lambda tool: (tool.created_at, tool.tool_id))
+
+
+def write_code_tool(paths: AgentPaths, record: Mapping[str, Any], part: bytes) -> str:
+    """새 코드 툴을 쓰고 그 ID를 준다. record는 `format`, `format_version`, `tool_id`, `kind`를 뺀 `tool.json`의 칸이다.
+
+    `part.py`를 먼저, `tool.json`을 맨 나중에 쓴다. `tool.json`이 있어야 툴이므로 사이에 죽으면 없는 툴이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
+    """
+    tool_id = hashlib.sha256(part).hexdigest()
+    folder = _tool_folder(paths, tool_id)
+    write_bytes(folder / "part.py", part)
+    create_json(folder / "tool.json", {
+        **record, "format": CODE_TOOL_FORMAT, "format_version": 1, "tool_id": tool_id, "kind": "code"})
+    return tool_id
 
 
 def read_records(paths: AgentPaths, tool_id: str) -> tuple[dict[str, Any], ...]:
