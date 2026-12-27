@@ -3,24 +3,26 @@
 @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
 """
 
+import datetime as dt
 import enum
 import hashlib
 import json
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from roboframework.agents.errors import AgentFileError
-from roboframework.agents.files import create_json, parse_json, read_bytes, read_json
-from roboframework.agents.paths import AgentPaths
+from roboframework.agents.errors import AgentFileError, AgentRefused
+from roboframework.agents.files import create_json, parse_json, read_bytes, read_json, write_json
+from roboframework.agents.paths import AgentPaths, check_folders, keep_control
 
 # 식 툴(convert의 TOOL_FORMAT)과 같은 이름이다. 그 모듈은 LLM까지 가져오므로 여기 따로 적는다.
 CODE_TOOL_FORMAT = "roboframework.agent-tool"
 _RECORD_FORMAT = "roboframework.agent-tool-check"
+_RECHECK_FORMAT = "roboframework.agent-tool-recheck"
 _FEATURE_KINDS = ("stock", "sequence", "universe")
 _MAX_EXAMPLES = 3
 _MAX_WINDOW = 1_000
@@ -188,6 +190,49 @@ def tool_status(paths: AgentPaths, tool_id: str, check_version: str) -> ToolStat
     return ToolStatus.NEEDS_CHECK
 
 
+def request_recheck(paths: AgentPaths, tool_id: str, *, at: dt.datetime) -> dict[str, Any]:
+    """떨어진 툴을 다음 계산 창에서 한 번 다시 검사해 달라고 적는다. 사람의 명령줄만 부른다.
+
+    그런 툴이 없으면 LookupError, `rejected`가 아니면 AgentRefused다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    check_folders(paths)
+    if not (_tool_folder(paths, tool_id) / "tool.json").exists():
+        raise LookupError(f"no tool {tool_id}")
+    # 떨어진 상태는 판과 상관이 없어 지금 판을 알 필요가 없다.
+    status = tool_status(paths, tool_id, "")
+    if status is not ToolStatus.REJECTED:
+        raise AgentRefused("only a rejected tool can be checked again")
+    keep_control(paths)
+    content = {
+        "format": _RECHECK_FORMAT,
+        "format_version": 1,
+        "tool_id": tool_id,
+        "records": len(read_records(paths, tool_id)),
+        "requested_at": at.isoformat(),
+    }
+    write_json(paths.recheck_dir / f"{tool_id}.json", content)
+    return content
+
+
+def recheck_requested(paths: AgentPaths, tool_id: str, records: Sequence[Mapping[str, Any]]) -> bool:
+    """사람이 다시 검사해 달라고 한 뒤 아직 판정이 없으면 참. records는 그 툴의 기록이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    try:
+        content = read_json(paths.recheck_dir / f"{tool_id}.json", _MAX_FILE_BYTES)
+    except AgentFileError:
+        return False
+    if not isinstance(content, dict) or content.get("format") != _RECHECK_FORMAT:
+        return False
+    count = content.get("records")
+    if content.get("tool_id") != tool_id or type(count) is not int or not 1 <= count <= len(records):
+        return False
+    return all(record["result"] == CheckResult.OVER_TIME for record in records[count:])
+
+
 def _tool_folder(paths: AgentPaths, tool_id: str) -> Path:
     if not _TOOL_ID.fullmatch(tool_id):
         raise AgentFileError("a tool ID must be a SHA-256 hex digest")
@@ -237,13 +282,17 @@ def _is_count(value: object, maximum: int) -> bool:
 
 
 def _is_text(value: object) -> bool:
-    return isinstance(value, str) and 1 <= len(value) <= _MAX_TEXT
+    return isinstance(value, str) and 1 <= len(value) <= _MAX_TEXT and _is_sendable(value)
+
+
+def _is_sendable(value: str) -> bool:
+    # 짝이 없는 서로게이트는 줄로 보낼 수 없다.
+    return value.encode("utf-8", "replace").decode() == value
 
 
 def _is_parameter(value: object) -> bool:
     if isinstance(value, str):
-        # 짝이 없는 서로게이트는 줄로 보낼 수 없다.
-        return len(value) <= _MAX_TEXT and value.encode("utf-8", "replace").decode() == value
+        return len(value) <= _MAX_TEXT and _is_sendable(value)
     if isinstance(value, float):
         return math.isfinite(value)
     return isinstance(value, bool) or type(value) is int and abs(value) < 2**63

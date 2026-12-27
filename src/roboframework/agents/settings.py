@@ -73,6 +73,8 @@ class AgentSettings:
     # [enable]: 켜는 값. 모델 에이전트(유료 LLM, 17.6)는 처음에 끔이다.
     model_agent: bool = False
     trade_agent: bool = False
+    # 코드 툴의 검사와 열 만들기(19.8.1). 처음에 끔이다.
+    code_tools: bool = False
 
     def __post_init__(self) -> None:
         for name in ("weekly_new_candidates", "weekly_runs", "weekly_allocations", "weekly_per_source",
@@ -83,6 +85,8 @@ class AgentSettings:
             raise TypeError("model_agent must be true or false")
         if not isinstance(self.trade_agent, bool):
             raise TypeError("trade_agent must be true or false")
+        if not isinstance(self.code_tools, bool):
+            raise TypeError("code_tools must be true or false")
         if self.model_agent and self.weekly_random_runs > self.weekly_model_runs:
             raise ValueError("weekly random_runs must not be above model_runs, which holds both")
         if self.tools_resume > self.tools_stop or self.cards_resume > self.cards_stop:
@@ -139,7 +143,7 @@ _SECTIONS: Mapping[str, Mapping[str, str]] = {
     "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item"},
     "choices": {name: name for name in ("reading_tier", "sources", "raw_keep_days", "human_approval", "human_approval_weeks",
                                         "notify", "compute_hours_trading_night", "compute_hours_holiday")},
-    "enable": {"model_agent": "model_agent", "trade_agent": "trade_agent"},
+    "enable": {"model_agent": "model_agent", "trade_agent": "trade_agent", "code_tools": "code_tools"},
 }
 
 

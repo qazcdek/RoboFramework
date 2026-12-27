@@ -276,15 +276,15 @@ def screening_file(formula: str, horizon_days: int) -> dict[str, Any]:
             "target": {"name": TARGET_PART, "params": {"horizon_days": horizon_days}}, "make_pairs": False}
 
 
-def experiment_file(base: Mapping[str, Any], formula: str, horizon_days: int) -> dict[str, Any] | None:
-    """바탕 실험에 식 하나를 더한 실험 파일. 바탕의 예측 기간이 다르거나 이미 같은 식이 있으면 None.
+def experiment_file(base: Mapping[str, Any], alpha: Mapping[str, Any], horizon_days: int) -> dict[str, Any] | None:
+    """바탕 실험에 알파 하나(통계량의 이름과 설정값)를 더한 실험 파일. 바탕의 예측 기간이 다르거나 이미 같은 것이 있으면 None.
 
     @doc: knowledge/semantic/design/EngineAgents.md#164-툴과-제안의-모양
     """
     target = base.get("target") or {}
     if (target.get("params") or {}).get("horizon_days") != horizon_days or not isinstance(base.get("features"), list):
         return None
-    part = {"name": "formula", "params": {"text": formula}}
+    part = {"name": alpha["name"], "params": dict(alpha["params"])}
     if part in base["features"]:
         return None
     return {**base, "features": [*base["features"], part]}
@@ -387,7 +387,7 @@ def follow_up(paths: AgentPaths, now: dt.datetime) -> dict[str, Any]:
             continue
         if any(tool in proposed_tools for tool in proposal.tool_ids):
             continue
-        alpha = proposal.file["alphas"][0]["params"]["text"]
+        alpha = proposal.file["alphas"][0]
         horizon = proposal.file["target"]["params"]["horizon_days"]
         file = experiment_file(base, alpha, horizon)
         if file is None:

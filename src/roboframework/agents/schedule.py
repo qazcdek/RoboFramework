@@ -18,7 +18,8 @@ from roboframework.agents.settings import AgentSettings
 
 # 제안의 종류마다 끝날 어림(초). 실험은 2026-12에 잰 약 16분에 넉넉히 더한 값이다.
 # @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
-ESTIMATE_SECONDS: Mapping[str, int] = {"screening": 15 * 60, "experiment": 25 * 60, "allocation": 40 * 60}
+ESTIMATE_SECONDS: Mapping[str, int] = {"screening": 15 * 60, "experiment": 25 * 60, "allocation": 40 * 60,
+                                        "tool_check": 10 * 60, "column": 30 * 60}
 # 숙제의 계산 잠금 파일의 이름. 기록 폴더(`ROBOFRAMEWORK_JOURNAL_DIR`) 옆의 `homework/` 안에 둔다(숙제의 폴더).
 # @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
 HOMEWORK_LOCK_NAME = "compute.lock"

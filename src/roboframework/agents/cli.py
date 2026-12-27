@@ -8,9 +8,11 @@
     python -m roboframework.agents revive <에이전트> <할 일 ID>
     python -m roboframework.agents proposals left
     python -m roboframework.agents proposals close <에이전트> <번호>
+    python -m roboframework.agents tools recheck <툴 ID>
     python -m roboframework.agents stop|resume
 
-보기는 JSON을 찍고 아무것도 바꾸지 않는다. 손대기는 결정 파일, `STOP`, 사람에게 남은 제안을 닫는 표시만 쓴다.
+보기는 JSON을 찍고 아무것도 바꾸지 않는다. 손대기는 결정 파일, `STOP`, 다시 검사의 부탁, 사람에게 남은 제안을
+닫는 표시만 쓴다.
 
 @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 @doc: knowledge/semantic/design/EngineAgents.md#155-명령줄
@@ -83,6 +85,8 @@ def _parser() -> argparse.ArgumentParser:
     closing = proposals.add_parser("close")
     closing.add_argument("agent", choices=PROPOSING_AGENTS)
     closing.add_argument("number", type=int)
+    tools = commands.add_parser("tools").add_subparsers(dest="action", required=True)
+    tools.add_parser("recheck").add_argument("tool_id")
     cards = commands.add_parser("cards").add_subparsers(dest="action", required=True)
     listing = cards.add_parser("list")
     listing.add_argument("--status")
@@ -126,6 +130,10 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         if args.action == "left":
             return left_proposals(paths, now)
         return actions.close_left(paths, args.agent, args.number, at=now)
+    if args.command == "tools":
+        from roboframework.agents.tool_files import request_recheck
+
+        return request_recheck(paths, args.tool_id, at=now)
     if args.command == "runs":
         if args.action == "list":
             return journal.list_runs(paths, args.agent)

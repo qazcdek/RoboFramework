@@ -40,6 +40,7 @@ from roboframework.agents.tool_files import (
     ToolStatus,
     load_code_tool,
     read_records,
+    recheck_requested,
     tool_status,
     write_record,
 )
@@ -172,7 +173,7 @@ def check_tool(
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
     draw_seed: Callable[[], int] = lambda: secrets.randbits(_SEED_BITS),
 ) -> CheckOutcome:
-    """상태가 needs_check인 툴을 검사하고 기록을 남긴다. 다른 상태면 돌리지 않고 상태만 알린다.
+    """상태가 needs_check이거나 사람이 다시 검사해 달라고 한 툴을 검사하고 기록을 남긴다. 아니면 돌리지 않고 상태만 알린다.
 
     기계 탓(SandboxUnavailable)과 우리 코드의 잘못은 기록하지 않고 그대로 낸다.
 
@@ -186,7 +187,10 @@ def check_tool(
     except AgentFileError:
         return CheckOutcome(tool_id, ToolStatus.BROKEN)
     status = tool_status(paths, tool_id, versions.check)
-    if status is not ToolStatus.NEEDS_CHECK:
+    is_wanted = status is ToolStatus.NEEDS_CHECK or (
+        status is ToolStatus.REJECTED and recheck_requested(paths, tool_id, records)
+    )
+    if not is_wanted:
         return CheckOutcome(tool_id, status)
     tool = load_code_tool(paths, tool_id)
     started_at = now()

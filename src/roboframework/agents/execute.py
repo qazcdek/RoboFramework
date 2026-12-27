@@ -48,6 +48,7 @@ from roboframework.agents.backlog import (
 from roboframework.agents.cards import EVIDENCE_LEVELS, CardStore
 from roboframework.agents.collect import formula_key, known_from_screenings
 from roboframework.agents.convert import sync_cards
+from roboframework.agents.env import tool_check_environment
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json, read_lines, write_json
 from roboframework.agents.formula_check import check_formula
@@ -80,6 +81,7 @@ from roboframework.agents.schedule import (
 )
 from roboframework.agents.scores import keep_scores, note_cpu
 from roboframework.agents.settings import AgentSettings
+from roboframework.agents.tool_night import TOOL_COLUMNS_FOLDER, ToolNight, find_tool_parts
 from roboframework.agents.view import clean_value
 
 # 자식(실험 명령과 그 아래 프로세스들)의 메모리 합의 상한. 31GB 기계에서 하루 매매·수집 컨테이너와 데스크톱의 몫
@@ -105,6 +107,9 @@ _TAG = re.compile(r"\[agent-proposal ([0-9a-f]{16})\]")
 _NUMBER = re.compile(r"[0-9]{6}")
 _RECORD_MAX_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 2.0
+# 코드 툴 때문에 이번에 넘어간 까닭(19.8.1). 바퀴마다 다시 보므로 한 번만 적는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
+TOOL_SKIPS = ("window_end", "sandbox_unavailable", "tool_needs_check", "tool_failed_tonight", "code_tools_off")
 # 숙제 때문에 창을 열지 못한 까닭(`homework_lock_missing`, `homework_lock_unusable`, `homework_wanted`)을 적는 파일
 # (`runs/execute/` 안, 시각과 까닭만). 숙제가 쥐고 있는 것(`homework_busy`)은 보통이라 적지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
@@ -173,6 +178,11 @@ class ExecutePlaces:
         values["trade_gate_dir"] = Path(gate) if gate and Path(gate).is_absolute() else None
         values["child_dirs"] = child_dirs(environ)
         return cls(**values)
+
+    @property
+    def tool_columns_dir(self) -> Path:
+        """코드 툴의 열 파일의 폴더(`<기록 폴더>/../tool_columns`, 19.7)."""
+        return self.journal_dir.parent / TOOL_COLUMNS_FOLDER
 
     @property
     def homework_lock(self) -> Path:
@@ -267,14 +277,11 @@ def screening_result(folder: Path, number: int, proposal: Proposal) -> dict[str,
     if not isinstance(explorations, dict) or not explorations.get("explorations"):
         # 판정이 없으면 '쓸 만하지 않음'으로 닫지 않는다. 검사가 판정을 쓰기 전에 죽었을 수 있다.
         raise ProposalLeftForPerson(f"screening {number} has no explorations.json")
-    keys = set()
-    target = proposal.file["target"]["params"]["horizon_days"]
-    for alpha in proposal.file["alphas"]:
-        check = check_formula(str(alpha["params"]["text"]))
-        if check.canonical is not None:
-            keys.add(formula_key(check.canonical, target))
+    keys = _keys(proposal)
+    tools = {part["params"].get("tool") for part in find_tool_parts(proposal.file["alphas"])}
     name = next((candidate.get("name") for candidate in record.get("candidates") or []
-                 if isinstance(candidate, dict) and candidate.get("key") in keys), None)
+                 if isinstance(candidate, dict) and (
+                     candidate.get("key") in keys or tools and _key_tool(candidate.get("key")) in tools)), None)
     measured = next((candidate for candidate in ((result.get("result") or {}).get("candidates") or [])
                      if isinstance(candidate, dict) and candidate.get("name") == name), {})
     first = explorations["explorations"][0] if isinstance(explorations["explorations"][0], dict) else {}
@@ -356,7 +363,8 @@ def command_for(proposal: Proposal, file: Path, places: ExecutePlaces) -> list[s
     return [sys.executable, "-m", "roboframework.experiments", commands[proposal.kind], str(file),
             "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
             "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir),
-            "--reason", reason_for(proposal), "--proposed-by", proposal.proposed_by]
+            "--reason", reason_for(proposal), "--proposed-by", proposal.proposed_by,
+            *(("--tool-columns-dir", str(places.tool_columns_dir)) if find_tool_parts(proposal.file) else ())]
 
 
 def gate1_command(number: int, places: ExecutePlaces) -> list[str]:
@@ -508,8 +516,11 @@ class SubprocessExecutor:
     def __init__(self, places: ExecutePlaces, env: Mapping[str, str], *, keep_fds: Sequence[int] = (),
                  deadline: Callable[[], dt.datetime], runner: ChildRunner | None = None,
                  scratch: Path | None = None, guard: AllocationGuard | None = None,
-                 on_cpu: Callable[[str, float | None], None] | None = None) -> None:
+                 on_cpu: Callable[[str, float | None], None] | None = None,
+                 file_for: Callable[[Proposal], Mapping[str, Any]] | None = None) -> None:
         self._places = places
+        # 코드 툴의 자리를 만든 열로 바꾼 파일을 준다(19.7). 없으면 제안의 파일 그대로다.
+        self._file_for = file_for or (lambda proposal: proposal.file)
         self._guard = guard
         self._on_cpu = on_cpu
         self._paused: set[str] = set()
@@ -527,11 +538,12 @@ class SubprocessExecutor:
         tag = proposal_tag(proposal)
         found = find_attempt(folder, tag)
         if found is None:
+            content = self._file_for(proposal)
             if self._scratch is not None:
                 self._scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="roboframework-proposal-", dir=self._scratch) as scratch:
                 file = Path(scratch) / "proposal.json"
-                file.write_text(json.dumps(dict(proposal.file), ensure_ascii=False), encoding="utf-8")
+                file.write_text(json.dumps(dict(content), ensure_ascii=False), encoding="utf-8")
                 self.children += 1
                 child = self._runner(command_for(proposal, file, self._places), self._env, self._keep,
                                      self._deadline())
@@ -683,7 +695,8 @@ def new_keys_counter(screening_dir: Path) -> Callable[[Proposal], int]:
     """
     def count(proposal: Proposal) -> int:
         known = known_from_screenings(screening_dir).keys
-        return len(_keys(proposal) - set(known))
+        # 코드 툴의 열쇠는 열을 만들어야 안다. 상한을 넘기지 않게 모두 새것으로 센다.
+        return len(_keys(proposal) - set(known)) + len(find_tool_parts(proposal.file["alphas"]))
 
     return count
 
@@ -746,7 +759,7 @@ def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettin
         candidates = []
         for item in screenings:
             assert item.proposal is not None
-            check = check_formula(str(item.proposal.file["alphas"][0]["params"]["text"]))
+            check = check_formula(_alpha_text(item.proposal))
             candidates.append(ScreeningCandidate(
                 item.agent, item.number, (item.proposal.tool_ids or ("0" * 64,))[0], _evidence(paths, item.proposal),
                 check.canonical or "close", _card_source(paths, item.proposal), item.proposal.submitted_at,
@@ -783,7 +796,8 @@ def next_arm(queue: ProposalQueue, start: dt.datetime) -> str:
 
 def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlaces, *,
                  executor_env: Mapping[str, str], now: Callable[[], dt.datetime],
-                 holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None) -> ExecuteReport:
+                 holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None,
+                 tool_env: Mapping[str, str] | None = None) -> ExecuteReport:
     """제안 실행기 한 번. `locks/execute.lock`을 기다리지 않고 쥐고(못 쥐면 `busy`), `STOP`이면 `stopped`, 계산 창
     밖이면 `outside_window`로 실행 기록 없이 끝낸다. 어느 창이든 숙제의 계산 잠금을 기다리지 않고 쥐어야 연다
     (파일이 없으면 `homework_lock_missing`, 숙제가 쥐고 있으면 `homework_busy`, 사람이 건 숙제가 기다리면
@@ -793,6 +807,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
     `homework_wanted`로 닫는다. 모델 에이전트를 켰으면 주말이 아닌 창의 처음에 통계량 상관의 사본을 새로 한다
     (refresh_correlations). 창의 처음과 제안을 하나 마칠 때마다 성적표의 줄을 굳히고 겨룸을 본다(keep_scores). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 하고,
     창의 처음에 지난 분기의 확인을 권할 후보를 정한다(keep_advice). 이 둘도 모델 에이전트를 켰을 때만이다.
+    설정 `code_tools`를 켰으면 제안 앞에 새 코드 툴을 검사하고, 제안이 쓰는 열을 만들고, 제안 뒤에 남은 툴을
+    검사한다(ToolNight). tool_env는 그 자식들의 환경이고, 없으면 executor_env에서 허락한 이름만 옮긴다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -840,10 +856,36 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             guard = AllocationGuard(settings, journal_dir=places.journal_dir, gate_dir=places.trade_gate_dir,
                                     agents_root=paths.root, stop_at=lambda: window.end, now=now,
                                     others=places.child_dirs)
+        wanted = [False]
+
+        def can_run(kind: str) -> bool:
+            # 코드 툴의 검사와 열은 제안이 아니므로 can_start 대신 여기서 같은 것을 본다.
+            moment = now()
+            if homework_wanted(places.homework_wanted, moment):
+                wanted[0] = True
+                return False
+            here = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
+            return not paths.stopped() and here is not None and fits(here, moment, kind) and \
+                not homework_wanted(places.retrain_wanted, moment)
+
+        tools = ToolNight(
+            paths, places.data_dir, places.settings_file, places.tool_columns_dir,
+            tool_check_environment(executor_env) if tool_env is None else tool_env, keep, runner or run_child, now,
+            lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS), can_run,
+            lambda proposal: find_attempt(places.screening_dir if proposal.kind is ProposalKind.SCREENING
+                                          else places.journal_dir, proposal_tag(proposal)) is not None,
+        ) if settings.code_tools else None
+
+        def prepare(proposal: Proposal) -> str | None:
+            if tools is not None:
+                return tools.prepare(proposal)
+            return "code_tools_off" if find_tool_parts(proposal.file) else None
+
         executor = SubprocessExecutor(places, executor_env, keep_fds=keep, runner=runner, scratch=run_dir / _SCRATCH,
                                       deadline=lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS),
                                       guard=guard, on_cpu=(lambda tag, used: note_cpu(paths, tag, used))
-                                      if settings.model_agent else None)
+                                      if settings.model_agent else None,
+                                      file_for=None if tools is None else tools.file_for)
 
         def score() -> None:
             # 끝난 실험의 고르기 값을 굳히고 겨룸을 본다. 꺼져 있으면 아무것도 하지 않는다.
@@ -851,7 +893,6 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 report.scores = keep_scores(paths, places.journal_dir, now=now())
 
         closed = [False]
-        wanted = [False]
 
         def can_start(proposal: Proposal, moment: dt.datetime) -> bool:
             # 새 제안(이어 하는 것도)을 시작하기 바로 앞에 지금 시각으로 창과 그 종류의 끝날 어림을 다시 본다.
@@ -894,7 +935,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 if _resumed_kind_too_long(queue, current, moment, guard):
                     report.reason = "window_end"
                     return
-                before = executor.children
+                before = (executor.children, tools.failures if tools is not None else 0)
                 usage = queue.week_usage(moment)
                 outcomes = proposals.run_once(
                     executor, now=now, new_keys=new_keys_counter(places.screening_dir),
@@ -905,9 +946,10 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                         allocations=None if guard is None else (
                             lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
                             and guard.can_pick(proposal))),
-                    limit=1, can_start=can_start)
+                    limit=1, can_start=can_start, prepare=prepare)
                 report.outcomes.extend(item for item in outcomes if not (
-                    again and item.state in ("skipped", "broken_mark", "left_for_person") and item in report.outcomes))
+                    (again or item.reason in TOOL_SKIPS)
+                    and item.state in ("skipped", "broken_mark", "left_for_person") and item in report.outcomes))
                 score()
                 if wanted[0]:
                     report.reason = "homework_wanted"
@@ -916,12 +958,24 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                     report.reason = "window_end"
                     return
                 report.synced.extend(sync_cards(paths, now()))
-                if executor.children == before and not (again and any(
+                after = (executor.children, tools.failures if tools is not None else 0)
+                if after == before and not (again and any(
                         item.state in (MarkState.DONE, MarkState.REFUSED, MarkState.FAILED) for item in outcomes)):
                     return
                 left -= 1
 
-        run_proposals()
+        if tools is not None:
+            tools.check_new()
+        if wanted[0]:
+            report.reason = "homework_wanted"
+        else:
+            run_proposals()
+        if tools is not None and report.reason in ("idle", "window_end"):
+            tools.check_rest()
+            if wanted[0]:
+                report.reason = "homework_wanted"
+            elif paths.stopped():
+                report.reason = "stopped"
         if settings.model_agent and window.kind in ("holiday", "weekend") and report.reason == "idle" and \
                 not paths.stopped():
             def can_measure() -> bool:
@@ -949,7 +1003,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                                              "children": executor.children, "synced": report.synced,
                                              "holiday": report.holiday,
                                              **({} if report.scores is None else {"scores": report.scores}),
-                                             **({} if advice is None else {"confirm_advice": advice})})
+                                             **({} if advice is None else {"confirm_advice": advice}),
+                                             **({"tools": tools.report} if tools is not None and tools.report else {})})
         shutil.rmtree(run_dir / _SCRATCH, ignore_errors=True)
         return report
     finally:
@@ -1091,7 +1146,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         holidays = read_holidays(Path(holidays_file)) if holidays_file else {}
         signal.signal(signal.SIGTERM, _terminate)
         report = execute_once(paths, settings, places, executor_env=child,
-                              now=lambda: dt.datetime.now(dt.UTC), holidays=holidays)
+                              now=lambda: dt.datetime.now(dt.UTC), holidays=holidays, tool_env=tool_check_environment(env))
     except Terminated:
         print("terminated", file=sys.stderr)
         return 143
@@ -1151,10 +1206,27 @@ def _note_closed(paths: AgentPaths, moment: dt.datetime, reason: str) -> None:
     append_line(paths.runs_dir("execute") / CLOSED_FILE, {"at": moment.isoformat(), "reason": reason})
 
 
+def _alpha_text(proposal: Proposal) -> str:
+    # 코드 툴의 알파에는 식이 없다. 차례를 정할 때 쓰는 이름은 식이 깨졌을 때와 같이 둔다.
+    alpha = proposal.file["alphas"][0]
+    return "close" if find_tool_parts(alpha) else str(alpha["params"]["text"])
+
+
+def _key_tool(key: object) -> str | None:
+    # 검사 기록의 열쇠가 코드 툴의 열이면 그 툴.
+    try:
+        feature = json.loads(str(key))["feature"]
+        return str(feature["params"]["tool"]) if find_tool_parts(feature) else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
 def _keys(proposal: Proposal) -> set[str]:
     horizon = proposal.file["target"]["params"]["horizon_days"]
     keys = set()
     for alpha in proposal.file["alphas"]:
+        if find_tool_parts(alpha):
+            continue
         check = check_formula(str(alpha["params"]["text"]))
         if check.canonical is not None:
             keys.add(formula_key(check.canonical, horizon))

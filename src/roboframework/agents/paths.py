@@ -34,6 +34,8 @@ _CONTROL_TEMP_PREFIX = ".tmp-control-"
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 STALE_CONTROL_SECONDS = 3600
 _CONTROL_FOLDERS = (CONTROL_FOLDER, f"{CONTROL_FOLDER}/decisions")
+# 처음부터 만들지는 않고 심볼릭 링크인지만 본다. 부탁을 적을 때 생긴다.
+_RECHECK_FOLDER = f"{CONTROL_FOLDER}/recheck"
 _FOLDERS = ("locks", "cards", "tools", "proposals", "views", "collect", "runs")
 
 
@@ -135,6 +137,11 @@ class AgentPaths:
     def decisions_dir(self) -> Path:
         """사람의 결정의 폴더."""
         return self.control_dir / "decisions"
+
+    @property
+    def recheck_dir(self) -> Path:
+        """떨어진 코드 툴을 다시 검사해 달라는 사람의 부탁의 폴더."""
+        return self.root / _RECHECK_FOLDER
 
     @property
     def tools_dir(self) -> Path:
@@ -259,7 +266,7 @@ def check_folders(paths: AgentPaths) -> None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
     """
-    folders = [paths.root, *(paths.root / name for name in (*_CONTROL_FOLDERS, *_FOLDERS))]
+    folders = [paths.root, *(paths.root / name for name in (*_CONTROL_FOLDERS, _RECHECK_FOLDER, *_FOLDERS))]
     for parent in ("proposals", "runs"):
         folders.extend(paths.root / parent / agent for agent in _FOLDER_NAMES)
     for folder in folders:

@@ -643,7 +643,7 @@ class ProposalUnfilled(RuntimeError):
 
 
 class ProposalRefused(Exception):
-    """executor가 내는 예외: S64의 표시가 허락하지 않아 배우지 않았다(실행기나 명령이 봄). 시도 수(`attempts`)를 늘리지 않고 refused로
+    """executor나 prepare가 내는 예외: S64의 표시가 허락하지 않아 배우지 않았거나(실행기나 명령이 봄), 제안이 쓰는 코드 툴을 쓸 수 없다(19.8). 시도 수(`attempts`)를 늘리지 않고 refused로
     닫는다. recorded(멈춘 기록이 있던 시도)면 돌았던 것이라 한 주의 셈에 남긴다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
@@ -690,6 +690,7 @@ class ProposalRunner:
         order: Callable[[Sequence[PendingProposal]], Sequence[PendingProposal]] | None = None,
         limit: int | None = None,
         can_start: Callable[[Proposal, dt.datetime], bool] | None = None,
+        prepare: Callable[[Proposal], str | None] | None = None,
     ) -> tuple[ExecuteOutcome, ...]:
         """한 바퀴. 제안마다(이어서 하는 것도) 그 앞에서 `STOP`을 보고 있으면 거기서 끝낸다. 표시가 깨졌거나 하루 넘게
         앞선 제안은 돌리지 않고 `broken_mark`로 알린다. 시각은 본 가장 늦은 시각보다 앞으로 가지 않는다. 제안마다
@@ -702,6 +703,8 @@ class ProposalRunner:
         EXECUTE_ATTEMPTS번째에 failed로 닫는다. limit은 이번 바퀴에 돌릴 수. can_start(제안, 지금 시각)가 있으면
         (1)과 (3)의 제안마다 executor를 부르기 바로 앞에 묻고, 거짓이면 표시를 쓰지 않고 이 바퀴를 끝낸다(계산 창과
         끝날 어림을 지금 시각으로 다시 봄, 16.5). executor가 사람에게 남긴 제안은 started 표시에 그 까닭을 적는다.
+        prepare는 표시를 쓰기 바로 앞에 부른다. 까닭을 돌려주면 표시 없이 넘어가고, ProposalRefused를 내면 refused로
+        닫고 넘어간다. 둘 다 limit에 세지 않는다.
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
@@ -731,6 +734,12 @@ class ProposalRunner:
             if can_start is not None and not left and item.proposal is not None and \
                     not can_start(item.proposal, moment):
                 return tuple(outcomes)
+            if prepare is not None and not left:
+                stopped = self._prepare(item, prepare, clock, item.mark)
+                if stopped is not None:
+                    outcomes.append(stopped)
+                    continue
+                moment = clock()
             outcomes.append(self._execute(item, executor, moment, item.mark))
         runnable = []
         for item in fresh:
@@ -765,10 +774,31 @@ class ProposalRunner:
                 continue
             mark = {"kind": str(item.proposal.kind), "new_keys": keys, "sources": counts,
                     "attempts": 0, "week": week_of(moment)}
+            if prepare is not None:
+                stopped = self._prepare(item, prepare, clock, mark)
+                if stopped is not None:
+                    outcomes.append(stopped)
+                    continue
+                moment = clock()
             self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, **mark)
             outcomes.append(self._execute(item, executor, moment, mark))
             ran += 1
         return tuple(outcomes)
+
+    def _prepare(self, item: PendingProposal, prepare: Callable[[Proposal], str | None],
+                 clock: Callable[[], dt.datetime], mark: Mapping[str, Any]) -> ExecuteOutcome | None:
+        if item.proposal is None:
+            return None
+        try:
+            reason = prepare(item.proposal)
+        except ProposalRefused as error:
+            attempts = int(mark.get("attempts", 0))
+            self._queue.write_mark(
+                item.agent, item.number, MarkState.REFUSED, at=clock(), reason=str(error), kind=mark.get("kind"),
+                new_keys=int(mark.get("new_keys", 0)), sources=dict(mark.get("sources") or {}), week=mark.get("week"),
+                attempts=attempts, was_started=error.recorded)
+            return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, str(error))
+        return None if reason is None else ExecuteOutcome(item.agent, item.number, "skipped", reason)
 
     def _stopped(self) -> bool:
         return self._queue.paths.stopped()

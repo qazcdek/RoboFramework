@@ -6,6 +6,7 @@ docker를 쓰지 않는다. 가짜 컨테이너가 진짜 세션 도우미와 �
 @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
 """
 
+import datetime as dt
 import hashlib
 import importlib
 import json
@@ -40,6 +41,7 @@ from roboframework.agents.tool_files import (
     ToolStatus,
     load_code_tool,
     read_records,
+    request_recheck,
     tool_status,
     write_record,
 )
@@ -991,7 +993,8 @@ def test_a_damaged_tool_is_broken(world: World, tmp_path: Path, damage: str) -> 
     {"examples": []}, {"examples": [example(day) for day in range(2, 6)]}, {"examples": [example(), example()]},
     {"examples": [example(window=1001)]}, {"examples": [example(window=True)]}, {"examples": [example(length=5)]},
     {"examples": [{**example(), "passed": True}]}, {"examples": [example(params={"days": [5]})]},
-    {"examples": [example(params=[])]}, {"examples": [example(params={"days": "\ud800"})]}, {"examples": [example(external_inputs=["b", "a"])]},
+    {"examples": [example(params=[])]}, {"examples": [example(params={"days": "\ud800"})]}, {"examples": [example(params={"\ud800": 5})]},
+    {"examples": [example(external_inputs=["\ud800"])]}, {"examples": [example(external_inputs=["b", "a"])]},
     {"examples": [example(indexes=["a", "a"])]}, {"examples": [example(external_inputs="a")]},
     {"feature_kind": "sequence"}, {"feature_kind": "sequence", "examples": [example(length=151)]},
 ], ids=str)
@@ -1114,3 +1117,24 @@ def test_the_command_tells_a_missing_machine_apart(called: World, monkeypatch: p
     monkeypatch.setattr(tool_check, "image_id", missing)
     assert main([tool_id], environ=_environ(called)) == 75
     assert read_records(called.paths, tool_id) == ()
+
+
+# 사람의 부탁
+
+
+def test_a_requested_check_runs_once(world: World) -> None:
+    """떨어진 툴은 사람이 부탁했을 때만 지금 판에서 한 번 다시 검사한다. 판정이 나면 부탁은 힘을 잃는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    tool_id = world.add(MOMENTUM)
+    versions = make_versions(read_runner_code(), IMAGE, CPU)
+    rejected = {"kind": "check", "result": "rejected", "check_version": versions.check,
+                "tool_sha256": load_code_tool(world.paths, tool_id).tool_sha256}
+    write_record(world.paths, tool_id, rejected)
+    assert world.check(tool_id) == CheckOutcome(tool_id, ToolStatus.REJECTED) and world.specs == []
+    request_recheck(world.paths, tool_id, at=dt.datetime(2027, 1, 6, tzinfo=dt.UTC))
+    assert world.check(tool_id) == CheckOutcome(tool_id, ToolStatus.REGISTERED, CheckResult.PASSED)
+    write_record(world.paths, tool_id, rejected)
+    count = len(world.specs)
+    assert world.check(tool_id) == CheckOutcome(tool_id, ToolStatus.REJECTED) and len(world.specs) == count
