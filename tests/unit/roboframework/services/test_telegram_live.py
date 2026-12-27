@@ -24,7 +24,7 @@ from roboframework.marketdata.http import HttpResponse
 from roboframework.notify.live import LIVE_HEAD, account_of_request
 from roboframework.notify.telegram import TelegramBot
 from roboframework.risk.cli import main as risk_main
-from roboframework.services import telegram_live, telegram_service
+from roboframework.services import telegram_folder, telegram_live, telegram_service
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import result_path
 from roboframework.services.telegram_folder import AnswerFileError, TelegramFolder, read_small_text
@@ -309,6 +309,9 @@ def test_halt_survives_errors_of_either_side(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(telegram_live, "halt", lambda *given, **named: (_ for _ in ()).throw(RuntimeError("bug")))
     assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
     assert (tmp_path / "risk" / "HALT").exists()
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no thread")))
+    text = world.loop.answer_command("halt", ())
+    assert "실제 돈을 멈추지 못했어요!" in text and "[모의매매]는 멈췄어요" in text
 
 
 def _pipe(path: Path) -> None:
@@ -371,19 +374,179 @@ def test_many_live_files_are_read_a_part_at_a_time(tmp_path: Path) -> None:
 
 
 def test_a_slow_live_halt_does_not_hold_paper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """실전의 정지가 끝나지 않아도 모의는 바로 멈추고, 답은 실전을 멈추지 못했다고 한다.
+    """실전의 정지가 끝나지 않아도 모의는 바로 멈추고, 답은 아직 확인하지 못했다고 하며 할 일을 적는다. 또 보내도 스레드는 하나다.
 
     @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
     """
     world, let_go = World(tmp_path), threading.Event()
     monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
-    monkeypatch.setattr(LiveDesk, "halt", lambda self, reason, now: let_go.wait(30))
+    reasons: list[str] = []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        reasons.append(reason)
+        return let_go.wait(30) and real(self, reason, now)
+
+    real = LiveDesk.halt
+    monkeypatch.setattr(LiveDesk, "halt", halt)
     try:
         started = time.monotonic()
-        assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
+        for _ in range(4):
+            text = world.say("/halt")
+            assert "아직 확인하지 못했어요" in text and "실제 돈을 멈추지 못했어요" not in text and "모두 멈췄어요" not in text
+            assert "docker stop roboframework-trading-live-trading-1" in text and "trading-trading-1" not in text
         assert (tmp_path / "risk" / "HALT").exists() and time.monotonic() - started < 15
+        assert len(reasons) == 1 and [thread.name for thread in threading.enumerate()].count("live-halt") == 1
+        (tmp_path / "risk" / "risk.toml").write_text("망가짐")
+        text = world.say("/halt")
+        assert "아직 확인하지 못했어요" in text and "[모의매매]는 멈추지 못했어요!" in text
+        assert "docker stop roboframework-trading-trading-1" in text
     finally:
         let_go.set()
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0)
+    # 기다리던 여러 번은 새 정지 한 번으로 모인다. 마지막 것이 거기 모였는지는 때에 달렸다.
+    assert "아직" not in world.say("/halt 다시") and len(reasons) in (2, 3)
+
+
+def _wait_for(is_so: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not is_so() and time.monotonic() < end:
+        time.sleep(0.005)
+    assert is_so()
+
+
+@pytest.mark.parametrize("is_second_quick", [True, False])
+def test_an_earlier_live_halt_does_not_answer_a_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_second_quick: bool
+) -> None:
+    """앞의 정지가 멈춘 뒤 풀렸으면, 그것을 기다린 /halt는 새로 멈춘다. 새 정지가 늦으면 멈췄다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, gates = World(tmp_path), [threading.Event(), threading.Event()]
+    real, calls = LiveDesk.halt, []
+    path = tmp_path / "live-halt" / "HALT"
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        gate = gates[len(calls)]
+        calls.append(reason)
+        assert gate.wait(30)
+        done = real(self, reason, now)
+        if len(calls) == 1:
+            path.unlink()  # 멈춘 바로 뒤에 다른 곳에서 풀었다
+        return done
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt 하나")
+        run = world.loop._run_module
+
+        def slow(*given: Any) -> CommandResult:
+            gates[0].set()
+            if is_second_quick:
+                gates[1].set()
+                _wait_for(path.exists)
+            else:
+                _wait_for(lambda: len(calls) == 2)
+            return run(*given)
+
+        monkeypatch.setattr(world.loop, "_run_module", slow)
+        monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0 if is_second_quick else 0.05)
+        text = world.say("/halt 둘")
+        assert calls == ["telegram: 하나", "telegram: 둘"] and path.exists() is is_second_quick
+        assert ("모두 멈췄어요" if is_second_quick else "아직 확인하지 못했어요") in text
+    finally:
+        for gate in gates:
+            gate.set()
+
+
+@pytest.mark.parametrize("is_answered_later", [False, True])
+def test_a_live_halt_that_fails_late_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_answered_later: bool
+) -> None:
+    """확인하지 못했다고 답한 정지가 뒤늦게 실패하면 한 번 알린다. 그 뒤의 /halt가 멈췄다고 답했으면 옛 실패를 말하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, let_go = World(tmp_path), threading.Event()
+    real, calls = LiveDesk.halt, []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        calls.append(reason)
+        return real(self, reason, now) if len(calls) > 1 else not let_go.wait(30)
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt")
+        world.loop.halt_round()
+        assert list(world.paper.outbox()) == []
+    finally:
+        let_go.set()
+    _wait_for(world.loop._late_stops[0].is_done.is_set)
+    if is_answered_later:
+        monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0)
+        assert "모두 멈췄어요" in world.say("/halt")
+        world.loop.halt_round()
+        assert list(world.paper.outbox()) == []
+        return
+    with monkeypatch.context() as patch:
+        patch.setattr(TelegramFolder, "post_text", lambda *given, **more: (_ for _ in ()).throw(OSError(28, "full")))
+        world.loop.halt_round()
+    for _ in range(3):
+        world.loop.halt_round()
+    (item,) = world.paper.outbox()
+    assert item.content is not None and item.content["halts"] == {"live": False}
+    assert item.content["text"].startswith("[실전매매] 실제 돈을 멈추지 못했어요!")
+    assert "docker stop roboframework-trading-live-trading-1" in item.content["text"]
+
+
+@pytest.mark.parametrize("texts", [99, 100, 350])
+def test_a_request_is_picked_before_piled_up_texts(tmp_path: Path, texts: int) -> None:
+    """보내지지 않는 글이 쌓여도 확인 요청을 먼저 보낸다. 요청이 글보다 먼저 있었든 뒤에 있었든 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    ask = f"{LIVE_HEAD} 실제 돈으로 하는 주문이에요. 승인할까요?"
+    for number in range(texts):
+        world.live.post_text(f"글 {number}")
+    world.live.post_confirmation(LIVE_ID, ask, expires_at=OPEN)
+    desk = world.loop._live
+    assert desk is not None
+    for _ in range(3):
+        items = desk.items()
+        assert len(items) == 100 and items[0].content is not None and items[0].content["kind"] == "confirmation"
+        assert [item.content["text"] for item in items[1:4] if item.content] == ["글 0", "글 1", "글 2"]
+    world.loop.step()
+    assert world.buttons() == [("실전 승인", f"a:{LIVE_ID}")]
+
+
+def test_an_old_request_under_new_texts_is_found_in_later_rounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """가운데 묻힌 요청도 몇 바퀴 안에 찾는다. 읽지 못하던 파일은 읽히면 요청인 줄 안다. 한 번에 읽는 수에는 한도가 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    for number in range(400):
+        if number == 180:
+            asked = world.live.post_confirmation(LIVE_ID, f"{LIVE_HEAD} 승인할까요?", expires_at=OPEN)
+        world.live.post_text(f"글 {number}")
+    content = asked.read_text()
+    asked.write_text("{")
+    desk = world.loop._live
+    assert desk is not None
+    reads: list[Path] = []
+    real = telegram_folder.read_small_text
+    monkeypatch.setattr(telegram_folder, "read_small_text", lambda path: (reads.append(path), real(path))[1])
+    for _ in range(5):
+        reads.clear()
+        assert all(item.path != asked for item in desk.items())
+        assert len(reads) <= 200
+    asked.write_text(content)
+    assert desk.items()[0].path == asked
+    asked.unlink()
+    assert all(item.path != asked for item in desk.items()) and asked.name not in desk._asks
 
 
 @pytest.mark.parametrize("feedback", [False, True])
@@ -987,3 +1150,21 @@ def test_the_live_loop_stops_on_a_paper_day_file(tmp_path: Path) -> None:
     assert days.path(DAY).read_bytes() == before and trading.rounds == []
     (text,) = [item["text"] for item in trading.outbox()]
     assert text.startswith(LIVE_HEAD) and "상태 파일이 깨져" in text
+
+
+def test_a_live_halt_that_ends_well_late_is_not_a_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """확인하지 못했다고 답한 정지가 뒤늦게 되었으면 실패라고 알리지 않는다. 켜진 것은 14.11의 보기가 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, let_go, real = World(tmp_path), threading.Event(), LiveDesk.halt
+    monkeypatch.setattr(LiveDesk, "halt", lambda *given: let_go.wait(30) and real(*given))
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt")
+    finally:
+        let_go.set()
+    _wait_for(world.loop._late_stops[0].is_done.is_set)
+    world.loop.halt_round()
+    assert (tmp_path / "live-halt" / "HALT").exists()
+    assert list(world.paper.outbox()) == [] and world.loop._late_stops == []

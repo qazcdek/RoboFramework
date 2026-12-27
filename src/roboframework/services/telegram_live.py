@@ -5,7 +5,6 @@
 @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
 """
 
-import itertools
 import json
 import logging
 import os
@@ -44,7 +43,7 @@ _MESSAGES, _HALTS = "실전의 보낼 함과 답의 폴더", "실전의 정지 �
 STOP_LIVE = "docker stop roboframework-trading-live-trading-1"
 STOP_PAPER = "docker stop roboframework-trading-trading-1"
 _STOP_NOTE = "도는 회차가 있으면 끝나기를 기다려요. 멈춘 뒤 증권사 앱에서 주문을 확인하세요."
-# 한 바퀴에 볼 실전의 파일 수. 파일이 끝없이 쌓여도 모의의 일이 늦지 않게 한다.
+# 한 번에 보낼 것으로 고를 실전의 파일 수이자, 종류를 알려고 새로 읽는 파일 수. 파일이 끝없이 쌓여도 모의의 일이 늦지 않게 한다.
 _ITEMS_LIMIT = 100
 HELP_LINES = (
     "계좌가 둘이에요. /halt 와 /auto off 는 두 계좌 모두에 들어요.\n"
@@ -59,6 +58,12 @@ RESUME_SHARED_REFUSED = (
     "바뀐 것은 없어요. 컴퓨터에서 두 계좌의 정지 파일을 나눈 뒤에 풀어요."
 )
 
+# 아직 확인하지 못했다고 답한 정지가 뒤늦게 실패했을 때의 알림.
+LATE_HALT_FAILED = (
+    f"{LIVE_HEAD} 실제 돈을 멈추지 못했어요! 확인하지 못했다고 답한 /halt 가 실패로 끝났어요. 주문이 나갈 수 있어요.\n"
+    f"컴퓨터에서 바로 할 일:\n{STOP_LIVE}\n{_STOP_NOTE}"
+)
+
 
 def account_word(text: str) -> str | None:
     """명령에 적은 계좌의 말. `paper`나 `live`이고, 계좌가 아니면 None이다.
@@ -69,14 +74,13 @@ def account_word(text: str) -> str | None:
     return "paper" if word in _PAPER_WORDS else "live" if word in _LIVE_WORDS else None
 
 
-def halt_text(*, paper_stopped: bool, live_stopped: bool) -> str:
-    """`/halt`의 답. 멈추지 못한 쪽마다 컴퓨터에서 칠 명령을 적는다.
+def halt_text(*, paper_stopped: bool, live_stopped: bool | None) -> str:
+    """`/halt`의 답. 멈추지 못한 쪽마다 컴퓨터에서 칠 명령을 적는다. live_stopped가 None이면 아직 확인하지 못한 것이다.
 
     @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
     """
-    return halt_answer(
-        paper_stopped=paper_stopped, live_stopped=live_stopped, steps=_steps(paper=paper_stopped, live=live_stopped)
-    )
+    steps = _steps(paper=paper_stopped, live=live_stopped is True)
+    return halt_answer(paper_stopped=paper_stopped, live_stopped=live_stopped, steps=steps)
 
 
 def auto_off_text(*, paper_off: bool, live_off: bool) -> str:
@@ -132,6 +136,8 @@ class LiveDesk:
         self._done: set[str] = set()
         # 이번 바퀴에 준 실전의 파일. 두 폴더가 같은 곳이어도 모의의 것을 실전의 것으로 다루지 않는다.
         self._mine: set[Path] = set()
+        # 보낼 함의 파일 이름마다 확인 요청인지. 읽지 못했으면 None이고 뒤에 다시 읽는다.
+        self._asks: dict[str, bool | None] = {}
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str], paper: TelegramFolder) -> "LiveDesk | None":
@@ -201,16 +207,31 @@ class LiveDesk:
         return is_same_file(self._halt_dir / DEFAULT_HALT_FILE_NAME, halt_file_of(self._paper_risk))
 
     def items(self) -> list[OutboxItem]:
-        """보낼 것. 막혔으면 비었다."""
+        """보낼 것. 확인 요청을 먼저, 그다음 둔 순으로 준다. 막혔으면 비었다."""
         found: list[OutboxItem] = []
         if self.ready():
             try:
-                waiting = (item for item in self.folder.outbox() if item.path.name not in self._done)
-                found = list(itertools.islice(waiting, _ITEMS_LIMIT))
+                names = self._pick([name for name in self.folder.outbox_names() if name not in self._done])
+                found = [item for name in names if (item := self.folder.outbox_item(name)) is not None]
             except Exception as error:  # noqa: BLE001 - 깨진 파일 하나가 모의의 승인과 정지를 막지 않게 한다.
                 _LOG.error("cannot read the live outbox: %s", type(error).__name__)
         self._mine = {item.path for item in found}
         return found
+
+    def _pick(self, names: list[str]) -> list[str]:
+        """이번에 볼 파일. 보내지지 않는 글이 쌓여도 확인 요청이 뒤에 묻히지 않게 먼저 고른다.
+
+        종류를 모르는 파일은 새것부터 몇 개만 읽는다. 기한이 있는 요청은 대개 새것이고, 남은 것은 다음 바퀴에 읽는다.
+        """
+        self._asks = {name: self._asks[name] for name in names if name in self._asks}
+        new = [name for name in reversed(names) if name not in self._asks]
+        unread = [name for name, asks in self._asks.items() if asks is None]
+        for name in [*new, *unread][:_ITEMS_LIMIT]:
+            item = self.folder.outbox_item(name)
+            content = None if item is None else item.content
+            self._asks.pop(name, None)  # 읽지 못한 것끼리는 돌아가며 다시 읽는다
+            self._asks[name] = None if content is None else content.get("kind") == "confirmation"
+        return sorted(names, key=lambda name: self._asks.get(name) is not True)[:_ITEMS_LIMIT]
 
     def owns(self, item: OutboxItem) -> bool:
         """이 파일이 실전의 보낼 함의 것인가."""
@@ -303,6 +324,12 @@ class LiveDesk:
             return f"{LIVE_HEAD} 폴더를 쓸 수 없어 모름"
         waiting = self.folder.peek_auto_request()
         return f"{LIVE_HEAD} 처리를 기다리는 요청: {'없음' if waiting is None else '끄기'}. 스위치는 컴퓨터에서 봐요."
+
+    def halt_file(self) -> Path | None:
+        """실전의 정지 파일의 자리. 폴더를 쓸 수 없으면 None이다."""
+        if self._halt_dir is None or self._halts_problem() is not None:
+            return None
+        return self._halt_dir / DEFAULT_HALT_FILE_NAME
 
     def halt_line(self) -> str:
         """`/status`에 붙일 줄. 볼 수 없으면 꺼짐이라고 하지 않는다."""

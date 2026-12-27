@@ -399,6 +399,7 @@ def _run_telegram(
     from roboframework.notify.telegram import TelegramBot, TelegramError
     from roboframework.services.commands import ModuleRunner
     from roboframework.services.halt_place import warn_if_outside
+    from roboframework.services.halt_watch import HaltWatch
     from roboframework.services.telegram_folder import TelegramFolder
     from roboframework.services.telegram_service import (
         BotLoop,
@@ -458,6 +459,8 @@ def _run_telegram(
                 desk = _feedback_desk(bot, folder, environ)
                 if desk is None:
                     return EXIT_BAD_SETTINGS
+            risk_settings = environ.get("ROBOFRAMEWORK_RISK_SETTINGS", "").strip()
+            halts = HaltWatch(folder, Path(risk_settings) if risk_settings else None, live, clock=_utc_now)
             loop = BotLoop(
                 bot,
                 folder,
@@ -470,6 +473,7 @@ def _run_telegram(
                 retrain=retrain_desk,
                 account=environ.get("ROBOFRAMEWORK_ACCOUNT"),
                 live=live,
+                halts=halts,
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]
