@@ -432,6 +432,33 @@ def test_stop_with_an_unseen_halt_file_is_not_answered_as_already_halted(engine)
     assert response.status_code == 500 and response.json()["error"]["code"] == "stop_not_applied"
 
 
+def test_an_unseen_halt_file_is_unknown_not_halted(engine) -> None:
+    """정지 파일을 볼 수 없으면 halted가 null이다. 나머지 칸은 보일 때와 같다. 회차의 안전한 쪽은 그대로다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#26-get-v1safety
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root ignores folder permissions")
+    engine["adopt"]()
+    closed = engine["risk"] / "closed"
+    closed.mkdir()
+    (engine["risk"] / "risk.toml").write_text('halt_file = "closed/HALT"\n', encoding="utf-8")
+    client = engine["client"]()
+    seen = client.get("/v1/safety").json()
+    (closed / "HALT").write_text("by hand\n", encoding="utf-8")
+    closed.chmod(0o000)
+    try:
+        unseen = client.get("/v1/safety").json()
+        run = engine["run"]().status
+    finally:
+        closed.chmod(0o700)
+
+    assert seen["halted"] is False and seen["status"] == "ok" and seen["used"] is not None
+    assert unseen == seen | {"halted": None}
+    assert run is RunStatus.HALTED and engine["broker"].open == []
+    assert client.get("/v1/safety").json()["halted"] is True
+
+
 def test_broken_settings_refuse_orders_without_a_halt_file(engine) -> None:
     """설정이 망가져 정지를 못 켜도(stop_failed_settings_broken) 그동안 회차는 주문하지 않는다.
 

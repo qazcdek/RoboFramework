@@ -216,7 +216,8 @@
 ```
 
 - `as_of`: 응답을 만든 시각(정지 파일은 그 순간에 읽는다).
-- `halted`: 참이면 엔진이 새 주문을 내지 않는다. 거짓이면 정지가 걸려 있지 않다. `null`이면 모른다(아래 `settings_ok`). `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
+- `halted`: 참이면 엔진이 새 주문을 내지 않는다. 거짓이면 정지가 걸려 있지 않다. `null`이면 모른다(아래 `settings_ok`와 다음 줄). `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
+- **정지 파일을 볼 수 없으면**(폴더를 볼 권한이 없음 등) `halted`와 `halt`가 `null`이다([halt_state](EngineRisk.md#51-파일)). 이때 매매 회차는 안전한 쪽으로 주문을 막지만, 그것은 사람이 건 정지가 아니다. 참으로 답하면 정지 요청이 실패했는데도(2.7의 `stop_not_applied`) 화면이 "정지 중"이라 하고 정지 단추를 치운다. 설정과 기록은 읽히므로 `settings_ok`, `limits`, `used`, `status`, `problem`은 정지 파일이 보일 때와 같다.
 - `settings_ok`: 위험 관리 설정이 읽히는지. 거짓이면 `"status": "broken"`이고 `halt`·`limits`·`used`는 `null`, `problem`에 까닭이 있다. `halted`는 경우에 따라 다르다.
   - 설정 파일이 있지만 망가짐: 매매 회차도 같은 파일을 읽어 모든 주문을 거부하므로 `halted`가 참이다(2.7의 `stop_failed_settings_broken`과 같은 사정).
   - API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없음: API는 매매 쪽의 설정을 모르므로 `halted`가 `null`(정지 여부 모름)이다. 화면은 `null`을 "정지 여부 모름"으로 보인다. 이때 2.7은 `stop_not_applied`다.

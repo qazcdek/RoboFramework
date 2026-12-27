@@ -27,7 +27,7 @@ from roboframework.trading.bundle_sources import read_target_bundle
 from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.live_access import LiveAccess
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
-from roboframework.trading.live_permit import CONFIRMATIONS, account_check, record_account, write_permit
+from roboframework.trading.live_permit import CONFIRMATIONS, account_check, read_permit, record_account, write_permit
 from roboframework.trading.live_release import LIVE_ORDERS_RELEASED, LIVE_RELEASE
 from roboframework.trading.open_broker import open_broker
 from roboframework.trading.prices import MarketView
@@ -499,6 +499,15 @@ def _expire(world: SimpleNamespace) -> None:
     world.today.now = datetime(2027, 1, 20, 15, 0, tzinfo=UTC)  # 서울은 끝 날의 다음 날 0시
 
 
+def _starts_tomorrow(world: SimpleNamespace) -> None:
+    file = world.live.folders["permit"] / "live-permit.json"
+    text = file.read_text(encoding="utf-8")
+    assert json.loads(text)["from"] == "2026-12-23"
+    file.write_text(text.replace('"2026-12-23"', '"2026-12-25"'), encoding="utf-8")
+    now = world.today.now
+    assert read_permit(world.live.folders["permit"], now=now).permit.first == date(2026, 12, 25)  # 읽히는 허가다
+
+
 def _permit_of_another(world: SimpleNamespace) -> None:
     world.live.permit(PermitLevel.RUN, "11112222")
 
@@ -527,7 +536,7 @@ def _only_read(world: SimpleNamespace) -> None:
 
 
 CHANGES = [
-    _revoke, _expire, _permit_of_another, _account_of_another, _all_of_another, _no_account, _broken_account, _only_read,
+    _revoke, _expire, _starts_tomorrow, _permit_of_another, _account_of_another, _all_of_another, _no_account, _broken_account, _only_read,
 ]  # fmt: skip
 
 
@@ -586,6 +595,22 @@ def test_the_last_day_of_the_permit_still_orders(ordering) -> None:
     ordering.today.now = datetime(2027, 1, 20, 14, 59, tzinfo=UTC)
     ordering.connect().place_order(_ask(OrderSide.BUY))
     assert ordering.sent() == ["0012U"]
+
+
+def test_a_permit_from_tomorrow_starts_at_midnight_in_seoul(ordering) -> None:
+    """첫 날이 내일이면 오늘은 단계가 없고, 서울의 그날 0시부터 된다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    ordering.live.permit(PermitLevel.RUN)
+    access = LiveAccess(ordering.live.paths, ordering.live.env, lambda: ordering.today.now)
+    access.open_with(account_check(NUMBER, ordering.live.key))
+    _starts_tomorrow(ordering)
+    levels = []
+    for now in (datetime(2026, 12, 24, 14, 59, tzinfo=UTC), datetime(2026, 12, 24, 15, 0, tzinfo=UTC)):
+        ordering.today.now = now
+        levels.append(access.order_level())
+    assert levels == [None, PermitLevel.RUN]
 
 
 def test_orders_are_recorded_in_the_file_of_the_live_account(ordering) -> None:

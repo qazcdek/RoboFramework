@@ -390,7 +390,7 @@ python -m roboframework.trading live revoke
 | [repair_ledger](../../../src/roboframework/trading/live_ledger.py#repair_ledger)`(folder)` | 쓰다 끊긴 것만 맞춘다. 깨진 장부와 끝맺지 않은 `planned`는 건드리지 않는다 |
 | [pointer_digest](../../../src/roboframework/trading/live_ledger.py#pointer_digest)`(document)`, [LiveChange.is_pointer](../../../src/roboframework/trading/live_ledger.py#LiveChange.is_pointer)`(document)` | 가리키는 파일의 해시와, 그 파일이 이 줄이 넣으려던 것인지. 회차의 견줌(5단계)과 `live repair`(9단계)가 함께 쓴다 |
 
-- **파일.** [LEDGER_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#LEDGER_FILE_NAME)(`bundles.jsonl`), [HEAD_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#HEAD_FILE_NAME)(`bundles.head.json`). 권한은 600이고 링크는 따라가지 않는다. 읽는 쪽도 장부를 잠그므로, 쓰는 가운데의 줄과 머리 파일 사이를 보지 않는다.
+- **파일.** [LEDGER_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#LEDGER_FILE_NAME)(`bundles.jsonl`), [HEAD_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#HEAD_FILE_NAME)(`bundles.head.json`). 권한은 600이고 링크는 따라가지 않는다. 읽는 쪽도 장부를 잠그므로, 쓰는 가운데의 줄과 머리 파일 사이를 보지 않는다. 읽는 쪽은 잠금을 [READ_LOCK_SECONDS](../../../src/roboframework/trading/live_ledger.py#READ_LOCK_SECONDS)(5초)까지만 기다리고, 넘으면 모름(`LiveLedgerError`)이다. 다른 프로그램이 잠근 채 멈추어도 회차와 목표 만들기가 끝없이 서 있지 않게 하기 위해서다. 한 번 쓰는 일은 짧아 보통은 이 안에 풀린다. 쓰는 쪽은 한도 없이 기다린다.
 - **줄의 칸.** 표의 칸에 `number`(1부터), `previous`(앞줄의 `sha256`, 첫 줄은 0이 64개), `sha256`(그 칸을 뺀 줄의 해시)를 더한다. `planned`의 근거는 `month`(묶음)와 `reason`(현금) 가운데 하나만 있고 나머지는 `null`이다. `length`의 계좌는 `account`(`paper`, `live`)다. 이 코드가 쓰는 모양과 한 바이트라도 다르면 깨진 줄이다.
 - **쓸 때와 읽을 때의 규칙이 같다.** 맞지 않는 줄은 쓰지 않고 거절하고, 그런 줄이 있는 장부는 깨진 것이다.
   - `opened`는 첫 줄 하나뿐이다. `at`은 앞줄보다 앞설 수 없다.
