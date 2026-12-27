@@ -60,7 +60,7 @@ def test_create_args_always_lock_down(tmp_path) -> None:
     args = docker_create_args(_spec(tmp_path), folder, LABELS, VOLUME)
     assert args[:2] == ["docker", "create"]
     for pair in (
-        ["--network", "none"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"],
+        ["--pull", "never"], ["--network", "none"], ["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"],
         ["--user", "65534:65534"], ["--log-driver", "none"], ["--runtime", "runc"],
         ["--pids-limit", "256"], ["--memory", "8192m"], ["--memory-swap", "8192m"], ["--cpus", "4"],
         ["--ulimit", f"fsize={1024 * 1024 * 1024}:{1024 * 1024 * 1024}"],
@@ -117,6 +117,7 @@ def test_holder_mounts_the_volume_read_only(tmp_path) -> None:
     assert args[:2] == ["docker", "create"]
     assert _option(args, "--mount") == [f"type=volume,source={VOLUME},target=/out,readonly"]
     assert _option(args, "--user") == ["65534:65534"] and _option(args, "--network") == ["none"]
+    assert _option(args, "--pull") == ["never"]
     assert _option(args, "--workdir") == ["/"] and "--read-only" in args and "--interactive" in args
     assert _option(args, "--runtime") == ["runc"] and _option(args, "--cpus") == ["1"]
     small = holder_create_args(

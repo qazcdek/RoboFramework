@@ -12,6 +12,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: collection
     image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
     command: ["run", "realtime"]
     restart: unless-stopped
     init: true

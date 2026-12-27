@@ -77,6 +77,11 @@
   - 실행 단계에는 Rust와 C 링커가 없다. `/opt/venv`만 복사하므로 확장 모듈은 빌드된 파일(`.so`)로만 들어간다.
   - `.dockerignore`는 `rust/`를 넣고 빌드 결과 폴더 `rust/target/`을 뺀다.
 - 두 이미지의 이름은 환경 변수 `ROBOFRAMEWORK_COLLECTION_IMAGE`, `ROBOFRAMEWORK_GPU_IMAGE`로 바꿀 수 있다. 통합 테스트가 사용자의 이미지를 덮어쓰지 않게 시험용 이름을 주려고 둔다([7.2절](#72-컨테이너-통합-테스트)).
+- **우리 이미지의 이름을 밖에 묻지 않는다**: 두 이미지는 이 컴퓨터에서만 만들고 어느 저장소에도 올리지 않는다. 그런데 Compose는 `build`가 있어도 이미지가 없으면 만들기 앞에 그 이름을 Docker Hub에서 먼저 찾는다(`up`, `run`, `create`, `--no-build`여도). 이름이 밖으로 나가고, 남이 같은 이름으로 올린 이미지를 받아 돌릴 수도 있다. 그래서 `image`를 적은 모든 서비스에 `pull_policy: never`를 둔다.
+  - 이미지가 없으면 `up`, `run`, `create`는 묻지 않고 바로 만들고, `--no-build`면 `No such image`로 실패한다. 이미지가 있으면 앞과 같다. `build`(늘 다시 만듦)는 `run`마다 다시 만들어 쓰지 않는다.
+  - Compose가 컨테이너를 다시 만들지 정하는 해시(`docker compose config --hash '*'`)에는 이 값이 들지 않는다. 그래서 이 줄을 더해도 도는 서비스는 다시 만들어지지 않는다(2026-12-27, Compose v5.1.3에서 모든 구성과 덧댐의 묶음을 지어낸 값으로 비교).
+  - `docker run`과 `docker create`에는 구성이 듣지 않으므로 우리 이미지로 부를 때 `--pull never`를 준다. 기반 이미지(`python:3.12-slim` 등)와 9절의 시험용 공개 이미지는 밖에서 받아야 하므로 그대로다.
+  - 시험: [test_compose_files](../../../tests/unit/roboframework/services/test_compose_files.py)가 구성 파일과 명령의 글을, [통합 시험](../../../tests/integration/test_compose.py#test_a_missing_image_is_not_looked_for_outside)이 가짜 저장소로 진짜 Compose가 묻지 않는 것을 본다.
 - GPU 이미지의 기반도 `python:3.12-slim`이다. CUDA판 PyTorch가 CUDA 실행 라이브러리를 pip 패키지(`nvidia-*`)로 함께 설치하므로 `nvidia/cuda` 기반 이미지가 필요 없다. 드라이버의 라이브러리(`libcuda`)와 `nvidia-smi`는 NVIDIA Container Toolkit이 컨테이너를 띄울 때 넣는다. 그러려고 `NVIDIA_DRIVER_CAPABILITIES=compute,utility`를 둔다. 루트 파일 시스템이 읽기 전용이라 CUDA의 커널 캐시는 `CUDA_CACHE_PATH=/tmp/cuda-cache`(tmpfs)에 둔다.
 - GPU 이미지에 드라이버를 넣지 않으므로 컴퓨터의 드라이버가 CUDA 13을 지원해야 한다(580 이상, [9.2절](#92-드라이버)).
 
@@ -105,6 +110,7 @@ Compose 프로젝트 이름은 `roboframework`이고, 서비스는 `training`(�
 | --- | --- | --- |
 | `build` | 컨텍스트 `..`(저장소 루트), `dockerfile: deploy/Dockerfile`, `target: gpu` | 3절 |
 | `image` | `${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}` | 두 서비스와 실험이 같은 이미지를 쓴다. |
+| `pull_policy` | `never` | 우리 이미지의 이름을 밖에 묻지 않는다(3절). `image`를 적은 다른 구성도 모두 같다. |
 | `command` | `run training`, `run inference` | 6절 |
 | `restart` | `unless-stopped` | 프로세스가 죽으면(종료 코드와 상관없이) Docker가 다시 띄운다. Docker 데몬이 다시 켜져도 다시 띄운다. 사용자가 `docker compose stop`으로 멈춘 것만 다시 띄우지 않는다. |
 | `init` | `true` | Docker의 init 프로세스가 PID 1이 되어 신호를 서비스에 넘기고 좀비 프로세스를 거둔다. 서비스 프로세스가 죽으면 init도 끝나 컨테이너가 끝나고 재시작 정책이 적용된다. |
@@ -343,6 +349,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | --- | --- |
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
+| [test_compose_files](../../../tests/unit/roboframework/services/test_compose_files.py) | 3절: 이미지를 쓰는 모든 구성에 `pull_policy: never`가 있고, 구성·설치 스크립트·이 문서의 `docker run`과 `docker create`가 우리 이미지에 `--pull never`를 준다 |
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
@@ -393,6 +400,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | 테스트 | GPU | 검증하는 동작 |
 | --- | --- | --- |
 | [test_engine_config_requests_the_gpu_without_keys_or_ports](../../../tests/integration/test_compose.py#test_engine_config_requests_the_gpu_without_keys_or_ports) | 필요 없음 | 4절 구성이 `docker compose config`를 통과하고, GPU 이미지와 GPU 요청, `ROBOFRAMEWORK_DEVICE=cuda`가 있으며 키·포트·볼륨이 없음 |
+| [test_a_missing_image_is_not_looked_for_outside](../../../tests/integration/test_compose.py#test_a_missing_image_is_not_looked_for_outside) | 필요 없음 | 3절: 없는 이미지로 모든 구성의 `create`와 `up`을 `--no-build`로 불러도 이 컴퓨터의 가짜 저장소에 요청이 오지 않는다. `--pull missing`을 주면 요청이 온다(가짜 저장소가 듣는다는 확인) |
 | [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 켤 수집을 비워 넘겨 기본값(공시 포함)을 서비스가 정하게 하고 DART 키 자리를 두며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음. 키 저장소의 경로는 컨테이너 경로이고 붙이지는 않음 |
 | [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
 | [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
@@ -1007,7 +1015,7 @@ Ubuntu에서 확인하는 순서다. 저장소 루트에서 차례로 하고, �
 3. 컨테이너 밖의 GPU: `uv run --extra cnn --extra trees python -m roboframework.services gpu-check`가 `모두 GPU를 쓴다.`를 쓰고 `0`으로 끝난다.
 4. 컨테이너 통합 테스트: `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration`이 건너뛰는 것 없이 통과한다(GPU 이미지를 시험용 이름 `roboframework-gpu:it`로 만든다).
 5. 컨테이너 안의 GPU: `docker compose -f deploy/compose.yaml run --rm training gpu-check`가 `0`으로 끝난다.
-6. GPU를 주지 않으면 알리는지: `docker run --rm roboframework-gpu:local gpu-check`가 `CPU로 바꾸지 않았다`를 쓰고 `1`로 끝난다.
+6. GPU를 주지 않으면 알리는지: `docker run --rm --pull never roboframework-gpu:local gpu-check`가 `CPU로 바꾸지 않았다`를 쓰고 `1`로 끝난다.
 7. 실험: `.env`에 `ROBOFRAMEWORK_EXPERIMENTS_DIR`과 `ROBOFRAMEWORK_JOURNAL_DIR`을 적고 4.2절의 `run`으로 작은 실험 하나를 돌린다. 시도 기록에 새 시도가 생기고 그 파일의 주인이 사용자이며, 데이터 폴더의 파일이 바뀌지 않았는지 본다.
 8. 수집과 다시 켜기: 10.4절로 수집을 새 이미지로 바꾸고, `sudo reboot` 뒤 로그인하지 않고 몇 분 기다렸다가 `docker compose --env-file .env -f deploy/compose.collection.yaml ps`가 `healthy`이고 `exec collection python -m roboframework.services status`의 첫 줄이 `수집 서비스: 켜져 있음`인지 본다. 데이터 폴더에 새로 생긴 파일의 주인이 사용자인지 `ls -ln`으로 본다.
 

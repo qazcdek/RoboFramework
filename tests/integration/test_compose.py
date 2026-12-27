@@ -9,13 +9,16 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +195,80 @@ def test_engine_config_requests_the_gpu_without_keys_or_ports() -> None:
         assert service["deploy"]["resources"]["reservations"]["devices"] == GPU_REQUEST
         for absent in ("env_file", "secrets", "ports", "volumes", "devices"):
             assert absent not in service, f"{name} must not have {absent}"
+
+
+@pytest.fixture
+def fake_registry() -> Iterator[tuple[str, list[str]]]:
+    """이 컴퓨터에서만 듣는 가짜 이미지 저장소의 주소와, 받은 요청의 경로. 무엇을 물어도 없다고 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#3-이미지
+    """
+    asked: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"localhost:{server.server_port}", asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (COMPOSE_FILE,),
+        (COLLECTION_FILE,),
+        (EXPERIMENTS_FILE,),
+        (HOMEWORK_FILE,),
+        (REALTIME_FILE,),
+        (TRADING_FILE, TRADING_FEEDBACK_FILE),
+    ],
+    ids=lambda files: files[-1].stem,
+)
+def test_a_missing_image_is_not_looked_for_outside(
+    files: tuple[Path, ...], tmp_path: Path, fake_registry: tuple[str, list[str]]
+) -> None:
+    """없는 이미지로 띄워도 저장소에 이름을 묻지 않는다. 이름이 이 컴퓨터의 주소라 막기가 풀려도 밖으로 나가지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#3-이미지
+    """
+    address, asked = fake_registry
+    text = "".join(file.read_text() for file in files)
+    env = {name: str(tmp_path / name.lower()) for name in re.findall(r"\$\{([A-Z_]+):\?", text)}
+    env |= {name: f"{address}/it-missing:x" for name in TEST_IMAGES}
+    env["TELEGRAM_CHAT_ID"] = "1"
+    # 저장소 루트의 .env를 읽지 않게 빈 파일을 준다.
+    (tmp_path / "empty.env").touch()
+    project = ("compose", "--env-file", str(tmp_path / "empty.env"), "-p", _project_name())
+    project += tuple(argument for file in files for argument in ("-f", str(file)))
+    # 붙일 자리가 없으면 이미지를 찾기 앞에 멈추므로 구성이 말하는 자리를 임시 폴더 안에 만들어 준다.
+    config = json.loads(run_docker(*project, "config", "--format", "json", env=env).stdout)
+    for service in config["services"].values():
+        for source in (Path(volume["source"]) for volume in service.get("volumes", [])):
+            if source.is_relative_to(tmp_path):
+                (source.parent if source.suffix else source).mkdir(parents=True, exist_ok=True)
+                if source.suffix:
+                    source.touch()
+    try:
+        for command in (("create", "--no-build"), ("up", "--no-build", "--detach")):
+            done = run_docker(*project, *command, env=env, check=False)
+            assert done.returncode != 0 and "No such image" in done.stderr, done.stderr
+            assert asked == []
+        run_docker(*project, "create", "--no-build", "--pull", "missing", env=env, check=False)
+        assert asked != []
+    finally:
+        run_docker(*project, "down", "--remove-orphans", env=env, check=False)
 
 
 def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> None:
@@ -396,11 +473,11 @@ def test_collection_image_runs_without_gpu_or_training_libraries(tmp_path: Path)
     project = ComposeProject(COLLECTION_FILE, _project_name(), env)
     try:
         project.compose("build")
-        status = project.compose("run", "--rm", "collection", "status")
+        status = project.compose("run", "--rm", "--pull", "never", "collection", "status")
         assert "꺼져 있음" in status.stdout
         for library in ("torch", "xgboost"):
             found = project.compose(
-                "run", "--rm", "--entrypoint", "python", "collection", "-c", f"import {library}",
+                "run", "--rm", "--pull", "never", "--entrypoint", "python", "collection", "-c", f"import {library}",
                 check=False,
             )
             assert found.returncode != 0
@@ -433,7 +510,7 @@ def test_images_carry_the_built_rust_extension_without_rust(
     )
 
     found = run_docker(
-        "run", "--rm", "--entrypoint", "python", TEST_IMAGES[image], "-W", "error", "-c", script
+        "run", "--rm", "--pull", "never", "--entrypoint", "python", TEST_IMAGES[image], "-W", "error", "-c", script
     )
 
     assert found.stdout.strip() == "True [None, None, None, None]"
@@ -477,7 +554,7 @@ def test_gpu_check_fails_loudly_without_a_gpu() -> None:
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
     found = run_docker(
-        "run", "--rm", TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"], "gpu-check", check=False
+        "run", "--rm", "--pull", "never", TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"], "gpu-check", check=False
     )
 
     assert found.returncode == 1
@@ -500,7 +577,7 @@ def test_experiments_container_reads_data_and_writes_only_the_journal(tmp_path: 
         "python -m roboframework.experiments --help >/dev/null && echo experiments-ok"
     )
     try:
-        found = project.compose("run", "--rm", "--entrypoint", "sh", "experiments", "-c", script)
+        found = project.compose("run", "--rm", "--pull", "never", "--entrypoint", "sh", "experiments", "-c", script)
     finally:
         project.compose("down", "--remove-orphans", "--timeout", "10", check=False)
 
@@ -1132,7 +1209,7 @@ def test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys(tmp_
     )
     try:
         run_docker("compose", *files, "-p", name, "build", "feedback", env=env)
-        done = run_docker("compose", *files, "-p", name, "run", "--rm", "--no-deps", "--entrypoint", "python",
+        done = run_docker("compose", *files, "-p", name, "run", "--rm", "--no-deps", "--pull", "never", "--entrypoint", "python",
                           "feedback", "-c", check, env=env)
     finally:
         run_docker("compose", *files, "-p", name, "down", "--remove-orphans", "--timeout", "10", env=env,

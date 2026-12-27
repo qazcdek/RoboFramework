@@ -27,6 +27,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: collection
     image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
     entrypoint: ["python", "-m", "roboframework.feedback"]
     command: ["run"]
     healthcheck:

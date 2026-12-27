@@ -3,16 +3,30 @@
 @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
 """
 
+import hashlib
 import re
 import tomllib
 from pathlib import Path
 
-from roboframework.isolation import SANDBOX_IMAGE
+import pytest
+
+from roboframework.isolation import (
+    SANDBOX_IMAGE,
+    CommandHost,
+    CommandResult,
+    SandboxRefused,
+    SandboxUnavailable,
+    image_id,
+)
 from roboframework.isolation.session import SESSION_HELPER
 
 ROOT = Path(__file__).resolve().parents[4]
 DEPLOY = ROOT / "deploy"
 DOCKERFILE = (DEPLOY / "sandbox.Dockerfile").read_text(encoding="utf-8")
+# 이미지의 판마다 든 것의 해시. 앞의 줄은 고치지 않고 새 판의 줄을 더한다.
+VERSIONS = {
+    "roboframework-sandbox:2": "09dbf311deef8f3e19fe1df3debef0977098782fba53546e826905cb590e1d9a",
+}
 LINES = [line for line in DOCKERFILE.splitlines() if line and not line.startswith("#")]
 
 
@@ -51,6 +65,48 @@ def test_the_packages_are_the_locked_ones() -> None:
     wheels = {wheel["hash"] for wheel in _locked()["wheels"] if re.search(r"-cp312-cp312-manylinux\S*_(x86_64|aarch64)\.whl$", wheel["url"])}
     assert set(re.findall(r"--hash=(\S+)", text)) == wheels and len(wheels) == 2
     assert "--require-hashes" in DOCKERFILE and "--only-binary :all:" in DOCKERFILE and "--no-deps" in DOCKERFILE
+
+
+def test_the_version_is_tied_to_what_is_inside() -> None:
+    """Dockerfile, 꾸러미 목록, 세션 도우미 가운데 하나라도 바뀌면 이미지의 판도 올려야 한다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    files = ("deploy/sandbox.Dockerfile", "deploy/sandbox-requirements.txt", "src/roboframework/isolation/session_helper.py")
+    found = hashlib.sha256(b"".join(hashlib.sha256((ROOT / name).read_bytes()).digest() for name in files)).hexdigest()
+    assert VERSIONS.get(SANDBOX_IMAGE) == found, "raise SANDBOX_IMAGE, build the new image, and add its line to VERSIONS"
+    assert len(set(VERSIONS.values())) == len(VERSIONS)
+
+
+class _Host(CommandHost):
+    def __init__(self, result: CommandResult | None) -> None:
+        self.result = result
+        self.calls: list[list[str]] = []
+
+    def run(self, args, timeout=0.0) -> CommandResult:
+        self.calls.append(list(args))
+        if self.result is None:
+            raise FileNotFoundError(args[0])
+        return self.result
+
+
+def test_image_id_asks_only_the_local_docker() -> None:
+    """이름표의 ID는 `docker image inspect` 하나로 얻는다. 없는 이미지, 이상한 답, docker 없음은 `SandboxUnavailable`이고, 옵션처럼 보이는 이름은 docker를 부르기 전에 거부한다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    value = "sha256:" + "0a" * 32
+    host = _Host(CommandResult(0, value + "\n"))
+    assert image_id(host=host) == value
+    assert host.calls == [["docker", "image", "inspect", "--format", "{{.Id}}", SANDBOX_IMAGE]]
+    for result in (CommandResult(1, "", "Error: No such image: x"), CommandResult(0, "0a0a\n"), CommandResult(0, f"{value}\n{value}\n"), None):
+        with pytest.raises(SandboxUnavailable):
+            image_id(host=_Host(result))
+    host = _Host(CommandResult(0, value))
+    for name in ("--format", "a b", ""):
+        with pytest.raises(SandboxRefused):
+            image_id(name, host=host)
+    assert host.calls == []
 
 
 def _locked() -> dict:

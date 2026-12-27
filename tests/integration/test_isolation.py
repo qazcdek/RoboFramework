@@ -23,6 +23,8 @@ from roboframework.isolation import (
     SandboxProtocolError,
     SandboxSpec,
     SandboxTimeout,
+    SandboxUnavailable,
+    image_id,
     open_session,
     run_once,
     session_command,
@@ -317,6 +319,8 @@ found = {
     "project": sorted(os.path.join(at, name) for top in ("/usr", "/opt", "/etc", "/home", "/root", "/srv", "/var")
                       for at, folders, files in os.walk(top) for name in folders + files if "roboframework" in name.lower()),
     "opt": sorted(os.path.join(at, name) for at, _, files in os.walk("/opt") for name in files),
+    "set_id": sorted(os.path.join(at, name) for at, folders, files in os.walk("/") if not at.startswith(("/proc", "/sys", "/dev"))
+                     for name in folders + files if os.lstat(os.path.join(at, name)).st_mode & 0o6000),
     "encoding": sys.getfilesystemencoding(),
 }
 values = numpy.random.default_rng(0).normal(size=(300, 300))
@@ -337,7 +341,7 @@ def test_the_image_has_only_the_helper_and_numpy(tmp_path) -> None:
     assert config["Labels"] == {"org.roboframework.project": "roboframework"}
     assert config["User"] == "65534:65534" and not config.get("Entrypoint") and not config.get("Volumes")
     helper = subprocess.run(
-        ["docker", "run", "--rm", "--name", f"{PREFIX}-helper", "--network", "none", "--read-only", IMAGE, "cat", SESSION_HELPER],
+        ["docker", "run", "--rm", "--pull", "never", "--name", f"{PREFIX}-helper", "--network", "none", "--read-only", IMAGE, "cat", SESSION_HELPER],
         capture_output=True, check=True, timeout=60)
     assert helper.stdout == Path(session_helper.__file__).read_bytes(), "build the image again with a new version"
     code = tmp_path / "agent"
@@ -351,7 +355,57 @@ def test_the_image_has_only_the_helper_and_numpy(tmp_path) -> None:
     _check_nothing_left(work)
     assert found.pop("env") == ["HOME", "HOSTNAME", "LC_CTYPE", "PATH"]
     assert found == {"uid": [65534, 65534], "packages": ["numpy"], "modules": [], "programs": [], "project": [],
-                     "opt": [SESSION_HELPER], "encoding": "utf-8", "solved": True}
+                     "opt": [SESSION_HELPER], "set_id": [], "encoding": "utf-8", "solved": True}
+
+
+def _spec_of(tmp_path: Path, image: str) -> tuple[SandboxSpec, dict[str, str]]:
+    code = tmp_path / "agent"
+    code.mkdir(exist_ok=True)
+    (code / "main.py").write_text("open('/out/result.json', 'w').write('1')")
+    spec = SandboxSpec(
+        image=image, command=("python", "main.py"), code_source=code, work_root=tmp_path / "home" / "sandbox", name_prefix=PREFIX,
+        limits=SandboxLimits(wall_seconds=60, answer_seconds=30, memory_mb=512, tmp_mb=16, output_mb=64, file_mb=32))
+    return spec, {"HOME": str(tmp_path / "home")}
+
+
+def test_a_missing_image_is_not_looked_for_outside(tmp_path) -> None:
+    """없는 이미지는 밖에 묻지 않고 `SandboxUnavailable`이다. 이름의 저장소가 이 컴퓨터의 닫힌 포트라, 묻는다면 연결 오류가 나고 이름이 밖으로 나가지도 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    missing = "localhost:1/iso-test:missing"
+    spec, env = _spec_of(tmp_path, missing)
+    for call in (lambda: run_once(spec, {}, environ=env), lambda: open_session(spec, environ=env), lambda: image_id(missing)):
+        with pytest.raises(SandboxUnavailable, match="No such image") as raised:
+            call()
+        assert "connect" not in str(raised.value) and "pull" not in str(raised.value)
+    _check_nothing_left(spec.work_root)
+
+
+def test_an_image_id_keeps_running_after_the_name_moves(tmp_path) -> None:
+    """이름표를 다른 이미지에 옮겨도 앞서 얻은 ID로는 그 이미지가 돈다. 이름표로 부르면 옮긴 이미지라 돌지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    import uuid
+
+    name = f"iso-test-{uuid.uuid4().hex[:8]}:moved"
+    empty = subprocess.run(["docker", "import", "-"], input=b"\0" * 10240, capture_output=True, check=True).stdout.decode().strip()
+    try:
+        subprocess.run(["docker", "tag", IMAGE, name], check=True)
+        pinned = image_id(name)
+        assert pinned == image_id(IMAGE) and pinned.startswith("sha256:")
+        subprocess.run(["docker", "tag", empty, name], check=True)
+        assert image_id(name) == empty
+        spec, env = _spec_of(tmp_path, pinned)
+        assert run_once(spec, {}, environ=env).outputs["result.json"] == b"1"
+        moved, _ = _spec_of(tmp_path, name)
+        with pytest.raises(SandboxUnavailable):
+            run_once(moved, {}, environ=env)
+        _check_nothing_left(spec.work_root)
+    finally:
+        subprocess.run(["docker", "image", "rm", name], capture_output=True, check=False)
+        subprocess.run(["docker", "image", "rm", empty], capture_output=True, check=False)
 
 
 def test_memory_limit_is_oom(sandbox) -> None:
@@ -721,7 +775,7 @@ def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_sessi
     live = agent_session()
     foreign = f"{PREFIX}-foreign-{uuid.uuid4().hex[:8]}"
     made = subprocess.run(
-        ["docker", "create", "--name", foreign, "--label", "org.roboframework.sandbox.deadline=0",
+        ["docker", "create", "--pull", "never", "--name", foreign, "--label", "org.roboframework.sandbox.deadline=0",
          "--network", "none", "--entrypoint", "true", IMAGE],
         capture_output=True, text=True, check=False,
     )

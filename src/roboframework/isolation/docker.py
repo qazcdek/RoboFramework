@@ -31,7 +31,7 @@ from .errors import (
     SandboxUnavailable,
 )
 from .folders import OutputArchive, RunFolder, claim_work_root, unpack_outputs
-from .limits import SandboxLimits, SandboxSpec, check_work_root, require_host
+from .limits import SANDBOX_IMAGE, SandboxLimits, SandboxSpec, check_work_root, require_host, require_image_name
 from .owners import owner_mark, reserve_run
 from .reaper import DEADLINE_LABEL, LABEL, OWNER_LABEL, reap_quietly
 
@@ -43,6 +43,7 @@ HOLDER_MEMORY_MB = 256
 HOLDER_CPUS = 1.0
 TAIL_BYTES = 4096
 _MiB = 1024 * 1024
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _VOLUME_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}")
 _LOG = logging.getLogger(__name__)
 
@@ -146,6 +147,23 @@ def clean_text(data: bytes) -> str:
     )
 
 
+def image_id(name: str = SANDBOX_IMAGE, *, host: CommandHost | None = None) -> str:
+    """이름표가 지금 가리키는 이미지의 ID(`sha256:…`). `SandboxSpec.image`에 주면 이름표를 옮겨도 그 이미지로만 돈다.
+
+    이 컴퓨터의 docker에만 묻는다. 이미지가 없으면 `SandboxUnavailable`, 이름의 꼴이 틀리면 `SandboxRefused`다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    require_image_name(name)
+    found = _call(host or CommandHost(), ["docker", "image", "inspect", "--format", "{{.Id}}", name])
+    if found.returncode != 0:
+        raise SandboxUnavailable(f"cannot find the image {name}: {_last_line(found.stderr)}")
+    value = found.stdout.strip()
+    if not _IMAGE_ID.fullmatch(value):
+        raise SandboxUnavailable(f"docker gave no image ID for {name}")
+    return value
+
+
 def volume_create_args(volume: str, limits: SandboxLimits, labels: Mapping[str, str]) -> list[str]:
     """출력 볼륨을 만드는 인자(3.4). 크기와 파일 수를 커널(tmpfs)이 막는다.
 
@@ -179,6 +197,7 @@ def docker_create_args(
     file_bytes = limits.file_mb * _MiB
     args = [
         "docker", "create",
+        "--pull", "never",  # 없는 이미지의 이름을 밖(Docker Hub)에 묻지 않는다
         "--name", folder.name,
         "--interactive",
         "--init",
@@ -228,6 +247,7 @@ def holder_create_args(
     })
     args = [
         "docker", "create",
+        "--pull", "never",
         "--name", name,
         "--interactive",
         "--network", "none",

@@ -19,7 +19,7 @@ TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
 SUPABASE_SESSION_ENV = "ROBOFRAMEWORK_SUPABASE_SESSION"
 # 에이전트 코드를 돌리는 이미지(deploy/sandbox.Dockerfile). 든 것이 바뀌면 판을 올린다.
 # @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
-SANDBOX_IMAGE = "roboframework-sandbox:1"
+SANDBOX_IMAGE = "roboframework-sandbox:2"
 CONTAINER_MARKERS = (Path("/.dockerenv"), Path("/run/.containerenv"))
 RUNTIMES = ("runc", "runsc")
 DEFAULT_OUTPUTS = ("result.json", "*.safetensors", "*.npy")
@@ -95,8 +95,7 @@ class SandboxSpec:
     outputs: tuple[str, ...] = DEFAULT_OUTPUTS
 
     def __post_init__(self) -> None:
-        if not isinstance(self.image, str) or not _IMAGE.fullmatch(self.image):
-            raise SandboxRefused(f"bad image name {self.image!r}")
+        require_image_name(self.image)
         command = self.command
         if not isinstance(command, tuple) or not command:
             raise SandboxRefused("command must be a non-empty tuple")
@@ -115,6 +114,15 @@ class SandboxSpec:
             isinstance(item, str) and _OUTPUT_PATTERN.fullmatch(item) for item in self.outputs
         ):
             raise SandboxRefused("outputs must be name patterns of letters, digits, '._-', '*' and '?'")
+
+
+def require_image_name(name: object) -> None:
+    """이미지의 이름표나 ID(`sha256:…`)의 꼴인지 본다. 옵션처럼 보이거나 공백이 들면 `SandboxRefused`다.
+
+    @doc: knowledge/semantic/design/Isolation.md#41-값
+    """
+    if not isinstance(name, str) or not _IMAGE.fullmatch(name):
+        raise SandboxRefused(f"bad image name {name!r}")
 
 
 def default_work_root(environ: Mapping[str, str]) -> Path:
