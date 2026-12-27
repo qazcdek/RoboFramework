@@ -7,6 +7,7 @@
 import json
 import os
 import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from roboframework.secrets import LIVE_ORDER_NAMES, SecretPaths, SecretStore, load_key
+from roboframework.services import live_check
 from roboframework.trading import live_commands, live_ledger, terminal
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
 from roboframework.trading.live_permit import (
@@ -224,7 +226,7 @@ def test_the_pair_is_made_once(folder: Path) -> None:
 
 @pytest.fixture
 def desk(make_world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """기계가 지금 볼 수 있는 조건을 모두 갖춘 자리와, 정해 둔 답을 하는 사람. docker는 가짜다.
+    """기계가 지금 볼 수 있는 조건을 모두 갖춘 자리와, 정해 둔 답을 하는 사람. docker와 live-check의 답은 가짜다.
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
@@ -253,6 +255,7 @@ def desk(make_world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleN
     monkeypatch.setattr(terminal, "ask", ask)
     called: list[str] = []
     monkeypatch.setattr(live_commands, "read_image_release", lambda image: called.append(image) or (IMAGE, 1))
+    monkeypatch.setattr(live_check, "live_check_problem", lambda environ: None)
     file = folders["permits"] / PERMIT_FILE_NAME
 
     def permit(level: str = "read", **changes: str) -> int:
@@ -299,6 +302,103 @@ def test_what_the_machine_can_see(desk) -> None:
     limits = Path(env["ROBOFRAMEWORK_RISK_SETTINGS"])
     limits.write_text(limits.read_text(encoding="utf-8").replace('max_total_loss = "0.15"\n', ""), encoding="utf-8")
     assert wrong(PermitLevel.READ, env) == ["실전 한도"]
+
+
+def _fails(environ: object) -> None:
+    raise RuntimeError("98765432")
+
+
+def _only_what_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 아직 볼 수 없는 조건과 첫 받아들이기를 지난 때를 흉내 낸다.
+    monkeypatch.setattr(live_commands, "NOT_BUILT", {})
+    seen = {name: tuple(item for item in names if item in ("live_check", "keys", "ledger", "limits"))
+            for name, names in live_commands._CONDITIONS.items()}  # fmt: skip
+    monkeypatch.setattr(live_commands, "_CONDITIONS", seen)
+
+
+@pytest.mark.parametrize("problem", ["문제: 같은 폴더", "", 1, _fails])
+def test_selling_goes_on_only_when_a_person_says_so(desk, problem: object, monkeypatch, capsys) -> None:
+    """sell은 live-check가 어긋나도 까닭을 보이고 `sell anyway`를 친 사람에게만 만든다. 다른 조건은 그대로 막는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#32-허가-파일
+    """
+    _only_what_is_built(monkeypatch)
+    check = problem if callable(problem) else lambda environ: problem
+    monkeypatch.setattr(live_check, "live_check_problem", check)
+    rest = ["5432", "확인", "보았다"]
+    for answer in ("", "확인", "sell", "Sell anyway", "y"):
+        desk.answers[:] = [answer, *rest]
+        assert desk.permit("sell") == 1 and desk.answers == rest and not desk.file.exists()
+    assert desk.called == []
+    # 다른 조건이 어긋나면 묻지도 않는다.
+    desk.asked.clear()
+    store = desk.world.env["ROBOFRAMEWORK_SECRETS_FILE"]
+    desk.world.env["ROBOFRAMEWORK_SECRETS_FILE"] = str(desk.file)
+    assert desk.permit("sell") == 1 and desk.asked == []
+    desk.world.env["ROBOFRAMEWORK_SECRETS_FILE"] = store
+    monkeypatch.setattr(terminal, "is_terminal", lambda: False)
+    assert desk.permit("sell") == 1 and desk.asked == [] and not desk.file.exists()
+    monkeypatch.setattr(terminal, "is_terminal", lambda: True)
+    capsys.readouterr()
+    desk.answers[:] = ["sell anyway", *rest]
+    assert desk.permit("sell") == 0 and desk.file.exists() and desk.answers == []
+    shown = capsys.readouterr().out
+    assert "[안 됨] 모의와 실전" in shown and (not isinstance(problem, str) or problem in shown)
+
+
+@pytest.mark.parametrize("level", PermitLevel)
+def test_every_permit_asks_the_live_check(desk, level: PermitLevel, monkeypatch, capsys) -> None:
+    """다른 조건이 모두 지나도 live-check의 답이 None일 때만 묻지 않고 지나간다. 부를 때마다 명령의 환경으로 새로 본다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    assert "live_check" not in live_commands.NOT_BUILT
+    _only_what_is_built(monkeypatch)
+    # sell만 한 번 묻는다. 여기서는 그 답을 비운다.
+    refused = 1 if level is PermitLevel.SELL else 0
+    answers = ["5432", *["확인", "보았다"] * len(CONFIRMATIONS[level])]
+    for answer in ("모름: 까닭", "", " ", False, True, 0, 1, [], ("",)):
+        monkeypatch.setattr(live_check, "live_check_problem", lambda environ, answer=answer: answer)
+        desk.answers[:] = [""] * refused
+        assert desk.permit(level.value) == 1, answer
+    monkeypatch.setattr(live_check, "live_check_problem", _fails)
+    capsys.readouterr()
+    desk.answers[:] = [""] * refused
+    assert desk.permit(level.value) == 1
+    shown = capsys.readouterr().out
+    assert "RuntimeError" in shown and "98765432" not in shown
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "roboframework.services.live_check", None)
+        desk.answers[:] = [""] * refused
+        assert desk.permit(level.value) == 1 and "ModuleNotFoundError" in capsys.readouterr().out
+    assert len(desk.asked) == 11 * refused and desk.called == [] and not desk.file.exists()
+    given: list[object] = []
+    monkeypatch.setattr(live_check, "live_check_problem", given.append)
+    for count in (1, 2):
+        desk.answers[:] = answers
+        assert desk.permit(level.value) == 0 and desk.file.exists() and len(given) == count
+    assert all(environ["ROBOFRAMEWORK_LIVE_PERMIT_DIR"] == str(desk.file.parent) for environ in given)
+
+
+def test_the_real_live_check_refuses_without_the_paper_settings(make_world, tmp_path: Path) -> None:
+    """진짜 live-check를 부른다. 모의의 설정을 적지 않았으면 모름이라 지나지 못한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    environ = make_world("live", "live").env | {"HOME": str(tmp_path)}
+    environ.pop(live_check.PAPER_ENV_FILE_ENV, None)
+    found = [item for item in live_commands.conditions(PermitLevel.READ, environ) if "live-check" in item.text]
+    assert len(found) == 1 and found[0].problem == live_check.live_check_problem(environ) and found[0].problem
+
+
+def test_the_paper_commands_do_not_load_the_live_check() -> None:
+    """주문 명령을 불러오는 것만으로는 live-check의 모듈을 올리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
+    code = "import sys, roboframework.trading.cli; print('roboframework.services.live_check' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False"
 
 
 def test_a_permit_when_every_condition_is_seen(desk, monkeypatch, capsys) -> None:

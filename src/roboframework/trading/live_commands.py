@@ -36,20 +36,25 @@ from roboframework.trading.live_permit import (
 # @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 NOT_BUILT: Mapping[str, str] = {
     "rehearsal": "가짜 증권사로 한 연습을 모두 지났다(11단계)",
-    "live_check": "띄우기 앞의 확인 live-check를 지났다",
     "trial_runs": "read 허가로 시험 회차를 세 거래일 마쳤다",
     "bundle_qualified": "장부의 묶음이 오늘도 자격이 있다(9단계)",
     "approved_days": "승인해서 탈 없이 매매한 날이 정한 수를 채웠다",
     "release_days": "그 가운데 지금의 번호로 매매한 날이 세 거래일 이상이다",
 }
 _CONDITIONS: Mapping[PermitLevel, tuple[str, ...]] = {
-    PermitLevel.READ: ("rehearsal", "keys", "ledger", "limits", "live_check"),
-    PermitLevel.ASK: ("rehearsal", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs"),
-    PermitLevel.RUN: (
-        "rehearsal", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs", "approved_days", "release_days",
+    PermitLevel.READ: ("rehearsal", "live_check", "keys", "ledger", "limits"),
+    PermitLevel.ASK: (
+        "rehearsal", "live_check", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs",
     ),  # fmt: skip
-    PermitLevel.SELL: ("rehearsal", "keys", "adopted"),
+    PermitLevel.RUN: (
+        "rehearsal", "live_check", "keys", "ledger", "limits", "adopted", "bundle_qualified", "trial_runs", "approved_days",
+        "release_days",
+    ),  # fmt: skip
+    PermitLevel.SELL: ("rehearsal", "live_check", "keys", "adopted"),
 }
+# 모두 파는 길은 설정이 어긋난 날에 가장 필요하므로 sell만 live-check를 사람이 넘길 수 있다.
+_CAN_OVERRIDE = {(PermitLevel.SELL, "live_check")}
+_SELL_ANYWAY = "sell anyway"
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _PRINT_RELEASE = "from roboframework.trading.live_release import LIVE_RELEASE; print(LIVE_RELEASE)"
 _DOCKER_SECONDS = 60
@@ -63,11 +68,14 @@ class _NotMade(Exception):
 class Condition:
     """허가의 조건 하나. problem이 None이면 지난 것이고, 글이면 어긋나거나 모르는 까닭이다.
 
+    can_override가 참이면 지나지 못해도 사람이 `sell anyway`를 쳐서 넘길 수 있다.
+
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
 
     text: str
     problem: str | None
+    can_override: bool = False
 
 
 def add_parser(commands: argparse._SubParsersAction) -> None:
@@ -111,6 +119,7 @@ def conditions(level: PermitLevel, environ: Mapping[str, str]) -> tuple[Conditio
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
     checks: Mapping[str, tuple[str, Callable[[Mapping[str, str]], str | None]]] = {
+        "live_check": ("모의와 실전의 설정이 겹치지 않는다(live-check)", _live_check_problem),
         "keys": ("실전 주문용 키 셋을 읽고 계좌의 확인값을 셈할 수 있다", _keys_problem),
         "ledger": ("실전 장부가 열려 있다", _ledger_problem),
         "limits": ("실전 한도 파일에 빠진 것이 없다", _limits_problem),
@@ -122,7 +131,7 @@ def conditions(level: PermitLevel, environ: Mapping[str, str]) -> tuple[Conditio
             found.append(Condition(NOT_BUILT[name], "아직 볼 수 없어 모른다"))
         else:
             text, check = checks[name]
-            found.append(Condition(text, check(environ)))
+            found.append(Condition(text, check(environ), (level, name) in _CAN_OVERRIDE))
     return tuple(found)
 
 
@@ -163,8 +172,11 @@ def _make(args: argparse.Namespace, environ: Mapping[str, str], now: datetime) -
     found = conditions(level, environ)
     for item in found:
         print(f"[{'지남' if item.problem is None else '안 됨'}] {item.text}" + (f": {item.problem}" if item.problem else ""))
-    if any(item.problem is not None for item in found):
+    failed = [item for item in found if item.problem is not None]
+    if any(not item.can_override for item in failed):
         raise _NotMade("지나지 못했거나 모르는 조건이 있어 허가를 만들지 않았다")
+    if failed and terminal.ask(f"위의 문제를 두고도 모두 팔려면 '{_SELL_ANYWAY}'라고 친다: ") != _SELL_ANYWAY:
+        raise _NotMade("문제를 두고 팔겠다고 하지 않아 허가를 만들지 않았다")
     folder = permit_folder(environ)
     previous = previous_release(folder)
     image, release = read_image_release(args.image)
@@ -206,6 +218,19 @@ def _until(text: str) -> date:
         return date.fromisoformat(text)
     except ValueError:
         raise _NotMade("--until은 YYYY-MM-DD다") from None
+
+
+def _live_check_problem(environ: Mapping[str, str]) -> str | None:
+    # 모의 명령은 이 모듈을 올리지 않는다. 답이 None일 때만 지난 것이고, 나머지는 불러오기 실패까지 모두 거절이다.
+    try:
+        from roboframework.services.live_check import live_check_problem
+
+        problem = live_check_problem(environ)
+    except Exception as error:
+        return f"live-check를 돌리지 못했다: {type(error).__name__}"
+    if problem is None:
+        return None
+    return problem if isinstance(problem, str) and problem.strip() else "live-check의 답을 알 수 없다"
 
 
 def _keys_problem(environ: Mapping[str, str]) -> str | None:
