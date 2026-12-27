@@ -239,6 +239,12 @@ def test_the_clock_waits_for_a_round_and_never_goes_back(box: practice_box.Box, 
 
     @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
     """
+    class NoonClock(datetime):
+        @classmethod
+        def now(cls, tz=None) -> datetime:
+            return NOON.replace(tzinfo=None) if tz is None else NOON.astimezone(tz)
+
+    monkeypatch.setattr(practice_box, "datetime", NoonClock)
     box.shift_file.parent.mkdir(parents=True)
     box.set_clock(AT, is_first=True)
     calls, running = [], ["7 python -m roboframework.trading fills", "", "8 python -m roboframework.experiments targets", "", "", ""]
