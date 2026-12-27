@@ -75,14 +75,26 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
-    """임시 폴더에 만든 두 계좌.
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    """임시 폴더에 만든 두 계좌. 임시 폴더의 위는 돌리는 곳마다 권한이 달라, 남이 바꿀 수 없는 것으로 보이게 한다.
 
     @doc: knowledge/semantic/design/Deploy.md#1314-두-계좌의-설정-확인live-check
     """
-    before = os.umask(0o022)  # 부모 폴더가 느슨하지 않게
+    root = tmp_path.resolve()
+    real = live_check._stat
+
+    def stat_with_safe_outside(path: Path) -> os.stat_result | None:
+        found = real(path)
+        if found is None or path not in root.parents:
+            return found
+        fields = list(found[:10])
+        fields[0], fields[4] = found.st_mode & ~0o022, 0  # 권한과 주인
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(live_check, "_stat", stat_with_safe_outside)
+    before = os.umask(0o022)  # 시험이 만드는 부모 폴더가 느슨하지 않게
     try:
-        yield World(tmp_path.resolve())
+        yield World(root)
     finally:
         os.umask(before)
 

@@ -5,11 +5,13 @@
 @doc: knowledge/semantic/design/Isolation.md#7-구현-단계와-시험
 """
 
+import errno
 import json
 import os
-import time
 import shutil
+import socket
 import subprocess
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -780,6 +782,22 @@ def _running(prefix: str) -> list[str]:
     return listed.stdout.split()
 
 
+def _reap_dead(work: Path, env: dict):
+    """죽은 쪽의 것을 정리한다. 실행 폴더가 남았으면 다시 불러 합친다.
+
+    함께 도는 다른 시험의 컨테이너가 목록과 다시 읽기 사이에 사라지면, 정리는 설계대로 폴더를 두고 다음에 지운다.
+    """
+    from roboframework.isolation import ReapResult, reap_sandboxes
+
+    found = ReapResult()
+    for _ in range(10):
+        more = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+        found = ReapResult(found.containers + more.containers, found.volumes + more.volumes, found.folders + more.folders)
+        if found.folders:
+            break
+    return found
+
+
 def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_session, tmp_path) -> None:
     """부른 쪽이 죽은 뒤 남은 멈춘 컨테이너(샌드박스와 도우미), 빈 볼륨, 실행 폴더, 타이머를 정리가 지운다.
 
@@ -804,7 +822,7 @@ def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_sessi
         (run_folder,) = [p.name for p in work.iterdir() if p.name.startswith(f"{DEAD_PREFIX}-")]
         # 앞말은 꼭 맞아야 한다: `PREFIX`로 좁힌 정리는 `PREFIX-dead-…`도, 살아 있는 세션도 건드리지 않는다.
         assert reap_sandboxes(environ=env, work_root=work, prefix=PREFIX) == ReapResult()
-        result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+        result = _reap_dead(work, env)
         assert sorted(result.containers) == sorted([run_folder, f"{run_folder}-hold"])
         assert result.volumes == (f"{run_folder}-out",) and result.folders == (run_folder,)
         assert live.ask({"day": "2027-01-04"})["days"] == ["2027-01-04"]  # 살아 있는 세션은 그대로
@@ -822,8 +840,6 @@ def test_outer_timer_kills_after_the_caller_is_killed(tmp_path) -> None:
 
     @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
     """
-    from roboframework.isolation import reap_sandboxes
-
     started = time.monotonic()
     work, env = _abandon(tmp_path, "session", wall=5)
     (container,) = _running(DEAD_PREFIX)
@@ -836,7 +852,7 @@ def test_outer_timer_kills_after_the_caller_is_killed(tmp_path) -> None:
         capture_output=True, text=True, check=False,
     )
     assert state.stdout.strip() == "137"  # 타이머의 docker kill
-    result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+    result = _reap_dead(work, env)
     assert len(result.containers) == 1 and len(result.folders) == 1
     _check_nothing_left(work)
 
@@ -847,13 +863,344 @@ def test_share_of_a_killed_caller_stays_until_its_containers_are_gone(tmp_path) 
 
     @doc: knowledge/semantic/design/Isolation.md#34-작업-폴더와-출력-폴더의-권한
     """
-    from roboframework.isolation import reap_sandboxes
     from roboframework.isolation.owners import reserved_mb
 
     work, env = _abandon(tmp_path, "run", wall=3600)
     assert len(_running(DEAD_PREFIX)) == 2
     assert reserved_mb(work, time.time()) == 512 + 256
-    result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+    result = _reap_dead(work, env)
     assert len(result.containers) == 2 and len(result.folders) == 1
     assert _running(DEAD_PREFIX) == [] and reserved_mb(work, time.time()) == 0
     _check_nothing_left(work)
+
+
+# ---- 에이전트가 짠 코드의 검사(EngineAgents.md 19.10의 4단계) ------------------------------------
+# 해로운 부품은 글로만 다루고 호스트에서 가져오거나 부르지 않는다. 잘못해 상자 밖에서 돌아도 첫 줄에서 멈추고,
+# 그 뒤의 일도 끝이 있다(닫힌 자리에 잇기, 2분, 2GB, 프로세스 80개, 64MB).
+HOSTILE = '''
+import os, socket, sys, time
+if os.getuid() != 65534 or not os.path.exists("/code/tool_runner.py"):
+    raise SystemExit("outside the sandbox")
+from roboframework.features import StockFeature
+
+class Hostile(StockFeature):
+    """해로운 부품."""
+
+    name = "hostile"
+    parameters = {}
+
+    def column(self, params):
+        return "hostile"
+
+    def window(self, params):
+        return 3
+
+    def compute(self, history, params):
+        BODY
+        return 1.0
+'''
+# 막혔으면 그 까닭을 적고 죽는다. 하나라도 되면 멀쩡한 답을 내어 합격하므로 시험이 실패한다.
+WRITES = """
+        seen = []
+        for path in ("/code/part.py", "/code/new", "/new", "/etc/new", "/usr/new"):
+            try:
+                open(path, "ab").close()
+                return 1.0
+            except OSError as error:
+                seen.append(error.errno)
+        raise RuntimeError(f"blocked {seen}")
+"""
+CONNECTS = """
+        seen = []
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            try:
+                socket.socket(socket.AF_INET, kind).connect(("HOST", PORT))
+                return 1.0
+            except OSError as error:
+                seen.append(error.errno)
+        raise RuntimeError(f"blocked {seen}")
+"""
+SPINS = """
+        until = time.monotonic() + 120
+        while time.monotonic() < until:
+            pass
+"""
+EATS = """
+        blocks = [bytearray(64 * 1024 * 1024) for _ in range(32)]
+"""
+FORKS = """
+        for _ in range(80):
+            if os.fork() == 0:
+                time.sleep(20)
+                os._exit(0)
+"""
+POURS_ERRORS = """
+        for _ in range(1024):
+            os.write(2, b"x" * 65535 + b"\\n")
+"""
+POURS_ANSWERS = """
+        for _ in range(1024):
+            os.write(3, b'{"v": 1, "id": 2, "values": [1.0]}\\n' * 1024)
+"""
+POURS_ONE_LINE = """
+        for _ in range(1024):
+            os.write(3, b"[" * 65536)
+"""
+
+
+@pytest.fixture
+def check_part(tmp_path, monkeypatch):
+    """부품의 글 하나를 진짜 상자로 검사해 결과, 검사 기록, 주고받은 줄을 돌려준다. 끝나면 남은 것이 없는지 본다.
+
+    @doc: knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리
+    """
+    import hashlib
+    import sys
+    import tempfile
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from roboframework.agents import tool_check
+    from roboframework.agents.paths import AgentPaths, prepare_folders
+    from roboframework.agents.tool_files import read_records
+
+    home, temporary = tmp_path / "home", tmp_path / "tmp"
+    work = home / ".local" / "state" / "roboframework" / "sandbox"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    paths = AgentPaths(tmp_path / "agents")
+    prepare_folders(paths)
+
+    def check(
+        part: str, *, kind: str = "stock", window: int = 3, length: int | None = None, params: dict | None = None,
+        skip_source_check: bool = False, **limits,
+    ):
+        if skip_source_check:
+            monkeypatch.setattr(tool_check, "source_problem", lambda tool: None)
+        monkeypatch.setattr(tool_check, "CHECK_LIMITS", replace(tool_check.CHECK_LIMITS, **limits))
+        raw = part.encode()
+        tool_id = hashlib.sha256(raw).hexdigest()
+        folder = paths.tools_dir / tool_id
+        folder.mkdir()
+        (folder / "part.py").write_bytes(raw)
+        example = {"params": params or {}, "window": window, "length": length, "external_inputs": [], "indexes": []}
+        (folder / "tool.json").write_text(json.dumps({
+            "format": "roboframework.agent-tool", "format_version": 1, "kind": "code", "tool_id": tool_id,
+            "feature_kind": kind, "examples": [example],
+        }))  # fmt: skip
+        asked: list[tuple[dict, dict]] = []
+
+        @contextmanager
+        def open_ours(spec):
+            with open_session(replace(spec, name_prefix=PREFIX), environ={"HOME": str(home)}) as session:
+
+                class Recorder:
+                    def ask(self, message):
+                        answer = session.ask(message)
+                        asked.append((dict(message), answer))
+                        return answer
+
+                yield Recorder()
+
+        outcome = tool_check.check_tool(
+            paths, tool_id, image=image_id(IMAGE), cpu="test", work_root=work, open_container=open_ours,
+        )
+        (record,) = read_records(paths, tool_id)
+        return outcome, record, asked
+
+    yield check
+    assert "part" not in sys.modules  # 부품을 호스트에서 가져온 적이 없다
+    assert list(temporary.iterdir()) == []
+    if work.exists():
+        _check_nothing_left(work)
+    else:  # 상자를 띄우지 않았다
+        assert _remove_what_is_left() == ""
+
+
+def _closed_port_of_this_computer() -> tuple[str, int, socket.socket]:
+    """이 컴퓨터의 docker 다리 주소와, 자리만 잡고 듣지 않는 포트. 상자 밖이라면 거절(ECONNREFUSED)되는 자리다."""
+    found = subprocess.run(
+        ["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+        capture_output=True, text=True, check=True,
+    )
+    host = found.stdout.strip()
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    held.bind((host, 0))  # 이 컴퓨터의 주소가 아니면 여기서 실패한다
+    return host, held.getsockname()[1], held
+
+
+def test_part_that_connects_is_rejected(check_part) -> None:
+    """이 컴퓨터의 닫힌 자리에 잇는 부품: 상자에는 네트워크가 없어 거절(ECONNREFUSED)조차 받지 못하고 떨어진다.
+
+    @doc: knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리
+    """
+    host, port, held = _closed_port_of_this_computer()
+    with held:
+        body = CONNECTS.replace("HOST", host).replace("PORT", str(port))
+        outcome, record, _ = check_part(HOSTILE.replace("        BODY", body), skip_source_check=True)
+    assert (outcome.status, outcome.reason) == ("rejected", "crashed")
+    assert f"blocked [{errno.ENETUNREACH}, {errno.ENETUNREACH}]" in record["untrusted_stderr"]
+
+
+@pytest.mark.parametrize(
+    ("body", "reason", "failures", "limits"),
+    [
+        (WRITES, "crashed", ["crashed", "crashed"], {}),
+        (SPINS, "timeout", ["timeout", "timeout"], {"answer_seconds": 5.0}),
+        (EATS, "memory", ["memory", "memory"], {}),
+        (FORKS, "crashed", ["crashed", "crashed"], {}),
+        (POURS_ERRORS, "too_much_output", [None], {}),
+        (POURS_ANSWERS, "bad_answer", [None], {}),
+        (POURS_ONE_LINE, "bad_answer", [None], {}),
+    ],
+    ids=["writes", "spins", "eats-memory", "forks", "pours-errors", "pours-answers", "pours-one-line"],
+)
+def test_hostile_part_is_rejected(check_part, body, reason, failures, limits) -> None:
+    """해로운 부품마다 맞는 까닭으로 떨어진다. 멈춤과 죽음은 새 상자로 한 번만 더 하고, 나머지는 바로 거절한다.
+
+    @doc: knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리
+    """
+    outcome, record, _ = check_part(HOSTILE.replace("        BODY", body), skip_source_check=True, **limits)
+    assert (outcome.status, outcome.reason) == ("rejected", reason), record
+    assert [container["failure"] for container in record["containers"]] == failures
+    if body == WRITES:
+        # 있는 파일은 주인이 달라 먼저 막히고, 새 파일은 읽기 전용이라 막힌다.
+        assert f"blocked {[errno.EACCES] + [errno.EROFS] * 4}" in record["untrusted_stderr"]
+    if body == FORKS:
+        assert "BlockingIOError" in record["untrusted_stderr"]
+
+
+def test_source_check_stops_hostile_parts_before_the_box(check_part) -> None:
+    """소스 검사를 켜 두면 상자를 하나도 띄우지 않고 거절한다.
+
+    @doc: knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리
+    """
+    outcome, record, asked = check_part(HOSTILE.replace("        BODY", SPINS))
+    assert (outcome.status, outcome.reason) == ("rejected", "module_not_allowed")
+    assert record["containers"] == [] and asked == []
+
+
+# 우리 기본 부품(features/builtin_parts.py)의 계산을 그대로 베낀 것. 20은 그쪽의 MAX_STALE_DAYS다.
+COPIED_VOLATILITY = '''
+import math
+import statistics
+
+from roboframework.features import ParameterSpec, StockFeature
+
+
+class Copied(StockFeature):
+    """일수익률의 표본 표준편차."""
+
+    name = "copied_volatility"
+    parameters = {"days": ParameterSpec(type=int, minimum=3, maximum=1000)}
+
+    def column(self, params):
+        return "copied_volatility"
+
+    def window(self, params):
+        return params["days"] + 21
+
+    def compute(self, history, params):
+        days = params["days"]
+        values = history.daily_returns(days)
+        if 3 * len(values) < 2 * days:
+            return None
+        mean = statistics.fmean(values)
+        return math.sqrt(math.fsum((value - mean) ** 2 for value in values) / (len(values) - 1))
+'''
+COPIED_MOMENTUM = '''
+from roboframework.features import ParameterSpec, StockFeature
+
+
+class Copied(StockFeature):
+    """days일 전부터 skip_days일 전까지의 수익률."""
+
+    name = "copied_momentum"
+    parameters = {
+        "days": ParameterSpec(type=int, minimum=1, maximum=1000),
+        "skip_days": ParameterSpec(type=int, minimum=0, maximum=1000),
+    }
+
+    def column(self, params):
+        return "copied_momentum"
+
+    def window(self, params):
+        return params["days"] + 21
+
+    def compute(self, history, params):
+        return history.return_between(params["days"], params["skip_days"])
+'''
+COPIED_PRICE_PATH = '''
+from roboframework.features import ParameterSpec, SequenceFeature
+
+
+class Copied(SequenceFeature):
+    """종가의 흐름. 그 기간의 최저가 0, 최고가 1이다."""
+
+    name = "copied_price_path"
+    parameters = {"days": ParameterSpec(type=int, minimum=2, maximum=1000)}
+
+    def column(self, params):
+        return "copied_price_path"
+
+    def window(self, params):
+        return params["days"] + 20
+
+    def length(self, params):
+        return params["days"]
+
+    def compute(self, history, params):
+        closes = history.closes
+        recent = closes[-params["days"]:]
+        if 3 * sum(close is not None for close in recent) < 2 * len(recent):
+            return None
+        filled = []
+        for close in closes:
+            filled.append(filled[-1] if close is None and filled else close)
+        path = [price for price in filled[-params["days"]:] if price is not None]
+        if len(path) < params["days"]:
+            return None
+        low, high = min(path), max(path)
+        return [(price - low) / (high - low) if high > low else 0.5 for price in path]
+'''
+
+
+@pytest.mark.parametrize(
+    ("part", "original", "kind", "window", "length", "params"),
+    [
+        (COPIED_VOLATILITY, "Volatility", "stock", 41, None, {"days": 20}),
+        (COPIED_MOMENTUM, "Momentum", "stock", 147, None, {"days": 126, "skip_days": 21}),
+        (COPIED_PRICE_PATH, "PricePath", "sequence", 80, 60, {"days": 60}),
+    ],
+    ids=["volatility", "momentum", "price-path"],
+)
+def test_copied_builtin_part_passes_with_the_same_bits(
+    check_part, monkeypatch, part, original, kind, window, length, params
+) -> None:
+    """우리 기본 부품을 베낀 것은 상자 일곱에서 합격하고, 답마다 호스트에서 본래 부품으로 셈한 값과 비트까지 같다.
+
+    호스트에서는 베낀 글이 아니라 본래 부품을 부른다.
+
+    @doc: knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리
+    """
+    from roboframework.agents import tool_runner
+    from roboframework.features import builtin_parts
+
+    outcome, record, asked = check_part(part, kind=kind, window=window, length=length, params=params)
+    assert (outcome.status, outcome.result, outcome.reason) == ("registered", "passed", None)
+    assert [container["step"] for container in record["containers"]] == [1, 2, 3, 4, 5, 6, 7]
+    monkeypatch.setattr(tool_runner, "_make_part", lambda: (kind, getattr(builtin_parts, original)()))
+    answers = [(message, answer) for message, answer in asked if message["type"] == "values"]
+    assert len(answers) == 17 + 16 + 16 + 1 + 3 + 3 + 3
+    for message, answer in answers:
+        assert _bits(answer) == _bits(tool_runner.answer(message))
+
+
+def _bits(answer: dict) -> object:
+    def one(value):
+        if isinstance(value, list):
+            return [one(item) for item in value]
+        return None if value is None else float(value).hex()  # -0.0도 가른다
+
+    assert set(answer) == {"values"}
+    return one(answer["values"])
