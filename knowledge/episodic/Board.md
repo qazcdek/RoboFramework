@@ -37,10 +37,17 @@
 
 ### M5-T2 → engine
 
-- 목표: 받아들인 설계(EngineAgents.md 19절)의 3단계(`tool_runner.py`, 바깥의 판정, `tool_check`). 격리 도구는 커밋했고(`f7ddad4`) 소스 검사와 가짜 자료는 다시 평가 중이라 작업 폴더의 것을 쓴다.
-- 범위: `src/roboframework/agents/**`, 그 시험, `knowledge/semantic/design/EngineAgents.md`
-- 완료 조건: EngineAgents.md 19.10의 3단계에 적은 것. 7단계에서 함께 정할 것: `resumes`를 쓰지 않는 에이전트는 밀렸을 때 `items()`를 부르지 않는다. 제안을 쓴 뒤 죽고 툴의 상태가 바뀌었을 때 무엇을 먼저 볼지 정한다. `paused`는 어느 에이전트의 결과에나 적는다.
-- 참고: EngineAgents.md 13.8, 19, S69, S73
+- 목표: 받아들인 3단계(`refs/lead/tool3`)의 다듬기 넷.
+- 범위: `src/roboframework/agents/**`, 그 시험, EngineAgents.md
+- 완료 조건: (1) 부품이 `external_inputs`를 다른 차례로 돌려줘도 `describe_mismatch`가 아니다. 이름의 모임으로 견준다(겹친 이름은 거절). (2) `result`가 목록이나 객체인 기록은 `TypeError`가 아니라 `broken`이다. 깨진 툴 하나가 다른 툴의 검사를 멈추지 않는다. (3) `check_tool`을 잠금 없이 겹쳐 불러도 뒤의 합격이 앞의 거절을 덮지 않는다. (4) `kind_not_supported`로 떨어진 툴은 길이 생기면 사람이 다시 검사해야 함을 19.3에 적는다.
+- 참고: EngineAgents.md 19.3~19.6, 19.10. infra가 4단계(진짜 상자의 시험)를 함께 한다. 검사하는 길에서 고칠 것이 나오면 infra가 보고하고 engine이 고친다
+
+### M5-T2 → infra
+
+- 목표: 4단계(EngineAgents.md 19.10). 받아들인 검사(`agents/tool_check.py`)를 **진짜 상자**(`roboframework-sandbox:2`)로 돌려, 해로운 부품이 저마다 떨어지고 아무것도 남지 않는지 본다.
+- 범위: `tests/integration/**`, `src/roboframework/isolation/**`(고칠 것이 나올 때), Isolation.md
+- 완료 조건: (1) 19.10의 "4단계의 시험"에 적은 부품 여섯(네트워크에 잇기, `/code`와 루트에 쓰기, 끝나지 않는 반복, 메모리를 다 쓰기, 프로세스를 마구 띄우기, 줄을 쏟아 내기)이 맞는 까닭으로 떨어지고 컨테이너, 볼륨, 타이머, 임시 폴더가 남지 않는다. 소스 검사가 먼저 거절하는 것은 시험에서 소스 검사를 건너뛰어 상자까지 보낸다. 해로운 일은 상자 밖에서 일어나도 해가 없는 것으로 만든다(네트워크는 이 컴퓨터의 닫힌 자리만, 메모리와 프로세스는 상자의 한도로). **호스트에서는 한 번도 실행하지 않는다.** (2) 우리 기본 부품 몇을 베낀 것이 합격하고, 호스트에서 셈한 값과 비트까지 같다. (3) 부품 하나를 검사하는 시간과 메모리를 재어 표로 보고한다(19.7의 어림과 견줌). (4) 시험은 `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
+- 참고: EngineAgents.md 19.2~19.7, 19.10, Isolation.md 3, 4. `src/roboframework/agents/**`는 고치지 않고, 고칠 것은 보고한다. 도는 서비스는 건드리지 않는다
 
 ### M5-T2 → backtest
 
@@ -56,13 +63,6 @@
 - 완료 조건: `field(…)`가 있는 줄의 타입 표시에 글이 들면 거절한다(`x: "dataclasses.KW_ONLY" = dataclasses.field(default=1)`이 지나 `Field`가 클래스에 남는다). 정상 꼴과 기본 부품의 판정은 그대로다.
 - 참고: Features.md 8.4
 - 평가: 간단
-
-### M7-T4 → engine
-
-- 목표: 받아들인 실전 준비 5단계의 다듬기. 먼저 EngineAgents.md 19절에 리드가 정한 둘을 적는다: 종목군 전체에 값이 하나인 부품은 아직 받지 않는다(까닭의 이름을 하나 두고 검사에서 거절), 열은 종목군 크기의 두 배까지의 후보 종목에 묻고 그래도 모자라면 실험이 실패한다. 이 고침은 M5-T2의 것으로 따로 보고한다.
-- 범위: `src/roboframework/trading/**`, 그 시험, EngineLive.md
-- 완료 조건: (1) 실전 구현과 `allow_live`를 찾는 훑는 시험이 `def f(allow_live=True): make(allow_live=allow_live)`와 `allow_live: bool = True`도 잡는다. 일부러 피하는 꼴은 한계로 적는다. (2) 오늘 주문의 조회에서 `BrokerError`가 아닌 예외도 `BROKER_ERROR`로 묶어 결과 파일을 남긴다. (3) 손으로 쓴 허가 파일로 조회까지는 된다는 것과, 8단계가 `LIVE_ORDERS_RELEASED`를 보는 코드와 시험을 주문 구현과 함께 넣어야 한다는 것을 EngineLive.md 3.4에 적는다. (4) infra의 `live-check`를 받아들이면 `live_check_problem`을 허가의 조건에 잇고 `NOT_BUILT`에서 뺀다. 연습은 그대로 남는다.
-- 참고: EngineLive.md 3.4, 8, S79
 
 ### M5-T4 → infra
 

@@ -29,10 +29,10 @@ def read_json(path: Path, max_bytes: int) -> Any | None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
     """
-    raw = _read_bytes(path, max_bytes)
+    raw = read_bytes(path, max_bytes)
     if raw is None:
         return None
-    return _loads(raw, path.name)
+    return parse_json(raw, path.name)
 
 
 def write_json(path: Path, content: Mapping[str, Any]) -> None:
@@ -99,7 +99,7 @@ def read_lines(path: Path, max_bytes: int) -> tuple[dict[str, Any], ...]:
 
     @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
     """
-    raw = _read_bytes(path, max_bytes)
+    raw = read_bytes(path, max_bytes)
     if raw is None:
         return ()
     pieces = raw.split(b"\n")
@@ -109,7 +109,7 @@ def read_lines(path: Path, max_bytes: int) -> tuple[dict[str, Any], ...]:
     for number, piece in enumerate(pieces, start=1):
         if not piece:
             continue
-        row = _loads(piece, f"{path.name} line {number}")
+        row = parse_json(piece, f"{path.name} line {number}")
         if not isinstance(row, dict):
             raise AgentFileError(f"{path.name} line {number} is not an object")
         rows.append(row)
@@ -175,7 +175,11 @@ def remove_temporaries(folder: Path) -> int:
     return removed
 
 
-def _read_bytes(path: Path, max_bytes: int) -> bytes | None:
+def read_bytes(path: Path, max_bytes: int) -> bytes | None:
+    """파일 하나의 바이트. 없으면 None. 심볼릭 링크, 보통 파일이 아님, max_bytes 초과면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
+    """
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
@@ -201,7 +205,11 @@ def _read_bytes(path: Path, max_bytes: int) -> bytes | None:
     return raw
 
 
-def _loads(raw: bytes, label: str) -> Any:
+def parse_json(raw: bytes, label: str) -> Any:
+    """바이트를 read_json의 규칙으로 읽는다(같은 키가 겹치거나 `NaN`이 들면 AgentFileError). label은 오류에 적을 이름이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
+    """
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:

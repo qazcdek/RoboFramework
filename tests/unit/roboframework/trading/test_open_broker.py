@@ -306,6 +306,19 @@ def test_unknown_orders_of_the_day_stop_the_run(live, trying: bool, capsys) -> N
     assert ("1 orders today are not in the journal: APP1" in shown) is trying  # 앞의 회차가 그날의 한 번을 썼다
 
 
+@pytest.mark.parametrize("error", [KeyError("비밀 답"), RuntimeError("비밀 답"), TypeError("비밀 답")])
+def test_any_failure_of_the_orders_of_the_day_leaves_a_result(live, error: Exception, capsys) -> None:
+    """BrokerError가 아닌 오류도 BROKER_ERROR로 결과 파일에 남고 주문은 없다. 오류의 글은 종류만 남긴다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    assert live.go("adopt") == 0
+    live.broker.fail_day_orders = error
+    assert live.run("run", "--targets", live.day) == 1
+    assert live.last()["status"] == "broker_error" and type(error).__name__ in live.last()["message"]
+    assert live.broker.placed == [] and "비밀 답" not in json.dumps(live.last(), ensure_ascii=False) + "".join(capsys.readouterr())
+
+
 def test_an_unknown_order_stops_a_real_run_before_any_order(live) -> None:
     """앱에서 낸 주문이 있는 날의 회차는 주문하지 않고, 그날의 한 번을 쓴다.
 
@@ -399,6 +412,10 @@ def test_broken_keys_do_not_show_values(live, capsys) -> None:
 # ---- 소스 훑기 ---------------------------------------------------------------------------
 
 
+def _is_false(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value is False
+
+
 def _reaches_live(text: str) -> list[str]:
     """실전 모듈의 이름을 적은 곳과, allow_live를 켤 수 있는 곳. 받은 값을 그대로 넘기는 allow_live=allow_live는 뺀다."""
     found = []
@@ -407,6 +424,12 @@ def _reaches_live(text: str) -> list[str]:
         id(node.body[0].value)
         for node in ast.walk(tree)
         if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef) and node.body and isinstance(node.body[0], ast.Expr)
+    }
+    # 값이 없거나 거짓인 칸의 선언(allow_live: bool = False)은 켜는 것이 아니다.
+    off = {
+        id(node.target)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign) and (node.value is None or _is_false(node.value))
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
@@ -418,13 +441,17 @@ def _reaches_live(text: str) -> list[str]:
                 found.append("text")
         elif isinstance(node, ast.keyword) and node.arg == "allow_live":
             is_passing = isinstance(node.value, ast.Name) and node.value.id == "allow_live"
-            is_off = isinstance(node.value, ast.Constant) and node.value.value is False
-            if not is_passing and not is_off:
+            if not is_passing and not _is_false(node.value):
                 found.append("allow")
         elif isinstance(node, ast.Attribute) and node.attr == "_allow_live" and isinstance(node.ctx, ast.Store):
             found.append("set")
-        elif isinstance(node, ast.Assign) and any(isinstance(item, ast.Name) and item.id == "allow_live" for item in node.targets):
+        elif isinstance(node, ast.Name) and node.id == "allow_live" and isinstance(node.ctx, ast.Store) and id(node) not in off:
             found.append("assign")
+        elif isinstance(node, ast.arguments):
+            places = [*node.posonlyargs, *node.args]
+            given = [*zip(places[len(places) - len(node.defaults) :], node.defaults, strict=True)]
+            given += [(item, value) for item, value in zip(node.kwonlyargs, node.kw_defaults, strict=True) if value is not None]
+            found += ["default" for item, value in given if item.arg == "allow_live" and not _is_false(value)]
     return found
 
 
@@ -443,6 +470,16 @@ def test_only_one_place_reaches_the_live_broker() -> None:
         ("broker._allow_live = True", ["set"]),
         ("setattr(broker, '_allow_live', True)", ["text"]),
         ("allow_live = True\nmake(allow_live=allow_live)", ["assign"]),
+        ("allow_live, other = True, 1", ["assign"]),
+        ("(allow_live := True)", ["assign"]),
+        ("class Setting:\n    allow_live: bool = True", ["assign"]),
+        ("class Setting:\n    allow_live: bool = False", []),
+        ("class Setting:\n    allow_live: bool", []),
+        ("def f(allow_live=True):\n    make(allow_live=allow_live)", ["default"]),
+        ("def f(other, /, allow_live: bool = is_on, more=False):\n    pass", ["default"]),
+        ("async def f(*, other, allow_live=True):\n    pass", ["default"]),
+        ("f = lambda allow_live=True: make(allow_live=allow_live)", ["default"]),
+        ("def f(allow_live, other=True, *, more=True):\n    make(allow_live=allow_live)", []),
         ("def make(allow_live=False):\n    '''allow_live'''\n    return super().make(allow_live=allow_live)", []),
     ):
         assert _reaches_live(text) == kinds, text

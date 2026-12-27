@@ -65,6 +65,9 @@ AGENT_ENV: Mapping[str, tuple[str, ...]] = {
         "ROBOFRAMEWORK_RESEARCH_SETTINGS",
     ),
 }
+# 코드 툴의 검사(tool_check)에만 더 넘기는 변수: 에이전트 폴더와, 격리의 타이머가 쓰는 systemd 사용자 단위의 자리.
+# @doc: knowledge/semantic/design/EngineAgents.md#195-넘기는-자료
+TOOL_CHECK_ENV = (AGENTS_DIR_ENV, "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _STORE_MAX_BYTES = 1024 * 1024
 
 
@@ -101,6 +104,16 @@ def child_environment(agent: str, environ: Mapping[str, str], *,
         child[KEY_FILE_ENV] = str(store.key_file)
         child[STORE_FILE_ENV] = str(store.store_file)
     return child
+
+
+def tool_check_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """코드 툴의 검사 프로세스에 넘길 새 환경. BASE_ENV와 TOOL_CHECK_ENV의 이름만 옮긴다. LLM 키, 데이터, 시도 기록의
+    자리는 없다. 금지한 변수가 있으면 AgentRefused.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#195-넘기는-자료
+    """
+    refuse_forbidden(environ)
+    return {name: environ[name] for name in (*BASE_ENV, *TOOL_CHECK_ENV) if environ.get(name, "")}
 
 
 def check_agent_key_store(environ: Mapping[str, str], *, allowed_names: Collection[str]) -> SecretPaths:

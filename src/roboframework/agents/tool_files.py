@@ -1,0 +1,259 @@
+"""코드 툴의 폴더(`tools/<툴 ID>/`)를 읽고, 검사 기록을 쓰고, 기록에서 지금 상태를 계산한다.
+
+@doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+"""
+
+import enum
+import hashlib
+import json
+import math
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from roboframework.agents.errors import AgentFileError
+from roboframework.agents.files import create_json, parse_json, read_bytes, read_json
+from roboframework.agents.paths import AgentPaths
+
+# 식 툴(convert의 TOOL_FORMAT)과 같은 이름이다. 그 모듈은 LLM까지 가져오므로 여기 따로 적는다.
+CODE_TOOL_FORMAT = "roboframework.agent-tool"
+_RECORD_FORMAT = "roboframework.agent-tool-check"
+_FEATURE_KINDS = ("stock", "sequence", "universe")
+_MAX_EXAMPLES = 3
+_MAX_WINDOW = 1_000
+# 물을 종목은 많으면 400개이고, 종목 수와 길이의 곱은 60,000까지다(19.7).
+_MAX_LENGTH = 150
+_MAX_PARAMS = 16
+_MAX_TEXT = 200
+_MAX_FILE_BYTES = 1024 * 1024
+_TOOL_ID = re.compile(r"[0-9a-f]{64}")
+_EXAMPLE_KEYS = {"params", "window", "length", "external_inputs", "indexes"}
+
+
+class ToolStatus(enum.StrEnum):
+    """기록에서 계산한 코드 툴의 상태. REGISTERED만 쓸 수 있다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+
+    NEEDS_CHECK = "needs_check"
+    REGISTERED = "registered"
+    REJECTED = "rejected"
+    UNSTABLE = "unstable"
+    BROKEN = "broken"
+
+
+class CheckResult(enum.StrEnum):
+    """검사 한 번의 결과.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+
+    PASSED = "passed"
+    REJECTED = "rejected"
+    OVER_TIME = "over_time"
+
+
+@dataclass(frozen=True)
+class ToolExample:
+    """설정값 한 벌과, 그 설정값일 때 부품이 쓴다고 밝힌 것. length는 흐름일 때만 있다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+
+    params: Mapping[str, bool | int | float | str]
+    window: int
+    length: int | None
+    external_inputs: tuple[str, ...]
+    indexes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CodeTool:
+    """읽어서 검사한 코드 툴. part는 부품 파일의 바이트이고 그 SHA-256이 tool_id다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+
+    tool_id: str
+    feature_kind: str
+    examples: tuple[ToolExample, ...]
+    part: bytes
+    tool_sha256: str
+
+
+def load_code_tool(paths: AgentPaths, tool_id: str) -> CodeTool:
+    """코드 툴 하나를 읽는다. 없거나, 부품의 해시가 폴더 이름과 다르거나, 칸이 틀리면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    folder = _tool_folder(paths, tool_id)
+    raw = _read_required(folder / "tool.json")
+    part = _read_required(folder / "part.py")
+    if hashlib.sha256(part).hexdigest() != tool_id:
+        raise AgentFileError("part.py is not the file the tool was made of")
+    record = parse_json(raw, "tool.json")
+    if not isinstance(record, dict) or type(record.get("format_version")) is not int:
+        raise AgentFileError("tool.json is not a code tool")
+    for name, expected in (
+        ("format", CODE_TOOL_FORMAT),
+        ("format_version", 1),
+        ("kind", "code"),
+        ("tool_id", tool_id),
+    ):
+        if record.get(name) != expected:
+            raise AgentFileError(f"tool.json has a wrong {name}")
+    kind = record.get("feature_kind")
+    if kind not in _FEATURE_KINDS:
+        raise AgentFileError("tool.json has a wrong feature_kind")
+    listed = record.get("examples")
+    if not isinstance(listed, list) or not 1 <= len(listed) <= _MAX_EXAMPLES:
+        raise AgentFileError(f"tool.json must have 1 to {_MAX_EXAMPLES} examples")
+    examples = tuple(_read_example(item, kind) for item in listed)
+    if len({json.dumps(dict(e.params), sort_keys=True) for e in examples}) != len(examples):
+        raise AgentFileError("tool.json has the same example twice")
+    return CodeTool(tool_id, kind, examples, part, hashlib.sha256(raw).hexdigest())
+
+
+def read_records(paths: AgentPaths, tool_id: str) -> tuple[dict[str, Any], ...]:
+    """툴의 검사 기록을 번호순으로 읽는다. 번호가 비거나 읽을 수 없는 기록이 있으면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    folder = _tool_folder(paths, tool_id) / "checks"
+    if folder.is_symlink():
+        raise AgentFileError("checks must not be a symbolic link")
+    try:
+        names = sorted(name for name in os.listdir(folder) if not name.startswith("."))
+    except FileNotFoundError:
+        return ()
+    except OSError as error:
+        raise AgentFileError(f"checks cannot be read: {type(error).__name__}") from None
+    if names != [_record_name(number) for number in range(1, len(names) + 1)]:
+        raise AgentFileError("the check records are not numbered one by one")
+    records = []
+    for name in names:
+        record = read_json(folder / name, _MAX_FILE_BYTES)
+        if not _is_record(record):
+            raise AgentFileError(f"checks/{name} is not a check record")
+        records.append(record)
+    return tuple(records)
+
+
+def write_record(paths: AgentPaths, tool_id: str, content: Mapping[str, Any]) -> int:
+    """검사 기록 하나를 다음 번호로 쓴다. 있는 기록은 건드리지 않는다. 그 번호를 돌려준다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    record = {"format": _RECORD_FORMAT, "format_version": 1, "tool_id": tool_id, **content}
+    if not _is_record(record):
+        raise ValueError("a check record needs a kind and one of its results")
+    number = len(read_records(paths, tool_id)) + 1
+    folder = _tool_folder(paths, tool_id) / "checks"
+    while not create_json(folder / _record_name(number), record):
+        number += 1
+    return number
+
+
+def tool_status(paths: AgentPaths, tool_id: str, check_version: str) -> ToolStatus:
+    """기록에서 계산한 지금 상태. 떨어진 것은 판이 바뀌어도 그대로이고, 합격은 지금 판의 것만 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    try:
+        records = read_records(paths, tool_id)
+        if any(record["kind"] == "column" for record in records):
+            return ToolStatus.UNSTABLE
+        tool = load_code_tool(paths, tool_id)
+    except AgentFileError:
+        return ToolStatus.BROKEN
+    if not records:
+        return ToolStatus.NEEDS_CHECK
+    last = records[-1]
+    if last["tool_sha256"] != tool.tool_sha256:
+        return ToolStatus.BROKEN
+    if last["result"] == CheckResult.REJECTED:
+        return ToolStatus.REJECTED
+    if last["result"] == CheckResult.PASSED and last["check_version"] == check_version:
+        return ToolStatus.REGISTERED
+    return ToolStatus.NEEDS_CHECK
+
+
+def _tool_folder(paths: AgentPaths, tool_id: str) -> Path:
+    if not _TOOL_ID.fullmatch(tool_id):
+        raise AgentFileError("a tool ID must be a SHA-256 hex digest")
+    folder = paths.tools_dir / tool_id
+    if paths.tools_dir.is_symlink() or folder.is_symlink():
+        raise AgentFileError("the tool folder must not be a symbolic link")
+    return folder
+
+
+def _read_required(path: Path) -> bytes:
+    raw = read_bytes(path, _MAX_FILE_BYTES)
+    if raw is None:
+        raise AgentFileError(f"{path.name} is missing")
+    return raw
+
+
+def _read_example(item: object, kind: str) -> ToolExample:
+    if not isinstance(item, dict) or set(item) != _EXAMPLE_KEYS:
+        raise AgentFileError(f"an example must have exactly {sorted(_EXAMPLE_KEYS)}")
+    params = item["params"]
+    if (
+        not isinstance(params, dict)
+        or len(params) > _MAX_PARAMS
+        or not all(_is_text(name) and _is_parameter(value) for name, value in params.items())
+    ):
+        raise AgentFileError("the params of an example are wrong")
+    if not _is_count(item["window"], _MAX_WINDOW):
+        raise AgentFileError(f"a window must be 1 to {_MAX_WINDOW}")
+    length = item["length"]
+    if not (_is_count(length, _MAX_LENGTH) if kind == "sequence" else length is None):
+        raise AgentFileError(f"a length must be 1 to {_MAX_LENGTH} for a sequence and null otherwise")
+    for name in ("external_inputs", "indexes"):
+        names = item[name]
+        if (
+            not isinstance(names, list)
+            or not all(_is_text(value) for value in names)
+            or names != sorted(set(names))
+        ):
+            raise AgentFileError(f"{name} must be a sorted list of names without repeats")
+    return ToolExample(
+        params, item["window"], length, tuple(item["external_inputs"]), tuple(item["indexes"])
+    )
+
+
+def _is_count(value: object, maximum: int) -> bool:
+    return type(value) is int and 1 <= value <= maximum
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= _MAX_TEXT
+
+
+def _is_parameter(value: object) -> bool:
+    if isinstance(value, str):
+        return len(value) <= _MAX_TEXT
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, bool) or type(value) is int and abs(value) < 2**63
+
+
+def _record_name(number: int) -> str:
+    return f"{number:06d}.json"
+
+
+def _is_record(record: object) -> bool:
+    if not isinstance(record, dict) or record.get("format") != _RECORD_FORMAT:
+        return False
+    if record.get("kind") == "column":
+        return record.get("result") == "unstable"
+    return (
+        record.get("kind") == "check"
+        and record.get("result") in set(CheckResult)
+        and isinstance(record.get("check_version"), str)
+        and isinstance(record.get("tool_sha256"), str)
+    )
