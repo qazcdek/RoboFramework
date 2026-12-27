@@ -13,10 +13,12 @@ import type {
   LauncherSource,
   ModelSource,
 } from "../main/contract";
+import type { InstalledBridge } from "../main/installedTypes";
 import { createSampleSource } from "../main/sample";
 
 declare global {
   interface Window {
+    roboframeworkInstalled?: InstalledBridge;
     roboframework?: DashboardSource &
       Partial<AuthSource> &
       Partial<KeySource> &

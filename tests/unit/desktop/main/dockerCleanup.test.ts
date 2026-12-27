@@ -18,8 +18,8 @@ const STATUS = {
   running: false,
   run_started_at: null,
   last_request: null,
-  settings_file: "/home/me/.config/roboframework/docker-cleanup.json",
-  log_file: "/home/me/.local/state/roboframework/docker-cleanup.jsonl",
+  settings_file: "/example/config/docker-cleanup.json",
+  log_file: "/example/state/docker-cleanup.jsonl",
 };
 
 function json(body: unknown, status = 200): Response {

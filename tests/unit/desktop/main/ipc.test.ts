@@ -108,7 +108,8 @@ describe("registerDashboardHandlers", () => {
 });
 
 describe("preload", () => {
-  const source = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
+  const preload = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
+  const [source, installed] = preload.split('if (process.argv.includes("--roboframework-installed")) {');
 
   it("화면에 허용한 33개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
@@ -150,6 +151,15 @@ describe("preload", () => {
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
     expect(code).not.toMatch(/token|fs|process|require\("(?!electron)/i);
+  });
+
+  it("설치 앱에 파일 선택과 연결 상태 채널만 더 내놓는다", () => {
+    expect(installed).toContain('exposeInMainWorld("roboframeworkInstalled"');
+    for (const channel of ["status", "endpoint", "token", "reconnect", "folders", "release", "open-release"]) {
+      expect(installed).toContain(`invoke("installed:${channel}"`);
+    }
+    expect(installed.match(/invoke\(/g)).toHaveLength(7);
+    expect(installed).not.toMatch(/readFile|Authorization|console|localStorage|sessionStorage/);
   });
 });
 

@@ -15,12 +15,15 @@
 ### 진행 기록
 - 2026-12-27: 설치 패키지 설계를 작성했다. Apple·Ubuntu·Electron과 Docker의 공식 문서에서 배포와 실행 조건을 확인했다.
 - 2026-12-27: PR #13 검토를 반영했다. Ubuntu 사용자 systemd 서비스와 Mac의 SSH 연결, 토큰 다시 읽기, `engine-check`에 따른 폴더 확인, 호환을 모를 때 긴급 정지, 설치 앱의 시작 화면과 시험 조건을 설계에 적었다.
+- 2026-12-27: 병합된 설계에서 앱의 설치 실행 경로와 패키징 구현을 시작했다. 폴더 확인은 가짜 API 응답으로 검증한다.
+- 2026-12-27: Apple Silicon DMG를 만들고 서명과 파일 내용을 검사했다. 저장소 밖에서 앱을 켜 가짜 API의 버전 불일치, 긴급 정지, 토큰 교체, 폴더 확인과 좁은 창의 키보드 이동을 확인했다. Ubuntu에서는 deb 빌드와 AppArmor가 적용된 설치 실행을 확인해야 한다.
 
 ### 결정 사항
 - 없음
 
 ### 변경 파일
 - [데스크톱 앱 설계](../semantic/design/Desktop.md)
+- `src/desktop/`, `tests/unit/desktop/`, `package.json`, `package-lock.json`
 
 
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매

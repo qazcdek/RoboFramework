@@ -5,6 +5,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DashboardResult, DashboardSource, StopResult } from "../../../../src/desktop/main/contract";
+import type { InstalledBridge, InstalledStatus } from "../../../../src/desktop/main/installedTypes";
 import { sampleDashboard } from "../../../../src/desktop/main/sample";
 import App from "../../../../src/desktop/renderer/App.vue";
 
@@ -33,6 +34,41 @@ async function mounted(bridge: DashboardSource | null, now = () => new Date("202
 }
 
 describe("App", () => {
+  it("설치 앱은 준비 명령을 숨기고, 호환되지 않아도 긴급 정지는 보낸다", async () => {
+    let state: InstalledStatus["health"]["state"] = "mismatch";
+    const bridge = bridgeOf([result()], { outcome: "maybe", stopped: false, alreadyHalted: false, haltedAt: null, message: null });
+    const installed: InstalledBridge = {
+      status: vi.fn(async () => ({
+        endpoint: "http://127.0.0.1:8731", hasTokenFile: true, appVersion: "0.1.0",
+        health: { state, apiVersion: 9, engineVersion: "0.1.0" },
+      })),
+      saveEndpoint: async () => true,
+      chooseTokenFile: async () => true,
+      reconnect: async () => { state = "compatible"; },
+      folders: async () => "unknown",
+      release: async () => ({ state: "none" }),
+      openRelease: async () => undefined,
+    };
+    const wrapper = mount(App, { props: { bridge, installed, refreshMs: 0 } });
+    await flushPromises();
+    expect(wrapper.get("[data-test=installed-health]").text()).toContain("버전이 맞지 않습니다");
+    expect(wrapper.get("[data-test=safety-unknown]").text()).toBe("정지 여부 모름");
+    expect(wrapper.get("[data-test=installed-panel]").text()).not.toMatch(/deploy\/setup\.sh|uv run/);
+    expect(bridge.loadDashboard).not.toHaveBeenCalled();
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(bridge.stopTrading).toHaveBeenCalledOnce();
+    expect(wrapper.get("[data-test=stop]").text()).toContain("/halt");
+    const reconnect = wrapper.findAll("button").find((button) => button.text() === "다시 연결");
+    expect(reconnect).toBeDefined();
+    await reconnect?.trigger("click");
+    await flushPromises();
+    expect(bridge.loadDashboard).toHaveBeenCalledOnce();
+    expect(wrapper.get("[data-test=installed-folders]").text()).toContain("확인하지 못했습니다");
+    wrapper.unmount();
+  });
+
   it("모의 계좌는 파란 띠에 모의매매를 크게 보이고 요약과 표를 그린다", async () => {
     const wrapper = await mounted(bridgeOf([result()]));
 

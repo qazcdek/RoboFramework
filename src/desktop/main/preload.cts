@@ -41,3 +41,15 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   loadFillDay: (day: string | null) => electron.ipcRenderer.invoke("fill-compare:day", day),
   loadFillMonth: (month: string | null) => electron.ipcRenderer.invoke("fill-compare:month", month),
 });
+
+if (process.argv.includes("--roboframework-installed")) {
+  electron.contextBridge.exposeInMainWorld("roboframeworkInstalled", {
+    status: () => electron.ipcRenderer.invoke("installed:status"),
+    saveEndpoint: (endpoint: string) => electron.ipcRenderer.invoke("installed:endpoint", endpoint),
+    chooseTokenFile: () => electron.ipcRenderer.invoke("installed:token"),
+    reconnect: () => electron.ipcRenderer.invoke("installed:reconnect"),
+    folders: () => electron.ipcRenderer.invoke("installed:folders"),
+    release: (manual: boolean) => electron.ipcRenderer.invoke("installed:release", manual),
+    openRelease: () => electron.ipcRenderer.invoke("installed:open-release"),
+  });
+}

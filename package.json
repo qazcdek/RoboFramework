@@ -17,13 +17,19 @@
     "app": "npm run -s build && npm start",
     "start": "node src/desktop/scripts/check-sandbox.mjs && electron .",
     "start:sample": "node src/desktop/scripts/check-sandbox.mjs && electron . --sample",
-    "screenshot:sample": "node src/desktop/scripts/check-sandbox.mjs && electron . --sample --screenshot=out/desktop/screenshot.png"
+    "screenshot:sample": "node src/desktop/scripts/check-sandbox.mjs && electron . --sample --screenshot=out/desktop/screenshot.png",
+    "package:desktop": "node src/desktop/packaging/package.mjs",
+    "verify:desktop-package": "node src/desktop/packaging/verify.mjs"
   },
   "dependencies": {
+    "semver": "7.8.6",
     "vue": "^3.5.47"
   },
   "devDependencies": {
+    "@electron-forge/cli": "8.1.2",
+    "@electron/asar": "4.3.4",
     "@types/node": "^22.20.8",
+    "@types/semver": "7.8.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "@vue/test-utils": "^2.6.0",
     "electron": "^45.7.0",

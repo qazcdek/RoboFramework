@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 import type { AutoTradingResult, DashboardSource, EngineStatus, StopResult } from "../main/contract";
+import type { EngineFolders, InstalledBridge, InstalledStatus, ReleaseStatus } from "../main/installedTypes";
 import AuthPanel from "./AuthPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
@@ -22,6 +23,7 @@ import DockerCleanupPanel from "./DockerCleanupPanel.vue";
 import EngineBanner from "./EngineBanner.vue";
 import { provideEngineConnection } from "./engineConnection";
 import FillComparePanel from "./FillComparePanel.vue";
+import InstalledPanel from "./InstalledPanel.vue";
 import SetupPanel from "./SetupPanel.vue";
 import { STOP_CHECKING, stopReachLine } from "./setup";
 import KeysPanel from "./KeysPanel.vue";
@@ -47,7 +49,7 @@ import {
 } from "./dashboard";
 
 const props = withDefaults(
-  defineProps<{ bridge?: DashboardSource | null; refreshMs?: number; now?: () => Date }>(),
+  defineProps<{ bridge?: DashboardSource | null; installed?: InstalledBridge; refreshMs?: number; now?: () => Date }>(),
   {
     bridge: undefined,
     refreshMs: 30000,
@@ -56,6 +58,7 @@ const props = withDefaults(
 );
 
 const bridge = props.bridge === undefined ? pickBridge(window) : props.bridge;
+const installed = props.installed ?? window.roboframeworkInstalled ?? null;
 // 회원 계정(Desktop.md 4.6, 5.4). 자료를 주는 쪽이 계정 함수를 가질 때만 칸을 그린다.
 const auth = pickAuth(bridge);
 // 키 관리(Desktop.md 4.7, 5.5).
@@ -71,7 +74,7 @@ const cleanup = pickDockerCleanup(bridge);
 const agents = pickAgents(bridge);
 const linkOpener = pickLinkOpener(bridge as Parameters<typeof pickLinkOpener>[0]);
 // 엔진 띄우기와 시작 화면(Desktop.md 4.9, 5.8).
-const launcher = pickLauncher(bridge);
+const launcher = installed === null ? pickLauncher(bridge) : null;
 // 자동 투자 켜기·끄기(Desktop.md 4.10, 5.9). 계좌 자료를 새로 읽을 때마다 함께 다시 읽는다.
 const autoTrading = pickAutoTrading(bridge);
 const autoResult = ref<AutoTradingResult | null>(null);
@@ -87,11 +90,11 @@ const pages: Array<{ id: Page; label: string }> = [
   ...(fillCompare !== null ? [{ id: "fills" as const, label: "체결 견줌" }] : []),
   ...(agents !== null ? [{ id: "agents" as const, label: "전략 카드" }] : []),
   ...(cleanup !== null ? [{ id: "cleanup" as const, label: "Docker 정리" }] : []),
-  ...(launcher !== null ? [{ id: "setup" as const, label: "시작" }] : []),
+  ...(launcher !== null || installed !== null ? [{ id: "setup" as const, label: "시작" }] : []),
 ];
 // 메뉴 이름을 주소의 # 뒤에 붙이면 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
 const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
-const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
+const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : installed === null ? "account" : "setup");
 // 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다(요청 중의 결과와 돌릴 명령을 남기려고).
 const keysOpened = ref(page.value === "keys");
 // Docker 정리 화면도 한 번 연 뒤로 지우지 않고 숨긴다. 설정 바꾸기가 6분까지 걸려, 그 사이 메뉴를 옮겨도 결과와 붉은 띠를 남기기 위해서다.
@@ -131,8 +134,25 @@ const engineUnavailable = computed(() => {
   const phase = engine.value?.phase;
   return phase === "starting" || phase === "failed" || phase === "exited";
 });
+const installedStatus = ref<InstalledStatus | null>(null);
+const installedBusy = ref(false);
+const installedError = ref("");
+const installedLocked = computed(() => installed !== null && (installedBusy.value || installedStatus.value?.health.state !== "compatible"));
+const installedHealth = computed(() => installedError.value || ({
+  compatible: "엔진 API에 연결했습니다.",
+  mismatch: "앱과 엔진 API 버전이 맞지 않습니다.",
+  not_configured: "엔진 연결을 설정해 주세요.",
+  unreachable: "엔진에 연결할 수 없습니다.",
+  token: "엔진 토큰을 확인해 주세요.",
+  unknown: "엔진 API 호환 여부를 확인할 수 없습니다.",
+}[installedStatus.value?.health.state ?? "unknown"]));
+const folders = ref<EngineFolders | "checking">("unknown");
+let folderSeq = 0;
+let folderStarted = false;
+const release = ref<ReleaseStatus | null>(null);
+const checkingRelease = ref(false);
 const safetyCurrent = ref(false);
-const engineConnected = ref(true);
+const engineConnected = ref(installed === null);
 let connectionVersion = 0;
 const connection = provideEngineConnection(engineConnected, disconnect);
 // 긴급 정지 뒤 다시 확인한 결과의 글. 폴더가 다르면 정지가 매매에 닿지 않았을 수 있다.
@@ -149,6 +169,62 @@ function disconnect(): void {
     engineConnected.value = false;
   }
   safetyCurrent.value = false;
+}
+
+function resetFolders(): void {
+  folderSeq += 1;
+  folderStarted = false;
+  folders.value = "unknown";
+}
+
+async function loadFolders(): Promise<void> {
+  if (installed === null || installedLocked.value) {
+    return;
+  }
+  const seq = ++folderSeq;
+  folderStarted = true;
+  folders.value = "checking";
+  const result = await installed.folders().catch(() => "unknown" as const);
+  if (seq === folderSeq) {
+    folders.value = result;
+  }
+}
+
+async function changeInstalled(action: () => Promise<unknown>, failed: string): Promise<void> {
+  if (installedBusy.value || stopping.value) {
+    return;
+  }
+  installedBusy.value = true;
+  installedStatus.value = null;
+  installedError.value = "";
+  loadSeq += 1;
+  resetFolders();
+  state.value = initialState();
+  stopResult.value = null;
+  disconnect();
+  try {
+    if (await action() === false) {
+      installedError.value = failed;
+    }
+  } catch {
+    installedError.value = failed;
+  } finally {
+    installedBusy.value = false;
+  }
+  await load();
+}
+
+async function checkRelease(manual: boolean): Promise<void> {
+  if (installed === null || checkingRelease.value) {
+    return;
+  }
+  checkingRelease.value = true;
+  release.value = await installed.release(manual).catch(() => ({ state: "unavailable" as const }));
+  checkingRelease.value = false;
+}
+
+function openRelease(): void {
+  void installed?.openRelease().catch(() => { release.value = { state: "unavailable" }; });
 }
 
 function showEngine(next: EngineStatus): void {
@@ -255,7 +331,7 @@ const gaps = computed(() => weightGaps(data.value?.targets ?? null, account.valu
 const orders = computed(() => orderRows(data.value?.orders.orders ?? []));
 const freshSafety = computed(() => safetyCurrent.value ? data.value?.safety ?? null : null);
 const safety = computed(() => safetySummary(freshSafety.value));
-const safetyUnknown = computed(() => (engineUnavailable.value || !state.value.loading) && (safety.value === null || safety.value.state === "unknown"));
+const safetyUnknown = computed(() => (installedLocked.value || engineUnavailable.value || !state.value.loading) && (safety.value === null || safety.value.state === "unknown"));
 const halted = computed(() => safety.value?.state === "halted" ? true : safety.value?.state === "running" ? false : null);
 const positions = computed(() =>
   [...(account.value?.positions ?? [])].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0)),
@@ -287,7 +363,26 @@ async function load(refreshAuto = true): Promise<void> {
     state.value = { ...state.value, loading: false };
     return;
   }
+  if (installedBusy.value) {
+    return;
+  }
   const seq = ++loadSeq;
+  if (installed !== null) {
+    const status = await installed.status().catch(() => null);
+    if (seq !== loadSeq) {
+      return;
+    }
+    installedStatus.value = status;
+    if (installedLocked.value) {
+      state.value = { ...initialState(), loading: false };
+      resetFolders();
+      disconnect();
+      return;
+    }
+    if (!folderStarted) {
+      void loadFolders();
+    }
+  }
   const version = connectionVersion;
   if (refreshAuto) {
     autoRefresh.value += 1;
@@ -307,6 +402,13 @@ async function load(refreshAuto = true): Promise<void> {
   }
   if (seq !== loadSeq) {
     // 그 사이에 더 새 읽기를 시작했다. 이 답은 옛 것이므로 버린다.
+    return;
+  }
+  if (installed !== null && (ipcFailed || result.failure?.kind === "unreachable" || result.failure?.kind === "unauthorized" || result.failure?.kind === "not_configured")) {
+    installedStatus.value = null;
+    state.value = { ...initialState(), loading: false };
+    resetFolders();
+    disconnect();
     return;
   }
   state.value = applyResult(state.value, result);
@@ -360,7 +462,7 @@ async function confirmStop(): Promise<void> {
     stopping.value = false;
     confirming.value = false;
   }
-  await Promise.all([load(), recheckAfterStop()]);
+  await Promise.all([load(), installed === null ? recheckAfterStop() : loadFolders()]);
 }
 
 function cancelStop(): void {
@@ -390,6 +492,7 @@ onMounted(() => {
   }
   void load();
   void loadEngine();
+  void checkRelease(false);
   if (bridge !== null && props.refreshMs > 0) {
     timer = setInterval(() => void load(), props.refreshMs);
   }
@@ -438,6 +541,14 @@ onUnmounted(() => {
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
           <span v-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ stopOutcomeLine(stopResult) }}
         </p>
+        <p v-if="installed !== null && stopResult?.outcome !== undefined && stopResult.outcome !== 'stopped'" class="stop-reach stop-reach--danger">
+          정지되지 않았을 수 있음. 텔레그램에서 <code>/halt</code>를 보내세요.
+        </p>
+        <p v-if="installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
+          <template v-if="folders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
+          <template v-else-if="folders === 'checking'">매매 서비스와 같은 폴더를 쓰는지 확인하는 중입니다.</template>
+          <template v-else>{{ folders === 'different' ? '매매 서비스와 다른 폴더를 씁니다.' : '매매 서비스와 같은 폴더를 쓰는지 확인하지 못했습니다.' }} 매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.</template>
+        </p>
         <p v-if="stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
       </section>
       <EngineBanner
@@ -475,7 +586,20 @@ onUnmounted(() => {
     </p>
 
     <SetupPanel v-if="launcher !== null && page === 'setup'" :launcher="launcher" :status="engine" :busy="engineBusy" @restart="restartEngine" />
+    <InstalledPanel
+      v-if="installed !== null && page === 'setup'"
+      :status="installedStatus" :health-text="installedHealth" :folders="folders" :release="release"
+      :busy="installedBusy || stopping" :checking-release="checkingRelease"
+      @save="(endpoint) => changeInstalled(() => installed!.saveEndpoint(endpoint), '로컬 주소를 저장하지 못했습니다.')"
+      @choose="changeInstalled(() => installed!.chooseTokenFile(), '')"
+      @reconnect="changeInstalled(() => installed!.reconnect(), '다시 연결하지 못했습니다.')"
+      @release="checkRelease(true)" @open="openRelease"
+    />
+    <p v-if="installedLocked && page !== 'setup'" class="notice notice--warn" role="status">
+      {{ installedHealth }} <button type="button" @click="page = 'setup'">연결 설정 보기</button>
+    </p>
 
+    <template v-if="!installedLocked">
     <template v-if="page === 'account'">
     <p v-if="bridge !== null && state.loading" class="notice" data-test="loading">자료를 읽는 중</p>
 
@@ -656,6 +780,7 @@ onUnmounted(() => {
       :active="page === 'cleanup'"
       :shown-failure="state.failure?.message ?? null"
     />
+    </template>
     <KeysPanel v-if="keys !== null && keysOpened" v-show="page === 'keys'" :keys="keys" :active="page === 'keys'" />
   </div>
 </template>

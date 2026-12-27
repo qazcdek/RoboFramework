@@ -38,7 +38,7 @@ describe("SetupPanel", () => {
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("sudo chown root:root"));
     expect(wrapper.get("[data-test=setup-copied-electron_sandbox]").text()).toContain("직접 돌린다");
 
-    expect(wrapper.get("[data-test=setup-fill-ROBOFRAMEWORK_DATA_DIR]").text()).toContain("ROBOFRAMEWORK_DATA_DIR=/home/me/RoboFramework/private/data");
+    expect(wrapper.get("[data-test=setup-fill-ROBOFRAMEWORK_DATA_DIR]").text()).toContain("ROBOFRAMEWORK_DATA_DIR=/example/RoboFramework/private/data");
     expect(wrapper.get("[data-test=setup-fill-ROBOFRAMEWORK_DATA_DIR]").text()).toContain("만든다");
     expect(wrapper.get("[data-test=setup-fill-command]").text()).toBe("bash deploy/setup.sh");
     await wrapper.get("[data-test=setup-copy-fill]").trigger("click");

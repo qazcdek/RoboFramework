@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=RoboFramework
+Exec=/opt/roboframework/roboframework-desktop
+Terminal=false
+Categories=Office;Finance;

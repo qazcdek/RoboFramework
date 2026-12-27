@@ -32,8 +32,8 @@ export const SAMPLE_CLEANUP_SCENES = [
 ] as const;
 
 const GB = 1_000_000_000;
-const SETTINGS_FILE = "/home/me/.config/roboframework/docker-cleanup.json";
-const LOG_FILE = "/home/me/.local/state/roboframework/docker-cleanup.jsonl";
+const SETTINGS_FILE = "/example/config/docker-cleanup.json";
+const LOG_FILE = "/example/state/docker-cleanup.jsonl";
 
 function defaults(enabled: boolean): DockerCleanupSettings {
   return { enabled, schedule: "weekly", weekday: "sun", time: "04:30", build_cache: { enabled: false, older_than_days: 14 } };

@@ -983,7 +983,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 | 도구 | 쓸 수 있는 방법과 선택 |
 | --- | --- |
-| Electron Forge와 Debian 패키징 도구 | **추천.** Forge의 Package 단계로 기존 `npm run build`의 출력과 Electron을 묶고, Mac에서는 `maker-dmg`로 디스크 이미지를 만든다. Ubuntu는 이 앱에 맞는 AppArmor 프로필의 설치·제거를 패키지에 넣기 위해 Forge의 패키지 디렉터리를 Debian 패키징 도구에 넘긴다. [Forge 빌드 단계](https://www.electronforge.io/core-concepts/build-lifecycle), [Forge DMG](https://www.electronforge.io/config/makers/dmg), [Forge deb](https://www.electronforge.io/config/makers/deb) |
+| Electron Forge와 OS 패키징 도구 | **추천.** Forge의 Package 단계로 앱 빌드와 Electron을 묶는다. Mac은 OS의 `hdiutil`로 디스크 이미지를 만든다. Ubuntu는 앱 전용 AppArmor 프로필의 설치·제거를 넣기 위해 Forge의 패키지 디렉터리를 Debian 패키징 도구에 넘긴다. [Forge 빌드 단계](https://www.electronforge.io/core-concepts/build-lifecycle), [Apple의 macOS 배포 안내](https://developer.apple.com/macos/distribution), [Forge deb](https://www.electronforge.io/config/makers/deb) |
 | electron-builder | DMG, deb, AppImage를 한 도구로 만들 수 있다. 여러 Linux 형식을 함께 제공할 때 유리하다. 이번 설계에서는 Ubuntu 권한 파일의 생명주기를 Debian 쪽에서 직접 관리하고, 새 버전 알림은 설치 도구와 독립시킨다. [electron-builder 대상 안내](https://www.electron.build/docs/targets/) |
 
 | 운영체제와 형식 | 설치 경험과 선택 |
@@ -1058,10 +1058,20 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 
 | 이름 | 쓰는 곳과 까닭 |
 | --- | --- |
-| `@electron-forge/cli`, `@electron-forge/maker-dmg` | 빌드 환경에서 Electron 앱 번들을 만들고 Mac DMG로 묶는다. |
+| `@electron-forge/cli` | 빌드 환경에서 Electron 앱 번들을 만든다. |
 | `dpkg`의 `dpkg-buildpackage`·`dpkg-deb`, `debhelper`, `dh-apparmor` | Ubuntu 빌드 환경에서 패키지 작성과 내용 검사를 하고, 패키지가 AppArmor 프로필 생명주기를 관리한다. |
-| `semver` | 실행 중 새 앱 버전과 현재 버전을 비교한다. |
+| `semver`, `@types/semver` | 실행 중 새 앱 버전과 현재 버전을 비교하고 TypeScript에서 그 호출을 검사한다. |
 | `@electron/asar`, `gitleaks` | 검증 환경에서 앱 내부 묶음을 열고 산출물의 비밀 값 노출을 검사한다. |
-| macOS 빌드 도구의 `hdiutil`, `codesign`, `notarytool`, `stapler` | DMG 내용 및 코드를 검증하고, 서명 배포가 승인되면 공증과 티켓 부착에 사용한다. |
+| macOS 빌드 도구의 `ditto`, `hdiutil`, `codesign`, `notarytool`, `stapler` | Mac 앱의 서명을 유지하며 복사하고 DMG를 만들어 검사한다. 서명 배포가 승인되면 공증과 티켓 부착에 사용한다. |
 
 추가 도구의 버전은 구현 PR에서 고정한다. 설치 사용자는 Electron이 들어 있는 앱과 OS 패키지 관리자가 설치하는 실행 라이브러리를 사용한다.
+
+### 8.8 설치 앱 구현
+
+- [createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)의 설치 앱 분기는 요청에 쓰는 [연결 설정과 상태](../../../src/desktop/main/installedTypes.ts)와 토큰을 함께 확인한다. 일반 요청은 같은 연결과 토큰으로 확인한 API 판을 요구하고, `stopTrading`은 그 판정을 거치지 않는다. 인증이나 연결이 끊기거나 설정이 달라지면 이전 연결의 늦은 응답을 버린다. `loadInstalledHealth`와 `loadEngineFolders`는 각각 설치 앱의 호환 판정과 폴더 상태를 제공한다.
+- [createInstalledSettings](../../../src/desktop/main/installed.ts#createInstalledSettings)는 Electron의 사용자 데이터 폴더에 주소와 토큰 파일 위치를 저장한다. [writeInstalledJson](../../../src/desktop/main/installed.ts#writeInstalledJson)은 같은 폴더에서 임시 파일을 써 원자적으로 바꾼다. [registerInstalledHandlers](../../../src/desktop/main/installed.ts#registerInstalledHandlers)는 앱 창에서 온 요청만 받으며 토큰 파일 선택은 시스템 파일 선택 창에서 한다. 화면에는 주소와 파일을 선택했는지만 보낸다. [InstalledPanel.vue](../../../src/desktop/renderer/InstalledPanel.vue)는 주소, 토큰 파일, 다시 연결, API와 앱 버전, 폴더 상태를 보인다. 호환 확인 전 일반 화면의 조작을 막고 긴급 정지와 연결 설정을 사용할 수 있게 둔다.
+- [createReleaseChecker](../../../src/desktop/main/releases.ts#createReleaseChecker)는 공식 저장소에서 현재 OS·아키텍처의 산출물이 있는 정식 `desktop-v<버전>`을 찾는다. 공식 릴리스 주소만 브라우저로 열며, 하루 한 번 자동으로 조회한 결과와 요청 한도를 따로 관리한다.
+- `npm run package:desktop`([패키징 명령](../../../src/desktop/packaging/package.mjs))은 깨끗한 임시 앱 폴더에 새 빌드의 HTML, JS, CSS와 런타임 패키지를 복사해 Forge로 묶고, Mac에서 DMG, Ubuntu에서 deb를 만든다. `npm run verify:desktop-package -- <파일>`([verifyPackage](../../../src/desktop/packaging/verify.mjs#verifyPackage))은 최종 설치 파일에서 앱과 제어 파일을 꺼내 검사한다. 산출물은 `out/install/`에 둔다. Debian 원본은 `src/desktop/packaging/debian/`에 두고 `/opt/roboframework/roboframework-desktop` 전용 AppArmor 프로필을 설치한다. 패키징과 검사는 게시 권한 없이 로컬에서 실행한다.
+- 빌드 환경에는 `npm ci`로 설치한 의존성과 `gitleaks`가 필요하다. Ubuntu 24.04 amd64에서는 `dpkg-dev`, `debhelper`, `dh-apparmor`도 필요하다. Mac의 빌드 명령은 아키텍처가 들어간 `RoboFramework-<버전>-macos-<아키텍처>.dmg`를, Ubuntu의 빌드 명령은 `roboframework-desktop_<버전>_amd64.deb`를 만든다. 검사를 통과한 산출물만 `out/install/`에 둔다.
+- [개인 자료 검사](../../../src/desktop/packaging/verify.mjs#findPrivateContent)는 저장소 절대 경로, 개인 메일, 계좌·토큰 모양과 일부러 넣은 누출 표식을 검사한다.
+- [설치 앱 단위 시험](../../../tests/unit/desktop/main/installed.test.ts)은 가짜 API로 호환 확인과 정지의 독립성, 폴더 상태, 60초가 지난 응답과 다시 연결할 때의 토큰 교체를 검증한다. 주소·토큰 파일 저장과 공개 릴리스 확인도 외부 서비스 없이 시험한다.
