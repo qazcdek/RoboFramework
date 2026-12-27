@@ -961,3 +961,77 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | [renderer/setup.test.ts](../../../tests/unit/desktop/renderer/setup.test.ts) | [5.8](#58-시작-화면): 떠 있음·붙음·띄우는 중의 알림, 종료 코드 2·4·5·그 밖의 제목과 할 일, 명령 없음·토큰 없음·출력 없음·도중에 죽음, 다시 확인이 5면 크게 알림, "같다"는 0·3이고 컨테이너가 `running`·`stopped`이고 위험 관리 설정이 있을 때만, 시간 초과·띄우지 못함·떠 있지 않음·예외·다른 코드·견줄 컨테이너 없음·위험 관리 없음은 "확인하지 못했다"와 텔레그램 정지, 다시 확인한 경고, `stopped`의 말, 항목의 묶음(준비됨·할 일·확인 필요·건너뜀·모름), 다시 로그인·켜기, 실패 글, 빈 설정의 쉬운 글과 고칠 파일(`settingNotes`, 변수 이름만 쓰지 않음), 설정의 쉬운 이름, 엔진 알림에서 엔진의 경고 앞에 둠 |
 | [renderer/SetupPanel.test.ts](../../../tests/unit/desktop/renderer/SetupPanel.test.ts) | [5.8](#58-시작-화면)·[5.6](#56-메뉴): 항목 묶음과 설치 차례, 관리자 명령과 `.env` 채우기는 복사만(돌리는 단추 없음), 복사 실패, 준비 확인 실패와 다시 확인, 매매 컨테이너·폴더·다시 확인, 장면마다 시작 화면으로 옮기고 까닭(5는 텔레그램 정지)과 다시 띄우기, 붙음은 계좌에 머묾, 시작 화면에서도 긴급 정지가 되고 정지 뒤 다시 확인해 폴더가 다르면 크게 알림, 확인하는 중, 같으면 작게 같다고, 견줄 컨테이너 없음·예외·엔진 없음은 확인하지 못했다고 크게, 붙은 엔진을 끄는 명령은 복사만, 시작 함수가 없으면 메뉴와 알림이 없음 |
 | [renderer/App.test.ts](../../../tests/unit/desktop/renderer/App.test.ts) | [5.1](#51-화면-구성)·[5.3](#53-상태마다의-모습): 붙은 칸의 높이를 따르는 `scroll-padding-top`([5.6](#56-메뉴)), 모의와 실제의 띠, 빈 자료, 깨진 자료, 연결 실패와 마지막 자료, 주 프로세스 없음, 정지는 확인을 눌러야만 부름과 취소, 정지 실패 글, 정지 예외도 실패로 보임, 새 자료에서 정지가 꺼져 있으면 "정지했다." 지움, 다른 길로 정지가 켜지면 실패 글 지움, 늦게 온 옛 응답 버림, 설정 오류는 해제 명령 없이 정지 단추를 남김, 정지 여부 모름, 오늘이 아닌 계좌 조회의 제목, 화면에 토큰이 닿지 않음 |
+
+
+## 8. 설치 패키지와 배포
+
+[로드맵의 M7-T5](../../prospective/Roadmap.md)는 개발 도구가 없는 Mac과 Ubuntu에서 RoboFramework 데스크톱 앱을 설치하고 앱 메뉴에서 켤 수 있게 한다. 패키지에는 앱과 Electron 실행 환경이 들어간다. 엔진과 엔진의 데이터는 운영 담당이 별도로 띄우는 Docker 쪽에 둔다. 설치와 실행에 Node.js, npm, Python, uv, Git 체크아웃이 필요 없어야 한다. 6절의 실행 명령은 개발용이다. 첫 검토는 이 설계이고, 이후 만든 시험 패키지는 로컬 검증에 쓰며 GitHub Releases 게시 시점은 따로 정한다.
+
+### 8.1 패키지 도구와 형식
+
+| 도구 | 쓸 수 있는 방법과 선택 |
+| --- | --- |
+| Electron Forge와 Debian 패키징 도구 | **추천.** Forge의 Package 단계로 기존 `npm run build`의 출력과 Electron을 묶고, Mac에서는 `maker-dmg`로 디스크 이미지를 만든다. Ubuntu는 이 앱에 맞는 AppArmor 프로필의 설치·제거를 패키지에 넣기 위해 Forge의 패키지 디렉터리를 Debian 패키징 도구에 넘긴다. [Forge 빌드 단계](https://www.electronforge.io/core-concepts/build-lifecycle), [Forge DMG](https://www.electronforge.io/config/makers/dmg), [Forge deb](https://www.electronforge.io/config/makers/deb) |
+| electron-builder | DMG, deb, AppImage를 한 도구로 만들 수 있다. 여러 Linux 형식을 함께 제공할 때 유리하다. 이번 설계에서는 Ubuntu 권한 파일의 생명주기를 Debian 쪽에서 직접 관리하고, 새 버전 알림은 설치 도구와 독립시킨다. [electron-builder 대상 안내](https://www.electron.build/docs/targets/) |
+
+| 운영체제와 형식 | 설치 경험과 선택 |
+| --- | --- |
+| Mac `.dmg` | **추천.** 디스크 이미지를 열어 앱을 응용 프로그램 폴더에 복사하고 Finder나 Launchpad에서 켠다. ZIP도 앱 번들을 담을 수 있지만 압축을 푼 뒤 사용자가 놓을 자리를 정한다. 디스크 이미지 형식 자체에는 개발자 인증 효과가 없다. [Forge DMG](https://www.electronforge.io/config/makers/dmg), [Apple의 macOS 배포 안내](https://developer.apple.com/macos/distribution/) |
+| Ubuntu `.deb` | **추천.** APT나 로컬 deb 설치를 지원하는 그래픽 설치기를 쓴다. 패키지 관리자가 시스템 라이브러리, 앱 메뉴 항목과 권한 프로필을 함께 설치·갱신·제거한다. 관리자 인증은 일반적인 패키지 설치에서 이뤄지고 설치한 앱은 일반 사용자로 켠다. [Forge deb](https://www.electronforge.io/config/makers/deb) |
+| Ubuntu AppImage | 파일 하나를 옮겨 쓸 수 있다. 실행 권한과 FUSE가 필요할 수 있고 사용자가 옮기는 경로는 앱 전용 AppArmor 프로필에 고정하기 어렵다. 첫 설치 형식은 시스템이 위치와 권한 프로필을 함께 관리하는 deb로 정한다. [AppImage의 FUSE 안내](https://docs.appimage.org/user-guide/troubleshooting/fuse.html), [Ubuntu 24.04의 사용자 이름공간 제한](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) |
+
+빌드는 해당 OS의 깨끗한 환경에서 한다. 첫 검증 대상은 Apple Silicon Mac과 Ubuntu 24.04 LTS amd64다. Intel Mac용 x64는 같은 DMG 형식으로 따로 만들어 지원되는 macOS에서 설치·실행을 검증한 뒤 지원 대상에 올린다. 버전은 앱의 `package.json`에서 가져오고 빌드 기록에 Git 커밋, Electron 버전, OS와 아키텍처를 남긴다.
+
+### 8.2 Mac 서명과 공증
+
+| 배포 방식 | 사용자가 겪는 일 | 비용과 운영 |
+| --- | --- | --- |
+| Developer ID 서명과 공증이 없는 시험판 | DMG를 열 수 있어도 다운로드한 앱을 처음 열 때 Gatekeeper가 개발자를 확인할 수 없거나 악성 소프트웨어 검사 여부를 확인할 수 없다고 막을 수 있다. 배포처와 파일을 확인한 시험 참가자는 macOS가 허용하는 경우 시스템 설정의 ‘개인정보 보호 및 보안’에서 해당 앱 하나에 대해 “그래도 열기”를 선택할 수 있다. 관리형 Mac 정책에 따라 이 선택이 없을 수 있다. | Developer ID 멤버십 비용이 들지 않는다. 경고가 나타나는 경우를 시험하고 참가자에게 설치 경로를 안내해야 한다. [Apple의 앱 열기 안내](https://support.apple.com/ko-kr/102445) |
+| Developer ID Application 서명과 Apple 공증 | Gatekeeper가 서명한 배포자를 확인하고 공증 기록을 확인한다. 첫 실행 확인은 여전히 나타날 수 있다. 공증 티켓을 배포 산출물에 붙여 오프라인 설치도 시험한다. | Apple Developer Program은 **멤버십 1년당 미화 99달러**이며 실제 지역 가격은 다를 수 있다. Mac 빌드 환경, 인증서와 개인 키 보관, 서명·공증·티켓 검사 운영이 필요하다. [Apple 멤버십 가격](https://developer.apple.com/programs/enroll/), [Developer ID 인증서](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/), [Apple 공증 절차](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/) |
+
+Apple Silicon에서 기본 arm64 코드를 실행하는 데 필요한 ad hoc 서명은 시험 산출물에 남기고 완성한 번들에서 확인한다. 이 서명은 배포자 신원을 증명하는 Developer ID와 별개다. 공개 배포에는 Developer ID 서명, Hardened Runtime, 공증과 티켓 검사를 추천한다. 이 설계 단계의 범위는 비교까지다. [Apple Silicon의 코드 서명](https://support.apple.com/guide/security/rosetta-2-on-a-mac-with-apple-silicon-secebb113be1/web), [Electron의 코드 서명 안내](https://www.electronjs.org/docs/latest/tutorial/code-signing)
+
+### 8.3 Ubuntu에서 샌드박스가 켜진 채 실행하기
+
+Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 그 안의 사용을 제한한다. deb는 앱의 실제 실행 파일을 관리자가 소유하고 일반 사용자가 바꿀 수 없는 고정 경로에 설치한다. 패키지는 Ubuntu가 안내하는 실행 파일별 AppArmor 프로필로 그 경로에만 `userns`를 허용한다. 이 프로필의 적용 범위는 설치본의 실행 파일 하나로 검증한다. `dh_apparmor`로 설치와 갱신 때 프로필을 불러오고 제거 때 그 패키지가 관리하는 프로필을 해제한다. 그렇게 하면 사용자가 [4.13](#413-샌드박스-확인)의 `chrome-sandbox` 소유자와 권한을 따로 바꾸지 않고도 Chromium의 사용자 이름공간 샌드박스를 사용할 수 있다. [Ubuntu 24.04 AppArmor 정책](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions), [Ubuntu의 dh_apparmor](https://manpages.ubuntu.com/manpages/noble/man1/dh_apparmor.1.html), [Electron 프로세스 샌드박스](https://www.electronjs.org/docs/latest/tutorial/sandbox)
+
+설치 시험에서 프로필이 바로 그 실행 파일에 적용되는지 확인한다. 일반 사용자가 앱 메뉴로 켰을 때 렌더러의 `process.sandboxed`와 커널의 이름공간·seccomp를 각각 확인한다. 프로필 적용 실패는 설치 오류로 알린다. 전역 AppArmor와 커널 설정, Electron의 렌더러 샌드박스 상태는 유지한다. [Electron 프로세스 상태](https://www.electronjs.org/docs/latest/api/process#processsandboxed-readonly)
+
+### 8.4 설치한 앱과 Docker 엔진의 연결
+
+설치 앱은 앱과 같은 컴퓨터의 루프백 주소에서 별도로 실행 중인 엔진에 붙는다. 기본 주소는 `http://127.0.0.1:8731`이고 주 프로세스가 [4.3](#43-엔진-api-부르기)의 로컬 주소와 토큰 검사를 따른다. 처음에는 앱의 연결 설정에서 주소와 엔진이 호스트에 제공한 토큰 파일을 고른다. Finder와 Ubuntu 앱 메뉴에서 켜도 읽을 수 있도록 계정별 앱 설정에는 주소와 파일 위치를 저장한다. 토큰 값은 주 프로세스가 파일에서 읽어 루프백 인증에만 사용한다. 앱과 엔진의 시작·종료는 따로 관리한다.
+
+Docker 컨테이너 안의 루프백은 기본 브리지에서 호스트의 루프백과 별개다. Ubuntu의 Docker Engine은 API 전용 컨테이너가 호스트 네트워크를 쓰되 API를 루프백에만 묶는 배치를 우선 검토한다. Mac의 Docker Desktop은 호스트 네트워킹 지원(4.34 이상, 별도 활성화)과 실제 루프백 접근을 별도로 확인한다. 각각의 지원 조합은 운영 담당이 컨테이너의 기존 API 바인딩과 토큰 권한을 유지하면서 호스트 앱만 연결할 수 있는지 검증한 뒤 확정한다. LAN의 다른 컴퓨터에서는 API에 닿지 않아야 한다. 이 검증과 Docker 설정은 앱 설치 프로그램 밖에서 한다. [엔진 API 실행 제약](EngineApi.md#4-켜기), [Docker 호스트 네트워크](https://docs.docker.com/engine/network/drivers/host/), [Docker 포트 게시](https://docs.docker.com/engine/network/port-publishing/)
+
+설치 앱의 주 프로세스는 첫 연결, 연결 설정 변경, 연결 복구 때 인증이 필요한 [`GET /v1/health`](EngineApi.md#21-get-v1health)를 먼저 확인한다. 호환 기준은 앱과 엔진의 제품 버전이 같은지가 아니라 `api_version`이다. 처음 지원하는 API 버전은 1이다.
+
+| 상태 | 화면과 동작 |
+| --- | --- |
+| 호환 API | 기능을 연다. 앱 버전과 `engine_version`은 정보 화면에 표시한다. 호환 API에서 선택 기능 경로만 404면 그 기능에만 엔진 버전 안내를 보인다. |
+| 지원 밖의 API 버전 | “앱과 엔진 API 버전이 맞지 않습니다”를 띄우고 설치된 앱 버전, 엔진 버전, 받은 API 버전과 앱이 지원하는 API 버전을 표시한다. 호환되는 앱 또는 Docker 엔진으로 맞춘 뒤 ‘다시 연결’을 제공한다. 호환 확인 전에는 엔진 상태 조회 및 변경 요청을 잠그고 이전 상태와 늦은 응답은 버린다. 안전 상태는 “정지 여부 모름”으로 표시하고, 지금 엔진 상태는 기존 운영 경로에서 확인하도록 알린다. |
+| 연결 또는 토큰 문제, 건강 확인 응답을 읽을 수 없음 | “엔진에 연결할 수 없음”, “엔진 토큰 확인 필요”, “엔진 API 호환 여부를 확인할 수 없음”을 나누어 보인다. 설정과 다시 연결로 돌아갈 수 있다. |
+
+### 8.5 새 버전 알림
+
+공개 배포가 승인된 뒤 설치 앱의 주 프로세스는 공식 GitHub 저장소의 공개 릴리스 목록을 인증 없이 읽는다. 앱 배포 태그는 `desktop-v<버전>`으로 고정한다. 정식 앱 릴리스 중 현재 OS·아키텍처의 패키지가 있고 설치한 앱보다 SemVer가 높은 최신 판만 알린다. 앱 버전 확인은 계좌나 엔진 연결과 독립이다. 지금은 가짜 릴리스 응답으로 동작을 설계·시험한다. [GitHub 릴리스 목록 API](https://docs.github.com/en/rest/releases/releases#list-releases), [node-semver](https://github.com/npm/node-semver)
+
+앱을 켰을 때 하루 한 번 확인하고 정보 화면의 ‘새 버전 확인’으로도 읽을 수 있게 한다. 검사에는 제한 시간을 두고, 요청 한도를 넘겼으면 다시 확인할 수 있는 시각까지 기다린다. “새 앱 버전 … 사용 가능”과 ‘릴리스 보기’를 제공한다. 릴리스 보기는 확인한 공식 저장소의 페이지를 시스템 브라우저에서 연다. 사용자가 설치 파일을 골라 직접 설치한다. 응답 실패와 공개 앱 릴리스가 아직 없는 경우를 구분하고, 응답을 못 받았을 때 “최신 버전”이라고 단정하지 않는다.
+
+### 8.6 패키지 내용 검사와 설치 시험
+
+- 깨끗한 체크아웃에서 기존 빌드를 한 뒤 허용 목록을 따라 별도 작업 폴더를 만든다. 앱 빌드 출력, 실행에 필요한 의존성, 공개 아이콘과 라이선스, 패키지 메타데이터만 넣는다. Vite 빌드와 패키징의 환경 변수도 공개 빌드값으로 한정한다. 개인 설정과 기록을 작업 폴더에 복사할 필요가 없는 흐름을 먼저 만든다.
+- 최종 DMG를 읽기 전용으로 열고 deb는 설치 스크립트를 실행하지 않고 풀어 파일 목록을 검사한다. 내부 `app.asar`와 풀린 리소스, deb의 제어 파일·설치 스크립트, 번들된 JS·설정·맵을 함께 검사한다. 목록에 없는 앱 파일, 경로 바깥을 가리키는 링크, `.env`류, `private/`, Git 정보, 키·토큰·세션·계좌 파일을 걸러낸다. [Electron ASAR](https://github.com/electron/asar)
+- 압축을 푼 산출물에 Gitleaks와 프로젝트 전용 검사를 함께 돌린다. 토큰·키·계좌번호 형태, 개인 이메일과 홈 경로, 개발자의 절대 작업 경로, 등록한 가짜 누출 표식을 확인한다. OS의 설치 경로처럼 공개가 필요한 자리만 구체적으로 허용한다. 발견한 원문은 로그에 적지 않고 상대 파일 위치와 규칙 이름만 남긴다. 금지 파일이나 가짜 누출 표식을 일부러 넣은 시험에서 검사가 실패하는지도 본다. [Gitleaks](https://github.com/gitleaks/gitleaks)
+- 각 대상의 깨끗한 OS에서 개발 도구와 저장소 없이 설치·실행·재실행·제거를 확인한다. 앱과 별도로 가짜 데이터의 Docker 엔진을 띄워 첫 연결, API 버전 불일치, 엔진 재시작 뒤 다시 연결, 앱을 닫은 뒤 엔진 유지, 외부 호스트의 API 접근 거부를 본다. 새 버전 알림은 새 판·같은 판·네트워크 실패의 가짜 응답으로 시험한다. Ubuntu 설치 시험에는 8.3의 샌드박스 판정을 포함한다.
+
+### 8.7 구현 때 추가할 도구와 의존성
+
+| 이름 | 쓰는 곳과 까닭 |
+| --- | --- |
+| `@electron-forge/cli`, `@electron-forge/maker-dmg` | 빌드 환경에서 Electron 앱 번들을 만들고 Mac DMG로 묶는다. |
+| `dpkg`의 `dpkg-buildpackage`·`dpkg-deb`, `debhelper`, `dh-apparmor` | Ubuntu 빌드 환경에서 패키지 작성과 내용 검사를 하고, 패키지가 AppArmor 프로필 생명주기를 관리한다. |
+| `semver` | 실행 중 새 앱 버전과 현재 버전을 비교한다. |
+| `@electron/asar`, `gitleaks` | 검증 환경에서 앱 내부 묶음을 열고 산출물의 비밀 값 노출을 검사한다. |
+| macOS 빌드 도구의 `hdiutil`, `codesign`, `notarytool`, `stapler` | DMG 내용 및 코드를 검증하고, 서명 배포가 승인되면 공증과 티켓 부착에 사용한다. |
+
+추가 도구의 버전은 구현 PR에서 고정한다. 설치 사용자는 Electron이 들어 있는 앱과 OS 패키지 관리자가 설치하는 실행 라이브러리를 사용한다.
