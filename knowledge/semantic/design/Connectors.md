@@ -761,7 +761,10 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - **두 번 본다.** 요청을 만들기 앞에 한 번, 호출 간격을 다 기다린 뒤 HTTP로 보내기 바로 앞에 또 한 번이다. 한도 초과나 토큰 거부로 다시 보낼 때도 그때마다 본다. 볼 때마다 상수와 허가를 새로 읽고 앞의 답을 기억하지 않는다. 두 번째 검사는 연결(`KisSession`의 하위 클래스)에 있어, 공개 메서드를 거치지 않고 연결을 바로 불러도 걸린다. 여기서 연결의 표에 먼저 걸리면 `KisBrokerError`(`code`는 `not_allowed`)다.
 - 허가의 기간과 계좌의 짝은 `order_permit`을 주는 쪽이 본다. 오늘 쓸 수 있는 허가가 아니면 `None`을 주거나 예외를 낸다. `PermitLevel`(글자 열거형)을 그대로 주어도 된다. 예외의 글은 옮기지 않고 종류만 적는다.
 - 긴급 정지, 승인, 시간대, 금액의 한도는 여기서 보지 않는다. 회차가 본다. 취소는 긴급 정지로 막지 않는다.
-- 막지 못하는 것: 같은 프로세스에서 도는 파이썬 코드가 상수나 연결의 안쪽을 일부러 바꾸는 것. `src`에 상수를 바꾸는 코드가 없음은 시험이 지킨다.
+- 시세와 모의의 연결은 상수와 상관없이 실전 주문을 보내지 못한다([6.1.2](#612-http와-호출-간격)).
+- 막지 못하는 것:
+  - 연결의 공개 속성 `KisSession.http`(HTTP를 보내는 함수)를 꺼내 `session.http(...)`로 바로 부르는 것. 이 함수는 표도 자물쇠도 거치지 않는다. 지금 쓰는 곳은 키를 쓰지 않는 마스터 파일 받기 하나이고, 쓰는 자리의 수를 시험이 지킨다. HTTP 함수를 스스로 만들어 부르는 것도 같다.
+  - 같은 프로세스에서 도는 파이썬 코드가 상수나 연결의 안쪽을 일부러 바꾸는 것. `src`에 상수를 바꾸는 코드가 없음은 시험이 지킨다.
 
 #### 5.6.7 확인하지 못한 것
 
@@ -888,9 +891,11 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 
     - 실전 계좌의 조회([5.6.2](#562-조회와-주문의-표))는 `KisSession`의 하위 클래스가 `MARKET_QUERIES` 대신 자기 표를 쓴다. 표를 바꾸는 자리는 `broker/kis_live.py` 하나뿐임을 시험이 지킨다. **어떤 표를 쓰든 `KisSession`은 실전 환경에서 `GET`만 보낸다.** 아래의 규칙은 그 표로 똑같이 본다. 주문은 그 하위 클래스가 다른 표와 자물쇠로 따로 본다([5.6.6](#566-주문의-자물쇠)). 시세의 연결은 상수가 풀려도 주문을 보내지 못한다.
     - 환경이 `LIVE`인데 `allowed`에 `MARKET_QUERIES`에 없는 줄이 있으면 만들기에서 `ValueError`다. `call`도 부를 때마다 환경이 `LIVE`면 `MARKET_QUERIES`에 있는지 다시 본다. 그래서 표를 넘기거나 만든 뒤에 표를 바꿔도 실전 연결을 넓힐 수 없다. 모의투자 계좌는 자기 표를 넘긴다([5.5.2](#552-모의만-부르기)).
+    - **보내기 바로 앞에도 본다.** 표는 `call`이 보고, 그와 따로 연결의 가장 안쪽이 호출 간격을 기다린 뒤 주소를 한 번 더 본다. `GET`이 아닌 요청은 자기 환경의 토큰 발급(`POST /oauth2/tokenP`)과 모의 연결이 모의 주소로 보내는 것만 나간다. 나머지는 `not_allowed`다. 그래서 `call`을 거치지 않고 지어낸 실전 주문을 시세나 모의의 연결에 바로 넘겨도 나가지 않고, 이것은 주문의 상수가 풀려도 같다. 실전 계좌의 연결만 주문을 자물쇠로 따로 본다([5.6.6](#566-주문의-자물쇠)).
+    - `src`에서 한국투자증권에 `POST`하는 자리는 토큰 발급, 실시간 접속키 발급, 모의와 실전의 주문뿐이다. 접속키 발급은 `KisSession`을 거치지 않고 자기 HTTP 함수로 보내므로 이 검사에 걸리지 않는다. 자리의 수를 시험이 지킨다.
     - 표를 거치지 않고 나가는 요청은 셋이다. 접근 토큰 발급(`POST /oauth2/tokenP`, `KisSession` 안에 주소가 정해짐), 실시간 접속키 발급(`POST /oauth2/Approval`, [6.4.3](#643-접속-등록-받기), 주소가 정해짐), 키를 쓰지 않는 마스터 파일([6.1.13](#6113-마스터-파일-원본), 다른 서버). 실시간 등록은 [6.4.1](#641-받는-시세와-받지-않는-것)의 세 시세만 되고 체결 통보는 없다. 휴장일은 한국투자증권에 묻지 않는다.
     - **실전 주문·정정·취소의 거래 코드는 `broker/kis_live.py` 하나에만 둔다.** 저장소의 다른 코드와 설정에는 없어야 한다(문서와 `reference/`는 뺀다). 시험이 지킨다.
-    - 거래 코드를 이어 만들면 글자로는 찾지 못한다. 그래서 주문을 보내려면 꼭 있어야 하는 것도 시험이 지킨다. `src`에서 한국투자증권의 주소(`koreainvestment.com`)를 적는 모듈은 `marketdata/kis.py`와 `marketdata/kis_realtime.py`뿐이고, 환경의 `domain`과 연결의 `http`를 쓰는 자리는 수까지 정해져 있다: `kis.py`의 `domain` 셋(`call`의 `GET`과 `POST`, 토큰)과 `http` 하나(마스터 파일), `kis_realtime.py`의 `domain` 하나(접속키). 자리를 더하면 시험을 함께 고쳐야 한다.
+    - 거래 코드를 이어 만들면 글자로는 찾지 못한다. 그래서 주문을 보내려면 꼭 있어야 하는 것도 시험이 지킨다. `src`에서 한국투자증권의 주소(`koreainvestment.com`)를 적는 모듈은 `marketdata/kis.py`와 `marketdata/kis_realtime.py`뿐이고, 환경의 `domain`과 연결의 `http`를 쓰는 자리는 수까지 정해져 있다: `kis.py`의 `domain` 넷(`call`의 `GET`과 `POST`, 토큰, 보내기 앞의 검사)과 `http` 하나(마스터 파일), `kis_realtime.py`의 `domain` 하나(접속키). 자리를 더하면 시험을 함께 고쳐야 한다.
   - `call(tr_id, path, *, method="GET", params=None, body=None, tr_cont="") -> KisReply`: 요청 하나를 보내고 성공한 응답을 돌려준다. `GET`은 `params`를 주소에 붙이고 `POST`는 `body`를 JSON 본문으로 보낸다. `tr_cont`가 비지 않으면 같은 이름의 요청 헤더로 보낸다(연속 조회). [KisReply](../../../src/roboframework/marketdata/kis.py#KisReply)는 `payload: dict[str, object]`와 응답 헤더의 `tr_cont: str`(없으면 빈 문자열), HTTP 상태 `status: int`다. `call`은 `rt_cd`가 `"0"`이면 상태를 가리지 않고 돌려주고, 엄격한 계좌 조회([5.5.9](#559-모의와-실전이-함께-쓰는-조회))가 상태를 본다. `repr(HttpRequest)`는 주소의 물음표 뒤를 `***`로 가린다(계좌 번호나 키가 들 수 있다).
   - `hide(text: str) -> str`: 앱키, 앱시크릿, 접근 토큰, `hidden`의 문자열을 `***`로 가린다.
   - `environment` 속성은 연결한 환경이다.
@@ -1853,7 +1858,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |
-| [notify/test_live](../../../tests/unit/roboframework/notify/test_live.py) | [8.7](#87-모의와-실전을-가르는-글과-버튼): 글마다 첫 줄, 요청 번호로 계좌 가르기, 같은 날 두 계좌에 물어 엇갈려 누름, 실전의 요청이 모의처럼 보이면 보내지 않음, 되돌리기 버튼의 계좌 글자, 64바이트, 멈추지 못한 쪽, 계좌번호와 키를 가림, 모의 요청의 본문이 앞과 같음. 가짜 HTTP만 쓴다 |
+| [notify/test_live](../../../tests/unit/roboframework/notify/test_live.py) | [8.7](#87-모의와-실전을-가르는-글과-버튼): 글마다 첫 줄, 요청 번호로 계좌 가르기, 같은 날 두 계좌에 물어 엇갈려 누름, 실전의 요청이 모의처럼 보이면 보내지 않음, 되돌리기 버튼의 계좌 글자, 64바이트, 멈추지 못한 쪽, 끄기는 맡겼다고만 말함, 경고를 주문 위에 모두 보임, 계좌번호와 키를 가림, 모의 요청의 본문이 앞과 같음. 가짜 HTTP만 쓴다 |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패, 닫기의 고치기를 간격을 늘려 가며 다시 함(5초부터 두 배, 많아야 5분, 다시 켜도 이음, 그 시각 전에는 고치지 않음), 닫은 요청의 `resolve`가 note 없이도 닫을 때의 글을 다시 씀, 다시 고칠 칸의 틀린 모양, 시계가 튀었다 돌아온 뒤 먼 앞날의 다시 고칠 시각, 더 받는 버튼과 명령(켜지 않은 봇의 요청·사건·상태 파일이 그 전 코드에서 뜬 값과 같음, 켜도 걸리지 않는 것은 같음, 긴급 정지와 승인보다 뒤, 승인·긴급 정지의 이름은 못 줌, 답은 받기 하나에 한 번이고 느린 성공도 3.9초 안, 밀린 것이 있는지, 버튼이 달린 글과 서식 없는 한 통) |
 
 ## 8. 텔레그램 봇
@@ -2054,13 +2059,13 @@ python -m roboframework.notify.telegram poll --state-path <상태 파일> [--tim
 
 | 함수 | 언제 | 적는 것 |
 | --- | --- | --- |
-| [live_approval](../../../src/roboframework/notify/live.py#live_approval)`(day, expires_at, orders, *, changed_day=None)` | 승인을 물을 때 | 날짜, 팔 것과 살 것, 금액의 합, 기한, 답이 없으면 주문하지 않음, 묶음이나 정책이 바뀐 뒤 몇째 거래일인지(`changed_day`, 1~3. 셋을 넘으면 `ValueError`이므로 넘기지 않는다) |
-| [live_trial](../../../src/roboframework/notify/live.py#live_trial)`(day, orders)` | 시험 회차 뒤 | 주문했다면 냈을 목록, 주문은 없음 |
+| [live_approval](../../../src/roboframework/notify/live.py#live_approval)`(day, expires_at, orders, *, changed_day=None, warnings=())` | 승인을 물을 때 | 날짜, 경고(`warnings`), 팔 것과 살 것, 금액의 합, 기한, 답이 없으면 주문하지 않음, 묶음이나 정책이 바뀐 뒤 몇째 거래일인지(`changed_day`, 1~3. 셋을 넘으면 `ValueError`이므로 넘기지 않는다) |
+| [live_trial](../../../src/roboframework/notify/live.py#live_trial)`(day, orders, *, warnings=())` | 시험 회차 뒤 | 경고(`warnings`), 주문했다면 냈을 목록, 주문은 없음 |
 | [live_sell_plan](../../../src/roboframework/notify/live.py#live_sell_plan)`(day, orders)` | 팔기만 하는 허가의 아침 | 팔 것, 승인을 묻지 않음, 막으려면 `/halt`(모의도 함께 멈춤). 팔 것이 없으면 그날 주문하지 않는다는 말만 한다. 사는 주문이 있으면 `ValueError` |
 | [live_not_approved](../../../src/roboframework/notify/live.py#live_not_approved)`(day, *, rejected)` | 거절했거나 답이 없음 | 그날 주문하지 않음 |
 | [halt_answer](../../../src/roboframework/notify/live.py#halt_answer)`(*, paper_stopped, live_stopped, steps="")` | `/halt` | 둘 다 멈춤, 또는 첫 줄에 **멈추지 못한 쪽**과 컴퓨터에서 할 일(`steps`). 참이 아닌 값은 모두 멈추지 못한 것이다 |
 | [resume_which_account](../../../src/roboframework/notify/live.py#resume_which_account)`()` | 계좌를 적지 않은 `/resume` | 아무것도 풀지 않음, 모의는 계좌를 적어 다시 보내기, 실전은 컴퓨터에서 풀기 |
-| [auto_off_answer](../../../src/roboframework/notify/live.py#auto_off_answer)`(*, paper_off, live_off, steps="")` | 계좌를 적지 않은 `/auto off` | `halt_answer`와 같은 모양 |
+| [auto_off_answer](../../../src/roboframework/notify/live.py#auto_off_answer)`(*, paper_off, live_off, steps="")` | 계좌를 적지 않은 `/auto off`의 끄기 요청을 둔 때 | 끄기를 맡겼고 30초 안에 꺼짐, 이미 도는 회차는 끝난 뒤에 꺼지므로 지금 막으려면 `/halt`. 맡기지 못한 쪽이 있으면 `halt_answer`와 같은 모양으로 첫 줄에 적는다. `paper_off`와 `live_off`의 참은 꺼졌다는 뜻이 아니라 **끄기 요청을 두었다**는 뜻이다 |
 | [live_auto_on_refused](../../../src/roboframework/notify/live.py#live_auto_on_refused)`()` | 텔레그램에서 실전을 켜려 함 | 컴퓨터의 명령으로만 켬 |
 | [live_permit_ending](../../../src/roboframework/notify/live.py#live_permit_ending)`(until, days_left)` | 끝나기 다섯 거래일([PERMIT_NOTICE_DAYS](../../../src/roboframework/notify/live.py#PERMIT_NOTICE_DAYS)) 앞부터 날마다 | 남은 거래일(오늘 뒤의 수, 0이면 오늘이 마지막), 저절로 늘어나지 않음, 보유는 남음 |
 | [live_permit_ended](../../../src/roboframework/notify/live.py#live_permit_ended)`(until)` | 허가가 끝남 | 주문만 멈추고 보유는 남음 |
@@ -2070,6 +2075,7 @@ python -m roboframework.notify.telegram poll --state-path <상태 파일> [--tim
 | [live_limit_reached](../../../src/roboframework/notify/live.py#live_limit_reached)`(day, limit)` | 한도에 닿음 | 장중에 끊지 못하고 다음 날 더 사지 않게 할 뿐임 |
 
 - 주문은 [LiveOrder](../../../src/roboframework/notify/live.py#LiveOrder)(`name`, `side`, `quantity`, `amount`: 원으로 셈한 예상 금액)로 받는다. 글이 4,000자를 넘으면 줄여 보이지 않고 `ValueError`다. 주문 몇 개를 감춘 채 실제 돈의 승인을 받지 않기 위해서다. 그때 부르는 쪽은 승인이 없는 것으로 다룬다.
+- **경고.** `live_approval`과 `live_trial`의 `warnings`는 손실 한도, 묵은 기준가, 막힌 주문 따위를 부르는 쪽이 쉬운 글로 쓴 목록이다. 하나를 한 줄로, 준 차례대로 주문의 목록 **위에** 보인다. 비면 글은 경고가 없던 때와 같다. 경고를 자르거나 몇 개만 보이지 않는다. 주문과 합쳐 4,000자를 넘거나 빈 경고가 있으면 `ValueError`이고, 목록이 아니라 글 하나를 주면 `TypeError`다. 줄바꿈을 없애고 아래의 이름처럼 가린다. 금액을 쉼표 없이 8자리 넘게 쓰면 가려지므로 `10,000,000원`처럼 쓴다.
 - **개인 정보.** 계좌번호, 키, 총자산을 받는 인자가 없다. 밖에서 받는 이름(종목, 한도)에 계좌번호 꼴(8자리, 10자리)이나 8자리 이상의 숫자, 32자 이상 이어진 영문·숫자가 있으면 "(가림)"으로 바꾼다. 상품 이름의 만기일(`20251231`)과 연도 둘(`2030 2040`)은 남긴다. 그래서 날짜로 읽히는 8자리 계좌번호는 가리지 못한다. 이름은 줄바꿈을 없애고 40자에서 자른다. `steps`는 우리 코드가 쓰는 글이라 계좌번호 꼴만 가린다. 멈추는 명령(`docker stop roboframework-live-trading-trading-1`)이 가려지면 멈출 수 없기 때문이다. 그러므로 부르는 쪽은 `steps`에 키를 넣지 않는다.
 - `/halt`와 `/auto off`의 답은 `steps`가 비거나 틀려도 예외를 내지 않는다. 멈추지 못했다는 말이 먼저 나가야 한다.
 

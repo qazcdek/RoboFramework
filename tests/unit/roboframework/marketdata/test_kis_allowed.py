@@ -200,6 +200,92 @@ def test_a_live_session_checks_the_market_table_again_on_every_call(
     assert http.requests == []
 
 
+def _direct_requests(environment: KisEnvironment) -> list[HttpRequest]:
+    """call을 거치지 않고 지어낸, 실전으로 나가면 안 되는 요청들."""
+    live = KisEnvironment.LIVE.domain
+    made = [
+        HttpRequest(method=method, url=live + path, headers={"tr_id": tr_id}, body=b"{}")
+        for method, tr_id, path in LIVE_ORDER_CALLS
+    ]
+    (_, buy, order) = next(call for call in LIVE_ORDER_CALLS if call[1].endswith("0012U"))
+    for method, url in (
+        ("post", live + order),
+        ("PUT", live + order),
+        ("POST", live.upper() + order),
+        ("POST", live.replace(":9443", "") + order),
+        ("POST", live.replace(":9443", ".:9443") + order),
+        ("POST", KisEnvironment.PAPER.domain + "@" + live.removeprefix("https://") + order),
+        ("POST", live + "/oauth2/tokenP/../.." + order),
+        ("POST", live + "/oauth2/tokenP?x=" + order),
+        ("POST", "https://elsewhere.example" + order),
+    ):
+        made.append(HttpRequest(method=method, url=url, headers={"tr_id": buy}, body=b"{}"))
+    if environment is KisEnvironment.PAPER:
+        made.append(HttpRequest(method="POST", url=live + "/oauth2/tokenP", body=b"{}"))
+    return made
+
+
+@pytest.mark.parametrize("environment", list(KisEnvironment))
+@pytest.mark.parametrize("released", [False, True])
+def test_a_made_up_live_order_is_stopped_right_before_sending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, environment: KisEnvironment, released: bool
+) -> None:
+    """시세와 모의의 연결에 지어낸 실전 주문을 바로 넘겨도, 주문의 상수가 풀려도 나가지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    @doc: knowledge/semantic/design/Connectors.md#566-주문의-자물쇠
+    """
+    monkeypatch.setattr("roboframework.trading.live_release.LIVE_ORDERS_RELEASED", released)
+    http = Recorder()
+    allowed = PAPER_CALLS if environment is KisEnvironment.PAPER else MARKET_QUERIES
+    session = KisSession(environment=environment, allowed=allowed, **_options(tmp_path, http))  # type: ignore[arg-type]
+    for request in _direct_requests(environment):
+        with pytest.raises(UnsupportedRequestError) as caught:
+            session._exchange(request, "x")
+        assert caught.value.code == "not_allowed"
+    assert http.requests == []
+
+
+def test_normal_posts_still_go(tmp_path: Path) -> None:
+    """토큰 발급과 모의의 주문은 그대로 나간다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    for environment in KisEnvironment:
+        http = Recorder()
+        is_paper = environment is KisEnvironment.PAPER
+        allowed = PAPER_CALLS if is_paper else MARKET_QUERIES
+        options = _options(tmp_path / environment, http)
+        session = KisSession(environment=environment, allowed=allowed, **options)  # type: ignore[arg-type]
+        calls = PAPER_CALLS if is_paper else {DAILY}
+        for method, tr_id, path in sorted(calls):
+            session.call(tr_id, path, method=method)
+        assert http.requests[0].method == "POST" and http.requests[0].url == environment.domain + "/oauth2/tokenP"
+        assert len(http.requests) == 1 + len(calls)
+
+
+def test_every_post_to_kis_is_known() -> None:
+    """src에서 한국투자증권에 POST하는 자리는 토큰, 접속키, 모의와 실전의 주문뿐이다. 새로 더하면 _before_send를 함께 본다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    root = ROOT / "src" / "roboframework"
+    posts = {}
+    for path in _source_files():
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"koreainvestment|\bKisSession\b|\bKisAccount\b|\bKisEnvironment\b", text):
+            # call의 method 검사(in ("GET", "POST"))도 센다.
+            count = sum(isinstance(n, ast.Constant) and n.value == "POST" for n in ast.walk(ast.parse(text)))
+            if count:
+                posts[path.relative_to(root).as_posix()] = count
+    assert posts == {
+        "marketdata/kis.py": 2,  # call의 검사, 토큰
+        "marketdata/kis_realtime.py": 1,  # 접속키. KisSession을 거치지 않는다
+        "broker/kis_orders.py": 5,  # 주문의 표 셋, 매수·매도, 취소
+        "broker/kis_live.py": 1,  # 토큰을 가려내는 검사
+    }
+
+
 def test_tables_are_queries_and_paper_calls() -> None:
     """시세 표는 GET뿐이고 계좌 경로가 없으며, 모의 표는 모의 거래 코드뿐이고 둘은 겹치지 않는다.
 
@@ -287,7 +373,7 @@ def test_only_known_places_reach_kis() -> None:
     }
     # 자리를 더하면 그것이 주문을 보낼 수 없는지 보고 이 표와 6.1.2를 함께 고친다.
     assert reach == {
-        "marketdata/kis.py": {"address": 2, "address table": 2, "domain": 3, "http": 1},
+        "marketdata/kis.py": {"address": 2, "address table": 2, "domain": 4, "http": 1},
         "marketdata/kis_realtime.py": {"address": 2, "address table": 2, "domain": 1},
     }
 

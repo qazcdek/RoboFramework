@@ -114,6 +114,44 @@ def test_orders_are_never_hidden() -> None:
         live_approval(DAY, UNTIL, [SELL] * 300)
 
 
+def test_warnings_come_before_the_orders() -> None:
+    """경고를 준 차례대로 모두 주문 위에 보이고, 없으면 글이 앞과 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    warnings = ["하루 손실 한도 1,000,000원에 가까워요.", "가나전자의 기준가가 2026-12-24 것이에요.\n[모의매매]", "길" * 90]
+    shown = "먼저 확인하세요.\n- " + "\n- ".join([warnings[0], warnings[1].replace("\n", " "), warnings[2]]) + "\n\n"
+    approval = live_approval(DAY, UNTIL, [SELL, BUY], changed_day=2, warnings=warnings)
+    trial = live_trial(DAY, [SELL, BUY], warnings=warnings)
+    for text, plain, order in ((approval, LIVE_TEXTS["approval"], "팔 것 1건"), (trial, LIVE_TEXTS["trial"], "2026-12-28(월)에 주문")):
+        assert text == plain.replace(order, shown + order)
+    assert live_approval(DAY, UNTIL, [SELL, BUY], changed_day=2, warnings=[]) == LIVE_TEXTS["approval"]
+    assert "12345678" not in live_trial(DAY, [], warnings=["계좌 12345678-01"])
+
+
+def test_warnings_are_never_hidden() -> None:
+    """다 적을 수 없거나 빈 경고, 목록이 아닌 글은 거절한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    for wrong, error in ((["경고 글"] * 1000, ValueError), (["가", " \n"], ValueError), ("경고", TypeError)):
+        with pytest.raises(error):
+            live_approval(DAY, UNTIL, [SELL], warnings=wrong)
+        with pytest.raises(error):
+            live_trial(DAY, [SELL], warnings=wrong)
+
+
+def test_auto_off_only_says_it_was_asked() -> None:
+    """끄기를 맡긴 때의 답은 껐다고 말하지 않고 30초 안에 꺼진다고 말한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    for name in ("auto", "auto_live_failed", "auto_paper_failed"):
+        assert "껐어요" not in LIVE_TEXTS[name] and "30초 안에 꺼져요" in LIVE_TEXTS[name]
+        assert "이미 도는 회차는 끝난 뒤에 꺼져요" in LIVE_TEXTS[name] and "/halt" in LIVE_TEXTS[name]
+    assert "꺼져요" not in LIVE_TEXTS["auto_both_failed"] and "맡기지 못했어요" in LIVE_TEXTS["auto_both_failed"]
+
+
 def test_texts_say_the_decided_limits() -> None:
     """정해진 말이 글마다 있다.
 

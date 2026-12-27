@@ -111,7 +111,10 @@ class _LiveAccountSession(KisSession):
         # call을 거치지 않은 요청과, 기다리거나 다시 보내는 사이에 잠긴 것도 여기서 막는다.
         path, tr_id = urlsplit(request.url).path, request.headers.get("tr_id")
         asked = (request.method, tr_id, path)
-        if asked in LIVE_ACCOUNT_QUERIES or asked == ("POST", None, _TOKEN_PATH):
+        if asked in LIVE_ACCOUNT_QUERIES:
+            return
+        if asked == ("POST", None, _TOKEN_PATH):
+            super()._before_send(request)
             return
         if asked not in LIVE_ORDER_CALLS or self.environment is not KisEnvironment.LIVE:
             raise LiveOrderRefusedError("this request is not in the live tables; it was not sent")

@@ -664,7 +664,20 @@ class KisSession:
         return asked[0] == "GET" and asked in self._live_queries
 
     def _before_send(self, request: HttpRequest) -> None:
-        """요청마다 간격을 기다린 뒤, 보내기 바로 앞에 부른다. 예외를 내면 보내지 않는다."""
+        """요청마다 간격을 기다린 뒤, 보내기 바로 앞에 부른다. 예외를 내면 보내지 않는다.
+
+        GET이 아닌 것은 자기 환경의 토큰 발급과 모의 주소의 요청만 보낸다. call을 거치지 않은 실전 주문도 여기서 막힌다.
+        """
+        if request.method == "GET":
+            return
+        home = self._environment.domain
+        is_paper = self._environment is KisEnvironment.PAPER
+        if request.url == home + _TOKEN_PATH or (is_paper and request.url.startswith(home + "/")):
+            return
+        path = urllib.parse.urlsplit(request.url).path
+        raise UnsupportedRequestError(
+            self.hide(f"{request.method} {path} is not an allowed KIS request"), code=NOT_ALLOWED_CODE
+        )
 
     def hide(self, text: str) -> str:
         """키, 접근 토큰, 가릴 문자열을 ***로 가린다."""

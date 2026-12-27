@@ -130,8 +130,17 @@ def read_rollback_button(data: object) -> tuple[str, AccountMode] | None:
     return found[1], AccountMode.LIVE if found[2] == _LETTERS[AccountMode.LIVE] else AccountMode.PAPER
 
 
-def live_approval(day: date, expires_at: datetime, orders: Sequence[LiveOrder], *, changed_day: int | None = None) -> str:
+def live_approval(
+    day: date,
+    expires_at: datetime,
+    orders: Sequence[LiveOrder],
+    *,
+    changed_day: int | None = None,
+    warnings: Sequence[str] = (),
+) -> str:
     """실전의 주문을 승인받는 글. changed_day는 묶음이나 정책이 바뀐 뒤 몇째 거래일인지다(1~3).
+
+    warnings는 주문 위에 보일 쉬운 글의 목록이다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
@@ -144,6 +153,7 @@ def live_approval(day: date, expires_at: datetime, orders: Sequence[LiveOrder], 
             f"모델 묶음이나 정책이 바뀐 뒤 {changed_day}번째 거래일이에요. 바뀌면 {_ASK_DAYS}거래일 동안 다시 승인을 받아요.",
             "",
         ]
+    lines += _warning_lines(warnings)
     lines += _order_lines(orders)
     lines += [
         "",
@@ -153,8 +163,8 @@ def live_approval(day: date, expires_at: datetime, orders: Sequence[LiveOrder], 
     return _fits(lines)
 
 
-def live_trial(day: date, orders: Sequence[LiveOrder]) -> str:
-    """실전 계좌로 셈만 해 본 시험 회차의 목록. 주문은 없다.
+def live_trial(day: date, orders: Sequence[LiveOrder], *, warnings: Sequence[str] = ()) -> str:
+    """실전 계좌로 셈만 해 본 시험 회차의 목록. 주문은 없다. warnings는 주문 위에 보인다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
@@ -162,6 +172,7 @@ def live_trial(day: date, orders: Sequence[LiveOrder]) -> str:
         [
             f"{LIVE_TRIAL_HEAD}: 실제 돈의 계좌로 셈만 해 봤어요. 주문은 없어요.",
             "",
+            *_warning_lines(warnings),
             f"{_day(day)}에 주문했다면 이랬을 거예요.",
             *_order_lines(orders),
         ]
@@ -234,23 +245,27 @@ def resume_which_account() -> str:
 
 
 def auto_off_answer(*, paper_off: bool, live_off: bool, steps: str = "") -> str:
-    """계좌를 적지 않은 /auto off의 답. 끄지 못한 쪽을 첫 줄에 적는다.
+    """계좌를 적지 않은 /auto off의 답. 끄기 요청을 둔 때에 보내므로 꺼졌다고 말하지 않는다.
+
+    paper_off와 live_off의 참은 끄기 요청을 두었다는 뜻이다. 두지 못한 쪽을 첫 줄에 적는다.
 
     @doc: knowledge/semantic/design/Connectors.md#87-모의와-실전을-가르는-글과-버튼
     """
     paper, live = paper_off is True, live_off is True
+    wait = "이미 도는 회차는 끝난 뒤에 꺼져요. 그 전에는 주문이 나갈 수 있으니 지금 막으려면 /halt 를 보내세요."
     if paper and live:
         return (
-            f"{LIVE_HEAD} 실제 돈과 {PAPER_HEAD}의 자동 투자를 모두 껐어요.\n"
+            f"{LIVE_HEAD} 실제 돈과 {PAPER_HEAD}의 자동 투자를 끄라고 맡겼어요. 30초 안에 꺼져요.\n"
+            f"{wait}\n"
             "가진 주식은 그대로 있어요. 실전은 컴퓨터의 명령으로만 다시 켤 수 있어요."
         )
     if paper:
-        first = f"{LIVE_HEAD} 실제 돈의 자동 투자를 끄지 못했어요! 주문이 나갈 수 있어요. {PAPER_HEAD}는 껐어요."
+        first = f"{LIVE_HEAD} 실제 돈의 자동 투자를 끄라고 맡기지 못했어요! 주문이 나갈 수 있어요. {PAPER_HEAD}는 맡겼고 30초 안에 꺼져요."
     elif live:
-        first = f"{PAPER_HEAD}의 자동 투자를 끄지 못했어요! {LIVE_HEAD} 실제 돈은 껐어요."
+        first = f"{PAPER_HEAD}의 자동 투자를 끄라고 맡기지 못했어요! {LIVE_HEAD} 실제 돈은 맡겼고 30초 안에 꺼져요."
     else:
-        first = f"{LIVE_HEAD} 실제 돈도 {PAPER_HEAD}도 자동 투자를 끄지 못했어요! 주문이 나갈 수 있어요."
-    return "\n".join([first, *_steps(steps)])
+        first = f"{LIVE_HEAD} 실제 돈도 {PAPER_HEAD}도 자동 투자를 끄라고 맡기지 못했어요! 주문이 나갈 수 있어요."
+    return "\n".join([first, *([wait] if paper or live else []), *_steps(steps)])
 
 
 def live_auto_on_refused() -> str:
@@ -338,6 +353,17 @@ def live_limit_reached(day: date, limit: str) -> str:
     )
 
 
+def _warning_lines(warnings: Sequence[str]) -> list[str]:
+    if isinstance(warnings, str):
+        raise TypeError("warnings must be a list of str")
+    if not warnings:
+        return []
+    lines = [_one_line(warning) for warning in warnings]
+    if not all(lines):
+        raise ValueError("a warning must not be empty")
+    return ["먼저 확인하세요.", *(f"- {line}" for line in lines), ""]
+
+
 def _order_lines(orders: Sequence[LiveOrder]) -> list[str]:
     if not orders:
         return ["살 것도 팔 것도 없어요."]
@@ -357,7 +383,7 @@ def _fits(lines: Sequence[str]) -> str:
     text = "\n".join(lines)
     # 실제 돈의 주문을 몇 개 감추고 승인받지 않는다. 다 적을 수 없으면 글을 만들지 않는다.
     if len(text.encode("utf-16-le")) // 2 > _TEXT_LIMIT:
-        raise ValueError(f"the orders do not fit in {_TEXT_LIMIT} characters")
+        raise ValueError(f"the orders and warnings do not fit in {_TEXT_LIMIT} characters")
     return text
 
 
@@ -367,10 +393,15 @@ def _steps(steps: str) -> list[str]:
 
 
 def _name(text: str) -> str:
-    """한 줄의 짧은 이름. 줄바꿈과 보이지 않는 글자는 빈칸이 된다."""
-    visible = "".join(" " if unicodedata.category(letter)[0] in "CZ" else letter for letter in text)
+    """한 줄의 짧은 이름."""
     # 가린 뒤에 자른다. 먼저 자르면 잘린 키의 앞부분이 남는다.
-    return _hide(" ".join(visible.split()))[:_NAME_LIMIT] or "이름 모름"
+    return _one_line(text)[:_NAME_LIMIT] or "이름 모름"
+
+
+def _one_line(text: str) -> str:
+    """비밀을 가린 한 줄. 줄바꿈과 보이지 않는 글자는 빈칸이 된다."""
+    visible = "".join(" " if unicodedata.category(letter)[0] in "CZ" else letter for letter in text)
+    return _hide(" ".join(visible.split()))
 
 
 def _hide(text: str) -> str:
