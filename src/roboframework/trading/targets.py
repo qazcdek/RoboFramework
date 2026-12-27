@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -89,7 +90,7 @@ def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TargetFile:
-    """읽은 목표 파일: 목표 비중, 시도 번호, 파일에 적힌 현금 비중, 파일에 적힌 계좌(칸이 없으면 None).
+    """읽은 목표 파일: 목표 비중, 시도 번호, 파일에 적힌 현금 비중, 파일에 적힌 계좌(칸이 없으면 None), 읽은 파일 전체의 SHA-256.
 
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
@@ -98,6 +99,7 @@ class TargetFile:
     attempt: int | None
     cash: Decimal
     account: AccountMode | None = None
+    sha256: str | None = None
 
     def is_for(self, account: AccountMode) -> bool:
         """그 계좌의 목표면 참. 칸이 없는 파일은 모의의 것이다.
@@ -121,7 +123,8 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
     try:
-        document = json.loads(Path(path).read_text(encoding="utf-8"))
+        content = Path(path).read_bytes()
+        document = json.loads(content.decode("utf-8"))
     except (OSError, UnicodeDecodeError) as error:
         raise TargetsError(f"cannot read targets {path}: {type(error).__name__}") from None
     except json.JSONDecodeError:
@@ -162,4 +165,10 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
     attempt = document.get("attempt")
     if isinstance(attempt, bool) or not isinstance(attempt, int):
         attempt = None
-    return TargetFile(target=target_weights, attempt=attempt, cash=cash, account=_account(document))
+    return TargetFile(
+        target=target_weights,
+        attempt=attempt,
+        cash=cash,
+        account=_account(document),
+        sha256=hashlib.sha256(content).hexdigest(),
+    )

@@ -15,6 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from roboframework.broker import AccountMode
 from roboframework.market import require_aware
 from roboframework.trading.reconcile import KnownAccount, PendingOrder
 from roboframework.trading.records import decode_request, decode_snapshot
@@ -197,6 +198,26 @@ def view_records(records: Iterable[dict[str, Any]]) -> JournalView:
                 f"journal line {number} ({record.get('type')}) is broken: {type(error).__name__}"
             ) from None
     return builder.build()
+
+
+def other_account(records: Iterable[dict[str, Any]], account: AccountMode) -> str | None:
+    """마지막 adopted 줄이 account의 것이 아니면 까닭. 다른 줄은 보지 않아 망가진 줄이 있어도 듣는다.
+
+    종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 까닭을 준다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    last = None
+    for record in records:
+        if record.get("type") == "adopted":
+            last = record
+    if last is None:
+        return None
+    snapshot = last.get("snapshot")
+    mode = snapshot.get("mode") if isinstance(snapshot, dict) else None
+    if mode == account.value or (account is AccountMode.PAPER and mode != AccountMode.LIVE.value):
+        return None
+    return f"the journal belongs to {f'a {mode}' if mode else 'an unknown'} account, not {account.value}"
 
 
 def _equity(text: Any) -> Decimal:

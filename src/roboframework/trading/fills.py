@@ -12,7 +12,7 @@ from typing import Any
 from roboframework.allocation import CostModel, TradeSide
 from roboframework.broker import AccountMode, BrokerClient, OrderFillSummary, OrderSide
 from roboframework.market import require_aware
-from roboframework.trading.journal import OrderJournal, view_records
+from roboframework.trading.journal import OrderJournal, other_account
 from roboframework.trading.records import decode_request, encode_instrument
 
 _ZERO = Decimal(0)
@@ -70,9 +70,9 @@ def record_fills(
         raise WrongAccountError(f"refusing to read fills of a {broker.mode.value} account")
     with journal.lock():
         records = journal.records()
-        adopted_mode = view_records(records).adopted_mode
-        if adopted_mode not in (None, account.value):
-            raise WrongAccountError(f"the journal belongs to a {adopted_mode} account, not {account.value}")
+        wrong = other_account(records, account)
+        if wrong is not None:
+            raise WrongAccountError(wrong)
         summaries = broker.get_fill_summaries(day)
         # 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로 (날짜, 주문 번호)로 찾는다.
         ours = _our_orders(records)

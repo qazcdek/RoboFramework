@@ -876,7 +876,7 @@ def test_a_wrong_status_that_is_not_late_still_stops(account) -> None:
 def test_every_run_status_is_in_the_sql_files() -> None:
     """RunStatus의 값이 모두 Supabase SQL 파일들의 trading_runs 상태 목록에 있다.
 
-    WRONG_ACCOUNT는 뺀다. 모의의 기록에 적히지 않고 실전의 기록은 올리지 않는다(8.1).
+    WRONG_ACCOUNT와 LIVE_REFUSED는 뺀다. 모의의 기록에 적히지 않고 실전의 기록은 올리지 않는다(8.1).
 
     @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
     """
@@ -886,5 +886,5 @@ def test_every_run_status_is_in_the_sql_files() -> None:
     texts = [path.read_text(encoding="utf-8") for path in sorted((root / "supabase" / "migrations").glob("*.sql"))]
     assert texts
     literals = set(re.findall(r"'([a-z_]+)'", "\n".join(texts)))
-    missing = sorted(status.value for status in RunStatus if status.value not in literals | {RunStatus.WRONG_ACCOUNT.value})
+    missing = sorted(status.value for status in RunStatus if status.value not in literals | {RunStatus.WRONG_ACCOUNT.value, RunStatus.LIVE_REFUSED.value})
     assert missing == []

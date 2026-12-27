@@ -3,98 +3,15 @@
 @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
 """
 
-import json
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
-from pathlib import Path
-from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from roboframework.broker import AccountMode
-from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
-from roboframework.storage import RawDailyBarStore
 from roboframework.trading import OrderJournal
-from roboframework.trading.accounts import ACCOUNT_ENV, AccountPaths, named_account
-from roboframework.trading.cli import main
+from roboframework.trading.accounts import ACCOUNT_ENV, named_account
 
 NOW = datetime(2026, 12, 24, 0, 0, tzinfo=UTC)
-BAR_DAY = date(2026, 12, 23)
-ALPHA = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
-BETA = Instrument(market=Market.KR, symbol="000002", asset_class=AssetClass.STOCK)
-
-
-@pytest.fixture
-def make_world(tmp_path: Path, broker_class):
-    """이름마다 따로 된 계좌 폴더와 가짜 증권사. 조회와 주문을 부른 수를 센다.
-
-    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
-    """
-    data = tmp_path / "data"
-    data.mkdir()
-    price = Decimal(10_000)
-    bars = [
-        Bar(instrument=item, interval=BarInterval.DAY, start=datetime(2026, 12, 23, tzinfo=Market.KR.timezone),
-            open=price, high=price, low=price, close=price, volume=Decimal(100))
-        for item in (ALPHA, BETA)
-    ]  # fmt: skip
-    RawDailyBarStore(data).replace_day(Market.KR, BAR_DAY, bars, listed_shares={bar.instrument: 1_000 for bar in bars})
-    (tmp_path / "risk.toml").write_text('max_position_weight = "0.5"\n', encoding="utf-8")
-
-    class CountingBroker(broker_class):
-        reads = 0
-
-        def _get_balances(self):
-            self.reads += 1
-            return super()._get_balances()
-
-        def _get_fill_summaries(self, day):
-            self.reads += 1
-            return super()._get_fill_summaries(day)
-
-    def make(folder: str, name: str | None = None, mode: AccountMode = AccountMode.PAPER) -> SimpleNamespace:
-        broker = CountingBroker(cash=Decimal(9_000_000), positions={BETA: Decimal(100)})
-        broker.account_mode = mode
-        env = {
-            "ROBOFRAMEWORK_TRADING_DIR": str(tmp_path / folder),
-            "ROBOFRAMEWORK_RISK_SETTINGS": str(tmp_path / "risk.toml"),
-            "ROBOFRAMEWORK_DATA_DIR": str(data),
-        }
-        if name is not None:
-            env[ACCOUNT_ENV] = name
-        paths = AccountPaths(tmp_path / folder)
-
-        def run(*argv: str, now: datetime = NOW, own_broker: bool = True) -> int:
-            factory = (lambda paths, market: broker) if own_broker else None
-            return main(list(argv), environ=env, clock=lambda: now, broker_factory=factory)
-
-        return SimpleNamespace(
-            broker=broker, env=env, paths=paths, run=run,
-            journal=lambda: paths.journal_file.read_bytes() if paths.journal_file.exists() else b"",
-            last=lambda: json.loads(paths.last_result_file.read_text(encoding="utf-8")),
-        )  # fmt: skip
-
-    return make
-
-
-@pytest.fixture
-def targets(tmp_path: Path):
-    """계좌의 칸만 다른 그날의 목표 파일을 쓴다. 칸의 이름과 자리는 실험 설계 5.6의 것이다.
-
-    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
-    """
-
-    def write(**named: object) -> str:
-        path = tmp_path / f"targets-{len(list(tmp_path.glob('targets-*')))}.json"
-        weights = [{"market": "KR", "asset_class": "stock", "symbol": "000001", "weight": "0.3"}]
-        document = {
-            "format": "roboframework.daily-targets", "format_version": 1, "day": "2026-12-24",
-            "close_day": "2026-12-23", "attempt": 7, "target": {"weights": weights, "cash": "0.7"},
-        }  # fmt: skip
-        path.write_text(json.dumps(document | named), encoding="utf-8")
-        return str(path)
-
-    return write
 
 
 def test_the_name_is_one_of_two(make_world, capsys: pytest.CaptureFixture[str]) -> None:
@@ -230,6 +147,51 @@ def test_naming_live_reaches_no_broker(make_world, targets, monkeypatch, capsys:
     assert world.run("adopt") == 0
     before = world.journal()
     for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
+        assert world.run(*command, own_broker=False, inputs=False) == 1
+        assert "there is no live permit" in capsys.readouterr().err
+    for command in (("adopt",), ("run", "--targets", day), ("run", "--targets", day, "--dry-run"), ("fills",)):
         assert world.run(*command, own_broker=False, now=NOW + timedelta(minutes=5)) == 1
         assert "there is no broker for a live account" in capsys.readouterr().err
     assert made == [] and world.journal() == before and world.broker.placed == []
+
+
+@pytest.mark.parametrize(("first", "then"), [("paper", "live"), ("live", None)])
+def test_other_folders_are_not_written(make_world, first: str, then: str | None) -> None:
+    """다른 계좌가 받아들인 폴더에는 입출금도 스위치도 적지 않는다. 보기는 된다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    owner = make_world("shared", first, AccountMode(first))
+    assert owner.run("adopt") == 0
+    other = make_world("shared", then)
+
+    def files() -> dict:
+        return {path: path.read_bytes() for path in owner.paths.folder.rglob("*") if path.is_file()}
+
+    before = files()
+    for command in (("transfer", "--amount", "5"), ("auto", "off"), ("auto", "on")):
+        assert other.run(*command) == 1
+    assert files() == before
+    assert other.run("auto", "status") == 0
+    assert owner.run("transfer", "--amount", "5") == 0 and owner.run("auto", "off") == 0
+
+
+@pytest.mark.parametrize("snapshot", ["kept", "gone"])
+def test_a_broken_line_does_not_stop_the_paper_fills(make_world, snapshot: str) -> None:
+    """모양이 틀린 줄이 있어도 모의의 체결 적기, 입출금, 끄기는 앞처럼 된다. 실전은 종류를 모르면 거절한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    for name, code in ((None, 0), ("live", 1 if snapshot == "gone" else 0)):
+        world = make_world(f"folder-{name}", name, AccountMode(name or "paper"))
+        assert world.run("adopt") == 0
+        journal = OrderJournal(world.paths.folder)
+        with journal.lock():
+            journal.append("transfer", at=NOW, amount="not a number", note="")
+            if snapshot == "gone":
+                journal.append("adopted", at=NOW, baseline_equity="1", note="")
+        assert world.run("fills") == code
+        assert world.run("transfer", "--amount", "5") == code and world.run("auto", "off") == code
+    paper = make_world("folder-None")
+    paper.paths.journal_file.write_text("{broken", encoding="utf-8")
+    assert paper.run("auto", "off") == 0

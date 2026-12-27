@@ -87,6 +87,13 @@ class AccountPaths:
     def service_targets_dir(self) -> Path:
         return self.folder / "service" / "targets"
 
+    def live_request_file(self, request_id: str) -> Path:
+        """실전 승인 요청 하나의 파일. 매매 서비스가 쓰고 주문 명령이 읽는다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+        """
+        return self.folder / "service" / "requests" / f"{request_id}.json"
+
     @property
     def bundle_month_file(self) -> Path:
         return self.folder / "bundle_month.jsonl"

@@ -86,6 +86,15 @@ halt_file = "HALT"
   - `max_daily_order_count`가 정수가 아님, `halt_file`이 비지 않은 문자열이 아님.
 - `RiskGate`는 이 오류를 받으면 모든 주문을 거부한다([6. RiskGate](#6-riskgate)).
 
+### 3.4 계좌의 이름과 실전의 한도
+
+파일에 `account`(`"paper"`나 `"live"`)와 `max_account_value`를 더 적을 수 있다([실전 절차 설계 4.1](EngineLive.md#41-정한-것)). 둘 다 없는 모의의 파일은 앞과 똑같이 읽는다.
+
+- `load_settings(path, account=None)`에 계좌를 주면 그 계좌의 파일인지 본다. `account`가 없는 파일은 모의의 것이다. 이름이 다르면 `RiskSettingsError`라 `RiskGate`가 모든 주문을 거부한다. 모르는 이름은 계좌를 주지 않아도 오류다.
+- **실전은 [3.2](#32-한도)의 한도를 `max_account_value`까지 모두 적어야 한다.** 하나라도 빠지면 `RiskSettingsError`이고 기본값으로 채우지 않는다.
+- 계좌를 주지 않는 곳은 긴급 정지 명령([5.2](#52-명령))과 엔진 API다. 한도가 빠지거나 이름이 달라도 정지는 켤 수 있어야 하기 때문이다.
+- `max_account_value`(`Decimal`, 0 초과, 기본 `None`)는 엔진이 굴려도 되는 총자산이다. 평가액이 이 값을 **넘으면** 매수를 `ACCOUNT_VALUE`로 거부한다(같으면 통과). 매도는 막지 않는다. `None`이면 보지 않는다.
+
 ## 4. 계좌 상태와 판정
 
 ### 4.1 AccountState
@@ -125,6 +134,7 @@ halt_file = "HALT"
 | `POSITION_WEIGHT` | 한 종목 비중 한도를 넘음 |
 | `INSUFFICIENT_CASH` | 쓸 수 있는 현금을 넘는 매수 |
 | `OVERSELL` | 보유보다 많은 매도 |
+| `ACCOUNT_VALUE` | 평가액이 굴려도 되는 총자산(`max_account_value`)을 넘음 |
 
 - [Rejection](../../../src/roboframework/risk/review.py#Rejection)은 거부 하나다. `reason: RejectReason`, `detail: str`(걸린 값과 한도를 담은 설명).
 - [RiskDecision](../../../src/roboframework/risk/review.py#RiskDecision)은 주문 하나의 판정이다. `request: OrderRequest`, `rejections: tuple[Rejection, ...]`. `approved` 속성은 `rejections`가 비었을 때 참이다. 거부 이유는 걸린 것을 모두 담는다.
@@ -141,7 +151,7 @@ halt_file = "HALT"
   2. 주문 가격은 지정가면 지정가, 시장가면 최근가다. 주문 금액은 `수량 × 주문 가격 × 승수(multiplier)`다.
   3. 지정가면 가격 이탈(`PRICE_DEVIATION`).
   4. 주문 금액(`ORDER_VALUE`), 하루 주문 금액(`DAILY_ORDER_VALUE`), 하루 주문 수(`DAILY_ORDER_COUNT`).
-  5. 매수면 하루 손실(`DAILY_LOSS`), 누적 손실(`TOTAL_LOSS`), 한 종목 비중(`POSITION_WEIGHT`, 평가액이 0이면 거부), 현금(`INSUFFICIENT_CASH`).
+  5. 매수면 하루 손실(`DAILY_LOSS`), 누적 손실(`TOTAL_LOSS`), 총자산(`ACCOUNT_VALUE`), 한 종목 비중(`POSITION_WEIGHT`, 평가액이 0이면 거부), 현금(`INSUFFICIENT_CASH`).
   6. 매도면 보유 수량(`OVERSELL`).
 - [reject_all](../../../src/roboframework/risk/review.py#reject_all)`(orders: Iterable[OrderRequest], reason: RejectReason, detail: str) -> tuple[RiskDecision, ...]`는 모든 주문을 한 이유로 거부한다. 설정이 망가졌을 때 쓴다. 입력 검사는 `review_orders`와 같다.
 
@@ -177,9 +187,9 @@ halt_file = "HALT"
 
 [RiskGate](../../../src/roboframework/risk/gate.py#RiskGate)는 주문 구성 요소가 부르는 위험 관리 단계다. 설정 파일과 긴급 정지 파일을 읽고 `review_orders`를 부른다.
 
-- `RiskGate(settings_path: Path)`: `Path`가 아니면 `TypeError`. 만들 때 파일을 읽지 않는다.
-- [RiskGate.from_env](../../../src/roboframework/risk/gate.py#RiskGate.from_env)`(environ: Mapping[str, str]) -> RiskGate`: `ROBOFRAMEWORK_RISK_SETTINGS`에서 경로를 읽는다. 없거나 비었으면 `RiskSettingsError`다. 주문 구성 요소는 이때 시작하지 않는다.
-- [RiskGate.review](../../../src/roboframework/risk/gate.py#RiskGate.review)`(state: AccountState, orders: Iterable[OrderRequest]) -> tuple[RiskDecision, ...]`: 판정할 때마다 설정을 새로 읽는다. 설정이 망가졌으면 모든 주문을 `BAD_SETTINGS`로 거부하고(`reject_all`), 아니면 긴급 정지 파일을 확인해 `review_orders`를 부른다. 판정을 [7. 기록](#7-기록)대로 로그에 남긴다.
+- `RiskGate(settings_path: Path, account: AccountMode = AccountMode.PAPER)`: 타입이 아니면 `TypeError`. 설정을 읽을 때마다 그 계좌의 파일인지 본다([3.4](#34-계좌의-이름과-실전의-한도)). 만들 때 파일을 읽지 않는다.
+- [RiskGate.from_env](../../../src/roboframework/risk/gate.py#RiskGate.from_env)`(environ: Mapping[str, str], account=AccountMode.PAPER) -> RiskGate`: `ROBOFRAMEWORK_RISK_SETTINGS`에서 경로를 읽는다. 없거나 비었으면 `RiskSettingsError`다. 주문 구성 요소는 이때 시작하지 않는다.
+- [RiskGate.review](../../../src/roboframework/risk/gate.py#RiskGate.review)`(state: AccountState, orders: Iterable[OrderRequest], *, account_cap: Decimal | None = None) -> tuple[RiskDecision, ...]`: `account_cap`(실전 허가의 금액)을 주면 `max_account_value`는 둘 가운데 작은 쪽이다. 판정할 때마다 설정을 새로 읽는다. 설정이 망가졌으면 모든 주문을 `BAD_SETTINGS`로 거부하고(`reject_all`), 아니면 긴급 정지 파일을 확인해 `review_orders`를 부른다. 판정을 [7. 기록](#7-기록)대로 로그에 남긴다.
 - [RiskGate.limits](../../../src/roboframework/risk/gate.py#RiskGate.limits)`() -> RiskLimits | None`: 지금 설정의 한도를 읽는다. 설정이 망가졌으면 `None`이다. 주문 구성 요소가 [한도를 넘는 매도를 나눌](EngineTrading.md#64-한도를-넘는-매도-나누기) 크기를 정하는 데만 쓴다. 통과 여부는 늘 `review`가 설정을 새로 읽어 정한다.
 - [RiskGate.is_halted](../../../src/roboframework/risk/gate.py#RiskGate.is_halted)`() -> bool`: 긴급 정지가 켜져 있으면 참이다. 설정이 망가졌으면 참이다. 주문 구성 요소는 판정과 실제 주문 사이에 시간이 걸리면 주문을 내기 직전에 이것을 다시 확인한다.
 
@@ -206,8 +216,9 @@ halt_file = "HALT"
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [risk/test_limits](../../../tests/unit/roboframework/risk/test_limits.py) | [3. 설정 파일](#3-설정-파일): 기본값, 빈 파일, 문자열·정수 값, `halt_file`의 상대·절대·기본 경로, `float`·`int`·`bool` 한도 값의 `TypeError`, 범위 밖 값의 `ValueError`, 없는 파일·TOML 문법 오류·UTF-8 아님·모르는 키·TOML 실수·수가 아닌 문자열·범위 밖 값·정수 아닌 주문 수의 `RiskSettingsError` |
+| [risk/test_limits](../../../tests/unit/roboframework/risk/test_limits.py) | [3. 설정 파일](#3-설정-파일): 기본값, 빈 파일, 문자열·정수 값, `halt_file`의 상대·절대·기본 경로, `float`·`int`·`bool` 한도 값의 `TypeError`, 범위 밖 값의 `ValueError`, 없는 파일·TOML 문법 오류·UTF-8 아님·모르는 키·TOML 실수·수가 아닌 문자열·범위 밖 값·정수 아닌 주문 수의 `RiskSettingsError`, 계좌의 이름이 다르거나 모르는 이름, 실전에서 한도를 하나씩 빠뜨림 |
 | [risk/test_review](../../../tests/unit/roboframework/risk/test_review.py) | [4. 계좌 상태와 판정](#4-계좌-상태와-판정): 한도마다 경계값(같으면 통과·넘으면 거부, 손실은 닿으면 거부), 손실·비중 한도에 걸려도 매도는 통과, 앞서 통과한 주문의 반영과 거부한 주문의 미반영, 통화·최근가·현금·공매도 거부, 걸린 이유를 모두 담음, 긴급 정지면 매도까지 거부, `float` 상태 값의 `TypeError`, 잘못된 입력 |
+| [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [3.4](#34-계좌의-이름과-실전의-한도)를 주문 명령에서: 빠진 한도면 주문이 모두 거부됨, 허가와 한도 파일 가운데 작은 총자산을 넘으면 매도만 나감 |
 | [risk/test_emergency](../../../tests/unit/roboframework/risk/test_emergency.py) | [5.1 파일](#51-파일): 켜기·끄기·확인, 이미 켜짐·꺼짐, 손으로 만든 빈 파일도 켜짐, 확인할 수 없으면 켜짐, 시간대 없는 시각 거부 |
-| [risk/test_gate](../../../tests/unit/roboframework/risk/test_gate.py) | [6. RiskGate](#6-riskgate), [7. 기록](#7-기록): 정상 설정에서의 판정, 긴급 정지 켜짐·꺼짐, 망가진·없는 설정이면 모두 거부, 설정을 고치면 다음 판정에 적용, 거부 기록, 환경 변수 없음, 모델·LLM 패키지를 가져오지 않음 |
+| [risk/test_gate](../../../tests/unit/roboframework/risk/test_gate.py) | [6. RiskGate](#6-riskgate), [7. 기록](#7-기록): 정상 설정에서의 판정, 긴급 정지 켜짐·꺼짐, 망가진·없는 설정이면 모두 거부, 설정을 고치면 다음 판정에 적용, 거부 기록, 환경 변수 없음, 총자산 한도가 매수만 막고 밖에서 준 금액은 낮추기만 함, 모델·LLM 패키지를 가져오지 않음 |
 | [risk/test_cli](../../../tests/unit/roboframework/risk/test_cli.py) | [5.2 명령](#52-명령): `halt`·`resume`·`status`, 이미 켜짐·꺼짐, 설정 경로 없음과 망가진 설정의 종료 코드 2 |

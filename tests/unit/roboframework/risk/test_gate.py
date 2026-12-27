@@ -6,6 +6,7 @@
 import logging
 import subprocess
 import sys
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -152,3 +153,18 @@ def test_does_not_import_models_or_llm() -> None:
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_account_value_stops_buying_only(tmp_path: Path) -> None:
+    """총자산이 한도를 넘으면 매수만 거부한다. 같으면 통과다. 밖에서 준 금액은 낮추기만 한다.
+
+    @doc: knowledge/semantic/design/EngineRisk.md#34-계좌의-이름과-실전의-한도
+    """
+    gate = RiskGate(_settings(tmp_path, "max_account_value = 100000000\n"))
+    assert gate.review(STATE, [_order(1)])[0].approved
+    assert gate.review(STATE, [_order(1)], account_cap=Decimal(200_000_000))[0].approved
+    (decision,) = gate.review(STATE, [_order(1)], account_cap=Decimal(99_999_999))
+    assert [r.reason for r in decision.rejections] == [RejectReason.ACCOUNT_VALUE]
+    held = replace(STATE, holdings={STOCK: Decimal(5)}, equity=Decimal(100_000_001))
+    buy, sell = gate.review(held, [_order(1, "b"), replace(_order(1, "s"), side=OrderSide.SELL)])
+    assert not buy.approved and sell.approved

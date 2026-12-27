@@ -25,7 +25,8 @@ from roboframework.trading.accounts import AccountPaths, named_account
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 from roboframework.trading.fills import FillReport, WrongAccountError, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
-from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
+from roboframework.trading.live_guard import LiveGuard, LiveInputs
+from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
 from roboframework.trading.member import require_email, sign_in_member, sign_out_member
 from roboframework.trading.session_keeper import (
     SessionCheck,
@@ -61,6 +62,10 @@ class _NoLiveBroker(Exception):
     pass
 
 
+class _LiveRefused(Exception):
+    pass
+
+
 def _default_broker(paths: AccountPaths, market: MarketView) -> BrokerClient:
     from roboframework.broker.kis import KisPaperBroker
 
@@ -92,6 +97,7 @@ def main(
     http: Callable[[HttpRequest], HttpResponse] | None = None,
     lookup: Callable[[str], str | None] | None = None,
     password_prompt: Callable[[str], str] | None = None,
+    live_inputs: LiveInputs | None = None,
 ) -> int:
     """명령을 해석해 실행하고 종료 코드를 돌려준다.
 
@@ -110,6 +116,17 @@ def main(
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
+        live = None
+        if account is AccountMode.LIVE:
+            if args.command == "run" and (args.name is not None or args.adjust is not None):
+                raise _UsageError("--name and --adjust cannot be used with a live account")
+            live = LiveGuard.from_env(paths, live_inputs or LiveInputs(), env)
+            if args.command in ("adopt", "run", "fills"):
+                refusal = live.permit_refusal(now().astimezone(_SEOUL).date())
+                if refusal is not None:
+                    raise _LiveRefused(refusal)
+        if args.command == "transfer" or (args.command == "auto" and args.action != "status"):
+            _require_own_journal(paths, account)
         if args.command == "transfer":
             record_transfer(OrderJournal(paths.folder), _amount(args.amount, "--amount"), at=now(), note=args.note)
             print(f"recorded transfer {args.amount}")
@@ -117,7 +134,7 @@ def main(
         if args.command == "status":
             return _status(paths, env, now(), named)
         if args.command == "auto":
-            return _auto(paths, args, now())
+            return _auto(paths, args, now(), account)
         if args.command == "fills":
             return _fills(paths, env, args, now, _broker_factory(broker_factory, account), account)
         if args.command == "compare":
@@ -130,22 +147,42 @@ def main(
         cost_model = KisCostModel.bankis()
         runner = OrderRunner(
             broker=_broker_factory(broker_factory, account)(paths, market),
-            gate=RiskGate.from_env(env),
+            gate=RiskGate.from_env(env, account),
             journal=OrderJournal(paths.folder),
             cost_model=cost_model,
             clock=now,
-            auto_switch=lambda: read_auto_switch(paths),
+            auto_switch=lambda: read_auto_switch(paths, account),
             account=account,
+            live=live,
         )
         if args.command == "adopt":
             return _adopt(runner, paths, market, args)
         return _run(runner, paths, market, args, now, cost_model, named)
+    except WrongAccountError as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return EXIT_STOPPED
     except (_UsageError, TargetsError, AdjustError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    except (StalePricesError, BrokerError, JournalError, JournalLockedError, _NoLiveBroker) as error:
+    except (StalePricesError, BrokerError, JournalError, JournalLockedError, _NoLiveBroker, _LiveRefused) as error:
         print(f"stopped: {type(error).__name__.lstrip('_')}: {error}", file=sys.stderr)
         return EXIT_STOPPED
+
+
+def _require_own_journal(paths: AccountPaths, account: AccountMode) -> None:
+    """계좌 폴더에 쓰는 명령이 다른 계좌의 폴더에 쓰지 않게 한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    try:
+        records = OrderJournal(paths.folder).records()
+    except JournalError:
+        if account is AccountMode.PAPER:
+            return  # 앞과 같이 둔다. 깨진 기록에서도 끄기는 들어야 한다.
+        raise
+    wrong = other_account(records, account)
+    if wrong is not None:
+        raise WrongAccountError(wrong)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -159,7 +196,7 @@ def _build_parser() -> argparse.ArgumentParser:
     transfer.add_argument("--note", default="")
     run = commands.add_parser("run", help="run one daily order round")
     run.add_argument("--targets", required=True)
-    run.add_argument("--name", default="daily")
+    run.add_argument("--name", help="run name (default: daily; not for a live account)")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--preview-out", help="with --dry-run, write the order preview JSON here")
     run.add_argument("--adjust", help="order adjust file that only lowers buys (roboframework.order-adjust)")
@@ -192,15 +229,15 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime) -> int:
+def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime, account: AccountMode) -> int:
     if args.action == "status":
         if args.reason is not None:
             raise _UsageError("--reason is only for on and off")
-        switch = read_auto_switch(paths)
+        switch = read_auto_switch(paths, account)
     else:
         try:
             switch = set_auto_switch(
-                paths, enabled=args.action == "on", by="command", reason=args.reason, at=now
+                paths, enabled=args.action == "on", by="command", reason=args.reason, at=now, account=account
             )
         except AutoSwitchError as error:
             print(f"stopped: {error.code}: {error}", file=sys.stderr)
@@ -329,7 +366,12 @@ def _run(
     account = named or AccountMode.PAPER
     if target.is_for(account):
         result = runner.run_once(
-            target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run, adjust=adjust
+            target=target.target,
+            prices=market.prices,
+            run_name="daily" if args.name is None else args.name,
+            dry_run=args.dry_run,
+            adjust=adjust,
+            targets_sha256=target.sha256,
         )
     else:
         # 증권사를 부르지 않고 주문 기록에도 남기지 않는다. 바른 목표가 오면 그날 다시 돌 수 있다.
@@ -388,9 +430,10 @@ def _print_result(result: RunResult, code: int, market: MarketView) -> None:
 def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: AccountMode | None) -> int:
     view = OrderJournal(paths.folder).view()
     today = now.astimezone(_SEOUL).date()
+    account = named or AccountMode.PAPER
     value, count = view.ordered_today(today)
     try:
-        halted = "yes" if RiskGate.from_env(env).is_halted() else "no"
+        halted = "yes" if RiskGate.from_env(env, account).is_halted() else "no"
     except RiskSettingsError:
         halted = "unknown"
     last_status = None if view.last_run is None else view.runs.get(view.last_run)
@@ -407,7 +450,7 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: A
     if view.unfinished:
         print(f"unfinished runs: {', '.join(view.unfinished)}")
     print(f"emergency halt: {halted}")
-    switch = read_auto_switch(paths)
+    switch = read_auto_switch(paths, account)
     print(f"auto trading: {'on' if switch.enabled else 'off'}" + (f" ({switch.problem})" if switch.problem else ""))
     return EXIT_OK
 
@@ -555,18 +598,14 @@ def _fills(
     except (_UsageError, StalePricesError):
         # 체결은 우리 주문의 종목으로 적으므로 최근가가 없어도 된다.
         market = MarketView(last_day=today)
-    try:
-        report = record_fills(
-            OrderJournal(paths.folder),
-            broker_factory(paths, market),
-            day=day,
-            cost_model=KisCostModel.bankis(),
-            at=now(),
-            account=account,
-        )
-    except WrongAccountError as error:
-        print(f"stopped: {error}", file=sys.stderr)
-        return EXIT_STOPPED
+    report = record_fills(
+        OrderJournal(paths.folder),
+        broker_factory(paths, market),
+        day=day,
+        cost_model=KisCostModel.bankis(),
+        at=now(),
+        account=account,
+    )
     return _print_fills(report, day)
 
 

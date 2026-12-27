@@ -20,7 +20,7 @@
 - 목표: 받아들인 1단계(`refs/lead/svc1`)의 다듬기 둘과, 4단계의 나눈 키 저장소.
 - 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md
 - 완료 조건: (1) 틀린 계좌로 체결 적기가 실패한 날의 알림에서 "주문과 다음 날 매매는 그대로 한다"를 뺀다. (2) `live`면 매매 서비스가 텔레그램 없이 로그로만 까닭을 남기고 다시 뜨기를 되풀이한다는 것을 Deploy.md 13.7.6에 적는다. (3) 4단계: `split-secrets`가 실전 주문용 키 셋(`KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`)을 실전 매매용 저장 파일(`secrets-trading-live.json`)에만 나눈다. 다른 파일(수집, 실시간, 모의 매매, 봇, 피드백)에는 들어가지 않고, 그 키가 없으면 파일을 만들지 않으며 지금 만들어지는 파일들은 바이트까지 같다. 구성 파일은 이 파일을 아직 쓰지 않는다. 키의 이름을 비밀로 알아보기, 저장 파일에서만 읽기, 에이전트의 금지 목록은 engine이 뒤에 한다(`import-env`의 규칙이 필요하면 보고한다). (4) 시험은 지어낸 값으로만 한다. 값이 글과 기록에 없다.
-- 고칠 점: [engine의 3단계에서] (가) 거부 까닭 `account_value`(계좌 금액의 한도)와 회차 상태 `live_refused`(실전의 검사에 걸림)의 우리말 이름을 승인 글과 결과 글에 더한다. (나) 스위치를 읽고 쓰는 곳은 계좌를 함께 넘긴다(`read_auto_switch(paths, account)`). 정하지 않으면 지금과 같다. 실전 승인의 요청 파일은 6단계라 아직 만들지 않는다(EngineTrading.md 8.2).
+- 고칠 점: [engine의 3단계에서] (가) 거부 까닭 `account_value`(계좌 금액의 한도)와 회차 상태 `live_refused`(실전의 검사에 걸림)의 우리말 이름을 승인 글과 결과 글에 더한다. (나) 스위치를 읽고 쓰는 곳은 계좌를 함께 넘긴다(`read_auto_switch(paths, account)`). 정하지 않으면 지금과 같다. 실전 승인의 요청 파일은 6단계라 아직 만들지 않는다(EngineTrading.md 8.2). (다) [engine의 4단계에서] Deploy.md의 점검 명령 둘(`model_round --check`, `trade_round --check`)에 `-u ROBOFRAMEWORK_LIVE_TRADING_DIR -u ROBOFRAMEWORK_LIVE_PERMIT_DIR -u ROBOFRAMEWORK_LIVE_LEDGER_DIR -u ROBOFRAMEWORK_LIVE_TARGETS_DIR -u ROBOFRAMEWORK_LIVE_POLICY_POINTER`를 더한다. 지금 `test_documented_check_command_drops_every_forbidden_name`이 이것 때문에 실패한다.
 - 참고: EngineLive.md 4.5, 8절의 4단계, Deploy.md 4.1.2, 13.7.6
 
 ### M7-T4 → engine
@@ -28,6 +28,7 @@
 - 목표: 실전 절차의 설계 한 줄을 고치고, 4단계(실전 키의 읽기)와 2단계(실전 장부)를 만든다. **실전에 주문하거나 조회하는 구현은 만들지 않는다**(S43).
 - 범위: `knowledge/semantic/design/Engine*.md`, `src/roboframework/trading/**`, `src/roboframework/secrets/**`, `src/roboframework/api/keys.py`, `src/roboframework/agents/env.py`, 그 시험
 - 완료 조건: (1) 설계: 자동 투자 스위치를 5.2의 차례 4(시험 회차 세 날) **앞에** 켠다고 고친다. 4.4와 코드는 그대로 둔다. (2) 4단계: `KIS_LIVE_ORDER_`로 시작하는 이름을 비밀로 알아본다(`import-env`). 이 셋은 저장 파일에서만 읽고, 같은 이름의 환경 변수가 있으면 거절한다. 지금 있는 이름의 읽기는 바꾸지 않는다. 엔진 API의 키 화면은 넣거나 바꾸는 길을 주지 않는다. API의 응답이 바뀌면 만들기 앞에 리드에게 알린다. 에이전트의 금지 목록에 실전의 변수를 더한다. (3) 2단계: EngineLive.md 6의 장부(`planned`, `entered`, `left`, `length`, 머리 파일)를 쓰고 읽는 코드. 줄마다 끊고, 자르고, 바꾸면 모름이 된다. `bundle_month`의 `live`와 `month_sources(live_targets=)`를 잇는다. 실전 장부의 폴더를 정하지 않으면 지금처럼 "실전 없음"이고 굳힌 달의 줄과 모의의 답이 바이트까지 같다. (4) 허가를 읽는 코드, `account.json`, 증권사의 오늘 주문 견주기는 5단계이므로 만들지 않는다. 4와 2를 갈라 보고한다.
+- 고칠 점: 3단계는 받아들였다(`refs/lead/guard1`). 다듬기 넷을 2단계와 갈라 고친다. (가) 실전의 한도 파일이 틀리면 증권사를 두 번 조회하고 `halted`로 끝나 그날을 잃는다. 시작 앞에 읽어 8.2와 EngineLive.md 4.2의 1대로 부르기 앞에 거절한다. 스위치와 긴급 정지는 그날의 한 번을 쓴다고 8.2에 적는다. (나) 실전에서 기록이 깨져도 `auto off`는 언제나 듣는다. (다) 답과 휴장일 파일의 깊은 JSON(`RecursionError`)도 까닭을 남기고 거절한다. (라) 휴장일 파일에서 지난해를 지우면 새해 첫 며칠 `run` 허가가 거절된다고 8.2에 적는다.
 - 참고: EngineLive.md 4.5, 6, 8, EngineTrading.md 8.2, 9.12, EngineSecrets.md, EngineEvolution.md 7.4
 
 

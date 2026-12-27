@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from roboframework.broker import AccountMode
 from roboframework.risk import RiskLimits, RiskSettingsError, load_settings
 
 
@@ -161,3 +162,42 @@ def test_missing_and_undecodable_files(tmp_path: Path) -> None:
         load_settings(tmp_path / "missing.toml")
     with pytest.raises(RiskSettingsError, match="broken"):
         load_settings(_write(tmp_path, b"\xff\xfe = 1"))
+
+
+LIVE = {
+    "account": '"live"', "max_daily_loss": '"0.03"', "max_total_loss": '"0.15"', "max_order_value": "1000000",
+    "max_daily_order_value": "6000000", "max_position_weight": '"0.2"', "max_daily_order_count": "10",
+    "max_price_deviation": '"0.05"', "max_account_value": "3600000",
+}  # fmt: skip
+
+
+def _toml(values: dict[str, str]) -> str:
+    return "".join(f"{name} = {value}\n" for name, value in values.items())
+
+
+def test_live_settings_need_the_name_and_every_limit(tmp_path: Path) -> None:
+    """실전은 이름과 한도가 하나라도 빠지면 오류이고 기본값으로 채우지 않는다. 계좌를 묻지 않으면 정지 명령이 듣는다.
+
+    @doc: knowledge/semantic/design/EngineRisk.md#34-계좌의-이름과-실전의-한도
+    """
+    settings = load_settings(_write(tmp_path, _toml(LIVE)), AccountMode.LIVE)
+    assert settings.account is AccountMode.LIVE and settings.limits.max_account_value == Decimal(3_600_000)
+    for name in LIVE:
+        path = _write(tmp_path, _toml({key: value for key, value in LIVE.items() if key != name}))
+        with pytest.raises(RiskSettingsError, match="no account" if name == "account" else name):
+            load_settings(path, AccountMode.LIVE)
+        assert load_settings(path).halt_file == tmp_path / "HALT"
+
+
+def test_paper_settings_refuse_the_live_name(tmp_path: Path) -> None:
+    """이름이 없는 파일은 모의의 것이고 기본값을 쓴다. 다른 이름과 0 이하의 총자산은 오류다.
+
+    @doc: knowledge/semantic/design/EngineRisk.md#34-계좌의-이름과-실전의-한도
+    """
+    for text in ("", 'account = "paper"\n'):
+        assert load_settings(_write(tmp_path, text), AccountMode.PAPER).limits == RiskLimits()
+    with pytest.raises(RiskSettingsError):
+        load_settings(_write(tmp_path, _toml(LIVE)), AccountMode.PAPER)
+    for text in ('account = "real"\n', "account = 1\n", "account = []\n", "max_account_value = 0\n"):
+        with pytest.raises(RiskSettingsError):
+            load_settings(_write(tmp_path, text))

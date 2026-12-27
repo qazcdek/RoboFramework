@@ -90,6 +90,7 @@ class RejectReason(enum.StrEnum):
     POSITION_WEIGHT = "position_weight"
     INSUFFICIENT_CASH = "insufficient_cash"
     OVERSELL = "oversell"
+    ACCOUNT_VALUE = "account_value"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -294,6 +295,13 @@ def _buy_limits(
             Rejection(
                 reason=RejectReason.TOTAL_LOSS,
                 detail=f"total loss {total_loss} >= {limits.max_total_loss}",
+            )
+        )
+    if limits.max_account_value is not None and state.equity > limits.max_account_value:
+        rejections.append(
+            Rejection(
+                reason=RejectReason.ACCOUNT_VALUE,
+                detail=f"account value {state.equity} > {limits.max_account_value}",
             )
         )
     after = (running.held(order.instrument) + order.quantity) * last * order.instrument.multiplier

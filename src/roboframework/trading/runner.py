@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from roboframework.allocation import Allocation, CostModel, allocate
@@ -40,6 +40,9 @@ from roboframework.trading.records import (
 )
 from roboframework.trading.split import is_unsplittable, split_sells
 
+if TYPE_CHECKING:
+    from roboframework.trading.live_guard import LiveGuard
+
 _SEOUL = ZoneInfo("Asia/Seoul")
 _RUN_NAME = re.compile(r"[a-z0-9-]+")
 _ZERO = Decimal(0)
@@ -67,6 +70,7 @@ class RunStatus(enum.StrEnum):
     AUTO_OFF = "auto_off"
     PLACE_FAILED = "place_failed"
     CRASHED = "crashed"
+    LIVE_REFUSED = "live_refused"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -144,6 +148,7 @@ class OrderRunner:
         skip_threshold: Decimal = Decimal("0.005"),
         auto_switch: Callable[[], AutoSwitch] | None = None,
         account: AccountMode = AccountMode.PAPER,
+        live: "LiveGuard | None" = None,
     ) -> None:
         for value, expected, name in (
             (broker, BrokerClient, "broker"),
@@ -164,6 +169,11 @@ class OrderRunner:
         # 자동 투자 스위치를 읽는 함수. 없으면 늘 켜짐이다.
         self._auto_switch = auto_switch
         self._account = account
+        if gate.account is not account:
+            raise ValueError(f"the risk gate is for a {gate.account.value} account, not {account.value}")
+        if account is AccountMode.LIVE and (live is None or auto_switch is None):
+            raise ValueError("a live account needs the live guard and the auto switch")
+        self._live = live if account is AccountMode.LIVE else None
 
     def _wrong_account(self, view: JournalView) -> str | None:
         # 증권사를 부르기 전에 안다. 모의가 실전 연결을 만난 것은 조회 자리의 LIVE_ACCOUNT가 맡는다.
@@ -241,10 +251,12 @@ class OrderRunner:
         run_name: str = "daily",
         dry_run: bool = False,
         adjust: OrderAdjust | None = None,
+        targets_sha256: str | None = None,
     ) -> RunResult:
         """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
 
         adjust가 있으면 자금 배분 뒤, 주문을 만들기 전에 매수를 줄이기만 한다(9.10).
+        targets_sha256(목표 파일 전체의 해시)은 실전의 승인과 견주는 데만 쓴다(8.2).
 
         @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
         """
@@ -257,6 +269,11 @@ class OrderRunner:
             raise TypeError(f"dry_run must be bool, got {type(dry_run).__name__}")
         if adjust is not None and not isinstance(adjust, OrderAdjust):
             raise TypeError(f"adjust must be OrderAdjust, got {type(adjust).__name__}")
+        live = None
+        if self._live is not None:
+            if run_name != "daily" or adjust is not None:
+                raise ValueError("a live run has the name daily and no adjust file")
+            live = _LiveRun(self._live, targets_sha256, not any(target.weights.values()), dry_run)
         day = self._now().astimezone(_SEOUL).date()
         run_id = f"{day.isoformat()}-{run_name}"
         if adjust is not None and adjust.day != day:
@@ -264,7 +281,7 @@ class OrderRunner:
         try:
             with self._journal.lock():
                 self._dry_run = dry_run
-                result = self._locked_run(target, checked, run_name, run_id, day, adjust)
+                result = self._locked_run(target, checked, run_name, run_id, day, adjust, live)
         except JournalLockedError as error:
             result = RunResult(status=RunStatus.LOCKED, message=str(error))
         finally:
@@ -279,6 +296,7 @@ class OrderRunner:
         run_id: str,
         day: date,
         adjust: OrderAdjust | None,
+        live: "_LiveRun | None",
     ) -> RunResult:
         try:
             view = self._journal.view()
@@ -289,6 +307,14 @@ class OrderRunner:
             return RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong)
         if run_id in view.runs:
             return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="run already started")
+        if live is not None:
+            # 실전은 이름과 상관없이 하루 한 회차다. 시험 회차는 그 한 번에 들지 않는다.
+            earlier = next((run for run in view.runs if run.startswith(f"{day.isoformat()}-")), None)
+            if earlier is not None and not self._dry_run:
+                return RunResult(status=RunStatus.ALREADY_RAN, message=f"run {earlier} already started today")
+            refusal = live.refusal(self._now())
+            if refusal is not None:
+                return RunResult(status=RunStatus.LIVE_REFUSED, message=refusal)
         if view.unfinished:
             return RunResult(
                 status=RunStatus.INTERRUPTED,
@@ -297,7 +323,7 @@ class OrderRunner:
         if not view.adopted:
             return RunResult(status=RunStatus.NOT_ADOPTED, message="adopt the account first")
         self._write("run_started", run=run_id, day=day.isoformat())
-        progress = _Progress(run_id)
+        progress = _Progress(run_id, live)
         try:
             self._steps(progress, view, target, prices, run_name, day, adjust)
         except _Stop as stop:
@@ -360,7 +386,13 @@ class OrderRunner:
             progress.unsplittable = frozenset(
                 order.client_order_id for order in orders if is_unsplittable(order, state, limits)
             )
-        decisions = self._gate.review(state, orders)
+        if progress.live is None:
+            decisions = self._gate.review(state, orders)
+        else:
+            cap = progress.live.guard.account_cap()
+            if cap is None:
+                raise _Stop(RunStatus.LIVE_REFUSED, "there is no live permit")
+            decisions = self._gate.review(state, orders, account_cap=cap)
         progress.decisions = decisions
         if self._gate.is_halted():
             progress.status, progress.message = RunStatus.HALTED, "emergency halt is on"
@@ -498,6 +530,10 @@ class OrderRunner:
         if self._auto_off():
             progress.status, progress.message = RunStatus.AUTO_OFF, "auto trading turned off while placing"
             return
+        refusal = None if progress.live is None else progress.live.refusal(self._now(), placing=request.side)
+        if refusal is not None:
+            progress.status, progress.message = RunStatus.LIVE_REFUSED, f"stopped while placing: {refusal}"
+            return
         run_id = progress.run_id
         self._write(
             "submitting",
@@ -539,8 +575,26 @@ def _order_value(request: OrderRequest, prices: Mapping[Instrument, Decimal]) ->
     return request.quantity * price * request.instrument.multiplier
 
 
+@dataclass(frozen=True, slots=True)
+class _LiveRun:
+    guard: "LiveGuard"
+    targets_sha256: str | None
+    cash_only: bool
+    dry_run: bool
+
+    def refusal(self, now: datetime, placing: OrderSide | None = None) -> str | None:
+        return self.guard.refusal(
+            now=now,
+            targets_sha256=self.targets_sha256,
+            cash_only=self.cash_only,
+            dry_run=self.dry_run,
+            placing=placing,
+        )
+
+
 class _Progress:
-    def __init__(self, run_id: str) -> None:
+    def __init__(self, run_id: str, live: _LiveRun | None) -> None:
+        self.live = live
         self.run_id = run_id
         self.status = RunStatus.DONE
         self.message = ""

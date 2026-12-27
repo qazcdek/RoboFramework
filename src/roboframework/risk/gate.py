@@ -5,9 +5,11 @@
 
 import logging
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
-from roboframework.broker import OrderRequest
+from roboframework.broker import AccountMode, OrderRequest
 from roboframework.risk.emergency import is_halted
 from roboframework.risk.limits import SETTINGS_ENV, RiskLimits, RiskSettingsError, load_settings
 from roboframework.risk.review import (
@@ -30,17 +32,24 @@ class RiskGate:
     @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
     """
 
-    def __init__(self, settings_path: Path) -> None:
+    def __init__(self, settings_path: Path, account: AccountMode = AccountMode.PAPER) -> None:
         if not isinstance(settings_path, Path):
             raise TypeError(f"settings_path must be Path, got {type(settings_path).__name__}")
+        if not isinstance(account, AccountMode):
+            raise TypeError(f"account must be AccountMode, got {type(account).__name__}")
         self._settings_path = settings_path
+        self._account = account
+
+    @property
+    def account(self) -> AccountMode:
+        return self._account
 
     @property
     def settings_path(self) -> Path:
         return self._settings_path
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str]) -> "RiskGate":
+    def from_env(cls, environ: Mapping[str, str], account: AccountMode = AccountMode.PAPER) -> "RiskGate":
         """환경 변수의 설정 파일 경로로 만든다. 없으면 RiskSettingsError다.
 
         @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
@@ -48,10 +57,12 @@ class RiskGate:
         value = environ.get(SETTINGS_ENV, "").strip()
         if not value:
             raise RiskSettingsError(f"{SETTINGS_ENV} is not set")
-        return cls(Path(value))
+        return cls(Path(value), account)
 
-    def review(self, state: AccountState, orders: Iterable[OrderRequest]) -> tuple[RiskDecision, ...]:
-        """주문마다 판정한다. 설정이 망가졌으면 모두 거부한다.
+    def review(
+        self, state: AccountState, orders: Iterable[OrderRequest], *, account_cap: Decimal | None = None
+    ) -> tuple[RiskDecision, ...]:
+        """주문마다 판정한다. 설정이 망가졌으면 모두 거부한다. account_cap은 max_account_value를 낮추기만 한다.
 
         @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
         @doc: knowledge/semantic/design/EngineRisk.md#7-기록
@@ -59,12 +70,16 @@ class RiskGate:
         if not isinstance(state, AccountState):
             raise TypeError(f"state must be AccountState, got {type(state).__name__}")
         try:
-            settings = load_settings(self._settings_path)
+            settings = load_settings(self._settings_path, self._account)
         except RiskSettingsError as error:
             decisions = reject_all(orders, RejectReason.BAD_SETTINGS, str(error))
         else:
+            limits = settings.limits
+            if account_cap is not None:
+                own = limits.max_account_value
+                limits = replace(limits, max_account_value=account_cap if own is None else min(own, account_cap))
             decisions = review_orders(
-                settings.limits, state, orders, halted=is_halted(settings.halt_file)
+                limits, state, orders, halted=is_halted(settings.halt_file)
             )
         _log(decisions)
         return decisions
@@ -75,7 +90,7 @@ class RiskGate:
         @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
         """
         try:
-            return load_settings(self._settings_path).limits
+            return load_settings(self._settings_path, self._account).limits
         except RiskSettingsError:
             return None
 
@@ -85,7 +100,7 @@ class RiskGate:
         @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
         """
         try:
-            settings = load_settings(self._settings_path)
+            settings = load_settings(self._settings_path, self._account)
         except RiskSettingsError:
             return True
         return is_halted(settings.halt_file)

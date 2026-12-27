@@ -90,6 +90,10 @@ def _status(settings: RiskSettings) -> int:
     print(f"halted: {'yes' if halted else 'no'}")
     if halted:
         print(f"halt note: {read_halt_note(settings.halt_file)}")
+    if settings.account is not None:
+        print(f"account: {settings.account.value}")
     for item in fields(settings.limits):
-        print(f"{item.name}: {getattr(settings.limits, item.name)}")
+        value = getattr(settings.limits, item.name)
+        if value is not None:
+            print(f"{item.name}: {value}")
     return EXIT_OK

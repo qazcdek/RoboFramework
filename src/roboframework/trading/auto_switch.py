@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from roboframework.broker import AccountMode
 from roboframework.market import require_aware
 from roboframework.marketdata.files import write_private_file
 from roboframework.trading.accounts import AccountPaths
@@ -58,8 +59,8 @@ class AutoSwitchError(Exception):
         self.code = code
 
 
-def read_auto_switch(paths: AccountPaths) -> AutoSwitch:
-    """스위치를 읽는다. 파일이 없으면 켜짐, 읽지 못하거나 모양이 틀리면 꺼짐과 까닭이다.
+def read_auto_switch(paths: AccountPaths, account: AccountMode = AccountMode.PAPER) -> AutoSwitch:
+    """스위치를 읽는다. 파일이 없으면 모의는 켜짐, 실전은 꺼짐이고, 읽지 못하거나 모양이 틀리면 꺼짐과 까닭이다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#63-자동-투자-스위치
     """
@@ -67,7 +68,7 @@ def read_auto_switch(paths: AccountPaths) -> AutoSwitch:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return AutoSwitch(enabled=True)
+        return AutoSwitch(enabled=account is AccountMode.PAPER)
     except (OSError, UnicodeDecodeError) as error:
         return _broken(f"{path.name} cannot be read: {type(error).__name__}")
     try:
@@ -86,7 +87,13 @@ def read_auto_switch(paths: AccountPaths) -> AutoSwitch:
 
 
 def set_auto_switch(
-    paths: AccountPaths, *, enabled: bool, by: str, reason: str | None, at: datetime
+    paths: AccountPaths,
+    *,
+    enabled: bool,
+    by: str,
+    reason: str | None,
+    at: datetime,
+    account: AccountMode = AccountMode.PAPER,
 ) -> AutoSwitch:
     """스위치를 원자적으로 쓴다. 이미 그 상태면 쓰지 않는다. 실전 계좌에서 켜기는 거부한다.
 
@@ -103,9 +110,9 @@ def set_auto_switch(
             mode = account_mode(paths)
         except JournalError as error:
             raise AutoSwitchError("unwritable", f"the order journal cannot be read, so not turned on: {error}") from None
-        if mode is not None and mode != "paper":
+        if account is not AccountMode.PAPER or mode not in (None, "paper"):
             raise AutoSwitchError("live_account", "refusing to turn on auto trading for a live account")
-    current = read_auto_switch(paths)
+    current = read_auto_switch(paths, account)
     if current.problem is None and current.enabled == enabled:
         return current
     content = {"enabled": enabled, "changed_at": at.isoformat(), "changed_by": by, "reason": reason}
