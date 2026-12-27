@@ -26,6 +26,7 @@ from roboframework.services.asked_targets import AskedTargets, AskedTargetsError
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import (
+    OrderPreview,
     PreviewError,
     goes_on,
     is_put_off,
@@ -114,6 +115,20 @@ LIVE_TAG = "[매매]"
 UNKNOWN_TAG = "[매매: 계좌 종류 모름]"
 _TAGS = {"paper": PAPER_TAG, "live": LIVE_TAG}
 _DRY_RUN_OK = (0, 3)
+# 실전 주문 명령의 설명에서 바뀌는 것은 회차 이름과 장부의 줄 번호뿐이다.
+_EXPLAIN_RUN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-daily"
+_EXPLAIN_NEXT = r"그다음 컴퓨터의 터미널에서 `python -m roboframework\.trading status`를 보고 "
+_EXPLAIN_FORMATS = {
+    "interrupted (dry run), exit code 1": re.compile(
+        rf"앞의 회차\((?P<runs>앞의 회차|{_EXPLAIN_RUN}(?:, {_EXPLAIN_RUN})*)\)가 도중에 멈춰 끝나지 않았어요\. "
+        rf"그때 주문이 나갔을 수 있으니 증권사 앱에서 주문과 체결을 확인하세요\. {_EXPLAIN_NEXT}"
+        r"`adopt`로 계좌를 다시 받아들이세요\."
+    ),
+    "journal_error (dry run), exit code 1": re.compile(
+        r"주문 기록의 (?:[0-9]+번째 줄이 깨졌어요|읽을 수 없거나 마지막 줄이 끊겼어요)\. "
+        rf"고치거나 지우지 말고 먼저 사본을 남기세요\. {_EXPLAIN_NEXT}까닭을 확인하세요\."
+    ),
+}
 # 자동 투자 스위치(13.10). 주문 명령의 종료 코드 4(EngineTrading.md 9.5의 EXIT_AUTO_OFF)로 안다.
 AUTO_OFF_EXIT = 4
 AUTO_OFF = "auto_off"
@@ -917,19 +932,23 @@ class TradingLoop:
             if self._is_live:
                 from roboframework.services.trading_live import approval_text
 
-                summary = approval_text(preview, names, day, expires_at)
+                summary, cash_notice = _approval_summary(preview, lambda shown: approval_text(shown, names, day, expires_at))
             else:
-                summary = summary_message(
+                tail = self._feedback.tail(state) if self._feedback is not None else ()
+                summary, cash_notice = _approval_summary(
                     preview,
-                    names,
-                    nth=nth,
-                    total=self._settings.approval_days,
-                    expires_at=expires_at,
-                    method=method,
-                    listed=len(listing),
-                    tag=tag,
-                    previous=previous,
-                    tail=self._feedback.tail(state) if self._feedback is not None else (),
+                    lambda shown: summary_message(
+                        shown,
+                        names,
+                        nth=nth,
+                        total=self._settings.approval_days,
+                        expires_at=expires_at,
+                        method=method,
+                        listed=len(listing),
+                        tag=tag,
+                        previous=previous,
+                        tail=tail,
+                    ),
                 )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
@@ -963,6 +982,8 @@ class TradingLoop:
             for text in listing:
                 self._folder.post_text(text)
             self._folder.post_confirmation(request_id, summary, expires_at=expires_at, again=again)
+            if cash_notice is not None:
+                self._post(f"[매매] {day} {cash_notice}")
             if again and self._feedback is not None:
                 state = self._feedback.asked_again(state, request_id)
             state = replace(
@@ -2033,6 +2054,16 @@ def _locked_text(
     return locked_text(stopped, message, is_locked=is_locked, trading_dir=trading_dir)
 
 
+def _approval_summary(preview: OrderPreview, render: Callable[[OrderPreview], str]) -> tuple[str, str | None]:
+    """위험 관리와 주문을 모두 담은 원래 요약이 들어갈 때만 현금 한 줄을 따로 보낼 수 있다."""
+    try:
+        return render(preview), None
+    except (PreviewError, ValueError):
+        if preview.cash_warning is None:
+            raise
+        return render(replace(preview, cash_warning=None)), preview.cash_warning
+
+
 def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:
     # 이 두 상태는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
     first, _, rest = result.stdout.partition("\n")
@@ -2046,6 +2077,19 @@ def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:
             # 엔진이 까닭 뒤에 이어 적은 잠금은 부르는 쪽이 파일을 보고 우리말로 붙인다.
             why = clean_line(why.partition(f"; {LOCKED_MESSAGE}")[0])
         return _locked_text(LIVE_REFUSED, None, why) or LIVE_REFUSED_TEXT + (f": {why}" if why else "")
+    if is_live and result.code == 1 and first.startswith("run "):
+        pattern = _EXPLAIN_FORMATS.get(first.partition(": ")[2])
+        if pattern is not None:
+            notes = [line.removeprefix("explain: ") for line in rest.split("\n") if line.startswith("explain: ")]
+            if len(notes) == 1 and (found := pattern.fullmatch(notes[0])):
+                from roboframework.services.trading_live import _CAUSE_LIMIT, clean_line
+
+                # 줄 번호가 8자리 이상이면 날짜처럼 보이는 계좌와 구별할 수 없다. 회차의 날짜에는 붙임표가 있다.
+                note = re.sub(r"[0-9]{8,}", "(가림)", notes[0])
+                if len(note) > _CAUSE_LIMIT and (runs := found.groupdict().get("runs")):
+                    first_run, *others = runs.split(", ")
+                    note = note.replace(runs, f"{first_run} 외 {len(others)}회차", 1)
+                return clean_line(note)
     return _command_failure(result, is_live=is_live)
 
 
