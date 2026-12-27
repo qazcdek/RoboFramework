@@ -110,7 +110,7 @@ describe("registerDashboardHandlers", () => {
 describe("preload", () => {
   const source = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
 
-  it("계좌 화면의 두 함수, 회원 계정의 네 함수, 키의 세 함수, 모델의 세 함수, 시작 화면의 네 함수, 자동 투자의 두 함수, Docker 정리의 네 함수, 전략 카드의 일곱 함수, 체결 견줌의 두 함수만 같은 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 32개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}")`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
@@ -135,6 +135,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${DOCKER_CLEANUP_CHANNELS.set}", patch)`);
     expect(source).toContain(`invoke("${DOCKER_CLEANUP_CHANNELS.run}")`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.status}")`);
+    expect(source).toContain(`invoke("${AGENT_CHANNELS.scoreboard}")`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.cards}", status)`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.card}", cardId)`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.decide}", cardId, choice, note)`);
@@ -143,7 +144,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(31);
+    expect(source.match(/invoke\(/g)).toHaveLength(32);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");

@@ -45,7 +45,7 @@ export interface StartOptions {
   autoTrading?: AutoTradingSource;
   // Docker 정리(4.11). 주면 그 채널 넷을 등록한다.
   dockerCleanup?: DockerCleanupSource;
-  // 에이전트의 전략 카드와 멈춤(4.12). 주면 그 채널 일곱을 등록한다(링크는 shell.openExternal).
+  // 에이전트의 전략 카드, 성적표, 멈춤(4.12). 주면 그 채널 여덟을 등록한다(링크는 shell.openExternal).
   agents?: AgentSource;
   // 모의 체결과 백테스트의 견줌(4.14). 주면 그 채널 둘을 등록한다.
   fillCompare?: FillCompareSource;

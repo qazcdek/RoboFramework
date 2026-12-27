@@ -31,6 +31,7 @@ import {
 } from "./agents";
 import { repeatedFailure } from "./dashboard";
 import { useEngineConnection } from "./engineConnection";
+import AgentScoreboardPanel from "./AgentScoreboardPanel.vue";
 
 const props = withDefaults(
   // active: 메뉴에서 이 화면이 보이는지. 다시 보이면 새로 읽고, 보이는 동안만 상태를 30초마다 읽는다.
@@ -416,6 +417,8 @@ onUnmounted(() => {
       </div>
       <p v-if="result" class="agents__result" :class="{ 'agents__result--fail': result.failed }" data-test="agents-result">{{ result.text }}</p>
     </section>
+
+    <AgentScoreboardPanel v-if="source.loadAgentScoreboard" :load="source.loadAgentScoreboard" :active="active" />
 
     <div class="agents__columns">
       <section class="panel" data-test="agents-list">

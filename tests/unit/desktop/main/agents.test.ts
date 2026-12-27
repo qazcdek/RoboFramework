@@ -7,6 +7,7 @@ import { AGENT_CHANNELS, isAllowedLink } from "../../../../src/desktop/main/cont
 import { agentCardList, agentJournal, agentStatus, createEngineSource } from "../../../../src/desktop/main/engine";
 import { isAgentCardId, registerAgentHandlers } from "../../../../src/desktop/main/ipc";
 import { SAMPLE_AGENT_SCENES, sampleAgents } from "../../../../src/desktop/main/sampleAgents";
+import { sampleScoreboard } from "../../../../src/desktop/main/sampleScoreboard";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
 const ENV = { ROBOFRAMEWORK_ENGINE_TOKEN_FILE: "/acct/api/token" };
@@ -44,6 +45,39 @@ function engine(handler: (path: string, init?: RequestInit, search?: string) => 
 }
 
 describe("에이전트의 엔진 쪽", () => {
+  it.each(["off", "open", "judged", "broken"])("성적표 %s 예시를 GET으로 읽고 받은 값을 그대로 돌려준다", async (scene) => {
+    const sample = await sampleScoreboard(scene).loadAgentScoreboard();
+    const { fetchImpl, source } = engine((path, init, search) => {
+      expect(path).toBe("/v1/agents/scoreboard");
+      expect(search).toBe("");
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(init?.body).toBeUndefined();
+      expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+      return json(sample.data);
+    });
+    expect(await source.loadAgentScoreboard()).toEqual(sample);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("성적표의 판정과 숫자의 모양이 틀리면 읽을 수 없는 답으로 본다", async () => {
+    const sample = await sampleScoreboard("judged").loadAgentScoreboard();
+    let payload: unknown = { ...sample.data, contest: { ...sample.data?.contest, answers: { "model:1": "winner" } } };
+    const { source } = engine(() => json(payload));
+    expect(await source.loadAgentScoreboard()).toMatchObject({ data: null, failure: { code: "bad_response", from: "app" } });
+    payload = { ...sample.data, week: { ...sample.data?.week, all_runs: { used: "4", cap: 35 } } };
+    expect(await source.loadAgentScoreboard()).toMatchObject({ data: null, failure: { code: "bad_response", from: "app" } });
+  });
+
+  it("윌슨 구간이 반올림 오차로 경계를 조금 넘어도 성적표를 읽는다", async () => {
+    const { data } = await sampleScoreboard("open").loadAgentScoreboard();
+    if (!data) throw new Error("진행 예가 필요하다");
+    const payload = {
+      ...data, arms: [{ ...data.arms[0], pass_low: -Number.EPSILON, pass_high: 1 + Number.EPSILON }, data.arms[1]],
+    };
+    const { source } = engine(() => json(payload));
+    expect(await source.loadAgentScoreboard()).toEqual({ data: payload, failure: null });
+  });
+
   it("여섯 경로를 토큰과 함께 부르고 결과에 토큰이 없다", async () => {
     const { fetchImpl, source } = engine((path, init, search) => {
       if (path === "/v1/agents/status") return json(STATUS);
@@ -193,6 +227,7 @@ describe("registerAgentHandlers", () => {
   function setup(openExternal: (url: string) => Promise<void> = vi.fn(async (_url: string) => undefined)) {
     const source = {
       loadAgentStatus: vi.fn(async () => ({ data: STATUS, failure: null })),
+      loadAgentScoreboard: vi.fn(sampleScoreboard("off").loadAgentScoreboard),
       listAgentCards: vi.fn(async () => ({ data: null, failure: null })),
       showAgentCard: vi.fn(async () => ({ data: null, failure: null })),
       decideAgentCard: vi.fn(async () => ({ outcome: "done", data: {}, failure: null })),
@@ -206,13 +241,17 @@ describe("registerAgentHandlers", () => {
     return { source, handlers };
   }
 
-  it("일곱 채널을 등록하고 앱의 화면이 아니면 거절한다", async () => {
+  it("여덟 채널을 등록하고 앱의 화면이 아니면 거절한다", async () => {
     const { source, handlers } = setup();
     expect([...handlers.keys()].sort()).toEqual(Object.values(AGENT_CHANNELS).sort());
     await expect(handlers.get(AGENT_CHANNELS.stop)?.(OTHER)).rejects.toThrow("refused");
     await expect(handlers.get(AGENT_CHANNELS.decide)?.(OTHER, CARD, "reject", "")).rejects.toThrow("refused");
+    await expect(handlers.get(AGENT_CHANNELS.scoreboard)?.(OTHER)).rejects.toThrow("refused");
     expect(source.stopAgents).not.toHaveBeenCalled();
     expect(source.decideAgentCard).not.toHaveBeenCalled();
+    expect(source.loadAgentScoreboard).not.toHaveBeenCalled();
+    expect(await handlers.get(AGENT_CHANNELS.scoreboard)?.(APP)).toMatchObject({ data: { records: "none" }, failure: null });
+    expect(source.loadAgentScoreboard).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("인자가 틀리면 엔진을 부르지 않고 bad_request로 답한다", async () => {

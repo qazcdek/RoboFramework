@@ -60,6 +60,7 @@ export function pickBridge(
       params.get("agents"),
       params.get("fills"),
       params.get("keys"),
+      params.get("scoreboard"),
     );
   }
   return null;
