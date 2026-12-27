@@ -51,26 +51,18 @@
 
 ### M7-T5 → infra
 
-- 목표: 엔진 API를 따로 켜는 도구(Deploy.md 19.6의 3, 4)를 만든다. `### I99 → infra`와 `### M7-T4 → infra`를 마친 뒤에 한다.
-- 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md 17, 19
-- 완료 조건: (1) `engine-api install`, `update`(`--recover` 포함), `status`, `uninstall`이 19.2, 19.3의 글대로 된다. (2) 19.6의 3과 4에 적힌 시험을 모두 둔다. 진짜 systemd에 깔지 않는다(가짜 systemctl, 임시 폴더, 빈 포트). 진짜로 까는 것은 사용자에게 알린 뒤 리드가 한다. (3) 토큰과 키가 단위 파일, 로그, 출력에 나오지 않는다. (4) `setup.sh`가 "끝까지 확인하지 못함"을 손으로 적은 글이 아니라 `UNVERIFIED_TEXT`와 맞는지 시험이 상수로 견준다.
-- 참고: Deploy.md 17.5, 18.6, 19, S51
+- 목표: 엔진을 따로 켜는 도구를 진짜로 깔기 앞에 넷을 고치고, 깔 때의 순서를 적는다. `### M7-T4 → infra`와 `### I99 → infra` 뒤에 한다.
+- 범위: `src/roboframework/services/**`, 그 시험, Deploy.md 19
+- 완료 조건: (1) `restart` 바로 앞과 되돌리기를 시작할 때, 지금부터 앱의 긴급 정지가 닿지 않으며 보통 몇 초, 새 판이 뜨지 않으면 1~2분이고 멈춰야 하면 텔레그램 `/halt`라고 말한다. 문서에도 적는다. (2) 디스크가 차거나 `daemon-reload`가 실패해도 앞의 엔진이 도는 중이면 "뜨지 않는다"며 끄라고 하지 않고, 그대로 돌고 정지도 되니 `--recover`를 하라고 말한다. (3) 엔진 폴더가 비어 있지 않은데 우리 것이라는 표시가 없으면 `install`이 아무것도 지우지 않고 멈춘다. (4) 커밋되지 않은 고침이 있으면 몇 개가 들어가지 않는지 말한다. (5) 단위 파일의 폴더가 실제 경로와 다르거나 이름이 틀리면 `uninstall`이 끄기 앞에 멈춘다. 링크의 까닭을 글로 적고, 되돌리기에서 `disable`까지 실패하면 끄는 명령을 적는다. 포트는 1024~65535만 받는다. (6) 19.6에 진짜로 깔 때의 순서를 목록으로 적는다: 매매가 없는 때, 텔레그램 `/halt` 확인, 앱 닫기, 커밋 확인, `--dry-run`, `install`, `status`와 저널, 앱 연결, 정지와 해제, 다시 로그인, `update`와 일부러 일으킨 되돌리기(방법까지), 그만두기.
+- 참고: Deploy.md 19.2, 19.3, 19.6, S51
 
-### I98 → backtest
+### M5-T2 → engine
 
-- 목표: Mac에서 실패하는 `test_live_targets.py`의 시험 둘을 고치고, 열 파일의 크기 한도를 전용 예외로 알린다.
-- 범위: `src/roboframework/backtest/**`, `src/roboframework/experiments/**`, 그 시험, 그 설계 절
-- 완료 조건: (1) `/proc/self/fd`에 기대는 시험 둘은 파일 기술자를 다른 방법으로 알아보아 Mac에서도 돌거나, 어려우면 까닭을 적고 Linux에서만 돈다. (2) `write_tool_column`이 1GiB를 넘을 때 내는 `ValueError`를 그 아래의 전용 예외로 바꾼다. 글은 그대로 두어 `agents/tool_column.py`가 지금대로도 돈다. 예외의 이름을 보고에 적는다. (3) Linux에서 도는 시험의 수는 줄지 않는다.
+- 목표: 크기의 실패를 예외의 글이 아니라 models의 `ToolColumnTooLarge`로 가른다. `### M7-T4 → engine`의 (나)를 마친 뒤에 한다.
+- 범위: `src/roboframework/agents/tool_column.py`, 그 시험
+- 완료 조건: `_write`가 `except ToolColumnTooLarge`로 `too_large`를 답한다. 그 밖의 답과 기록은 앞과 같다.
 - 평가: 간단
-- 참고: PR #14, EngineAgents.md 19.7
-
-### I98 → infra
-
-- 목표: Mac에서 실패하는 `test_live_check.py`의 시험 13개를 Linux에서만 돌게 한다. `### M7-T5 → infra`를 마친 뒤에 한다.
-- 범위: `tests/unit/roboframework/services/test_live_check.py`(필요하면 `services/live_check.py`)
-- 완료 조건: (1) 12개는 Mac에 `/proc/self/mountinfo`가 없어 마운트 확인이 모름이 되는 것이고, `test_file_names_cannot_forge_lines`는 macOS가 틀린 바이트의 파일 이름을 거절하는 것이다. 까닭을 적고 Linux가 아니면 건너뛴다. (2) Mac에서도 뜻이 있는 것(모름이면 막는다)은 `/proc`이 없는 것을 흉내 낸 시험으로 남긴다. (3) Linux에서 도는 시험의 수는 줄지 않는다.
-- 평가: 간단
-- 참고: PR #14의 본문
+- 참고: Features.md 13.1, EngineAgents.md 19.7
 
 ### M5-T4 → infra
 

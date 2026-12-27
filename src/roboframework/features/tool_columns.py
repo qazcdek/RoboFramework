@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, BinaryIO, Never
+from typing import Any, BinaryIO, Literal, Never
 
 from roboframework.market import AssetClass, Instrument, Market
 
@@ -60,6 +60,21 @@ class ToolColumnError(ValueError):
 
     @doc: knowledge/semantic/design/Features.md#131-열-파일
     """
+
+
+class ToolColumnTooLarge(ValueError):
+    """쓰려는 열이 크기의 한도를 넘음. limit은 넘은 한도로, 한 줄("line")이나 파일("file")이다.
+
+    @doc: knowledge/semantic/design/Features.md#131-열-파일
+    """
+
+    def __init__(self, limit: Literal["line", "file"]) -> None:
+        super().__init__("the column is too large")
+        self.limit = limit
+
+    def __reduce__(self) -> tuple[type["ToolColumnTooLarge"], tuple[str]]:
+        # 예외는 글로 다시 만들어지므로, 프로세스를 건너도 limit이 남게 한다.
+        return type(self), (self.limit,)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -210,6 +225,8 @@ def write_tool_column(
 ) -> str:
     """열 파일을 쓰고 그 SHA-256을 준다. 날이 expected_days와 다르면 쓰지 않고 ValueError.
 
+    크기의 한도를 넘으면 ToolColumnTooLarge.
+
     @doc: knowledge/semantic/design/Features.md#131-열-파일
     """
     if not isinstance(info, ToolColumnInfo):
@@ -224,8 +241,10 @@ def write_tool_column(
         with os.fdopen(descriptor, "wb") as handle:
             for line in _column_lines(info, days, expected_days):
                 size += len(line)
-                if len(line) > _MAX_LINE_BYTES or size > _MAX_FILE_BYTES:
-                    raise ValueError("the column is too large")
+                if len(line) > _MAX_LINE_BYTES:
+                    raise ToolColumnTooLarge("line")
+                if size > _MAX_FILE_BYTES:
+                    raise ToolColumnTooLarge("file")
                 digest.update(line)
                 handle.write(line)
             handle.flush()
