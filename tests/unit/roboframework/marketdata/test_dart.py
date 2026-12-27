@@ -557,9 +557,9 @@ def test_redirect_to_error_page_is_a_clear_failure(
     make_source: Callable[..., tuple[DartDisclosureSource, FakeDart]],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """DART가 302(error1.html)로 답하면 빈 날이나 성공이 아니라 DAILY_LIMIT이다. 다시 부르지 않는다.
+    """DART가 302(error1.html)로 답하면 빈 날이나 성공이 아니라 UNKNOWN이다. 다시 부르지 않는다.
 
-    막혔거나 장애일 수 있어 부르는 쪽(수집기)이 곧바로 멈추고 나중에 이어 받게 하기 위해서다.
+    그 요청 하나를 거절한 것이라 하루 한도로 보지 않고, 다음 요청은 그대로 보낸다.
 
     @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
     """
@@ -569,34 +569,35 @@ def test_redirect_to_error_page_is_a_clear_failure(
         body=b"",
         headers={"location": f"https://opendart.fss.or.kr/error1.html?crtfc_key={KEY}"},
     )
-    source, fake = make_source(redirect)
+    source, fake = make_source(redirect, HttpResponse(status=200, body=b'{"status": "013", "message": "x"}'))
     with pytest.raises(MarketDataError) as raised:
         source.list_disclosures(DAY, DAY)
-    assert raised.value.kind is FailureKind.DAILY_LIMIT and raised.value.code == "error1.html"
+    assert raised.value.kind is FailureKind.UNKNOWN and raised.value.code == "error1.html"
     assert "302" in str(raised.value) and "opendart" not in str(raised.value)
     assert KEY not in str(raised.value) and KEY not in caplog.text and "error1" not in caplog.text
     assert raised.value.__cause__ is None and raised.value.__context__ is None
     assert len(fake.requests) == 1
+    assert source.list_disclosures(DAY, DAY) == ()
 
 
 @pytest.mark.parametrize(
-    ("status", "location", "kind"),
+    ("status", "location", "code"),
     [
-        (302, "/error1.html", FailureKind.DAILY_LIMIT),
-        (302, "https://opendart.fss.or.kr/error2.html", FailureKind.UNKNOWN),
-        (302, "https://example.com/error1.html", FailureKind.UNKNOWN),
-        (301, "https://opendart.fss.or.kr/error1.html", FailureKind.UNKNOWN),
-        (302, "https://[broken/error1.html", FailureKind.UNKNOWN),
-        (302, None, FailureKind.UNKNOWN),
+        (302, "/error1.html", "error1.html"),
+        (302, "https://opendart.fss.or.kr/error2.html", None),
+        (302, "https://example.com/error1.html", None),
+        (301, "https://opendart.fss.or.kr/error1.html", None),
+        (302, "https://[broken/error1.html", None),
+        (302, None, None),
     ],
 )
-def test_only_the_error_page_redirect_is_a_limit(
+def test_only_the_error_page_redirect_has_a_code(
     make_source: Callable[..., tuple[DartDisclosureSource, FakeDart]],
     status: int,
     location: str | None,
-    kind: FailureKind,
+    code: str | None,
 ) -> None:
-    """DART의 오류 쪽으로의 302만 DAILY_LIMIT이고 다른 3xx는 UNKNOWN이다.
+    """3xx는 모두 UNKNOWN이고, DART의 오류 쪽으로의 302만 code로 가려진다.
 
     @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
     """
@@ -604,7 +605,7 @@ def test_only_the_error_page_redirect_is_a_limit(
     source, _ = make_source(HttpResponse(status=status, body=b"", headers=headers))
     with pytest.raises(MarketDataError) as raised:
         source.get_corp_codes()
-    assert raised.value.kind is kind
+    assert raised.value.kind is FailureKind.UNKNOWN and raised.value.code == code
 
 
 def test_default_interval_is_one_second() -> None:

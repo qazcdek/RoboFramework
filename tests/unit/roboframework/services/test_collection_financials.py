@@ -30,7 +30,7 @@ from roboframework.services.collection_financials import (
     financials_from_env,
     financials_status_lines,
 )
-from roboframework.services.collection_flows import DailyFlows, flows_state_file, read_flows_state
+from roboframework.services.collection_flows import DailyFlows, FlowsState, flows_state_file, read_flows_state
 from roboframework.services.collection_jobs import build_daily_financials, describe_stop
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 from roboframework.services.collection_state import CollectionState
@@ -58,7 +58,7 @@ FIRST, AMENDED = "20150515000001", "20150620000002"
 CALL_LIMIT = 40
 READ_LIMIT = 300
 DONE = {"enabled": True, "result": {"finished": True, "days": 1, "added": 3, "behind": 0, "calls": 9}}
-LIMIT = {"enabled": True, "stopped": "DAILY_LIMIT error1.html"}
+LIMIT = {"enabled": True, "stopped": "DAILY_LIMIT 020"}
 
 
 def kst(day: int, hour: int, minute: int = 0) -> datetime:
@@ -329,10 +329,11 @@ def test_runs_after_the_evening_bars_and_the_flows(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("report", [
     LIMIT, {"enabled": True, "stopped": "TRANSIENT"}, {"enabled": True, "error": "OSError"}, RuntimeError("x"),
-    {"enabled": True, "result": {"finished": False, "calls": 5000}},
+    {"enabled": True, "stopped": "UNKNOWN error1.html"},
+    {"enabled": True, "result": {"finished": False, "calls": 5000, "refused": 0, "out_of_budget": True}},
 ])
 def test_a_blocked_dart_waits_for_the_next_day(tmp_path: Path, report: Any) -> None:
-    """막힘, 끊김, 오류, 하루 몫을 다 쓴 날은 다시 켜도 그날 더 부르지 않는다. 일봉과 수급의 성공은 그대로다.
+    """하루 한도, 끊김, 오류, 잇따른 거절, 하루 몫을 다 쓴 날은 다시 켜도 그날 더 부르지 않는다. 일봉과 수급의 성공은 그대로다.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
@@ -371,23 +372,92 @@ def test_a_cut_run_is_done_again(tmp_path: Path) -> None:
     assert read_flows_state(world.data_dir, FINANCIALS_FILE).failures == 0
 
 
-def test_real_wiring_asks_a_blocked_dart_once(tmp_path: Path) -> None:
-    """진짜 수집기와 연결로: DART가 302 오류 쪽을 주면 요청 한 번으로 끝나고, 그날은 다시 켜도 부르지 않는다.
+@pytest.mark.parametrize(("result", "problem"), [
+    ({"finished": False, "refused": 0, "out_of_budget": True}, "하루에 부를 만큼 불러 남음"),
+    ({"finished": False, "refused": 1, "out_of_budget": True},
+     "DART가 거절한 요청 1개(다음 실행이 다시 물음), 하루에 부를 만큼 불러 남음"),
+    # 모르는 까닭을 호출 한도로 적지 않는다.
+    ({"finished": False}, "까닭을 알 수 없이 끝나지 않음"),
+])
+def test_an_unfinished_result_names_its_reason(tmp_path: Path, result: dict[str, Any], problem: str) -> None:
+    """호출 한도는 그 표시가 참일 때만 적고, 함께 거절된 요청은 수를 따로 적는다. 다음 예정 시각에 다시 부른다.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
     world = World(tmp_path, kst(14, 20, 29))
     world.caught_up(kst(11, 20, 30), kst(14, 12))
-    # 채운 뒤 새로 접수된 보고서가 하나 있다.
+    world.reports = [{"enabled": True, "result": {**DONE["result"], **result}}]
+    world.run(kst(15, 20))
+    state = read_flows_state(world.data_dir, FINANCIALS_FILE)
+    assert state.problem == problem and state.last_success_at is None
+    world.run(kst(15, 23))
+    assert len(world.times("financials")) == 2
+    assert read_flows_state(world.data_dir, FINANCIALS_FILE).problem is None
+
+
+def test_refused_requests_fail_only_when_the_days_do_not_move(tmp_path: Path, caplog) -> None:
+    """거절만 남은 날은 실패가 아니고 알리지도 않는다. 다 본 날이 사흘 넘게 그대로면 실패로 세고, 나아가면 다시 센다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(11, 20, 29))
+    world.caught_up(kst(10, 20, 30), kst(11, 12))
+    refused = {"enabled": True, "result": {**DONE["result"], "finished": False, "refused": 2, "out_of_budget": False}}
+
+    def day(number: int, through: int | None = None) -> FlowsState:
+        if through is not None:
+            FinancialStateLog(world.data_dir).put(KR, "daily_through", date(2026, 12, through))
+        world.reports = [refused]
+        world.run(kst(number, 23))
+        state = read_flows_state(world.data_dir, FINANCIALS_FILE)
+        assert state.last_success_at is None and state.completed_slot == kst(number, 20, 30)
+        return state
+
+    # 금요일에 처음 거절되고 월요일까지는 사흘이다. 주말 탓에 실패가 되지 않는다.
+    for number, through in ((11, 10), (14, None)):
+        state = day(number, through)
+        assert (state.problem, state.failures) == (None, 0)
+    assert "요청 2개를 거절했다" in caplog.text
+    assert "거절된 요청 2(다음 실행이 다시 물음)" in financials_status_lines(world.data_dir)[-1]
+    state = day(15)
+    assert state.failures == 1
+    assert state.problem == "DART가 거절한 요청 2개(다음 실행이 다시 물음), 그 탓에 2026-12-11부터 다 본 날이 나아가지 못함"
+    assert list(TelegramFolder(world.telegram_dir).outbox()) == []
+    assert day(16).failures == 2
+    assert len(list(TelegramFolder(world.telegram_dir).outbox())) == 1
+    assert (day(17, 16).problem, day(18).failures) == (None, 0)
+    world.reports = [DONE]
+    world.run(kst(21, 23))
+    state = read_flows_state(world.data_dir, FINANCIALS_FILE)
+    assert state.last_success_at is not None and "stalled" not in state.results
+    assert len(world.times("financials")) == 7
+
+
+@pytest.mark.parametrize(("reports", "problem"), [
+    (["분기보고서 (2026.09)"], None),
+    # 서로 다른 요청 셋이 잇따라 거절되면 수집기가 멈춘다.
+    (["분기보고서 (2026.03)", "반기보고서 (2026.06)", "분기보고서 (2026.09)"], "DART 멈춤 UNKNOWN error1.html"),
+])
+def test_real_wiring_asks_a_blocked_dart_once(tmp_path: Path, reports: list[str], problem: str | None) -> None:
+    """진짜 수집기와 연결로: DART가 302 오류 쪽을 주면 같은 요청을 되풀이하지 않고, 그날은 다시 켜도 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(14, 20, 29))
+    world.caught_up(kst(11, 20, 30), kst(14, 12))
+    # 채운 뒤 새로 접수된 보고서가 있다. 보고서마다 묻는 요청이 다르다.
     row = Dart().list_disclosures(date(2015, 5, 1), date(2015, 5, 31))[0]
-    new = replace(row, receipt_no="20261212000009", report_name="분기보고서 (2026.09)", receipt_date=date(2026, 12, 12))
-    DisclosureStore(world.data_dir).add(KR, [disclosure_row(new, kst(13, 6))])
+    DisclosureStore(world.data_dir).add(KR, [
+        disclosure_row(
+            replace(row, receipt_no=f"2026121200000{n}", report_name=name, receipt_date=date(2026, 12, 12)), kst(13, 6)
+        ) for n, name in enumerate(reports)
+    ])
     DisclosureDayLog(world.data_dir).put(KR, [
         DisclosureDay(day=date(2026, 12, 13), received=1, added=1, received_at=kst(14, 6))])
-    sent: list[datetime] = []
+    sent: list[str] = []
 
     def http(request: HttpRequest) -> HttpResponse:
-        sent.append(world.now)
+        sent.append(request.url)
         return HttpResponse(status=302, body=b"", headers={"location": "https://opendart.fss.or.kr/error1.html"})
 
     settings = CollectionSettings(data_dir=world.data_dir, jobs=(*JOBS, NOTICE), kis_app_key="a", kis_app_secret="b",
@@ -398,9 +468,11 @@ def test_real_wiring_asks_a_blocked_dart_once(tmp_path: Path) -> None:
 
     world.run(kst(14, 23), build=build)
     world.run(kst(15, 20), build=build)
-    assert len(sent) == 1
+    assert len(sent) == len(set(sent)) == len(reports)
     state = read_flows_state(world.data_dir, FINANCIALS_FILE)
-    assert state.problem == "DART 멈춤 DAILY_LIMIT error1.html"
+    assert state.problem == problem and state.last_success_at is None
+    if problem is None:
+        assert state.results["dart"]["refused"] == 1 and not state.results["dart"].get("out_of_budget")
     assert KEY not in flows_state_file(world.data_dir, FINANCIALS_FILE).read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="DART key"):
         build_daily_financials(replace(settings, dart_key=None), BreakPoint(threading.Event()),
@@ -413,11 +485,11 @@ def test_any_resting_dart_stage_stops_the_call(tmp_path: Path, stage: str) -> No
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
-    record = StopRecord(collector=stage, kind="DAILY_LIMIT", code="error1.html", action="기다린다.",
+    record = StopRecord(collector=stage, kind="DAILY_LIMIT", code="020", action="기다린다.",
                         stopped_at=kst(14, 6), resume_at=kst(15, 0))
     StopLog(tmp_path).write(KR, record)
     text = dart_rest(tmp_path, kst(14, 20, 30))
-    assert text == f"DART가 막혀 2026-12-15 00:00 KST까지 쉼({stage} DAILY_LIMIT error1.html)"
+    assert text == f"DART의 앞선 멈춤으로 2026-12-15 00:00 KST까지 쉼({stage} DAILY_LIMIT 020)"
     assert dart_rest(tmp_path, kst(15, 0)) is None
 
 

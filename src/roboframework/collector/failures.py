@@ -63,13 +63,15 @@ _POLICIES = {
     ),
 }
 
-# DART가 막았거나 장애일 때 넘기는 쪽. 하루 한도로 오지만 한도라고 확인한 것은 아니다.
+# DART가 요청을 거절할 때 넘기는 쪽. 같은 요청에는 같은 답이 오므로 되풀이하지 않는다.
 # @doc: knowledge/semantic/design/Data.md#81-처리표
 DART_ERROR_PAGE = "error1.html"
+# 서로 다른 요청이 이만큼 잇따라 거절되면 요청의 탓이 아니라고 보고 그날은 멈춘다.
+_REFUSED_STOP_AFTER = 3
 # 종류의 할 일로는 모자라는 코드의 할 일.
 _CODE_ACTIONS = {
-    DART_ERROR_PAGE: "DART가 막았거나 장애일 수 있다. 다음 날 이어서 받는다. 며칠 이어지면 DART의 공지를 "
-    "확인하고 호출 간격을 늘린다.",
+    DART_ERROR_PAGE: "DART가 요청을 거절했다. 요청의 모양 때문이거나 막혔거나 장애일 수 있다. 다음 실행이 다시 "
+    "묻는다. 며칠 이어지면 로그에 적힌 요청과 DART의 공지를 확인한다.",
 }
 
 # 종류의 간격으로는 풀리지 않는 코드의 최소 간격(초).
@@ -173,13 +175,13 @@ class FailureGuard:
         self._has_success = False
 
     def start(self) -> None:
-        """실행을 시작한다. 하루 한도가 아직 초기화되지 않았으면 부르지 않고 멈춘다."""
+        """실행을 시작한다. 하루 한도나 잇따른 거절로 쉬는 동안이면 부르지 않고 멈춘다."""
         self._has_success = False
         record = self.storage(lambda: self._stops.read(_MARKET, self._collector))
         self._open_stop = record if record is not None and record.is_open else None
         if (
             self._open_stop is not None
-            and self._open_stop.kind == FailureKind.DAILY_LIMIT
+            and _rests_until_resume(self._open_stop)
             and self._open_stop.resume_at is not None
             and self._clock() < self._open_stop.resume_at
         ):
@@ -205,10 +207,13 @@ class FailureGuard:
         key: str | None = None,
         skippable: bool = False,
         known: str | None = None,
+        refusable: bool = False,
     ) -> T:
         """공급원을 부른다. 아직 올라오지 않은 자료와, skippable인 종목만의 실패는 그대로 낸다.
 
         known은 전에 적은 실패의 까닭이다. 같은 까닭으로 멈추면 알리지 않는다.
+        DART_ERROR_PAGE의 거절은 되풀이하지 않는다. refusable이면 그대로 내어 부르는 쪽이 그 요청만 지나가게
+        하고, 서로 다른 요청이 잇따라 거절되면 멈춘다. 전에도 거절된 요청(known)은 잇따름에 세지 않는다.
         """
         while True:
             try:
@@ -216,6 +221,13 @@ class FailureGuard:
             except MarketDataError as error:
                 if error.kind is FailureKind.NOT_READY:
                     _LOG.info("%s day=%s symbol=%s is not ready", self._collector, day, symbol)
+                    raise
+                if error.code == DART_ERROR_PAGE:
+                    self._remember(key, error)
+                    if not refusable:
+                        raise self._stop(error, day, symbol, known) from error
+                    if failure_reason(error) != known and self._count(error) >= _REFUSED_STOP_AFTER:
+                        raise self._stop(error, day, symbol, known, rests=True) from error
                     raise
                 count = self._count(error)
                 policy = _POLICIES[error.kind]
@@ -347,12 +359,14 @@ class FailureGuard:
         day: date | None,
         symbol: str | None,
         known: str | None = None,
+        *,
+        rests: bool = False,
     ) -> CollectionStopped:
         self._counts.clear()
         policy = _POLICIES[error.kind]
         now = require_aware(self._clock(), "clock()")
         resume_at = None if policy.needs_user else now
-        if error.kind is FailureKind.DAILY_LIMIT:
+        if rests or error.kind is FailureKind.DAILY_LIMIT:
             tomorrow = _local_date(now) + timedelta(days=1)
             resume_at = datetime.combine(tomorrow, clock_time(), _MARKET.timezone)
         record = StopRecord(
@@ -388,8 +402,8 @@ class FailureGuard:
         return CollectionStopped(record)
 
     def _is_repeated_limit(self, record: StopRecord) -> bool:
-        """그날 이미 알린 하루 한도면 참."""
-        if record.kind != FailureKind.DAILY_LIMIT:
+        """그날 이미 알린 하루 한도나 거절이면 참."""
+        if not _rests_until_resume(record):
             return False
         try:
             earlier = self._stops.read_all(_MARKET)
@@ -404,6 +418,11 @@ class FailureGuard:
             )
             for item in earlier
         )
+
+
+def _rests_until_resume(record: StopRecord) -> bool:
+    """resume_at까지 부르지 않는 멈춤인지. 다른 멈춤은 다음 실행이 바로 불러 본다."""
+    return record.kind == FailureKind.DAILY_LIMIT or record.code == DART_ERROR_PAGE
 
 
 def _reason_text(kind: str, code: str | None) -> str:

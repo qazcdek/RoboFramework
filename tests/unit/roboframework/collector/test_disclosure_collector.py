@@ -311,3 +311,21 @@ def test_collect_disclosures_entry(tmp_path: Path) -> None:
     assert source.asked == [(TODAY - timedelta(days=2), TODAY - timedelta(days=1))]
     assert result.added == 4
     assert DISCLOSURE_FIRST_DAY == date(2020, 1, 2)
+
+
+def test_a_refused_request_is_sent_once_and_stops(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#81-처리표"""
+    setup = Setup(tmp_path)
+    refusal = MarketDataError("refused", kind=FailureKind.UNKNOWN, code="error1.html")
+    setup.source.errors = [refusal, refusal]
+    for count in (1, 2):
+        with pytest.raises(CollectionStopped) as stopped:
+            setup.build().collect(TODAY)
+        # 실행마다 한 번만 부르고, 알림은 그날 한 번이다.
+        assert len(setup.source.asked) == count and setup.waits == []
+        assert len(setup.notified) == 1 and setup.source.corp_asked == 0
+    assert stopped.value.reason == "UNKNOWN error1.html"
+    assert DisclosureDayLog(tmp_path).last_day(KR) is None
+    # 같은 날이라도 풀렸으면 다음 실행이 받는다.
+    assert len(setup.build().collect(TODAY).days) == 7
+    assert StopLog(tmp_path).read(KR, "dart_disclosure").is_open is False

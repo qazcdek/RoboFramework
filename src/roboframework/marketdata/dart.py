@@ -58,7 +58,7 @@ _PAGE_COUNT = 100
 _MAX_RANGE = timedelta(days=90)
 _MAX_UNZIPPED = 200 * 1024 * 1024
 _DEFAULT_CALL_INTERVAL = timedelta(seconds=1)
-# 막혔거나 장애일 때(잘못된 요청에도) DART가 302로 넘기는 쪽.
+# DART가 요청을 거절할 때 302로 넘기는 쪽. 거절하는 규칙은 모른다.
 # @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
 _ERROR_PAGE = "error1.html"
 # 답이 커서 더 오래 기다리는 기능.
@@ -550,7 +550,11 @@ class DartDisclosureSource:
         return payload
 
     def _get(self, name: str, query: Mapping[str, object]) -> HttpResponse:
-        encoded = urllib.parse.urlencode({"crtfc_key": self._api_key, **query})
+        # 고유번호 사이의 쉼표를 %2C로 바꾸면 DART가 어떤 묶음을 302로 거절한다. 다른 값은 보통대로 바꾼다.
+        encoded = "&".join(
+            urllib.parse.urlencode({field: value}, safe="," if field == "corp_code" else "")
+            for field, value in {"crtfc_key": self._api_key, **query}.items()
+        )
         request = _KeyedRequest(
             method="GET",
             url=f"{_BASE_URL}/{name}?{encoded}",
@@ -561,12 +565,12 @@ class DartDisclosureSource:
         return send_request(self._send, request, label=name, hide=self._hide)
 
     def _send(self, request: HttpRequest) -> HttpResponse:
-        """HTTP를 부르고 오류 쪽으로의 302를 DAILY_LIMIT으로 가린다. 주소는 글에 넣지 않는다(키가 있을 수 있다)."""
+        """HTTP를 부르고 오류 쪽으로의 302에 코드를 붙여 가린다. 주소는 글에 넣지 않는다(키가 있을 수 있다)."""
         response = self._http(request)
         if isinstance(response, HttpResponse) and response.status == 302 and _is_error_page(response):
             raise MarketDataError(
-                f"HTTP 302 to {_ERROR_PAGE}; DART may be blocking us or down, try again much later",
-                kind=FailureKind.DAILY_LIMIT,
+                f"HTTP 302 to {_ERROR_PAGE}; DART refused this request, maybe for its form; others may still work",
+                kind=FailureKind.UNKNOWN,
                 code=_ERROR_PAGE,
             )
         return response

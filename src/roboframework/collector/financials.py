@@ -29,6 +29,7 @@ from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.dart import DartDisclosureType
 from roboframework.marketdata.dart_financials import DartReport
 from roboframework.storage import (
+    CallCountLog,
     CorpCodeStore,
     DisclosureDayLog,
     DisclosureStore,
@@ -103,12 +104,16 @@ ACCOUNTS_SINCE_MARK = "accounts_asked_since"
 # 공시 목록에 더 늦은 판이 있는데 저장되지 않은 보고서를 다시 묻는 날 수(접수일부터).
 # @doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집
 BEHIND_RETRY_DAYS = 14
+# 전에도 거절된 요청이 하루에 또 거절되는 수의 위 끝(단계마다). 정말 막힌 날 요청이 느는 것을 막는다.
+# @doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집
+REFUSED_RETRY_LIMIT = 20
 
 _REGULAR = DartDisclosureType.REGULAR
 _REPORTS = (DartReport.Q1, DartReport.HALF, DartReport.Q3, DartReport.ANNUAL)
 _BATCH = 100
 _MAX_DAYS = 90
 _FIRST_DAILY_LOOKBACK = 7
+_ACCOUNT_GUARD = "dart_financial"
 _COMPANY_GUARD = "dart_company"
 _XBRL_GUARD = "dart_xbrl"
 # 기업개황이 이만큼 잇따라 실패하면 회사 탓이 아니라고 보고 그 실행에서 더 묻지 않는다.
@@ -122,6 +127,7 @@ _EXIT_FINISHED = 0
 _EXIT_STOPPED = 1
 _EXIT_UNABLE = 2
 _EXIT_BUDGET = 3
+_EXIT_REFUSED = 4
 
 
 class FinancialSource(Protocol):
@@ -184,6 +190,9 @@ class FinancialResult:
     relabelled: int = 0
     companies_failed: int = 0
     deferred: int = 0
+    refused: int = 0
+    refused_requests: tuple[str, ...] = ()
+    out_of_budget: bool = False
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값. step, finished, calls 밖의 0인 칸은 뺀다."""
@@ -197,11 +206,27 @@ class FinancialResult:
 
 class _Counts:
     def __init__(self) -> None:
-        self.values = {item.name: 0 for item in fields(FinancialResult)[3:]}
+        names = {item.name for item in fields(FinancialResult)}
+        names -= {"step", "finished", "calls", "refused_requests", "out_of_budget"}
+        self.values = dict.fromkeys(names, 0)
+        self.refused_requests: list[str] = []
+        # 이번 단계에서 거절된 주요계정 묶음. 같은 요청을 되풀이하지 않는다.
+        self.refused_batches: set[tuple[int, str, tuple[str, ...]]] = set()
 
     def add(self, **values: int) -> None:
         for name, value in values.items():
             self.values[name] += value
+
+    def refuse(self, error: MarketDataError, request: str) -> None:
+        """거절된 요청 하나를 못 받은 것으로 적는다. 거절이 아니면 그 예외를 낸다."""
+        if error.code != DART_ERROR_PAGE:
+            raise error
+        _LOG.warning("dart refused %s; the next run asks again", request)
+        self.refuse_all([request])
+
+    def refuse_all(self, requests: Sequence[str]) -> None:
+        self.add(refused=len(requests))
+        self.refused_requests.extend(requests)
 
 
 class _Budget(Exception):
@@ -209,8 +234,11 @@ class _Budget(Exception):
 
 
 def _may_be_receipt(stop: CollectionStopped) -> bool:
-    """멈춤이 접수번호 하나의 탓일 수 있는지. 틀린 파일(MALFORMED)은 멈추지 않고 거절로 적는다."""
-    return stop.record.code == DART_ERROR_PAGE or stop.record.kind in (
+    """멈춤이 접수번호 하나의 탓일 수 있는지. 틀린 파일(MALFORMED)은 멈추지 않고 거절로 적는다.
+
+    DART_ERROR_PAGE의 멈춤은 여러 요청이 잇따라 거절된 것이라 하나의 탓이 아니다.
+    """
+    return stop.record.code != DART_ERROR_PAGE and stop.record.kind in (
         FailureKind.TRANSIENT,
         FailureKind.UNKNOWN,
     )
@@ -288,6 +316,7 @@ class FinancialCollector:
         self._guards: dict[str, FailureGuard] = {}
         self._failures = FailureLog(data_dir)
         self._stops = StopLog(data_dir)
+        self._call_counts = CallCountLog(data_dir)
 
     @property
     def calls(self) -> int:
@@ -324,7 +353,7 @@ class FinancialCollector:
         물은 회사는 다시 묻지 않는다. 없음은 MISSING_RECHECK_DAYS마다, 기간의 끝에서
         MISSING_SETTLE_DAYS가 지난 뒤에 한 번 물을 때까지 다시 묻는다.
         """
-        guard = self._guard("dart_financial")
+        guard = self._guard(_ACCOUNT_GUARD)
         counts = _Counts()
 
         def work() -> None:
@@ -337,6 +366,7 @@ class FinancialCollector:
             counts.add(dates_filled=self._fill_dates(guard))
             fiscal = self._fiscal_months(guard)
             final = today.year if last_year is None else last_year
+            requests: list[tuple[int, str, Sequence[str]]] = []
             for year in range(self._first_year, final + 1):
                 for report in _REPORTS:
                     asked = guard.storage(
@@ -356,8 +386,8 @@ class FinancialCollector:
                             and now - asked[corp][0] >= timedelta(days=MISSING_RECHECK_DAYS)
                         ):
                             wanted.append(corp)
-                    for batch in batched(wanted, _BATCH):
-                        self._ask_accounts(guard, batch, year, report, counts)
+                    requests.append((year, report.value, wanted))
+            self._ask_batches(guard, requests, counts)
             self._ask_behind(guard, counts)
             self._ask_relabelled(guard, counts)
 
@@ -402,9 +432,16 @@ class FinancialCollector:
                 record = known.get(receipt)
                 was_deferred = record is not None and record.reason.startswith(_DEFERRED)
                 # 멈추는 날은 모두 알린다. 지나가는 접수번호만 같은 까닭을 다시 알리지 않는다.
-                reason = record.reason.removeprefix(_DEFERRED) if was_deferred else None
+                refused = _refused_reason(record)
+                if self._is_refused_enough(guard, _XBRL_GUARD, refused):
+                    counts.refuse_all([f"xbrl {receipt}"])
+                    continue
+                reason = record.reason.removeprefix(_DEFERRED) if was_deferred else refused
                 try:
                     self._ask_xbrl(guard, item, corp, year, report, counts, known=reason)
+                except MarketDataError as error:
+                    counts.refuse(error, f"xbrl {receipt}")
+                    self._count_refused(guard, _XBRL_GUARD, refused)
                 except CollectionStopped as stop:
                     if not _may_be_receipt(stop):
                         raise
@@ -450,7 +487,7 @@ class FinancialCollector:
         기업개황을 모르는 회사는 개황을 먼저 받는다. 끝에 오래된 개황을 COMPANY_DAILY_REFRESH곳까지
         새로 받고, 결산월이 바뀐 회사의 보고서를 다시 묻는다.
         """
-        guard = self._guard("dart_financial")
+        guard = self._guard(_ACCOUNT_GUARD)
         counts = _Counts()
 
         def work() -> None:
@@ -487,9 +524,10 @@ class FinancialCollector:
                 # 사업연도는 그 보고서의 기간이 끝나는 해다.
                 if self._first_year <= item.period_year <= self._today().year:
                     wanted.setdefault((item.period_year, code), set()).add(item.corp_code)
-            for (year, code), corps in sorted(wanted.items()):
-                for batch in batched(sorted(corps), _BATCH):
-                    self._ask_accounts(guard, batch, year, DartReport(code), counts)
+            self._ask_batches(
+                guard, [(*key, sorted(corps)) for key, corps in sorted(wanted.items())], counts
+            )
+            has_refused = bool(counts.refused_batches)
             counts.add(days=(end - start).days + 1)
             self._index = None
             counts.add(dates_filled=self._fill_dates(guard))
@@ -498,9 +536,12 @@ class FinancialCollector:
             self._ask_relabelled(guard, counts)
             xbrl = self.backfill_xbrl()
             counts.add(missing=xbrl.missing, rejected=xbrl.rejected, deferred=xbrl.deferred)
-            if not xbrl.finished:
+            counts.refuse_all(xbrl.refused_requests)
+            if xbrl.out_of_budget:
                 raise _Budget
-            guard.storage(lambda: self._state.put(_MARKET, "daily_through", end))
+            if not has_refused:
+                # 거절된 묶음이 있으면 다음 실행이 같은 날들을 다시 본다. 나머지는 저장한 것만으로 다시 묻는다.
+                guard.storage(lambda: self._state.put(_MARKET, "daily_through", end))
             if self._refresh_companies(counts):
                 self._ask_relabelled(guard, counts)
 
@@ -510,7 +551,9 @@ class FinancialCollector:
         self, guard: FailureGuard, corp: str, counts: _Counts, known: str | None
     ) -> None:
         self._budget()
-        company = guard.call(lambda: self._source.get_company(corp), key=corp, known=known)
+        company = guard.call(
+            lambda: self._source.get_company(corp), key=corp, known=known, refusable=True
+        )
         counts.add(asked=1)
         if company is None:
             counts.add(absent=1)
@@ -578,6 +621,7 @@ class FinancialCollector:
             counts.add(
                 companies=own.values["asked"], companies_failed=own.values["companies_failed"]
             )
+            counts.refuse_all(own.refused_requests)
         guard.finish()
 
     def _ask_companies(
@@ -595,11 +639,21 @@ class FinancialCollector:
         known = guard.storage(lambda: self._failures.read(_MARKET, _COMPANY_GUARD))
         streak: list[str] = []
         for corp in guard.in_turn(corps, lambda corp: corp)[:limit]:
+            refused = _refused_reason(known.get(corp))
+            if self._is_refused_enough(guard, _COMPANY_GUARD, refused):
+                counts.refuse_all([f"company {corp}"])
+                counts.add(companies_failed=1)
+                continue
             try:
                 reason = known[corp].reason if corp in known else None
                 self._ask_company(guard, corp, counts, reason)
+            except MarketDataError as error:
+                counts.refuse(error, f"company {corp}")
+                counts.add(companies_failed=1)
+                self._count_refused(guard, _COMPANY_GUARD, refused)
             except CollectionStopped as stop:
-                if not stop.may_be_item:
+                # 거절의 멈춤은 가드가 서로 다른 회사의 잇따른 거절을 이미 센 것이다.
+                if not stop.may_be_item or stop.record.code == DART_ERROR_PAGE:
                     raise
                 counts.add(companies_failed=1)
                 streak.append(corp)
@@ -645,24 +699,76 @@ class FinancialCollector:
         for corp, year, code in found:
             if (corp, year, code) not in have:
                 wanted.setdefault((year, code), set()).add(corp)
-        for (year, code), corps in sorted(wanted.items()):
-            counts.add(relabelled=len(corps))
-            for batch in batched(sorted(corps), _BATCH):
-                self._ask_accounts(guard, batch, year, DartReport(code), counts)
+        counts.add(relabelled=sum(len(corps) for corps in wanted.values()))
+        self._ask_batches(
+            guard, [(*key, sorted(corps)) for key, corps in sorted(wanted.items())], counts
+        )
 
     def _list_chunk(self, guard: FailureGuard, chunk: list[date], counts: _Counts) -> None:
         self._budget()
         first, last = chunk[0], chunk[-1]
-        items = guard.call(
-            lambda: self._source.list_disclosures(first, last, disclosure_type=_REGULAR),
-            day=first,
-        )
+        try:
+            items = guard.call(
+                lambda: self._source.list_disclosures(first, last, disclosure_type=_REGULAR),
+                day=first,
+                refusable=True,
+            )
+        except MarketDataError as error:
+            counts.refuse(error, f"disclosures {first}~{last}")
+            return
         received_at = self._clock()
         rows = [disclosure_row(item, received_at) for item in items]
         added = guard.storage(lambda: self._disclosures.add(_MARKET, rows), day=first)
         # 어디까지 채웠는지는 저장한 뒤에 적는다. 사이에 멈추면 다음 실행이 그 구간을 다시 받는다.
-        guard.storage(lambda: self._state.put(_MARKET, REGULAR_DISCLOSURES_MARK, last), day=first)
+        # 앞에 거절된 구간이 있으면 채운 날을 넘기지 않아, 다음 실행이 그 구간부터 다시 받는다.
+        if not counts.refused_requests:
+            guard.storage(
+                lambda: self._state.put(_MARKET, REGULAR_DISCLOSURES_MARK, last), day=first
+            )
         counts.add(asked=1, days=len(chunk), rows=len(rows), added=added)
+
+    def _ask_batches(
+        self,
+        guard: FailureGuard,
+        requests: Iterable[tuple[int, str, Sequence[str]]],
+        counts: _Counts,
+    ) -> None:
+        """(사업연도, 보고서, 회사들)을 100곳씩 묻는다. 전에 실패한 묶음은 뒤에, 거절된 묶음은 지나간다."""
+        batches = [
+            (year, report, batch)
+            for year, report, corps in requests
+            for batch in batched(corps, _BATCH)
+        ]
+        known = guard.storage(lambda: self._failures.read(_MARKET, _ACCOUNT_GUARD))
+        for item in guard.in_turn(batches, _batch_key):
+            if item in counts.refused_batches:
+                continue
+            year, report, batch = item
+            request = f"accounts {year}-{report} {batch[0]}~{batch[-1]} ({len(batch)})"
+            reason = _refused_reason(known.get(_batch_key(item)))
+            if self._is_refused_enough(guard, _ACCOUNT_GUARD, reason):
+                counts.refuse_all([request])
+                counts.refused_batches.add(item)
+                continue
+            try:
+                self._ask_accounts(guard, batch, year, DartReport(report), counts, reason)
+            except MarketDataError as error:
+                counts.refuse(error, request)
+                counts.refused_batches.add(item)
+                self._count_refused(guard, _ACCOUNT_GUARD, reason)
+
+    def _is_refused_enough(self, guard: FailureGuard, step: str, reason: str | None) -> bool:
+        """전에도 거절된 요청이고, 그런 요청이 오늘 이미 REFUSED_RETRY_LIMIT번 또 거절되었으면 참."""
+        if reason is None:
+            return False
+        name = f"{step}_refused"
+        count = guard.storage(lambda: self._call_counts.read(_MARKET, name, self._today()))
+        return count >= REFUSED_RETRY_LIMIT
+
+    def _count_refused(self, guard: FailureGuard, step: str, reason: str | None) -> None:
+        if reason is not None:
+            name = f"{step}_refused"
+            guard.storage(lambda: self._call_counts.add(_MARKET, name, self._today(), 1))
 
     def _ask_accounts(
         self,
@@ -671,12 +777,15 @@ class FinancialCollector:
         year: int,
         report: DartReport,
         counts: _Counts,
+        known: str | None,
     ) -> None:
         self._budget()
         corps = tuple(batch)
         found = guard.call(
             lambda: self._source.get_multi_accounts(corps, year, report),
-            key=f"{year}-{report.value}-{corps[0]}",
+            key=_batch_key((year, report.value, corps)),
+            known=known,
+            refusable=True,
         )
         received_at = self._clock()
         index = self._editions(guard)
@@ -740,7 +849,11 @@ class FinancialCollector:
             return "found", None, rows
 
         status, reason, rows = guard.call(
-            fetch, symbol=item.receipt_no, key=item.receipt_no, known=known
+            fetch,
+            symbol=item.receipt_no,
+            key=item.receipt_no,
+            known=known,
+            refusable=True,
         )
         if status == "found" and not rows:
             status, reason = "missing", "014: the file does not exist"
@@ -787,7 +900,10 @@ class FinancialCollector:
                 if status not in wanted or edition is None or edition.group not in groups:
                     continue
                 corp, year, report = groups[edition.group]
-                self._ask_xbrl(guard, edition, corp, year, report, counts, retry=True)
+                try:
+                    self._ask_xbrl(guard, edition, corp, year, report, counts, retry=True)
+                except MarketDataError as error:
+                    counts.refuse(error, f"xbrl {receipt}")
 
         return self._run("retry_xbrl", guard, counts, work)
 
@@ -842,9 +958,9 @@ class FinancialCollector:
                 )
             ):
                 wanted.setdefault((year, report), []).append(corp)
-        for (year, report), corps in sorted(wanted.items()):
-            for batch in batched(sorted(set(corps)), _BATCH):
-                self._ask_accounts(guard, batch, year, DartReport(report), counts)
+        self._ask_batches(
+            guard, [(*key, sorted(set(corps))) for key, corps in sorted(wanted.items())], counts
+        )
 
     def _assumed_date(self, receipt: str) -> date | None:
         if self._trading_days is None:
@@ -870,18 +986,20 @@ class FinancialCollector:
         self, step: str, guard: FailureGuard, counts: _Counts, work: Callable[[], None]
     ) -> FinancialResult:
         before = self.calls
-        finished = True
+        out_of_budget = False
         try:
             work()
         except _Budget:
             _LOG.info("dart %s reached the call budget of %d", step, self._max_calls)
-            finished = False
+            out_of_budget = True
         else:
             guard.finish()
         result = FinancialResult(
             step=step,
-            finished=finished,
+            finished=not out_of_budget and not counts.refused_requests,
             calls=self.calls - before,
+            refused_requests=tuple(counts.refused_requests),
+            out_of_budget=out_of_budget,
             **counts.values,  # type: ignore[arg-type]
         )
         _LOG.info("dart %s %s", step, result.summary())
@@ -1168,6 +1286,18 @@ def _quarter_sums(
     return checked, mismatched
 
 
+def _refused_reason(record: FailureRecord | None) -> str | None:
+    """전에 거절된 요청이면 그 까닭, 아니면 None."""
+    if record is None or not record.reason.endswith(DART_ERROR_PAGE):
+        return None
+    return record.reason.removeprefix(_DEFERRED)
+
+
+def _batch_key(item: tuple[int, str, tuple[str, ...]]) -> str:
+    year, report, corps = item
+    return f"{year}-{report}-{corps[0]}"
+
+
 def _chunks(days: Sequence[date]) -> list[list[date]]:
     """이어지는 날들을 많아야 90일씩 묶는다."""
     chunks: list[list[date]] = []
@@ -1324,9 +1454,12 @@ def main(
             code = _EXIT_UNABLE
             break
         summary[name] = result.summary()
-        if not result.finished:
+        if result.out_of_budget:
             code = _EXIT_BUDGET
             break
+        if not result.finished:
+            # 거절된 요청만 남았다. 다음 단계는 그대로 돈다.
+            code = _EXIT_REFUSED
     summary["calls"] = collector.calls
     print(json.dumps(summary, ensure_ascii=False))
     return code

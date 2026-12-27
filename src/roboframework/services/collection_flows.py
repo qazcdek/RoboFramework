@@ -174,8 +174,9 @@ class DailyFlows:
         problem = _problem(report, results)
         if problem is None:
             self._waiting = None
-            self._put(replace(self.state, last_success_at=now, completed_slot=slot, problem=None, retry_at=None,
-                              failures=0, results=results, pending_alert=None))
+            done = replace(self.state, completed_slot=slot, problem=None, retry_at=None, failures=0, results=results,
+                           pending_alert=None)
+            self._put(self._succeed(done, now))
             _LOG.info("%s 수집을 마쳤다: %s", self.label, self._describe(results))
             return
         state = replace(self.state, problem=problem, failures=self.state.failures + 1,
@@ -185,6 +186,10 @@ class DailyFlows:
             state.retry_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M") + " 뒤에")
         _LOG.warning("%s 수집을 끝내지 못했다: %s. %s 다시 한다.", self.label, problem, when)
         self._put(self._alert(state, now))
+
+    def _succeed(self, state: FlowsState, now: datetime) -> FlowsState:
+        """실패 없이 끝난 때를 적는다."""
+        return replace(state, last_success_at=now)
 
     def _postpone(self, state: FlowsState, slot: datetime, now: datetime) -> FlowsState:
         """끝내지 못한 예정 시각을 언제 다시 할지 적는다. 여기서는 RETRY_INTERVAL 뒤다."""

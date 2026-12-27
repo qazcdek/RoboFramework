@@ -5,7 +5,7 @@
 
 import dataclasses
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +15,7 @@ import pytest
 from roboframework.collector.failures import CollectionStopped
 from roboframework.collector.financials import (
     FINANCIAL_SETTING,
+    REFUSED_RETRY_LIMIT,
     REGULAR_DISCLOSURES_MARK,
     FinancialCollector,
     FinancialResult,
@@ -46,7 +47,9 @@ from roboframework.storage import (
     DisclosureDayLog,
     DisclosureStore,
     FailureLog,
+    FailureRecord,
     RawDailyBarStore,
+    StopLog,
     StopRecord,
 )
 from roboframework.storage.financials import (
@@ -135,6 +138,10 @@ def _xbrl(receipt: str, amount: int, days: int = 90) -> DartXbrlAccount:
     )
 
 
+def _refusal() -> MarketDataError:
+    return MarketDataError("refused", kind=FailureKind.UNKNOWN, code="error1.html")
+
+
 class _Source:
     """주요계정, XBRL, 기업개황, 공시 목록을 주는 가짜 공급원. 부른 것을 적는다."""
 
@@ -154,6 +161,9 @@ class _Source:
         self.fail_after: int | None = None
         self.fiscal_months: dict[str, int] = {}
         self.bad_companies: set[str] = set()
+        self.refused_companies: set[str] = set()
+        self.refused_days: set[date] = set()
+        self.refuses: Callable[[int, DartReport], bool] = lambda *_: False
         self.no_profile: set[str] = {GONE}
 
     @property
@@ -169,6 +179,8 @@ class _Source:
         self, start: date, end: date, *, disclosure_type: DartDisclosureType | None = None
     ) -> tuple[Disclosure, ...]:
         self._ask("list", (start, end, disclosure_type))
+        if start in self.refused_days:
+            raise _refusal()
         return tuple(
             item
             for item in self.disclosures
@@ -180,6 +192,8 @@ class _Source:
         self, corp_codes: Sequence[str], business_year: int, report: DartReport
     ) -> tuple[DartAccount, ...]:
         self._ask("accounts", (tuple(corp_codes), business_year, report))
+        if self.refuses(business_year, report):
+            raise _refusal()
         rows = self.accounts.get((business_year, report), [])
         return tuple(row for row in rows if row.corp_code in corp_codes)
 
@@ -192,6 +206,8 @@ class _Source:
 
     def get_company(self, corp_code: str) -> DartCompany | None:
         self._ask("company", corp_code)
+        if corp_code in self.refused_companies:
+            raise _refusal()
         if corp_code in self.bad_companies:
             raise MarketDataError("bad", kind=FailureKind.MALFORMED)
         if corp_code in self.no_profile:
@@ -960,7 +976,6 @@ def test_all_goes_on_to_accounts_past_a_company_that_always_fails(
 @pytest.mark.parametrize(
     ("kind", "code"),
     [
-        (FailureKind.DAILY_LIMIT, "error1.html"),
         (FailureKind.TRANSIENT, "500"),
         (FailureKind.UNKNOWN, None),
     ],
@@ -1010,7 +1025,6 @@ def test_a_receipt_that_always_fails_stops_two_days_and_is_then_passed(
             with pytest.raises(CollectionStopped):
                 run()
             assert len(alerts) == 1 and alerts[0].symbol in (FIRST, other)
-            assert ("막았거나 장애" in alerts[0].action) == (code == "error1.html")
             assert "daily_through" not in FinancialStateLog(tmp_path).read(KR)
         else:
             result = run()
@@ -1194,3 +1208,294 @@ def test_rejected_xbrl_can_be_asked_again(tmp_path: Path) -> None:
     check = financial_check(tmp_path, first_year=2025)
     assert check.unknown_fiscal_month == (LISTED, GONE)
     assert check.first_not_listed == ()
+
+
+def test_a_refused_batch_is_left_for_the_next_run_and_the_rest_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.refuses = lambda year, report: (year, report) == (2025, DartReport.Q1)
+    waits: list[float] = []
+    argv = ["all", "--data-dir", str(tmp_path), "--first-year", "2025"]
+
+    def run() -> tuple[int, dict[str, dict[str, object]]]:
+        source.asked.clear()
+        code = main(argv, source_factory=lambda: source, clock=_Clock(NOW), sleep=waits.append)
+        return code, json.loads(capsys.readouterr().out)
+
+    code, summary = run()
+    accounts = summary["accounts"]
+    request = f"accounts 2025-11013 {LISTED}~{GONE} (3)"
+    assert code == 4 and accounts["finished"] is False and accounts["refused"] == 1
+    assert accounts["refused_requests"] == [request] and request in caplog.text
+    # 나머지 여섯 보고서와 다음 단계는 그대로 돌고, 거절된 요청은 한 번만 보냈다.
+    asked = [value for name, value in source.asked if name == "accounts"]
+    assert len(asked) == len(set(asked)) == 7 and accounts["added"] == 1
+    assert "xbrl" in summary and waits == []
+    # 없음으로 적지 않았다.
+    assert FinancialAskLog(tmp_path).read(KR, 2025, DartReport.Q1.value) == {}
+    assert StopLog(tmp_path).read(KR, "dart_financial") is None
+
+    # 다음 실행은 그 묶음만 다시 묻고 마친다.
+    source.refuses = lambda *_: False
+    code, summary = run()
+    asked = [value for name, value in source.asked if name == "accounts"]
+    assert code == 0 and summary["accounts"]["finished"] is True
+    assert asked == [((LISTED, QUIET, GONE), 2025, DartReport.Q1)]
+    assert AMENDED in FinancialStore(tmp_path).receipts(KR)
+    assert FailureLog(tmp_path).read(KR, "dart_financial") == {}
+
+
+def test_three_refused_batches_in_a_row_stop_the_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#81-처리표"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    # 사이에 성공이 끼면 셋이 거절되어도 이어 간다.
+    refused = {(2025, DartReport.Q1), (2025, DartReport.Q3), (2026, DartReport.Q1)}
+    source.refuses = lambda year, report: (year, report) in refused
+    result = _collector(tmp_path, source, clock).backfill_accounts()
+    assert result.refused == 3 and result.calls == 7 and not result.finished
+
+    other = tmp_path / "other"
+    _world(other)
+    source.refuses = lambda *_: True
+    source.asked.clear()
+    alerts: list[StopRecord] = []
+
+    def run() -> FinancialResult:
+        return FinancialCollector(
+            source=source,
+            data_dir=other,
+            clock=clock,
+            sleep=lambda _: None,
+            on_stop=alerts.append,
+            first_year=2025,
+        ).backfill_accounts()
+
+    with pytest.raises(CollectionStopped) as stopped:
+        run()
+    assert stopped.value.reason == "UNKNOWN error1.html" and len(source.asked) == 3
+    assert [alert.collector for alert in alerts] == ["dart_financial"]
+    assert "거절" in alerts[0].action
+    # 그날은 더 부르지 않고, 다음 날 다시 묻는다.
+    clock.now = NOW + timedelta(hours=5)
+    with pytest.raises(CollectionStopped):
+        run()
+    assert len(source.asked) == 3 and len(alerts) == 1
+    clock.now = NOW + timedelta(days=1)
+    source.refuses = lambda *_: False
+    assert run().finished
+    assert AMENDED in FinancialStore(other).receipts(KR)
+
+
+def test_daily_looks_again_at_the_days_of_a_refused_batch(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.no_profile = set()
+    clock = _Clock(NOW)
+    receipt = "20261226000077"
+    _later(
+        tmp_path,
+        clock,
+        1,
+        _disclosure(receipt, QUIET, "분기보고서 (2026.09)", date(2026, 12, 26)),
+    )
+    source.accounts[(2026, DartReport.Q3)] = [_account(QUIET, receipt, 2026, DartReport.Q3, 5)]
+    source.refuses = lambda *_: True
+    report = run_daily_financials(
+        data_dir=tmp_path, enabled=True, source=source, clock=clock, sleep=lambda _: None
+    )
+    # 부르는 서비스가 결과로 안다.
+    assert "stopped" not in report and report["result"]["finished"] is False
+    assert report["result"]["refused"] == 1 and "out_of_budget" not in report["result"]
+    assert "daily_through" not in FinancialStateLog(tmp_path).read(KR)
+    _later(tmp_path, clock, 2)
+    source.refuses = lambda *_: False
+    assert _collector(tmp_path, source, clock).daily().finished
+    assert receipt in FinancialStore(tmp_path).receipts(KR)
+    assert FinancialStateLog(tmp_path).read(KR)["daily_through"] == date(2026, 12, 27)
+
+
+def test_refused_receipts_and_companies_are_passed_every_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.xbrl[FIRST] = _refusal()
+    source.refused_companies = {QUIET}
+    clock = _Clock(NOW)
+    _collector(tmp_path, source, clock).backfill_accounts()
+    for days in range(1, 5):
+        _later(tmp_path, clock, days)
+        source.asked.clear()
+        result = _collector(tmp_path, source, clock).daily()
+        assert result.refused_requests == (f"xbrl {FIRST}", f"company {QUIET}")
+        assert source.asked.count(("xbrl", FIRST)) == source.asked.count(("company", QUIET)) == 1
+        through = FinancialStateLog(tmp_path).read(KR)["daily_through"]
+        assert through == clock.now.date() - timedelta(days=1)
+    # 결과로 적지 않아 풀리면 받는다.
+    assert FIRST not in FinancialStore(tmp_path).xbrl_outcomes(KR)
+    source.xbrl[FIRST] = (_xbrl(FIRST, 100),)
+    source.refused_companies = set()
+    _later(tmp_path, clock, 5)
+    assert _collector(tmp_path, source, clock).daily().finished
+    assert FIRST in FinancialStore(tmp_path).xbrl_outcomes(KR)
+
+
+def test_three_companies_refused_for_the_first_time_stop_once(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.refused_companies = {LISTED, QUIET, GONE}
+    clock = _Clock(NOW)
+    with pytest.raises(CollectionStopped):
+        _collector(tmp_path, source, clock).collect_companies()
+    # 이미 거절된 것으로 아는 회사만 남으면 멈추지 않는다.
+    clock.now = NOW + timedelta(days=1)
+    result = _collector(tmp_path, source, clock).collect_companies()
+    assert result.refused == result.companies_failed == 3 and not result.finished
+
+
+def test_a_refused_disclosure_span_is_filled_by_the_next_run(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#204-처음-판과-정정판"""
+    _world(tmp_path)
+    source = _Source()
+    first = date(2019, 1, 1)
+    second = first + timedelta(days=90)
+    source.disclosures = [
+        _disclosure("20190515000001", LISTED, "분기보고서 (2019.03)", date(2019, 5, 15)),
+        _disclosure("20191114000001", LISTED, "분기보고서 (2019.09)", date(2019, 11, 14)),
+    ]
+    source.refused_days = {second}
+    result = _collector(tmp_path, source, _Clock(NOW)).backfill_disclosures(first)
+    assert not result.finished and result.refused == 1 and result.added == 1
+    state = FinancialStateLog(tmp_path)
+    assert state.read(KR)[REGULAR_DISCLOSURES_MARK] == second - timedelta(days=1)
+    source.refused_days = set()
+    again = _collector(tmp_path, source, _Clock(NOW)).backfill_disclosures(first)
+    assert again.finished and again.added == 1
+    assert state.read(KR)[REGULAR_DISCLOSURES_MARK] == date(2020, 1, 1)
+
+
+def test_three_always_refused_batches_do_not_block_the_later_steps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.no_profile = set()
+    clock = _Clock(NOW)
+    bad = {(2025, DartReport.HALF), (2025, DartReport.Q3), (2025, DartReport.ANNUAL)}
+    source.refuses = lambda year, report: (year, report) in bad
+    argv = ["all", "--data-dir", str(tmp_path), "--first-year", "2025"]
+
+    def run() -> tuple[int, dict[str, dict[str, object]]]:
+        code = main(argv, source_factory=lambda: source, clock=clock, sleep=lambda _: None)
+        return code, json.loads(capsys.readouterr().out)
+
+    # 처음 거절되는 셋이 잇따르면 멈춘다.
+    code, summary = run()
+    assert code == 1 and "xbrl" not in summary
+    for days in (1, 2):
+        clock.now = NOW + timedelta(days=days)
+        code, summary = run()
+        assert code == 4 and summary["accounts"]["refused"] == 3
+        assert summary["xbrl"]["finished"] is True
+    assert FIRST in FinancialStore(tmp_path).xbrl_outcomes(KR)
+
+
+def test_daily_passes_three_always_refused_batches(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    source.no_profile = set()
+    clock = _Clock(NOW)
+    _collector(tmp_path, source, clock).backfill_accounts()
+    day = date(2026, 12, 26)
+    names = ("분기보고서 (2026.03)", "반기보고서 (2026.06)", "분기보고서 (2026.09)")
+    filings = [_disclosure(f"2026122600007{n}", QUIET, name, day) for n, name in enumerate(names)]
+    _later(tmp_path, clock, 1, *filings)
+    source.refuses = lambda *_: True
+    with pytest.raises(CollectionStopped):
+        _collector(tmp_path, source, clock).daily()
+    assert FIRST not in FinancialStore(tmp_path).xbrl_outcomes(KR)
+    _later(tmp_path, clock, 2)
+    result = _collector(tmp_path, source, clock).daily()
+    # XBRL과 개황까지 돌았고, 못 받은 날은 다음에 다시 본다.
+    assert result.refused == 3 and result.companies > 0
+    assert FIRST in FinancialStore(tmp_path).xbrl_outcomes(KR)
+    assert "daily_through" not in FinancialStateLog(tmp_path).read(KR)
+
+
+@pytest.mark.parametrize("step", ["dart_financial", "dart_xbrl", "dart_company"])
+def test_known_refusals_are_asked_again_up_to_a_daily_limit(tmp_path: Path, step: str) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    corps = [f"000001{n:02d}" for n in range(REFUSED_RETRY_LIMIT + 5)]
+    if step == "dart_company":
+        # 종목코드를 달고 정기보고서를 낸 회사를 늘린다.
+        filings = [
+            _disclosure(f"202508140001{corp[-2:]}", corp, "반기보고서 (2025.06)", date(2025, 8, 14))
+            for corp in corps
+        ]
+        _file(tmp_path, *filings)
+        keys = corps
+        source.refused_companies = set(corps)
+    elif step == "dart_xbrl":
+        rows = []
+        for n, corp in enumerate(corps):
+            first, amended = f"202508140001{n:02d}", f"202509200001{n:02d}"
+            rows += [
+                _disclosure(first, corp, "반기보고서 (2025.06)", date(2025, 8, 14)),
+                _disclosure(amended, corp, "[기재정정]반기보고서 (2025.06)", date(2025, 9, 20)),
+            ]
+            source.accounts[(2025, DartReport.HALF)].append(
+                _account(corp, amended, 2025, DartReport.HALF, 9)
+            )
+            source.xbrl[first] = _refusal()
+        _file(tmp_path, *rows)
+        _collector(tmp_path, source, clock).backfill_accounts()
+        keys = [f"202508140001{n:02d}" for n in range(len(corps))]
+    else:
+        reports = (DartReport.Q1, DartReport.HALF, DartReport.Q3, DartReport.ANNUAL)
+        keys = [f"{year}-{item.value}-{LISTED}" for year in range(2018, 2026) for item in reports]
+        source.refuses = lambda year, _: year < 2026
+    log = FailureLog(tmp_path)
+    for n, key in enumerate(keys):
+        moment = NOW - timedelta(days=2) + timedelta(minutes=n)
+        log.put(KR, step, key, FailureRecord(failed_at=moment, reason="UNKNOWN error1.html"))
+
+    def run() -> tuple[FinancialResult, int]:
+        source.asked.clear()
+        collector = FinancialCollector(
+            source=source, data_dir=tmp_path, clock=clock, sleep=lambda _: None, first_year=2018
+        )
+        work = {
+            "dart_financial": collector.backfill_accounts,
+            "dart_xbrl": collector.backfill_xbrl,
+            "dart_company": collector.collect_companies,
+        }[step]
+        result = work()
+        return result, len(source.asked) - result.asked
+
+    # 부른 것은 위 끝까지이고, 못 받은 것은 모두 결과에 남는다.
+    result, refused = run()
+    assert refused == REFUSED_RETRY_LIMIT and result.refused == len(keys)
+    assert not result.finished
+    # 같은 날의 다음 실행은 더 묻지 않고, 다음 날은 묻지 못한 것부터 묻는다.
+    assert run()[1] == 0
+    clock.now = NOW + timedelta(days=1)
+    assert run()[1] == REFUSED_RETRY_LIMIT
+    assert all(item.failed_at >= NOW for item in log.read(KR, step).values())
+    # 풀리면 위 끝과 상관없이 모두 받는다.
+    clock.now = NOW + timedelta(days=2)
+    source.refuses = lambda *_: False
+    source.refused_companies = set()
+    source.xbrl = {}
+    result, refused = run()
+    assert result.finished and refused == 0

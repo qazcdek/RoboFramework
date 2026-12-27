@@ -6,9 +6,10 @@
 @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 """
 
+import logging
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,10 @@ from roboframework.services.collection_flows import (
 from roboframework.services.collection_settings import CollectionJob
 from roboframework.services.collection_state import CollectionState
 
+_LOG = logging.getLogger("roboframework.services")
 _MARKET = Market.KR
+# 날마다의 수집이 다 본 날을 적는 표시의 이름(Data.md 20.7).
+_DAILY_THROUGH = "daily_through"
 FINANCIALS_ENV = "ROBOFRAMEWORK_DAILY_FINANCIALS"
 FINANCIALS_LABEL = "분기 재무"
 FINANCIALS_FILE = "financials.json"
@@ -32,10 +36,14 @@ FINANCIALS_FILE = "financials.json"
 _RESULT = "dart"
 _FILLED = "filled"
 _TRIES = "tries"
+_STALLED = "stalled"
 # 예정 시각마다 시작하는 수의 한도. 도중에 죽은 것만 세어 되풀이되고, 끝난 것은 성패와 상관없이 다시 하지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 TRIES_PER_SLOT = 3
-# 같은 키로 DART를 부르는 수집 단계들. 하나가 막혀 쉬는 동안에는 다른 단계도 부르지 않는다.
+# 거절된 요청이 남은 날은 실패로 세지 않는다. 그 탓에 다 본 날(`daily_through`)이 이보다 오래 그대로면 실패다.
+# @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+STALL_LIMIT = timedelta(days=3)
+# 같은 키로 DART를 부르는 수집 단계들. 하나가 멈춰 쉬는 동안에는 다른 단계도 부르지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 DART_STAGES = (
     "dart_disclosure", "dart_corp_code", "dart_disclosure_backfill", "dart_financial", "dart_company", "dart_xbrl",
@@ -69,7 +77,7 @@ class DailyFinancials(DailyFlows):
     """저녁 일봉 뒤에 예정 시각마다 한 번 분기 재무를 받는다. 실패해도 그날 다시 하지 않고 다음 예정 시각으로 넘긴다.
 
     때를 고르고 상태를 남기고 알리는 방법은 시세 밖 자료(DailyFlows)와 같다. collect는 run_daily_financials를 부르는
-    함수다. DART가 막혀 쉬는 중이거나 채우기가 끝나지 않은 저장소면 부르지 않고 까닭을 남긴다.
+    함수다. DART를 부르는 단계가 쉬는 중이거나 채우기가 끝나지 않은 저장소면 부르지 않고 까닭을 남긴다.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
@@ -146,16 +154,39 @@ class DailyFinancials(DailyFlows):
         report = self._collect()
         result = report.get("result")
         if isinstance(result, Mapping):
-            found = {"results": {**self.state.results, _RESULT: dict(result)}}
-            if not result.get("finished"):
-                return {**found, "error": "하루에 부를 만큼 불러 남음"}
-            return found
+            stalled = self._stalled() if result.get("refused") else None
+            results = {**self.state.results, _RESULT: dict(result), _STALLED: stalled}
+            found = {"results": {name: value for name, value in results.items() if value is not None}}
+            problem = _unfinished(result, stalled, self._today())
+            return found if problem is None else {**found, "error": problem}
         if report.get("stopped"):
             return {"error": f"DART 멈춤 {report['stopped']}"}
         return {"error": str(report.get("error") or "결과가 없음")}
 
+    def _today(self) -> date:
+        return self._clock().astimezone(_MARKET.timezone).date()
+
+    def _stalled(self) -> dict[str, Any]:
+        """다 본 날과, 거절이 남은 채 그날에 처음 머문 날. 다 본 날이 나아갔으면 오늘부터 센다."""
+        from roboframework.storage.financials import FinancialStateLog
+
+        through = FinancialStateLog(self._data_dir).read(_MARKET).get(_DAILY_THROUGH)
+        found = {"through": None if through is None else through.isoformat(), "since": self._today().isoformat()}
+        kept = self.state.results.get(_STALLED)
+        if isinstance(kept, Mapping) and kept.get("through") == found["through"] and _day(kept.get("since")) is not None:
+            return dict(kept)
+        return found
+
+    def _succeed(self, state: FlowsState, now: datetime) -> FlowsState:
+        refused = state.results[_RESULT].get("refused")
+        if not refused:
+            return super()._succeed(state, now)
+        # 거절은 수집기가 알리지 않는다. 다 받은 것은 아니므로 마지막 성공은 그대로 둔다.
+        _LOG.warning("DART가 %s 요청 %s개를 거절했다. 다음 실행이 다시 묻는다.", self.label, refused)
+        return state
+
     def _postpone(self, state: FlowsState, slot: datetime, now: datetime) -> FlowsState:
-        # 막힌 DART를 되풀이해 두드리면 더 오래 막힌다. 다시 켜도 그날은 하지 않게 파일에 적는다.
+        # 거절된 요청은 곧바로 다시 보내도 같은 답이었고, 하루 한도는 그날 풀리지 않는다. 다시 켜도 그날은 하지 않게 파일에 적는다.
         return replace(state, completed_slot=slot, retry_at=None)
 
     def _describe(self, results: Mapping[str, Any]) -> str:
@@ -163,7 +194,7 @@ class DailyFinancials(DailyFlows):
 
 
 def dart_rest(data_dir: Path, now: datetime) -> str | None:
-    """DART의 어느 단계가 하루 한도나 막힘으로 쉬는 중이면 그 까닭.
+    """DART의 어느 단계가 하루 한도 같은 멈춤으로 쉬는 중이면 그 까닭.
 
     @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
     """
@@ -174,7 +205,7 @@ def dart_rest(data_dir: Path, now: datetime) -> str | None:
         record = stops.read(_MARKET, stage)
         if record is not None and record.is_open and record.resume_at is not None and now < record.resume_at:
             reason = record.kind if record.code is None else f"{record.kind} {record.code}"
-            return f"DART가 막혀 {moment_text(record.resume_at)}까지 쉼({stage} {reason})"
+            return f"DART의 앞선 멈춤으로 {moment_text(record.resume_at)}까지 쉼({stage} {reason})"
     return None
 
 
@@ -296,6 +327,29 @@ def financials_status_lines(
     return lines
 
 
+def _unfinished(result: Mapping[str, Any], stalled: Mapping[str, Any] | None, today: date) -> str | None:
+    """실패로 셀 까닭. 거절된 요청만 남은 것은 다 본 날이 STALL_LIMIT보다 오래 그대로일 때만 실패다. 없으면 None이다."""
+    reasons = []
+    since = None if stalled is None else _day(stalled["since"])
+    is_stalled = since is not None and today - since > STALL_LIMIT
+    if result.get("refused") and (is_stalled or result.get("out_of_budget")):
+        reasons.append(f"DART가 거절한 요청 {result['refused']}개(다음 실행이 다시 물음)")
+    if is_stalled:
+        reasons.append(f"그 탓에 {since}부터 다 본 날이 나아가지 못함")
+    if result.get("out_of_budget"):
+        reasons.append("하루에 부를 만큼 불러 남음")
+    if not result.get("finished") and not result.get("refused") and not reasons:
+        reasons.append("까닭을 알 수 없이 끝나지 않음")
+    return ", ".join(reasons) or None
+
+
+def _day(text: object) -> date | None:
+    try:
+        return date.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
 def _gap(what: str) -> str:
     return f"채우기가 끝나지 않아 하지 않음({what}이 남음)"
 
@@ -304,4 +358,5 @@ def _one(result: object) -> str:
     if not isinstance(result, Mapping):
         return "없음"
     return (f"본 날 {result.get('days', 0)}, 더한 판 {result.get('added', 0)}, 늦은 판을 기다리는 보고서 "
-            f"{result.get('behind', 0)}, DART 호출 {result.get('calls', 0)}")
+            f"{result.get('behind', 0)}, DART 호출 {result.get('calls', 0)}"
+            + (f", 거절된 요청 {result['refused']}(다음 실행이 다시 물음)" if result.get("refused") else ""))

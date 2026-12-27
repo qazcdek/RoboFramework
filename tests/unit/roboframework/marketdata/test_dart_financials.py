@@ -361,6 +361,21 @@ def test_arguments_checked_before_calling(codes: Any, year: Any, report: Any, er
     assert len(fake.query()["corp_code"].split(",")) == 100
 
 
+def test_commas_between_companies_are_sent_as_they_are() -> None:
+    """고유번호 사이의 쉼표가 보낸 주소에 그대로 있고(`%2C`가 아님), 다른 값의 글자는 보통대로 바뀐다.
+
+    @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+    """
+    source, fake = _source(_answer([]), _answer([]))
+    source.get_multi_accounts([SAMSUNG, OTHER], 2026, DartReport.Q1)
+    assert fake.requests[0].url == (
+        f"https://opendart.fss.or.kr/api/fnlttMultiAcnt.json?crtfc_key={KEY}"
+        f"&corp_code={SAMSUNG},{OTHER}&bsns_year=2026&reprt_code=11013"
+    )
+    source._get("list.json", {"corp_code": "1,2&3", "other": "가,나&다 라"})
+    assert fake.requests[1].url.endswith("&corp_code=1,2%263&other=%EA%B0%80%2C%EB%82%98%26%EB%8B%A4+%EB%9D%BC")
+
+
 def test_key_not_in_repr_or_logs(caplog: pytest.LogCaptureFixture) -> None:
     """키가 repr과 로그, 줄의 repr에 나오지 않는다.
 

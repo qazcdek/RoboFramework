@@ -400,7 +400,10 @@ src/roboframework/
 | `UNKNOWN` | 5초, 30초 뒤 | 3번 | 다음 실행 | 적힌 코드의 뜻을 찾아 에러 종류에 더한다 |
 
 - 간격만 코드로 가리는 예외가 하나 있다. `EGW00133`(한국투자증권 접근 토큰 발급 횟수)은 `RATE_LIMIT`이지만 1분이 지나야 풀리므로([코드표](Connectors.md#63-에러-종류)) 61초씩 기다린다.
-- 할 일만 코드로 가리는 예외가 하나 있다. [DART_ERROR_PAGE](../../../src/roboframework/collector/failures.py#DART_ERROR_PAGE)(`error1.html`, [Connectors 6.5.4](Connectors.md#654-오류와-한도))는 `DAILY_LIMIT`으로 오지만 DART가 막았거나 장애일 수 있다고 적는다.
+- **거절된 요청.** [DART_ERROR_PAGE](../../../src/roboframework/collector/failures.py#DART_ERROR_PAGE)(코드 `error1.html`, [Connectors 6.5.4](Connectors.md#654-오류와-한도))는 `UNKNOWN`으로 오지만 표의 횟수와 간격을 쓰지 않는다. DART가 그 요청을 거절했다는 뜻이고 같은 요청에는 같은 답이 오므로, 그 자리에서 되풀이하지 않는다.
+  - 재무 수집(20절)은 그 요청만 못 받은 것으로 결과와 로그에 남기고 다음 요청으로 간다([20.7](#207-채우기와-날마다의-수집)). 수집 단계마다 서로 다른 요청이 잇따라 3번 거절되면 정말 막힌 것으로 보고 멈추며, 한국 시각으로 다음 날 0시 전의 실행은 부르지 않고 멈춘다. 성공이 하나라도 끼면 다시 센다.
+  - 공시 목록과 고유번호 목록(14절)은 한 번 거절되면 바로 멈추고 알린다. 하루에 부르는 구간이 보통 하나라 지나갈 다음 구간이 없고, 받은 기록이 그 앞에서 멈춰 있어야 다음 실행이 거기부터 다시 받기 때문이다. 다음 실행은 기다리지 않고 한 번 불러 본다.
+  - 사용자가 할 일의 글도 따로다. 요청의 모양 때문이거나 막혔거나 장애일 수 있고, 다음 실행이 다시 묻는다고 적는다.
 - 자료가 아직 올라오지 않은 것(빈 결과, 일부만 올라온 `NOT_READY`)은 실패가 아니다. 세지 않고 다음 실행에서 다시 받는다.
 - 저장소의 `StorageError`와 `OSError`는 `STORAGE`다. 코드는 `OSError`면 `ENOSPC` 같은 오류 이름이고, `StorageError`면 그 이름이다. 공급원이 준 값을 저장소가 받지 않으면(`ValueError`) `MALFORMED`다.
 - 사용자가 고쳐야 하는 종류도 다음 실행을 막지 않는다. 고쳤는지는 불러 봐야 알 수 있고, 안 고쳤으면 한 번 만에 다시 멈춘다.
@@ -427,16 +430,16 @@ src/roboframework/
 ### 8.4 알림
 
 - `on_stop`을 주면 멈춤 기록을 쓴 뒤에 `StopRecord`를 넘겨 부른다. 이 함수가 예외를 내면 예외의 종류만 로그에 남기고 계속한다. 그 글에는 알림 서비스의 키가 있을 수 있다.
-- 하루 한도의 알림은 그날 한 번만 보낸다. 같은 수집 단계가 그날 이미 알렸거나, 다른 단계가 그날 같은 코드로 멈췄으면 다시 부르지 않는다.
+- 하루 한도와 거절(`error1.html`)의 알림은 그날 한 번만 보낸다. 같은 수집 단계가 그날 이미 알렸거나, 다른 단계가 그날 같은 코드로 멈췄으면 다시 부르지 않는다.
 - 이미 아는 실패는 다시 알리지 않는다. 부르는 쪽이 `call`이나 `storage`에 전에 적은 까닭(`known`)을 주면, 같은 종류와 코드로 멈출 때 멈춤 기록과 로그만 남긴다. 까닭이 달라지면 알린다. 기업개황(20.6)과 이틀을 멈추게 해 이제 지나가는 XBRL 접수번호(20.7)가 쓴다.
 
 ### 8.5 FailureGuard
 
 - [CollectionStopped](../../../src/roboframework/collector/failures.py#CollectionStopped): 수집이 멈췄다는 예외. `record`가 `StopRecord`이고 `reason`이 종류와 코드만 담은 글이며, `may_be_item`은 그 날이나 종목 탓일 수 있는 종류면 참이다. 수집기의 공개 메서드는 멈출 때 이것을 낸다.
 - [FailureGuard](../../../src/roboframework/collector/failures.py#FailureGuard)`(*, collector, stops, clock, sleep=None, on_stop=None, failures=None)`: 수집 단계 하나의 실패를 처리한다. `failures`는 [8.6](#86-실패한-것의-차례)의 `FailureLog`다.
-  - `start()`: 실행을 시작할 때 부른다. 풀리지 않은 `DAILY_LIMIT`이 있고 `resume_at` 전이면 기록을 바꾸거나 알리지 않고 `CollectionStopped`를 낸다.
+  - `start()`: 실행을 시작할 때 부른다. 풀리지 않은 `DAILY_LIMIT`이나 거절(8.1)의 멈춤이 있고 `resume_at` 전이면 기록을 바꾸거나 알리지 않고 `CollectionStopped`를 낸다.
   - `start_anyway()`: `start()`와 같되, 멈춤 기록이 깨졌으면 그 멈춤을 돌려주고 계속하게 한다. 없으면 `None`이다. 지나간 날을 되살릴 수 없는 수집기(테마·업종 원본, ETF 구성)가 쓴다.
-  - `call(fetch, *, day=None, symbol=None, key=None, skippable=False, known=None)`: `fetch()`를 부르고 `MarketDataError`를 표대로 처리한다. `skippable`이면 `INSTRUMENT`를 세고 그 예외를 그대로 내므로, 부르는 쪽이 실패로 적고 다음 종목으로 간다. 아니면 `INSTRUMENT`도 바로 멈춘다. `NOT_READY`는 늘 세지 않고 그대로 낸다. `key`를 주면 실패를 그 이름으로 적고 성공하면 지운다.
+  - `call(fetch, *, day=None, symbol=None, key=None, skippable=False, known=None, refusable=False)`: `fetch()`를 부르고 `MarketDataError`를 표대로 처리한다. `skippable`이면 `INSTRUMENT`를 세고 그 예외를 그대로 내므로, 부르는 쪽이 실패로 적고 다음 종목으로 간다. 아니면 `INSTRUMENT`도 바로 멈춘다. `NOT_READY`는 늘 세지 않고 그대로 낸다. `key`를 주면 실패를 그 이름으로 적고 성공하면 지운다. 거절(8.1)은 `refusable`이면 세고 그 예외를 그대로 내며 잇따라 3번이면 멈추고, 아니면 바로 멈춘다. `known`이 같은 거절이면 세지 않는다.
   - `storage(action, *, day=None, symbol=None, key=None, known=None)`: 저장소를 읽거나 쓰는 `action()`을 부르고 실패하면 멈춘다. 저장할 수 없는 값(`MALFORMED`)이면 `key`로 적는다.
   - `in_turn(items, key)`: 받을 것을 8.6의 차례로 늘어놓는다. `key(item)`이 적을 때의 이름이다.
   - `forget_except(keys)`: `in_turn` 뒤에 부른다. `keys`에 없는 실패 기록을 지운다. 받을 것의 이름을 회차마다 다시 정하는 지수 종가의 창(9.3)이 쓴다. 더는 받을 것이 아닌 옛 이름의 기록이 남지 않게 한다.
@@ -658,7 +661,7 @@ src/roboframework/
 | [collector/test_dividend_collector](../../../tests/unit/roboframework/collector/test_dividend_collector.py) | 17.5, 17.6, 17.8절: 원주가와 폐지 목록의 종목, 종목마다 한 번 채우기와 실패한 종목만 다시 묻기와 다시 돌려도 같음, 멈춰도 받은 것은 남고 이어 받기, 하루 갱신은 가까운 기준일과 다시 받을 종목만 묻고 채우기의 진행을 바꾸지 않음, 빈 답, 같은 열쇠가 다른 값으로 두 번 온 종목만 실패, 락 구분과 견주기(맞음, 어긋남, 설명 없는 락), 명령의 종료 코드와 JSON, 연결 쪽의 `zero_or_undecided`·`amount_missing`과 리츠·주식배당만·빈 종류·`2우선` 줄이 저장 뒤에도 같은 뜻 |
 | [collector/test_flow_collector](../../../tests/unit/roboframework/collector/test_flow_collector.py) | 19.6~19.8절: 종목과 마지막 거래일, 창마다 한 번씩 받고 다시 돌리면 마지막 14일만 다시 물음, 늦게 오는 마지막 며칠의 줄을 다음 채우기와 하루 갱신이 받음(받은 기간은 마지막 날 − 14일까지), 폐지 종목에 마지막 거래일을 넘기고 그 뒤 줄이 없음, 시간 창 밖과 주말·휴장일의 수집 시각, 평일 06:30 뒤에는 부르지 않고 창이 끝나면 다음 실행이 이어 받음, 죽어도 적은 것은 남고 이어 받음, 한 종목의 실패가 나머지를 막지 않음, 날마다의 수집이 지난 14일을 다시 받고 바뀐 신용 값의 앞 값을 남기고 모으기 시작한 날을 한 번만 적음, 켜는 값이 없으면 부르지 않음, 실패와 `NOT_READY`가 많은 날은 모으기 시작한 날을 적지 않음, 자리마다 다른 시각의 판을 한 번에 읽음, 점검이 받은 기간 안의 빠진 날과 2020년 앞 원주가가 없는 종목을 냄, 어떤 실패도 밖으로 내지 않음, 연결의 줄을 바꾸는 것, 명령이 투자자별을 먼저 하고 종료 코드와 JSON |
 | [storage/test_financials](../../../tests/unit/roboframework/storage/test_financials.py) | 20.2~20.6절: 같은 접수번호는 처음 받은 판을 두고 달랐으면 셈, 한 판 안의 똑같은 줄은 하나, 접수일의 다음 날부터 쓰는 판만 읽음과 모든 판, 접수일을 모르면 이틀 뒤, 정정 앞에는 XBRL의 처음 판이 마지막 판, 파일 없음과 거절의 까닭, 짧은 기간의 손익은 견줄 수 없다는 표시, 줄과 열쇠의 검사, 물은 회사와 없음(한 번 온 회사는 없음으로 되돌리지 않음), 보고서명의 머리말과 처음 판·정정판의 차례(`[기재정정]`, `[첨부정정]`, `[첨부추가]` 모두, 같은 날에도 앞말이 없는 판이 처음), `소액공모법인결산서류`는 뺌, 결산월로 보고서 정하기, 기업개황의 바뀐 값과 받은 시각 |
-| [collector/test_financial_collector](../../../tests/unit/roboframework/collector/test_financial_collector.py) | 20.4, 20.7, 20.8절: 묻는 회사에 공시 목록의 폐지 회사를 더함, 사업연도·보고서마다 100곳씩 한 번 묻고 없음을 적고 다시 묻지 않음, 30일 뒤에는 굳지 않은 없음과 새로 끝난 기간만, 정정판의 처음 판을 XBRL로 받고 두 곳의 마지막 판, XBRL 거절의 까닭, 하루 한도에서 멈추고 그날은 부르지 않고 다음 날 이어 감, 호출 한도에서 멈추고 다음 실행이 이음과 명령의 종료 코드, 점검이 물은 것·판·처음 판이 없는 정정판·접수일을 모르는 판·`+` 개념·분기 합의 어긋남을 내고 파일을 바꾸지 않음, 날마다의 수집은 새 정기보고서의 회사만 묻고 어디까지 했는지 적음, 켜는 값의 처음은 끔, 2020년 앞은 정기공시만 채우고 받은 기록에 적지 않으며 채운 날에서 이어 감, 기업개황은 90일마다, `all`의 단계 차례, 날마다의 수집이 모르는 회사의 개황을 먼저 받아 옳은 보고서로 물음, 오래된 개황을 하루 몫만 새로 받음, 결산월이 바뀐 회사의 건너뛴 보고서를 한 번만 다시 물음(멈춘 뒤와 채우기에서도), 마지막 판이 첨부추가·첨부정정인 보고서의 셈, 개황이 늘 실패하는 회사가 날마다의 수집과 `all`을 막지 않음, 늘 실패하거나 없는 회사가 하루 몫을 차지하지 않음, 개황의 잇따른 실패, 개황이 없는 회사를 날마다의 수집이 다시 물음, 이미 아는 실패는 다시 알리지 않음, 늘 실패하는 접수번호(302, `TRANSIENT`, `UNKNOWN`, 둘이 함께)를 이틀 알리고 멈춘 뒤 지나가 `daily_through`가 나아감 |
+| [collector/test_financial_collector](../../../tests/unit/roboframework/collector/test_financial_collector.py) | 20.4, 20.7, 20.8절: 묻는 회사에 공시 목록의 폐지 회사를 더함, 사업연도·보고서마다 100곳씩 한 번 묻고 없음을 적고 다시 묻지 않음, 30일 뒤에는 굳지 않은 없음과 새로 끝난 기간만, 정정판의 처음 판을 XBRL로 받고 두 곳의 마지막 판, XBRL 거절의 까닭, 하루 한도에서 멈추고 그날은 부르지 않고 다음 날 이어 감, 호출 한도에서 멈추고 다음 실행이 이음과 명령의 종료 코드, 점검이 물은 것·판·처음 판이 없는 정정판·접수일을 모르는 판·`+` 개념·분기 합의 어긋남을 내고 파일을 바꾸지 않음, 날마다의 수집은 새 정기보고서의 회사만 묻고 어디까지 했는지 적음, 켜는 값의 처음은 끔, 2020년 앞은 정기공시만 채우고 받은 기록에 적지 않으며 채운 날에서 이어 감, 기업개황은 90일마다, `all`의 단계 차례, 날마다의 수집이 모르는 회사의 개황을 먼저 받아 옳은 보고서로 물음, 오래된 개황을 하루 몫만 새로 받음, 결산월이 바뀐 회사의 건너뛴 보고서를 한 번만 다시 물음(멈춘 뒤와 채우기에서도), 마지막 판이 첨부추가·첨부정정인 보고서의 셈, 개황이 늘 실패하는 회사가 날마다의 수집과 `all`을 막지 않음, 늘 실패하거나 없는 회사가 하루 몫을 차지하지 않음, 개황의 잇따른 실패, 개황이 없는 회사를 날마다의 수집이 다시 물음, 이미 아는 실패는 다시 알리지 않음, 거절된 묶음·접수번호·회사·공시 구간만 남기고 이어 가며 없음으로 적지 않고 다음 실행이 다시 물음, 되풀이하지 않음, 처음 거절된 셋에서 그날 멈춤, 늘 거절되는 묶음 셋이 있어도 뒤의 단계까지 돎, 아는 거절을 하루 20번까지만 다시 물음, 종료 코드 4, 늘 실패하는 접수번호(`TRANSIENT`, `UNKNOWN`, 둘이 함께)를 이틀 알리고 멈춘 뒤 지나가 `daily_through`가 나아감 |
 
 ## 11. 테마·업종 원본
 
@@ -1302,7 +1305,7 @@ uv run python -m roboframework.storage.realtime_summary --data-dir <데이터 �
 
 - 수집 단계 이름은 공시 목록이 `dart_disclosure`, 고유번호 목록이 `dart_corp_code`다.
 - **한도**(`DartLimitError`, `DAILY_LIMIT`): 바로 멈추고(`CollectionStopped`) 알린다. 멈춘 구간은 기록하지 않았으므로 다음 실행이 그 구간부터 받는다. `FailureGuard`가 다음 날 0시(한국)를 다시 시작할 때로 적어, 그 전의 실행은 부르지 않고 멈춘다. 그래서 한도에 걸린 날은 그 뒤로 그날 다시 부르지 않고, 다음 날 첫 실행이 이어 받는다. 구간 하나가 길면(90일 약 600쪽) 한도에 걸린 구간의 받은 쪽은 버려진다. 첫 실행의 전체 기간(2020년부터 약 7년)은 어림 1만 3천 번이라([14.7](#147-확인한-것)) 한도(일반 2만 번) 안에서 하루나 이틀이면 끝난다.
-- 인증(`AUTH`), 형식 오류(`MALFORMED`), 저장소 실패는 바로 멈추고, 일시 오류는 8.1대로 다시 시도한 뒤 멈춘다. 멈추면 그때까지 기록한 구간은 남는다.
+- 인증(`AUTH`), 거절(`error1.html`, 8.1), 형식 오류(`MALFORMED`), 저장소 실패는 바로 멈추고, 일시 오류는 8.1대로 다시 시도한 뒤 멈춘다. 멈추면 그때까지 기록한 구간은 남는다.
 - **`NOT_READY`**(받는 동안 총 건수가 바뀜): 그 구간을 한 번 더 부른다. 또 그러면 이번 실행을 거기서 끝내고 `not_ready=True`인 결과를 돌려준다(멈춤이 아니다). 다음 실행이 그 구간부터 받는다.
 - 공시 목록이 멈추면 고유번호 목록은 부르지 않는다.
 
@@ -2229,13 +2232,21 @@ DART의 분기 재무(다중회사 주요계정, [Connectors 6.6](Connectors.md#
 [FinancialCollector](../../../src/roboframework/collector/financials.py#FinancialCollector)`(*, source, data_dir, clock=None, sleep=None, on_stop=None, max_calls=DEFAULT_MAX_CALLS, first_year=FIRST_YEAR)`. 공급원은 [FinancialSource](../../../src/roboframework/collector/financials.py#FinancialSource)(Connectors 6.5~6.8의 네 함수와 `calls`)다. 실패는 8절의 `FailureGuard`로 처리하고 단계마다 수집 단계의 이름이 따로다(20.1).
 
 - **묻는 회사.** 회사 분류(Y, K, N)로 거르지 않는다. 폐지 회사는 지금 분류가 `E`로 오지만 종목 코드가 있기 때문이다(2016년 3월에 454건). [financial_universe](../../../src/roboframework/collector/financials.py#financial_universe)`(data_dir)`: 가장 늦게 받은 고유번호 목록(14.3)에서 종목코드가 있는 회사와, 공시 목록에서 종목코드를 달고 정기보고서를 낸 회사(지금은 폐지된 회사)를 합친다. 고유번호 목록이 없으면 `ValueError`다.
-- **단계.** 단계마다 [FinancialResult](../../../src/roboframework/collector/financials.py#FinancialResult)(`step`, `finished`, `calls`, `asked`, `added`, `rows`, `absent`(없음), `same_receipt`, `differed`, `duplicates`, `missing`, `rejected`, `unknown_receipts`, `days`, `behind`(가장 늦은 판이 저장되지 않은 보고서), `dates_filled`(나중에 접수일을 채운 판, 20.5), `odd_periods`(끝달이 결산월과 맞지 않아 날마다의 수집이 묻지 않은 정기보고서), `companies`(날마다의 수집이 물은 기업개황), `relabelled`(결산월을 새로 알아 다시 물은 보고서), `companies_failed`(기업개황을 받지 못하고 지나간 회사), `deferred`(맨 뒤로 돌린 접수번호가 또 막혀 남긴 수))를 돌려주고 `summary()`가 한 줄 JSON의 값이다.
+- **단계.** 단계마다 [FinancialResult](../../../src/roboframework/collector/financials.py#FinancialResult)(`step`, `finished`, `calls`, `asked`, `added`, `rows`, `absent`(없음), `same_receipt`, `differed`, `duplicates`, `missing`, `rejected`, `unknown_receipts`, `days`, `behind`(가장 늦은 판이 저장되지 않은 보고서), `dates_filled`(나중에 접수일을 채운 판, 20.5), `odd_periods`(끝달이 결산월과 맞지 않아 날마다의 수집이 묻지 않은 정기보고서), `companies`(날마다의 수집이 물은 기업개황), `relabelled`(결산월을 새로 알아 다시 물은 보고서), `companies_failed`(기업개황을 받지 못하고 지나간 회사), `deferred`(맨 뒤로 돌린 접수번호가 또 막혀 남긴 수), `refused`(거절되어 못 받은 요청의 수), `refused_requests`(그 요청들. 예: `accounts 2024-11011 00100000~00199999 (100)`, `xbrl <접수번호>`, `company <고유번호>`, `disclosures <첫날>~<끝날>`), `out_of_budget`(호출 한도에서 멈춤). `finished`는 호출 한도에서 멈추지 않았고 거절된 요청도 없을 때만 참이다)를 돌려주고 `summary()`가 한 줄 JSON의 값이다.
   - `backfill_disclosures(first_day=DISCLOSURE_BACKFILL_FIRST_DAY)`: 2015년부터의 정기공시 목록(20.4). 채운 날(`regular_disclosures_through`)의 다음 날부터 고정된 끝날 `REGULAR_DISCLOSURES_LAST_DAY`(2020-01-01)까지를 90일씩 묶어 부른다. 호출 수: 리드가 실제로 불러 보니 2016년 3월 2,544건(26쪽), 5월 3,014건(31쪽), 2018년 1~3월 1,502건(16쪽)이라 2015~2019년 모두 약 500번이다(모든 공시를 받으면 약 9천 번). 정정 전후가 모두 오고 겹친 접수번호는 없었다.
   - `backfill_accounts(last_year=None)`: 기간이 끝나는 해인 사업연도 [FIRST_YEAR](../../../src/roboframework/collector/financials.py#FIRST_YEAR)(2015)~올해 × 보고서 넷을 100곳씩 묻는다. 기간이 아직 끝나지 않은 보고서는 건너뛴다. 물은 회사는 다시 묻지 않고 없음만 20.3대로 다시 묻는다. 약 40묶음 × 48 = 2,000번 안팎이다.
   - `backfill_xbrl()`: 정정판의 앞 판을 XBRL로(20.4). 정정이 드물어 수백 번 안팎으로 본다.
   - `collect_companies()`: 기업개황(20.6).
 - **이어 받기와 한도.** 묻기마다 받은 것을 적고 나서 물은 기록과 받은 기록을 적으므로 언제 멈춰도 다음 실행이 남은 것부터 잇는다. 한 실행은 [DEFAULT_MAX_CALLS](../../../src/roboframework/collector/financials.py#DEFAULT_MAX_CALLS)(15,000번)에서 멈추고 `finished`가 거짓인 결과를 돌려준다(하루 한도 약 2만 번에서 14절의 날마다 공시 수집의 몫을 남긴다). 하루 한도(`020`, `DAILY_LIMIT`)를 만나면 8절대로 그 단계가 다음 날 0시까지 멈추고(`CollectionStopped`), 다음 실행이 멈춘 곳부터 잇는다.
-- **접수번호 하나만 늘 막힐 때.** XBRL을 묻다 멈추면 멈춤 기록의 `symbol`에 접수번호를 남긴다. `error1.html`, `TRANSIENT`, `UNKNOWN`으로 멈추게 한 접수번호는 `FailureLog`에 적어 다음 날부터 맨 뒤에 묻는다(8.6). 앞선 날에 멈추게 하고 성공한 적이 없는 접수번호가 다른 날 또 멈추면(이틀째) 까닭 앞에 `deferred `를 붙여 적고, 그다음부터는 또 막혀도 멈춤으로 내지 않고 `deferred`로 세고 마친다(날마다의 수집은 `daily_through`를 적는다). 멈춘 날은 모두 알리고, 지나가는 접수번호는 같은 까닭이면 다시 알리지 않는다(8.4). 정말 막힌 것일 수 있어 그날은 더 묻지 않고, 뒤로 돌린 것이 여럿이면 날마다 하나씩 돌아가며 묻는다. DART 전체가 막힌 날이면 앞의 다른 요청에서 이미 멈춘다.
+- **거절된 요청**(`error1.html`, 8.1). 그 요청만 `refused`로 세고 이어 간다. 물은 기록, 없음, XBRL의 결과 어디에도 적지 않으므로 다음 실행이 다시 묻는다.
+  - 거절된 주요계정 묶음은 다음 실행에서 다른 묶음 뒤에 묻는다(8.6). 한 단계 안에서는 다시 묻지 않는다.
+  - 날마다의 수집은 새 보고서의 묶음이 거절되면 나머지를 마치되 `daily_through`를 적지 않아, 다음 실행이 같은 날들을 다시 본다. 그 밖의 거절(XBRL, 기업개황, 뒤처진 보고서)은 저장한 것만으로 다시 묻게 되므로 `daily_through`를 막지 않는다.
+  - 정기공시 채우기는 거절된 구간 뒤의 것도 저장하지만 `regular_disclosures_through`는 그 앞에서 멈춘다. 다음 실행이 그 구간부터 다시 받는다.
+  - 전에도 거절된 주요계정 묶음, 접수번호, 회사는 "잇따라 3번"에 세지 않는다. 늘 거절되는 것 셋이 뒤에 모여 날마다 멈추게 해 뒤의 단계(XBRL)에 가지 못하는 일을 막기 위해서다. 처음 거절되는 셋이 잇따르면 멈춘다. 묶음은 사업연도, 보고서, 첫 회사가 같으면 같은 것으로 본다. 공시 구간은 늘 센다.
+  - 그날 물을 묶음이 모두 전에도 거절된 것이면, 정말 막힌 날에도 이 단계는 멈추지 않고 알리지도 않는다. 결과의 `finished`가 거짓이고 `refused`가 남으므로 자료를 잃지는 않는다. 이어지는 것은 서비스가 날수로 알린다.
+  - 그 대신 전에도 거절된 요청이 또 거절되는 수에 단계마다 하루 [REFUSED_RETRY_LIMIT](../../../src/roboframework/collector/financials.py#REFUSED_RETRY_LIMIT)(20번)의 위 끝을 둔다. 세지 않는 만큼 정말 막힌 날 아는 거절을 모두 다시 묻게 되기 때문이다. 단계 셋을 합쳐 하루 60번, 1초 간격으로 1분이라 부담이 작고, 막힌 것이 적은 보통 날에는 모두 한 번씩 묻는다. 위 끝에 이르면 나머지는 부르지 않고 `refused`에 넣는다. 오래전에 거절된 것부터 물으므로(8.6) 날마다 돌아간다. 받은 것은 세지 않아, 풀린 날에는 모두 받는다. 수는 `CallCountLog`에 `dart_financial_refused`, `dart_xbrl_refused`, `dart_company_refused`로 두어 그날의 모든 실행이 나눠 쓴다. `retry-xbrl`은 사람이 시키는 일이라 이 끝을 보지 않는다.
+  - 거절은 멈춤이 아니라서 알림을 부르지 않는다. 부르는 쪽은 결과의 `finished`와 `refused`로 안다. 잇따라 3번이면 멈춤이라 알린다.
+- **접수번호 하나만 늘 막힐 때.** XBRL을 묻다 멈추면 멈춤 기록의 `symbol`에 접수번호를 남긴다. `TRANSIENT`, `UNKNOWN`(거절은 위의 규칙)으로 멈추게 한 접수번호는 `FailureLog`에 적어 다음 날부터 맨 뒤에 묻는다(8.6). 앞선 날에 멈추게 하고 성공한 적이 없는 접수번호가 다른 날 또 멈추면(이틀째) 까닭 앞에 `deferred `를 붙여 적고, 그다음부터는 또 막혀도 멈춤으로 내지 않고 `deferred`로 세고 마친다(날마다의 수집은 `daily_through`를 적는다). 멈춘 날은 모두 알리고, 지나가는 접수번호는 같은 까닭이면 다시 알리지 않는다(8.4). 정말 막힌 것일 수 있어 그날은 더 묻지 않고, 뒤로 돌린 것이 여럿이면 날마다 하나씩 돌아가며 묻는다. DART 전체가 막힌 날이면 앞의 다른 요청에서 이미 멈춘다.
 - **뒤처진 보고서 다시 묻기.** 주요계정 채우기와 날마다의 수집은 끝에 공시 목록의 각 무리에서 가장 늦은 판과 저장된 접수번호를 견준다. 저장된 판이 공시 목록에 없으면 회사, 보고서 이름, 기간으로 무리를 잇는다(20.5). 저장된 판이 있는데 가장 늦은 판이 저장되지 않은 보고서(채우기와 첫 `daily()` 사이의 정정, 공시는 떴는데 주요계정이 아직 앞 판을 주는 날)는 그 회사만 다시 묻는다. 그 판이 쓸 수 있게 된 뒤 아직 묻지 않았으면 묻고, 물었는데 앞 판이 왔으면 접수 뒤 [BEHIND_RETRY_DAYS](../../../src/roboframework/collector/financials.py#BEHIND_RETRY_DAYS)(14일)까지 하루에 한 번 묻는다. 가장 늦은 판이 저장되지 않은 보고서의 수는 결과의 `behind`로 센다.
 - **결산월을 새로 안 회사.** 결산월이 틀리면(모를 때는 12월로 본다) 보고서를 다른 보고서로 묻거나 `odd_periods`로 건너뛴다. 주요계정 채우기와 날마다의 수집은 `fiscal_month_changes`(20.6)의 회사마다, 공시 목록의 정기보고서 가운데 지금 결산월로 어느 보고서인지 정해지고, 그 (회사, 사업연도, 보고서)의 판이 하나도 저장되지 않았으며, 결산월을 안 뒤로 묻지 않은 것을 묻는다. 한 번도 묻지 않은 것은 채우기가 처음 돈 날(`accounts_asked_since`)부터 접수된 것만 묻는다. 그 앞의 것은 채우기의 몫이다. 저장한 기록만으로 정하므로 개황을 적은 뒤 멈춰도 다음 실행이 묻고, 한 번 물은 것은 되풀이하지 않는다.
 - **날마다의 수집** `daily()`: 공시 목록에서 `daily_through`의 다음 날부터 어제(그리고 받은 공시 목록의 마지막 날)까지 새로 접수된 정기보고서의 회사만 그 사업연도·보고서로 묻는다(처음에는 주요계정 채우기가 처음 돈 날 `accounts_asked_since`부터, 그것도 없으면 지난 7일). 사업연도는 보고서명의 기간의 해, 보고서는 끝달과 결산월로 정한다(20.4의 `report_kind`). 끝달이 결산월과 맞지 않으면(한 해에 결산이 두 번인 회사 등) 어느 보고서인지 모르므로 묻지 않고 `odd_periods`로 센다. 새 정기보고서를 낸 회사의 기업개황이 없으면 결산월을 정하기 전에 개황부터 받는다. 받지 못한 회사는 12월 결산으로 보고 재무를 묻고, 나중에 결산월을 알면 다시 묻는다(위). 이어 정정판이면 앞 판을 XBRL로 받고, 모두 마쳐야 `daily_through`를 적는다. 그 뒤에 오래된 개황을 하루 몫만큼 새로 받고(20.6), 결산월이 바뀐 회사를 다시 묻는다. 개황 새로 받기가 멈춰도 그날의 재무는 이미 적혔고 남은 개황은 다음 날 잇는다. 14절의 공시 수집 뒤에 불러야 그날의 공시가 있다.
@@ -2257,7 +2268,7 @@ DART의 분기 재무(다중회사 주요계정, [Connectors 6.6](Connectors.md#
   - `attachment_latest`: 판이 저장된 보고서 가운데 공시 목록의 마지막 판이 `[첨부추가]`나 `[첨부정정]`인 것의 수(`[기재정정]`이 함께 붙은 것은 뺀다). `attachment_unknown`: 그 가운데 마지막 판이 쓸 수 있게 된 뒤에 물었는데도 앞 판만 와, `current_editions`가 계속 모름으로 두는 마지막 판의 접수번호. `attachment_unasked`: 마지막 판이 저장되지 않았지만 그 뒤로 아직 묻지 않은 것의 수. DART가 이런 보고서에 어느 접수번호를 주는지 아직 모르므로, 채운 뒤 `attachment_unknown`이 `attachment_latest`에 견줘 많으면 첨부만 바뀐 판을 뒤처짐에서 뺄지 정한다.
   - `two_three_month_periods`: XBRL에서 석 달 기간 둘의 값이 달라 모르게 된 계정의 수(`problem`). `joined_concepts`: `concept`에 `+`가 있는 줄의 수.
   - `quarters_checked`, `quarters_mismatched`: 마지막 판의 주요계정에서 손익 계정마다 1분기, 반기, 3분기의 석 달 값(`current_amount`)의 합과 3분기 누적(`current_cumulative_amount`)을 견준 수와, 어긋난 (회사, 회계연도가 끝나는 해, 연결·별도, 계정 이름). 한 회계연도의 분기들은 두 사업연도에 걸칠 수 있어 회계연도로 모으고, `odd_periods`의 것은 뺀다.
-- `all`은 `disclosures`, `companies`, `accounts`, `xbrl`의 차례다. 앞 단계를 마쳐야 다음으로 간다. 결산월을 먼저 알아야 주요계정을 옳은 기간으로 묻기 때문이다.
+- `all`은 `disclosures`, `companies`, `accounts`, `xbrl`의 차례다. 앞 단계를 마쳐야 다음으로 간다(거절된 요청만 남은 단계는 지나간다). 결산월을 먼저 알아야 주요계정을 옳은 기간으로 묻기 때문이다.
 - 단계마다의 `summary()`와 `calls`를 한 줄 JSON으로 낸다. 멈추면 그 단계는 `{"stopped": 이유}`다.
-- 종료 코드: 0 마침, 3 이번 실행의 호출 한도에서 멈춤(다시 실행하면 잇는다), 1 멈춤(하루 한도 포함), 2 키가 없거나 고유번호 목록이 없음.
+- 종료 코드: 0 마침, 3 이번 실행의 호출 한도에서 멈춤(다시 실행하면 잇는다), 4 거절된 요청만 남음(다음 단계까지 모두 돌았다. 무엇인지는 단계의 `refused_requests`에 있고, 다시 실행하면 묻는다), 1 멈춤(하루 한도 포함), 2 키가 없거나 고유번호 목록이 없음.
 - 실제 채우기는 리드가 한다. 날마다 하루 한도 안에서 `all`을 되풀이한다. 모두 약 7,000번(공시 목록 500, 주요계정 2,000, XBRL 수백, 기업개황 4,000)이라 하루 한도 안으로 어림한다.
