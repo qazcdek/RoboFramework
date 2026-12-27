@@ -2335,6 +2335,7 @@ def test_session_call_post_and_continuation(tmp_path: Path, fake: FakeKis) -> No
         monotonic=lambda: 0.0,
         sleep=lambda seconds: None,
         hidden=("50012345",),
+        allowed={("POST", "VTTC0012U", "/order")},
     )
     assert repr(session) == "KisSession(environment=PAPER)"
     assert session.hide("account 50012345 key " + APP_KEY) == "account *** key ***"

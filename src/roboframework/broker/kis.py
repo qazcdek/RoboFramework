@@ -50,6 +50,18 @@ _BUY_TR_ID = "VTTC0012U"
 _ORDER_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
 _CANCEL_TR_ID = "VTTC0013U"
 _CANCEL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+# 모의 계좌 연결이 보낼 수 있는 요청(방법, 거래 ID, 경로) 전부.
+# @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+PAPER_CALLS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("GET", _BALANCE_TR_ID, _BALANCE_PATH),
+        ("GET", _BUYABLE_TR_ID, _BUYABLE_PATH),
+        ("GET", _ORDERS_TR_ID, _ORDERS_PATH),
+        ("POST", _SELL_TR_ID, _ORDER_PATH),
+        ("POST", _BUY_TR_ID, _ORDER_PATH),
+        ("POST", _CANCEL_TR_ID, _CANCEL_PATH),
+    }
+)
 
 _MORE_PAGES = frozenset({"F", "M"})
 _MAX_PAGES = 100
@@ -223,6 +235,7 @@ class KisPaperBroker(BrokerClient):
             monotonic=monotonic,
             sleep=sleep,
             hidden=(account_number,),
+            allowed=PAPER_CALLS,
             logger=_LOG,
         )
         if self._session.environment is not KisEnvironment.PAPER:

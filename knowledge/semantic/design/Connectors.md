@@ -510,6 +510,7 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
 | 매도·매수 | 주식주문(현금) | `VTTC0011U`(매도), `VTTC0012U`(매수) | POST | `/uapi/domestic-stock/v1/trading/order-cash` |
 | 취소 | 주식주문(정정취소) | `VTTC0013U` | POST | `/uapi/domestic-stock/v1/trading/order-rvsecncl` |
 
+- 위 여섯 줄(방법, 거래 ID, 경로)이 이 구현의 허용 표 [PAPER_CALLS](../../../src/roboframework/broker/kis.py#PAPER_CALLS)이고 `KisSession`에 넘긴다. 표에 없는 요청은 HTTP를 부르기 전에 끝난다([6.1.2](#612-http와-호출-간격)). 시세의 표와 따로 둔다.
 - 테스트가 지킨다: 모듈 소스에 실전 거래 코드(`TTTC`)와 실전 주소, `KisEnvironment.LIVE`가 없고, 모든 공개 메서드의 요청이 모의 주소로 가며 토큰 말고는 거래 ID가 `V`로 시작한다.
 - 실패는 [KisBrokerError](../../../src/roboframework/broker/kis.py#KisBrokerError)(`BrokerError`의 하위 예외)다. 읽기 속성 `kind: FailureKind`([6.3](#63-에러-종류))와 `code: str | None`(응답 코드)를 갖는다. `KisSession`이 낸 `MarketDataError`를 같은 글, 종류, 코드로 바꿔 내고 원인 예외는 잇지 않는다. 증권사가 주문을 거부한 응답 코드는 6.3의 코드표에 없으면 `UNKNOWN`이고 코드는 그대로 담긴다.
 - 다시 부르기: `EGW00201`은 `max_rate_limit_retries`번까지, 거부된 토큰은 한 번 새로 받아 같은 요청을 다시 보낸다([6.1.2](#612-http와-호출-간격), [6.1.3](#613-접근-토큰)). 둘 다 게이트웨이가 요청을 받지 않은 것이라 주문도 다시 보내도 두 번 나가지 않는다. 연결 끊김이나 시간 초과(`TRANSIENT`)는 주문이 접수됐는지 알 수 없으므로 다시 보내지 않는다. 부르는 쪽은 `snapshot()`으로 맞춰 본 뒤에 다시 낸다([5.4](#54-다시-켜질-때-맞춰-보기)).
@@ -706,7 +707,28 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 간격을 지키는 일은 [CallPacer](../../../src/roboframework/marketdata/pacing.py#CallPacer)가 한다. `CallPacer(interval, *, monotonic=None, sleep=None)`의 `wait()`를 호출 직전마다 부르면, 앞 호출 뒤 `interval`이 지나지 않았을 때 남은 시간만큼 기다린다. 기간 검사 [require_duration](../../../src/roboframework/marketdata/pacing.py#require_duration)`(value: object, name: str) -> timedelta`는 `timedelta`가 아니면 `TypeError`, 음수면 `ValueError`를 낸다. 둘 다 [roboframework.marketdata.pacing](../../../src/roboframework/marketdata/pacing.py)에 있다.
 - 주인만 읽는 파일 쓰기: [write_private_file](../../../src/roboframework/marketdata/files.py#write_private_file)`(path: Path, text: str) -> None`은 같은 폴더에 권한 `0600`(사용자만 읽고 씀)인 임시 파일을 만들어 글을 쓰고 `os.replace`로 바꿔 넣는다. 폴더가 없으면 권한 `0700`으로 만든다. 실패하면 임시 파일을 지우고 `OSError`를 그대로 낸다. 쓰는 도중에 끊겨도 반쯤 쓴 파일이 남지 않고, 내용이 다른 사용자에게 보이는 순간이 없다. 한국투자증권 접근 토큰([6.1.3](#613-접근-토큰)), 모의투자 주문 기록([5.5.5](#555-주문-기록과-client_order_id)), 텔레그램 상태 파일([8.4](#84-상태-파일)), 회원 계정 세션 파일([9.4](#94-세션-파일))이 이 함수로 쓴다. 연결 여럿이 함께 쓰므로 [roboframework.marketdata.files](../../../src/roboframework/marketdata/files.py)에 둔다.
 - 토큰, 호출 간격, 응답 검사, 다시 부르기는 [KisSession](../../../src/roboframework/marketdata/kis.py#KisSession)이 맡는다. `KisMarketDataSource`와 모의투자 계좌 구현([5.5](#55-한국투자증권-모의투자-계좌))이 함께 쓴다. 이 절과 [6.1.3](#613-접근-토큰)의 규칙이 모두 `KisSession`의 동작이다.
-  - `KisSession(*, app_key, app_secret, token_path, environment, call_interval=None, rate_limit_wait=timedelta(seconds=1), max_rate_limit_retries=0, http=None, clock=None, monotonic=None, sleep=None, hidden=(), logger=None)`: 인자 뜻과 검사는 [6.1.1](#611-만들기)과 같다. `environment`는 기본값이 없다. `hidden`은 키 말고도 로그와 예외 글에서 가릴 문자열(계좌 번호 등)이다. `logger`는 거래 ID를 남길 로거이고 `None`이면 `roboframework.marketdata.kis`의 로거다.
+  - `KisSession(*, app_key, app_secret, token_path, environment, call_interval=None, rate_limit_wait=timedelta(seconds=1), max_rate_limit_retries=0, http=None, clock=None, monotonic=None, sleep=None, hidden=(), allowed=MARKET_QUERIES, logger=None)`: 인자 뜻과 검사는 [6.1.1](#611-만들기)과 같다. `environment`는 기본값이 없다. `hidden`은 키 말고도 로그와 예외 글에서 가릴 문자열(계좌 번호 등)이다. `logger`는 거래 ID를 남길 로거이고 `None`이면 `roboframework.marketdata.kis`의 로거다. `allowed`는 아래의 허용 표다.
+  - **허용 표에 있는 요청만 보낸다**: 표의 한 줄은 (방법, 거래 ID, 경로)이고 셋이 모두 글자까지 같아야 한다. `call`은 표에 없는 거래 ID, 짝이 맞지 않는 경로, 표에 없는 방법(시세 표에서는 모든 `POST`)이면 토큰을 읽거나 받기 전에, HTTP를 하나도 부르지 않고 `UnsupportedRequestError`로 끝난다. 예외의 `code`는 `not_allowed`([NOT_ALLOWED_CODE](../../../src/roboframework/marketdata/kis.py#NOT_ALLOWED_CODE))라, 코드만 남기는 수집의 글에서도 까닭이 보인다. 실전 주소와 실전 앱키를 쓰는 연결이 주문을 보낼 수 있던 길을 닫는 것이다.
+    - 기본 표 [MARKET_QUERIES](../../../src/roboframework/marketdata/kis.py#MARKET_QUERIES)는 [6.1.4](#614-1분봉)~[6.1.17](#6117-투자자별-매매-공매도-신용-잔고-대차-거래)이 부르는 조회 11개이고 모두 `GET`이다. 새 조회를 더할 때 이 표에도 더한다. 빠뜨리면 그 조회는 늘 실패한다.
+
+      | 거래 ID | 경로 | 쓰는 곳 |
+      | --- | --- | --- |
+      | `FHKST03010230` | `/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice` | 1분봉 |
+      | `FHKST03010100` | `/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice` | 일봉, 락 구분, 가격 제한폭 |
+      | `CTPF1002R` | `/uapi/domestic-stock/v1/quotations/search-stock-info` | 증권그룹, 거래정지 |
+      | `FHKST121600C0` | `/uapi/etfetn/v1/quotations/inquire-component-stock-price` | ETF 구성 종목 |
+      | `FHKUP03500100` | `/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice` | 지수 종가 |
+      | `FHKST03030100` | `/uapi/overseas-price/v1/quotations/inquire-daily-chartprice` | CD 91일 금리 |
+      | `HHKDB669102C0` | `/uapi/domestic-stock/v1/ksdinfo/dividend` | 배당일정 |
+      | `FHPTJ04160001` | `/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily` | 투자자별 매매 |
+      | `FHPST04830000` | `/uapi/domestic-stock/v1/quotations/daily-short-sale` | 공매도 |
+      | `FHPST04760000` | `/uapi/domestic-stock/v1/quotations/daily-credit-balance` | 신용 잔고 |
+      | `HHPST074500C0` | `/uapi/domestic-stock/v1/quotations/daily-loan-trans` | 대차 거래 |
+
+    - 환경이 `LIVE`인데 `allowed`에 `MARKET_QUERIES`에 없는 줄이 있으면 만들기에서 `ValueError`다. `call`도 부를 때마다 환경이 `LIVE`면 `MARKET_QUERIES`에 있는지 다시 본다. 그래서 표를 넘기거나 만든 뒤에 표를 바꿔도 실전 연결을 넓힐 수 없다. 모의투자 계좌는 자기 표를 넘긴다([5.5.2](#552-모의만-부르기)).
+    - 표를 거치지 않고 나가는 요청은 셋이다. 접근 토큰 발급(`POST /oauth2/tokenP`, `KisSession` 안에 주소가 정해짐), 실시간 접속키 발급(`POST /oauth2/Approval`, [6.4.3](#643-접속-등록-받기), 주소가 정해짐), 키를 쓰지 않는 마스터 파일([6.1.13](#6113-마스터-파일-원본), 다른 서버). 실시간 등록은 [6.4.1](#641-받는-시세와-받지-않는-것)의 세 시세만 되고 체결 통보는 없다. 휴장일은 한국투자증권에 묻지 않는다.
+    - **실전 주문·정정·취소의 거래 코드는 정한 한 모듈에만 둔다.** 그 모듈은 아직 없으므로 지금은 저장소의 어떤 코드와 설정에도 그 코드가 없어야 한다(문서와 `reference/`는 뺀다). 시험이 지킨다.
+    - 거래 코드를 이어 만들면 글자로는 찾지 못한다. 그래서 주문을 보내려면 꼭 있어야 하는 것도 시험이 지킨다. `src`에서 한국투자증권의 주소(`koreainvestment.com`)를 적는 모듈은 `marketdata/kis.py`와 `marketdata/kis_realtime.py`뿐이고, 환경의 `domain`과 연결의 `http`를 쓰는 자리는 수까지 정해져 있다: `kis.py`의 `domain` 셋(`call`의 `GET`과 `POST`, 토큰)과 `http` 하나(마스터 파일), `kis_realtime.py`의 `domain` 하나(접속키). 자리를 더하면 시험을 함께 고쳐야 한다.
   - `call(tr_id, path, *, method="GET", params=None, body=None, tr_cont="") -> KisReply`: 요청 하나를 보내고 성공한 응답을 돌려준다. `GET`은 `params`를 주소에 붙이고 `POST`는 `body`를 JSON 본문으로 보낸다. `tr_cont`가 비지 않으면 같은 이름의 요청 헤더로 보낸다(연속 조회). [KisReply](../../../src/roboframework/marketdata/kis.py#KisReply)는 `payload: dict[str, object]`와 응답 헤더의 `tr_cont: str`(없으면 빈 문자열)이다.
   - `hide(text: str) -> str`: 앱키, 앱시크릿, 접근 토큰, `hidden`의 문자열을 `***`로 가린다.
   - `environment` 속성은 연결한 환경이다.
@@ -1653,6 +1675,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다., 주문의 3xx는 결과를 모르는 실패로 다시 보내지 않고 기록하지 않음, 조회의 3xx는 성공이 아님 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
+| [marketdata/test_kis_allowed](../../../tests/unit/roboframework/marketdata/test_kis_allowed.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격)의 허용 표: 공개 메서드를 모두 불러 나간 요청이 표와 정확히 같음(새 메서드를 더하면 시험에도 더해야 지나감), 표에 없는 코드·짝이 틀린 경로·`POST`는 토큰도 받지 않고 끝남, 실전 연결의 표를 넓힐 수 없음, 부를 때도 다시 봄, 예외의 코드, 모의 계좌의 표, `src`의 한국투자증권 경로와 거래 ID가 모두 표에 있음, 주소와 `domain`·`http`를 쓰는 자리가 정한 곳뿐임, 실전 주문 코드가 저장소 어디에도 없음 |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사, 요청 하나의 전체 한도(로컬 서버의 느린 머리글·느린 본문·압축 본문·정상, 늦게 이어진 연결로는 보내지 않음, 키가 글과 로그에 없음), 받는 중의 멈춤(느린 본문을 받는 프로세스가 SIGTERM에 곧 끝남, 이미 멈추는 중이면 보내지 않음, 요청은 한 번, 다 받은 답은 그대로), redirect를 따라가지 않음(로컬 서버 둘, 다섯 코드를 GET과 POST로, 둘째 서버가 요청을 받지 않음), 3xx는 `UNKNOWN`이고 Location이 글과 로그에 없음. 느린 로컬 서버(`llm/test_gemini`에도 같은 것이 있음)는 닫을 때 스스로 붙어 `accept`를 깨운다. 듣는 소켓의 `shutdown`에 기대지 않아 Linux와 macOS에서 모두 스레드가 곧 끝난다 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |

@@ -153,6 +153,27 @@ _CD91_NAME = "CD(91일)"  # 응답의 이름에서 공백을 뺀 것
 # 한 번에 오는 건수의 한도를 모른다. 확인한 62건을 넘지 않게 나눈다.
 _RATE_WINDOW_DAYS = 60
 
+# 시세 연결이 보낼 수 있는 요청(방법, 거래 ID, 경로) 전부. 여기 없는 것은 HTTP를 부르기 전에 막는다.
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+MARKET_QUERIES: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("GET", _MINUTE_TR_ID, _MINUTE_PATH),
+        ("GET", _DAILY_TR_ID, _DAILY_PATH),
+        ("GET", _STOCK_INFO_TR_ID, _STOCK_INFO_PATH),
+        ("GET", _ETF_TR_ID, _ETF_PATH),
+        ("GET", _INDEX_TR_ID, _INDEX_PATH),
+        ("GET", _RATE_TR_ID, _RATE_PATH),
+        ("GET", DIVIDEND_TR_ID, DIVIDEND_PATH),
+        ("GET", INVESTOR_TR_ID, INVESTOR_PATH),
+        ("GET", SHORT_TR_ID, SHORT_PATH),
+        ("GET", CREDIT_TR_ID, CREDIT_PATH),
+        ("GET", LOAN_TR_ID, LOAN_PATH),
+    }
+)
+# 표에 없는 요청을 막은 예외의 code.
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+NOT_ALLOWED_CODE = "not_allowed"
+
 _MASTER_BASE_URL = "https://new.real.download.dws.co.kr/common/master/"
 _GROUP_ASSET_CLASSES = {"ST": AssetClass.STOCK, "EF": AssetClass.ETF}
 _TRADABLE_ASSET_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF})
@@ -504,6 +525,7 @@ class KisSession:
         monotonic: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
         hidden: Iterable[str] = (),
+        allowed: Iterable[tuple[str, str, str]] = MARKET_QUERIES,
         logger: logging.Logger | None = None,
     ) -> None:
         self._app_key = require_secret(app_key, "app_key")
@@ -514,6 +536,9 @@ class KisSession:
         if not isinstance(environment, KisEnvironment):
             raise TypeError(f"environment must be KisEnvironment, got {type(environment).__name__}")
         self._environment = environment
+        self._allowed = frozenset(allowed)
+        if environment is KisEnvironment.LIVE and not self._allowed <= MARKET_QUERIES:
+            raise ValueError("a LIVE session may only send the market data queries")
         if call_interval is None:
             call_interval = _DEFAULT_CALL_INTERVALS[environment]
         self._rate_limit_wait = require_duration(rate_limit_wait, "rate_limit_wait")
@@ -560,17 +585,24 @@ class KisSession:
         body: Mapping[str, str] | None = None,
         tr_cont: str = "",
     ) -> KisReply:
-        """요청 하나를 보내고 성공한 응답을 돌려준다. 한도 초과와 거부된 토큰은 다시 보낸다."""
+        """허용 표에 있는 요청 하나를 보내고 성공한 응답을 돌려준다. 한도 초과와 거부된 토큰은 다시 보낸다."""
+        if method not in ("GET", "POST"):
+            raise ValueError(f"method must be GET or POST, got {method!r}")
+        asked = (method, tr_id, path)
+        # 실전이면 만들 때 받은 표와 상관없이 시세 표를 다시 본다.
+        live = self._environment is KisEnvironment.LIVE
+        if asked not in self._allowed or (live and asked not in MARKET_QUERIES):
+            raise UnsupportedRequestError(
+                self.hide(f"{method} {tr_id} {path} is not an allowed KIS request"), code=NOT_ALLOWED_CODE
+            )
         if method == "GET":
             url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params or {})}"
             data = None
             described = self.hide(" ".join(f"{k}={v}" for k, v in (params or {}).items()))
-        elif method == "POST":
+        else:
             url = f"{self._environment.domain}{path}"
             data = json.dumps(dict(body or {})).encode()
             described = ""
-        else:
-            raise ValueError(f"method must be GET or POST, got {method!r}")
         retries = 0
         token_is_new = False
         while True:
