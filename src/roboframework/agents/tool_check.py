@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from roboframework.agents.env import refuse_forbidden
-from roboframework.agents.errors import AgentError, AgentRefused
+from roboframework.agents.errors import AgentError, AgentFileError, AgentRefused
 from roboframework.agents.files import file_lock
 from roboframework.agents.paths import AgentPaths, agents_root, check_folders
 from roboframework.agents.tool_code import (
@@ -180,6 +180,11 @@ def check_tool(
     """
     code = read_runner_code()
     versions = make_versions(code, image, cpu)
+    # 상태보다 먼저 읽는다. 그 사이 생긴 기록은 아래의 write_record가 알아챈다.
+    try:
+        records = read_records(paths, tool_id)
+    except AgentFileError:
+        return CheckOutcome(tool_id, ToolStatus.BROKEN)
     status = tool_status(paths, tool_id, versions.check)
     if status is not ToolStatus.NEEDS_CHECK:
         return CheckOutcome(tool_id, status)
@@ -210,8 +215,8 @@ def check_tool(
     except PartRejected as error:
         result, reason, stderr = CheckResult.REJECTED, error.reason, error.stderr
     except _OverTime:
-        result, reason = _over_time(paths, tool_id, versions)
-    write_record(
+        result, reason = _over_time(records, versions)
+    written = write_record(
         paths,
         tool_id,
         {
@@ -228,7 +233,11 @@ def check_tool(
             "finished_at": now().isoformat(),
             "untrusted_stderr": stderr,
         },
+        # 겹쳐 돈 검사가 남긴 거절을 이 합격이 덮지 않게 한다. 거절은 늘 남긴다.
+        seen=None if result is CheckResult.REJECTED else len(records),
     )
+    if written is None:
+        return CheckOutcome(tool_id, tool_status(paths, tool_id, versions.check))
     return CheckOutcome(tool_id, tool_status(paths, tool_id, versions.check), result, reason)
 
 
@@ -357,10 +366,9 @@ class _Asker:
 
 
 def _over_time(
-    paths: AgentPaths, tool_id: str, versions: ToolVersions
+    records: Sequence[Mapping[str, Any]], versions: ToolVersions
 ) -> tuple[CheckResult, str | None]:
-    """같은 검사 판에서 두 번째로 닿은 것이면 거절한다."""
-    records = read_records(paths, tool_id)
+    """같은 검사 판에서 두 번째로 닿은 것이면 거절한다. records는 검사를 시작할 때의 기록이다."""
     if (
         records
         and records[-1]["result"] == CheckResult.OVER_TIME

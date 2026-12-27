@@ -525,6 +525,16 @@ def _check_dataclasses(
                 and isinstance(item.value, ast.Call)
                 and name_of(item.value.func) == "field"
             ):
+                # dataclass는 글로 적은 타입을 풀어 읽는다. "dataclasses.KW_ONLY"면 Field가 남는다.
+                if any(
+                    isinstance(part, ast.JoinedStr)
+                    or (isinstance(part, ast.Constant) and isinstance(part.value, str))
+                    for part in ast.walk(item.annotation)
+                ):
+                    raise PartCheckError(
+                        f"must not write text in the type of the field {item.target.id}",
+                        code="name_not_allowed",
+                    )
                 fields.add(id(item.value.func))
                 made.add(item.target.id)
         # dataclass가 거두어 가기 앞의 class 문의 몸에서는 그 이름이 Field다.

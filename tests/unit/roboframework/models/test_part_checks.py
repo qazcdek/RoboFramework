@@ -695,6 +695,20 @@ class TestPartSource:
                 "@dataclass\nclass A:\n    def make(self):\n        one: int = field()",
                 "field only as",
             ),
+            # 글로 적은 타입
+            *(
+                (f"@dataclass\nclass A:\n    one: {text} = {call}(default=1)", "write text in")
+                for text in (
+                    '"dataclasses.KW_ONLY"',
+                    '"d.KW_ONLY"',
+                    '"d." "KW_ONLY"',
+                    '("d." + "KW_ONLY")',
+                    'f"{d}.KW_ONLY"',
+                    'f"{A}"',
+                    '"int"',
+                )
+                for call in ("field", "d.field")
+            ),
             # 제자리에서 만들고 dataclass가 거두어 가기 앞에 꺼내기
             ("@dataclass\nclass A:\n    one: int = field()\n    kept = [one]", "the field one"),
             (
@@ -735,6 +749,8 @@ class A:
 @d.dataclass
 class B:
     one: int = made()
+    two: "int" = 1
+    three: list[int] | None = made(default=None)
 """
         )
 

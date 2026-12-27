@@ -548,6 +548,22 @@ def test_the_part_must_be_what_the_file_says(world: World, change: dict[str, Any
     assert outcome.reason == reason
 
 
+@pytest.mark.parametrize(("names", "reason"), [
+    (["foreign_net", "credit_ratio"], None), (["credit_ratio", "foreign_net", "foreign_net"], "describe_mismatch"),
+    (["credit_ratio"], "describe_mismatch"), (["credit_ratio", 1], "describe_mismatch"), ([["credit_ratio"], {}], "describe_mismatch"),
+])
+def test_the_order_of_declared_names_does_not_matter(world: World, names: list[Any], reason: str | None) -> None:
+    """밝힌 입력은 이름의 모임으로 견준다. 겹치거나 빠진 이름, 글이 아닌 것은 거절한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#192-안에서-도는-것과-밖에서-하는-것
+    """
+    def respond(message: Mapping[str, Any]) -> dict[str, Any]:
+        return {**honest(message), **({"external_inputs": names} if message["type"] == "describe" else {})}
+
+    tool_id = world.add(MOMENTUM, example(external_inputs=["credit_ratio", "foreign_net"]))
+    assert world.check(tool_id, lambda spec: FakeContainer(respond)).reason == reason
+
+
 def test_a_window_declared_too_short_is_rejected(world: World) -> None:
     """tool.json의 창이 부품의 창보다 짧으면 값을 묻기 앞에 떨어진다.
 
@@ -895,6 +911,54 @@ def test_the_status_follows_the_records(world: World) -> None:
         write("registered")
 
 
+@pytest.mark.parametrize("result", [[], {}, None, 1, ["passed"]])
+def test_a_record_with_a_strange_result_breaks_only_its_tool(world: World, result: object) -> None:
+    """결과가 글이 아닌 기록은 broken이고, 다른 툴의 검사는 그대로 돈다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    broken, other = world.add(MOMENTUM), world.add(VOLATILITY)
+    world.check(broken, lambda spec: FakeContainer(honest))
+    path = world.paths.tools_dir / broken / "checks" / "000001.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "result": result}))
+    assert world.check(broken) == CheckOutcome(broken, ToolStatus.BROKEN)
+    assert world.check(other, lambda spec: FakeContainer(honest)).status is ToolStatus.REGISTERED
+
+
+@pytest.mark.parametrize("first", ["passed", "rejected", "over_time"])
+@pytest.mark.parametrize("second", ["passed", "rejected", "over_time"])
+def test_a_rejection_wins_over_an_overlapping_check(world: World, first: str, second: str) -> None:
+    """잠금 없이 겹친 검사에서는 어느 쪽이 먼저 끝나도 거절이 이기고, 뒤의 합격은 기록되지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    tool_id = world.add(MOMENTUM)
+
+    def ending(result: str) -> Callable[[SandboxSpec], Any]:
+        if result == "rejected":
+            return _failing(world, iter([SandboxProtocolError("x")]))
+        return _failing(world, iter([None] * 7), seconds=30.0 if result == "over_time" else 0.0)
+
+    inner, outer, opened = ending(first), ending(second), []
+
+    def open_container(spec: SandboxSpec) -> Any:
+        if not opened:
+            opened.append(spec)
+            began = world.now
+            assert world.check(tool_id, inner).result == first
+            world.now = began
+        return outer(spec)
+
+    outcome = world.check(tool_id, open_container)
+    results = [record["result"] for record in read_records(world.paths, tool_id)]
+    assert results == ([first, second] if second == "rejected" else [first])
+    assert outcome.result == (second if second == "rejected" else None)
+    if "rejected" in (first, second):
+        assert outcome.status is ToolStatus.REJECTED
+    else:
+        assert outcome.status is (ToolStatus.REGISTERED if first == "passed" else ToolStatus.NEEDS_CHECK)
+
+
 @pytest.mark.parametrize("damage", ["part", "tool", "record", "gap", "missing", "link", "linked_checks"])
 def test_a_damaged_tool_is_broken(world: World, tmp_path: Path, damage: str) -> None:
     """파일이 바뀌거나 깨지거나 빠지거나 링크면 broken이고 돌리지 않는다.
@@ -927,7 +991,7 @@ def test_a_damaged_tool_is_broken(world: World, tmp_path: Path, damage: str) -> 
     {"examples": []}, {"examples": [example(day) for day in range(2, 6)]}, {"examples": [example(), example()]},
     {"examples": [example(window=1001)]}, {"examples": [example(window=True)]}, {"examples": [example(length=5)]},
     {"examples": [{**example(), "passed": True}]}, {"examples": [example(params={"days": [5]})]},
-    {"examples": [example(params=[])]}, {"examples": [example(external_inputs=["b", "a"])]},
+    {"examples": [example(params=[])]}, {"examples": [example(params={"days": "\ud800"})]}, {"examples": [example(external_inputs=["b", "a"])]},
     {"examples": [example(indexes=["a", "a"])]}, {"examples": [example(external_inputs="a")]},
     {"feature_kind": "sequence"}, {"feature_kind": "sequence", "examples": [example(length=151)]},
 ], ids=str)

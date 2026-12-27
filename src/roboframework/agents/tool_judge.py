@@ -84,11 +84,16 @@ def check_description(answer: Mapping[str, Any], kind: str, example: ToolExample
     }
     if set(answer) != set(expected):
         raise PartRejected("bad_answer")
-    # 1과 true와 1.0은 파이썬에서 같으므로 종류까지 본다.
-    if any(type(answer[name]) is not type(value) for name, value in expected.items()):
-        raise PartRejected("describe_mismatch")
-    if answer != expected:
-        raise PartRejected("describe_mismatch")
+    for name, value in expected.items():
+        given = answer[name]
+        # 1과 true와 1.0은 파이썬에서 같으므로 종류까지 본다.
+        if type(given) is not type(value):
+            raise PartRejected("describe_mismatch")
+        if isinstance(given, list):
+            # 이름을 어떤 차례로 말해도 뜻은 같다. 겹친 이름은 tool.json에 없으므로 여기서 다르다.
+            given = sorted(given) if all(isinstance(item, str) for item in given) else None
+        if given != value:
+            raise PartRejected("describe_mismatch")
 
 
 def read_values(answer: Mapping[str, Any], question: Question, length: int | None) -> Values:

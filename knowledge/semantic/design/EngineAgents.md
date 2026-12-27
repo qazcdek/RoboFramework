@@ -1876,7 +1876,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 | 물음 | 답 | 호스트가 보는 것 |
 | --- | --- | --- |
-| `{"type": "describe", "params": …}` | `kind`, `window`, `length`, `external_inputs`, `indexes` 다섯 칸 | `tool.json`에 **미리 적힌 값과 같은지**. 다르면 거절. 뒤에서는 늘 `tool.json`의 값만 쓴다 |
+| `{"type": "describe", "params": …}` | `kind`, `window`, `length`, `external_inputs`, `indexes` 다섯 칸 | `tool.json`에 **미리 적힌 값과 같은지**. 다르면 거절. 이름의 묶음 둘은 차례와 상관없이 같은 이름들이면 되고, 겹친 이름은 거절한다. 뒤에서는 늘 `tool.json`의 값만 쓴다 |
 | `{"type": "values", "params": …, "window": …, "stocks": […], "position": …, "order": […]}` | `{"values": […]}`. 수, `null`, 수의 묶음뿐 | 칸이 이것 하나인지, 개수, 흐름의 길이, 수마다 배정밀도의 유한한 값이 되는지. `true`·`false`와, `10**400`처럼 JSON 정수로는 맞지만 배정밀도에 담기지 않는 수는 `bad_answer` |
 
 - `stocks`는 종목마다 `closes`, `volumes`(날마다의 수나 `null`), `splits`(배율이 1이 아닌 날의 `[자리, 분자, 분모]`), `external`(밝힌 입력의 이름마다 날의 값)이다. 시가, 고가, 저가는 보내지 않는다. 그것을 읽는 식(`parse_formula`)을 부품이 가져올 수 없어 쓸 데가 없다.
@@ -1910,7 +1910,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **씨앗은 검사마다, 설정값마다 호스트가 무작위로 뽑아 검사 기록에 적는다**([Seeds](../../../src/roboframework/agents/tool_judge.py#Seeds)). 저장소에 적힌 씨앗을 쓰면 부품이 그 자료의 답을 외울 수 있다. 같은 파일은 같은 판에서 한 번만 판정하므로, 될 때까지 씨앗을 바꿔 뽑는 일은 없다.
 - 바깥 입력은 `tool.json`에 밝힌 것만 보낸다. 밝히지 않은 것을 물으면 안에 없으므로 오류가 난다. 부품이 그 오류를 삼켜도 읽은 것이 없으니 해가 없다. 막은 입력과 모르는 이름은 호스트가 `tool.json`에서 먼저 거절한다(`input_not_allowed`).
 - **시장 전체의 요약(`history.market`)과 `rank`가 든 식은 처음에는 주지 않는다.** 종목 모두를 날마다 넘겨야 해서 시간이 크게 는다. 쓰는 부품은 1번에서 `crashed`로 떨어진다. 지수의 종가도 이 요약으로만 읽으므로, `tool.json`의 `indexes`가 비지 않았으면 `input_not_allowed`다. 종목군 안의 견줌은 종목군의 종목을 모두 받는 통계량(`UniverseFeature`)으로 할 수 있다.
-- 다루는 종류는 `StockFeature`, `SequenceFeature` 둘이다. **종목군 전체에 값이 하나인 `UniverseFeature`는 아직 받지 않는다**(`kind_not_supported`, 리드의 결정). 그 값은 실험이 고른 종목 모두로 계산하는데, 그 종목들은 같은 실험의 다른 통계량이 비는지에 따라 달라져 툴만 보고 미리 계산할 수 없다([통계량 설계 13.2](Features.md#132-읽는-부품과-설정-파일)). 묻고 견주는 코드는 이 종류도 다루게 두었고, 길이 생기면 거절만 뺀다. 나머지는 19.9.
+- 다루는 종류는 `StockFeature`, `SequenceFeature` 둘이다. **종목군 전체에 값이 하나인 `UniverseFeature`는 아직 받지 않는다**(`kind_not_supported`, 리드의 결정). 그 값은 실험이 고른 종목 모두로 계산하는데, 그 종목들은 같은 실험의 다른 통계량이 비는지에 따라 달라져 툴만 보고 미리 계산할 수 없다([통계량 설계 13.2](Features.md#132-읽는-부품과-설정-파일)). 묻고 견주는 코드는 이 종류도 다루게 두었고, 길이 생기면 거절만 뺀다. 그때까지 이 까닭으로 떨어진 툴은 `rejected`로 남고 **저절로 다시 검사하지 않는다**(19.8). 쓰려면 사람이 `tools recheck`로 하나씩 다시 검사한다. 나머지는 19.9.
 
 ### 19.4 나쁜 부품마다 어디서 걸리나
 
@@ -2012,7 +2012,7 @@ tools/<툴 ID>/
 - `tool.json`의 칸: `format`(식 툴과 같음), `format_version` 1, `tool_id`, `kind` `code`, `name`, `feature_kind`(`stock`, `sequence`, `universe`), `examples`, `description`, `horizon_days`, `direction`, `card_ids`, `created_by`, `created_at`, `repair_of`, `repaired`(19.8.1).
 - `examples`는 1~3벌이고, 벌마다 `params`, `window`, `length`(흐름이 아니면 `null`), `external_inputs`(이름순), `indexes`다. 창과 길이는 설정값에 따라 달라지므로 툴이 아니라 벌에 적는다. 창은 1,000, 길이는 150까지다(400종목에 물어도 19.7의 60,000을 넘지 않는 길이). **검사한 이 설정값으로만 쓸 수 있다.** 다른 설정값은 검사한 적이 없다. 그래서 설정값의 모양은 따로 적지 않는다.
 - 읽는 것은 [load_code_tool](../../../src/roboframework/agents/tool_files.py#load_code_tool)이고 [CodeTool](../../../src/roboframework/agents/tool_files.py#CodeTool)(벌마다 [ToolExample](../../../src/roboframework/agents/tool_files.py#ToolExample))을 준다. 읽을 때마다 `part.py`의 SHA-256이 폴더 이름과 같은지 본다. 다르거나, 칸의 모양이 틀리거나, 폴더나 파일이 심볼릭 링크면 `broken`이고 쓰지 않는다.
-- 기록은 두 갈래다(`kind`). `check`는 19.3의 검사이고 결과는 `passed`, `rejected`, `over_time` 가운데 하나다([CheckResult](../../../src/roboframework/agents/tool_files.py#CheckResult)). `column`은 열을 만들다 답이 어긋난 때(19.7)만 남기고 결과는 `unstable`이며, 열의 열쇠와 어긋난 첫 날의 지문을 적는다. 둘 다 제안 실행기가 실행 잠금을 쥔 채 쓴다. 쓰는 함수는 [write_record](../../../src/roboframework/agents/tool_files.py#write_record), 읽는 함수는 [read_records](../../../src/roboframework/agents/tool_files.py#read_records)다. 번호가 1부터 이어지지 않거나 읽을 수 없는 기록이 있으면 툴은 `broken`이다. 사람이 직접 불러도 검사가 겹치지 않게 `tool_check`는 자기 잠금(`locks/tool_check.lock`)도 쥔다.
+- 기록은 두 갈래다(`kind`). `check`는 19.3의 검사이고 결과는 `passed`, `rejected`, `over_time` 가운데 하나다([CheckResult](../../../src/roboframework/agents/tool_files.py#CheckResult)). `column`은 열을 만들다 답이 어긋난 때(19.7)만 남기고 결과는 `unstable`이며, 열의 열쇠와 어긋난 첫 날의 지문을 적는다. 둘 다 제안 실행기가 실행 잠금을 쥔 채 쓴다. 쓰는 함수는 [write_record](../../../src/roboframework/agents/tool_files.py#write_record), 읽는 함수는 [read_records](../../../src/roboframework/agents/tool_files.py#read_records)다. 번호가 1부터 이어지지 않거나 읽을 수 없는 기록이 있으면 툴은 `broken`이다. 사람이 직접 불러도 검사가 겹치지 않게 `tool_check`는 자기 잠금(`locks/tool_check.lock`)도 쥔다. 잠금 없이 겹쳐도 **거절이 이긴다**: 합격과 `over_time`은 검사를 시작할 때 본 기록의 바로 다음 번호로만 쓰고, 그 사이 다른 기록이 생겼으면 버리고 지금 상태만 알린다. 거절은 다음 빈 번호에 남긴다.
 - `check` 기록의 칸: 검사 판과 계산 판(`check_version`, `compute_version`)과 그것을 만든 것(`version_parts`), `tool_sha256`(`tool.json`의 SHA-256), `seeds`, `result`, `reason`, `containers`(설정값의 차례, 19.3의 번호, 걸린 시간, 죽은 까닭), `started_at`, `finished_at`, `untrusted_stderr`(믿지 않는 표준 오류의 끝). 마지막 `check` 기록의 `tool_sha256`이 지금 파일과 다르면 `broken`이다. 처음 한 번만 쓰는 파일이 바뀐 것이기 때문이다.
 
 **판은 둘이다**([ToolVersions](../../../src/roboframework/agents/tool_code.py#ToolVersions), [make_versions](../../../src/roboframework/agents/tool_code.py#make_versions), CPU의 이름은 [cpu_name](../../../src/roboframework/agents/tool_code.py#cpu_name)).

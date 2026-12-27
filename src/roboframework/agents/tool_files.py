@@ -143,17 +143,23 @@ def read_records(paths: AgentPaths, tool_id: str) -> tuple[dict[str, Any], ...]:
     return tuple(records)
 
 
-def write_record(paths: AgentPaths, tool_id: str, content: Mapping[str, Any]) -> int:
+def write_record(
+    paths: AgentPaths, tool_id: str, content: Mapping[str, Any], *, seen: int | None = None
+) -> int | None:
     """검사 기록 하나를 다음 번호로 쓴다. 있는 기록은 건드리지 않는다. 그 번호를 돌려준다.
+
+    seen을 주면 기록이 그 수만큼일 때만 쓴다. 그 사이 다른 기록이 생겼으면 쓰지 않고 None이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
     """
     record = {"format": _RECORD_FORMAT, "format_version": 1, "tool_id": tool_id, **content}
     if not _is_record(record):
         raise ValueError("a check record needs a kind and one of its results")
-    number = len(read_records(paths, tool_id)) + 1
+    number = (len(read_records(paths, tool_id)) if seen is None else seen) + 1
     folder = _tool_folder(paths, tool_id) / "checks"
     while not create_json(folder / _record_name(number), record):
+        if seen is not None:
+            return None
         number += 1
     return number
 
@@ -236,7 +242,8 @@ def _is_text(value: object) -> bool:
 
 def _is_parameter(value: object) -> bool:
     if isinstance(value, str):
-        return len(value) <= _MAX_TEXT
+        # 짝이 없는 서로게이트는 줄로 보낼 수 없다.
+        return len(value) <= _MAX_TEXT and value.encode("utf-8", "replace").decode() == value
     if isinstance(value, float):
         return math.isfinite(value)
     return isinstance(value, bool) or type(value) is int and abs(value) < 2**63
@@ -248,6 +255,8 @@ def _record_name(number: int) -> str:
 
 def _is_record(record: object) -> bool:
     if not isinstance(record, dict) or record.get("format") != _RECORD_FORMAT:
+        return False
+    if not isinstance(record.get("result"), str):
         return False
     if record.get("kind") == "column":
         return record.get("result") == "unstable"
