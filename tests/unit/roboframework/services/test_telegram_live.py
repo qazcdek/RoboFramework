@@ -930,8 +930,9 @@ class Trading:
     """
 
     def __init__(self, root: Path, account: str | None = "live") -> None:
-        for name in ("account", "targets", "messages"):
+        for name in ("account", "targets", "messages", "ledger"):
             (root / name).mkdir()
+        self.environ = {"ROBOFRAMEWORK_ACCOUNT": "live", "ROBOFRAMEWORK_LIVE_LEDGER_DIR": str(root / "ledger")}
         (root / "holidays.json").write_text(json.dumps({"2027": []}))
         (root / "risk.toml").write_text("")
         (root / "account").chmod(0o700)  # 남이 쓸 수 있는 폴더는 엔진이 잠긴 것으로 본다
@@ -948,7 +949,8 @@ class Trading:
         self.restart()
 
     def restart(self) -> None:
-        self.loop = TradingLoop(self.settings, self.run, threading.Event(), clock=lambda: self.now, background=lambda work: work())
+        self.loop = TradingLoop(self.settings, self.run, threading.Event(), clock=lambda: self.now, background=lambda work: work(),
+                                environ=self.environ)
 
     def targets(self, text: str) -> str:
         """그날의 목표를 두고 실전 요청의 이름을 돌려준다."""
@@ -992,7 +994,9 @@ def _guard(trading: Trading) -> LiveGuard:
     from decimal import Decimal
 
     permit = LivePermit(level=PermitLevel.ASK, max_account_value=Decimal(10**7), first=DAY, until=DAY)
-    inputs = LiveInputs(permit=lambda: permit, wrong_account=lambda: None)
+    # leaving은 엔진이 막 더하는 칸이다(EngineLive.md 7.2). 없는 판에서도 돈다.
+    more: dict[str, Any] = {"leaving": lambda: None} if hasattr(LiveInputs, "leaving") else {}
+    inputs = LiveInputs(permit=lambda: permit, wrong_account=lambda: None, **more)
     settings = trading.settings
     return LiveGuard(
         paths=AccountPaths(settings.trading_dir), inputs=inputs, holidays=settings.holidays_file, telegram=settings.telegram_dir
@@ -1313,13 +1317,13 @@ class Leaving:
     def __init__(self, root: Path) -> None:
         self.trading = Trading(root)
         self.ledger, self.pointer = root / "ledger", root / "pointer"
-        for folder in (self.ledger, self.pointer):
-            folder.mkdir(mode=0o700)
-        self.environ = {
-            "ROBOFRAMEWORK_ACCOUNT": "live", "ROBOFRAMEWORK_TRADING_DIR": str(self.trading.settings.trading_dir),
-            "ROBOFRAMEWORK_LIVE_LEDGER_DIR": str(self.ledger), "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(self.pointer),
+        self.pointer.mkdir(mode=0o700)
+        self.ledger.chmod(0o700)
+        self.trading.environ |= {
+            "ROBOFRAMEWORK_TRADING_DIR": str(self.trading.settings.trading_dir),
+            "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(self.pointer),
             "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(self.trading.settings.holidays_file),
-        }  # fmt: skip
+        }
         record_account(AccountPaths(self.trading.settings.trading_dir).account_file, "0" * 64)
         at = OPEN - timedelta(days=3)
         open_ledger(self.ledger, at=at)
@@ -1328,18 +1332,10 @@ class Leaving:
             self.ledger, bundle=bundle, first_day=DAY, pointer="1" * 64, by="command", at=at, month="2026-12"
         )  # fmt: skip
         enter_change(self.ledger, planned.number, at=at)
-        self.restart()
-
-    def restart(self) -> None:
-        trading = self.trading
-        trading.loop = TradingLoop(
-            trading.settings, trading.run, threading.Event(), clock=lambda: trading.now, background=lambda work: work(),
-            environ=self.environ,
-        )  # fmt: skip
 
     def ask(self) -> None:
         at = OPEN.replace(hour=12)
-        assert live_change.leave(live_change.open_desk(self.environ, lambda: at), "그만둔다") is False
+        assert live_change.leave(live_change.open_desk(self.trading.environ, lambda: at), "그만둔다") is False
 
     @property
     def request(self) -> Path:
@@ -1368,7 +1364,7 @@ def test_a_leave_asked_in_the_day_is_finished_in_the_evening(tmp_path: Path, day
     assert current is not None and current.bundle is None and (live.pointer / "current.json").exists()
     assert not live.request.exists()
     (text,) = live.texts()
-    assert text.startswith(LIVE_HEAD) and "끝맺었어요" in text
+    assert text.startswith(LIVE_HEAD) and "끝맺었어요" in text and "승인하면 팔아요" in text and "묻지 않" not in text
 
 
 def test_a_leave_that_fails_is_told_and_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1386,7 +1382,10 @@ def test_a_leave_that_fails_is_told_and_tried_again(tmp_path: Path, monkeypatch:
         live.trading.at(evening + timedelta(minutes=minutes))
     (text,) = live.texts()
     assert len(tries) == 2 and live.request.exists()
-    assert "아직 끝맺지 못했어요" in text and "까닭: LIVE_POLICY_POINTER는" in text and "/halt" in text
+    live.trading.restart()
+    live.trading.at(evening + timedelta(hours=7))  # 자정을 넘고 다시 켜도 같은 밤이다
+    assert len(tries) == 3 and len(live.texts()) == 1
+    assert "아직 끝맺지 못했어요" in text and "까닭: LIVE_POLICY_POINTER는" in text and "다음 거래일에는 주문하지 않아요" in text
     live.trading.at(evening + timedelta(hours=18))
     live.trading.at(evening + timedelta(days=1))
     assert len(live.texts()) == 2  # 다음 밤에는 다시 말한다
@@ -1395,9 +1394,149 @@ def test_a_leave_that_fails_is_told_and_tried_again(tmp_path: Path, monkeypatch:
         patch.setattr(TelegramFolder, "post_text", _refuse)
         live.trading.at(evening + timedelta(days=1, minutes=30))
     assert not live.request.exists() and len(live.texts()) == 2
+    live.trading.restart()
     for minutes in (31, 32):
         live.trading.at(evening + timedelta(days=1, minutes=minutes))
     assert len(live.texts()) == 3 and "끝맺었어요" in live.texts()[-1]
+
+
+def test_a_cash_ledger_with_a_leftover_request_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """현금으로 바꿨는데 요청만 지우지 못했으면 저녁에도 아침에도 그 파일을 지우라고 말한다. 지우면 끝맺었다고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.ask()
+    live.trading.targets("첫째")
+    evening = OPEN.replace(hour=18, minute=10) - timedelta(days=1)
+    real = os.unlink
+
+    def stuck(path: Any, *args: Any, **more: Any) -> None:
+        if str(path).endswith(live_change.LEAVE_REQUEST_FILE):
+            raise PermissionError(13, "no")
+        real(path, *args, **more)
+
+    monkeypatch.setattr(live_change.os, "unlink", stuck)
+    for minutes in (0, 30):
+        live.trading.at(evening + timedelta(minutes=minutes))
+    (text,) = live.texts()
+    assert "현금이 됐는데 요청 파일을 지우지 못했어요" in text and "`leave.request.json`을 지우세요" in text
+    live.trading.at(NOW)
+    assert "이미 현금이고 요청 파일만 남았어요" in live.texts()[-1] and len(live.texts()) == 2
+    monkeypatch.undo()
+    live.request.unlink()
+    live.trading.at(NOW + timedelta(minutes=1))
+    assert "끝맺었어요" in live.texts()[-1] and len(live.texts()) == 3
+
+
+def test_the_leftover_file_is_told_even_after_another_trouble(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """같은 밤에 끝맺지 못한다고 알린 뒤 현금으로는 바뀌었으면, 할 일이 달라졌으므로 그것도 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.ask()
+    troubles = ["다른 까닭", "현금으로 바꿨지만 지우지 못했다", "다른 까닭", "현금으로 바꿨지만 지우지 못했다"]
+
+    def fail(*_: Any) -> bool:
+        raise live_change.NotChanged(troubles.pop(0))
+
+    monkeypatch.setattr(live_change, "finish_leave", fail)
+    for minutes in (10, 40, 70, 100):
+        live.trading.at(OPEN.replace(hour=18, minute=0) + timedelta(minutes=minutes))
+    first, second = live.texts()
+    assert not troubles and "아직 끝맺지 못했어요" in first and "요청 파일을 지우지 못했어요" in second
+
+
+def test_a_request_taken_back_is_not_called_done(tmp_path: Path) -> None:
+    """끝맺지 못한 요청을 사람이 지웠으면 장부가 현금이 아니므로 끝맺었다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.ask()
+    live.pointer.rename(tmp_path / "away")
+    live.trading.at(OPEN.replace(hour=18, minute=10))
+    live.request.unlink()
+    for minutes in (45, 90):
+        live.trading.at(OPEN.replace(hour=18, minute=10) + timedelta(minutes=minutes))
+    assert len(live.texts()) == 1
+
+
+@pytest.mark.parametrize("trouble", ["asked", "folder gone", "folder closed"])
+def test_a_morning_with_an_unfinished_leave_asks_nothing(tmp_path: Path, trouble: str) -> None:
+    """물러나기의 요청이 남았거나 볼 수 없는 아침에는 묻지도, 요청 파일을 쓰지도 않고 까닭과 할 일을 말하고 그날을 끝낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    trading, real, calls = live.trading, live.trading.run, []
+
+    def run(*args: Any) -> CommandResult:
+        calls.append(args)
+        return real(*args)
+
+    trading.run = run  # type: ignore[method-assign]
+    trading.restart()
+    name = trading.targets("첫째")
+    if trouble == "asked":
+        live.ask()
+    elif trouble == "folder gone":
+        live.ledger.rename(tmp_path / "away")
+    else:
+        live.ledger.chmod(0o000)
+    try:
+        trading.at(NOW)
+        if trouble == "asked":
+            live.request.unlink()  # 오늘 지워도 오늘은 묻지 않는다
+        trading.restart()
+        for minutes in (1, 61, 62):
+            trading.at(NOW + timedelta(minutes=minutes))
+    finally:
+        if trouble == "folder closed":
+            live.ledger.chmod(0o700)
+    (item,) = trading.outbox()
+    assert item["kind"] == "text" and "오늘은 주문하지 않아요" in item["text"] and "할 일:" in item["text"]
+    assert ("앞의 묶음으로 사지 않으려고" in item["text"]) is (trouble == "asked")
+    assert not AccountPaths(trading.settings.trading_dir).live_request_file(name).exists() and calls == []
+
+
+@pytest.mark.parametrize("when", ["during the preview", "after asking", "after the round died"])
+def test_a_leave_asked_late_in_the_morning_stops_the_order(tmp_path: Path, when: str) -> None:
+    """시험 회차가 도는 사이나 승인을 물은 뒤에 물러나기를 쳐도 주문 명령을 부르지 않는다. 회차가 죽었으면 나갔을 수 있다고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.telegram_folder import StoredAnswer
+
+    live = Leaving(tmp_path)
+    trading, real = live.trading, live.trading.run
+    name = trading.targets("첫째")
+
+    def run(*args: Any) -> CommandResult:
+        live.ask()
+        return real(*args)
+
+    if when == "during the preview":
+        trading.loop._run_module = run  # type: ignore[assignment]
+    trading.at(NOW)
+    asked = [item for item in trading.outbox() if item["kind"] == "confirmation"]
+    assert len(asked) == (when != "during the preview")
+    trading.folder.write_answer(StoredAnswer(request_id=name, decision="approved", expired=False, answered_at=NOW))
+    if when == "after the round died":
+        trading.dies = True
+        with pytest.raises(KeyboardInterrupt):
+            trading.at(OPEN + timedelta(minutes=1))
+        trading.dies = False
+        trading.restart()
+    if when != "during the preview":
+        live.ask()
+    rounds = len(trading.rounds)
+    for minutes in (2, 3):
+        trading.at(OPEN + timedelta(minutes=minutes))
+    (text,) = live.texts()
+    assert len(trading.rounds) == rounds == (when == "after the round died") and "끝나지 않아 오늘은 주문하지 않아요" in text
+    assert ("주문이 나갔을 수 있어요" in text) is (when == "after the round died")
 
 
 def test_a_paper_loop_never_looks_for_a_leave(tmp_path: Path) -> None:
@@ -1408,7 +1547,7 @@ def test_a_paper_loop_never_looks_for_a_leave(tmp_path: Path) -> None:
     live = Leaving(tmp_path)
     live.ask()
     live.trading.settings = replace(live.trading.settings, account=None)
-    live.restart()
+    live.trading.restart()
     live.trading.at(OPEN.replace(hour=18, minute=10))
     assert live.request.exists() and live.texts() == []
 
