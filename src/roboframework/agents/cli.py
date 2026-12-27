@@ -125,7 +125,7 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         if settings.code_tools:
             from roboframework.agents.tool_view import tools_status
 
-            answer["tools"] = tools_status(paths)
+            answer["tools"] = tools_status(paths, now)
         return answer
     if args.command == "revive":
         from roboframework.agents.runner import revive_item

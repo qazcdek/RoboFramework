@@ -229,8 +229,9 @@ class RunContext:
         max_output_tokens: int,
         response_schema: Mapping[str, object] | None = None,
         thinking_level: str | None = None,
+        retries: int = LLM_RETRIES,
     ) -> Completion:
-        """LLM을 한 번 부른다(다시 부를 수 있는 실패는 LLM_RETRIES번까지 다시). 부르기 전마다 check_shares로 무리의
+        """LLM을 한 번 부른다(다시 부를 수 있는 실패는 retries번까지 다시. LLM_RETRIES를 넘지 않음). 부르기 전마다 check_shares로 무리의
         몫을 보고, 실행의 호출 수 한도를 보며, 호출마다 `calls.jsonl`에 원문 없이 적는다.
         몫이 찼거나 `budget`이면 실행을 멈추고, `ledger`도 멈춘다. 한도의 실패(`LLMError.limit`)는 LLM의 실패로 세지
         않는다: `minute`이면 MINUTE_LIMIT_PAUSE_SECONDS 쉬고 이어 하며(MINUTE_LIMIT_PAUSES번까지, 넘으면 실행을
@@ -281,7 +282,7 @@ class RunContext:
                 if isinstance(error, LLMBudgetError):
                     raise _StopRun(EndReason.LEDGER if error.kind is LLMFailure.LEDGER else EndReason.BUDGET) \
                         from None
-                if error.retryable and attempt < LLM_RETRIES:
+                if error.retryable and attempt < min(retries, LLM_RETRIES):
                     attempt += 1
                     continue
                 raise

@@ -2040,7 +2040,7 @@ tools/<툴 ID>/
 - `tool.json`의 칸: `format`(식 툴과 같음), `format_version` 1, `tool_id`, `kind` `code`, `name`, `feature_kind`(`stock`, `sequence`, `universe`), `examples`, `description`, `horizon_days`, `direction`, `card_ids`, `created_by`, `created_at`, `repair_of`, `repaired`(19.8.1).
 - `examples`는 1~3벌이고, 벌마다 `params`, `window`, `length`(흐름이 아니면 `null`), `external_inputs`(이름순), `indexes`다. 창과 길이는 설정값에 따라 달라지므로 툴이 아니라 벌에 적는다. 창은 1,000, 길이는 150까지다(400종목에 물어도 19.7의 60,000을 넘지 않는 길이). **검사한 이 설정값으로만 쓸 수 있다.** 다른 설정값은 검사한 적이 없다. 그래서 설정값의 모양은 따로 적지 않는다.
 - 설정값의 이름과 글로 된 값, 바깥 입력의 이름에 짝 없는 서로게이트가 있으면 `broken`이다. 줄로 보낼 수 없어, 그대로 두면 검사가 우리 코드의 잘못으로 끝나고 밤마다 되풀이된다.
-- 쓰는 것은 [write_code_tool](../../../src/roboframework/agents/tool_files.py#write_code_tool)이다. `tool.json`만 읽는 목록은 [list_code_tools](../../../src/roboframework/agents/tool_files.py#list_code_tools)([ListedTool](../../../src/roboframework/agents/tool_files.py#ListedTool)), 설정값만 읽는 것은 [read_examples](../../../src/roboframework/agents/tool_files.py#read_examples)다.
+- 쓰는 것은 [write_code_tool](../../../src/roboframework/agents/tool_files.py#write_code_tool)이다. `tool.json`을 읽을 수 없는 코드 툴의 수는 [count_unreadable_tools](../../../src/roboframework/agents/tool_files.py#count_unreadable_tools)다. `tool.json`만 읽는 목록은 [list_code_tools](../../../src/roboframework/agents/tool_files.py#list_code_tools)([ListedTool](../../../src/roboframework/agents/tool_files.py#ListedTool)), 설정값만 읽는 것은 [read_examples](../../../src/roboframework/agents/tool_files.py#read_examples)다.
 - 읽는 것은 [load_code_tool](../../../src/roboframework/agents/tool_files.py#load_code_tool)이고 [CodeTool](../../../src/roboframework/agents/tool_files.py#CodeTool)(벌마다 [ToolExample](../../../src/roboframework/agents/tool_files.py#ToolExample))을 준다. 읽을 때마다 `part.py`의 SHA-256이 폴더 이름과 같은지 본다. 다르거나, 칸의 모양이 틀리거나, 폴더나 파일이 심볼릭 링크면 `broken`이고 쓰지 않는다.
 - 기록은 두 갈래다(`kind`). `check`는 19.3의 검사이고 결과는 `passed`, `rejected`, `over_time` 가운데 하나다([CheckResult](../../../src/roboframework/agents/tool_files.py#CheckResult)). `column`은 열을 만들다 답이 어긋난 때(19.7)만 남기고 결과는 `unstable`이며, 열의 열쇠와 어긋난 첫 날의 지문을 적는다. 둘 다 제안 실행기가 실행 잠금을 쥔 채 쓴다. 쓰는 함수는 [write_record](../../../src/roboframework/agents/tool_files.py#write_record), 읽는 함수는 [read_records](../../../src/roboframework/agents/tool_files.py#read_records)다. 번호가 1부터 이어지지 않거나 읽을 수 없는 기록이 있으면 툴은 `broken`이다. 사람이 직접 불러도 검사가 겹치지 않게 `tool_check`는 자기 잠금(`locks/tool_check.lock`)도 쥔다. 잠금 없이 겹쳐도 **거절이 이긴다**: 합격과 `over_time`은 검사를 시작할 때 본 기록의 바로 다음 번호로만 쓰고, 그 사이 다른 기록이 생겼으면 버리고 지금 상태만 알린다. 거절은 다음 빈 번호에 남긴다.
 - `check` 기록의 칸: 검사 판과 계산 판(`check_version`, `compute_version`)과 그것을 만든 것(`version_parts`), `tool_sha256`(`tool.json`의 SHA-256), `seeds`, `result`, `reason`, `containers`(설정값의 차례, 19.3의 번호, 걸린 시간, 죽은 까닭), `started_at`, `finished_at`, `untrusted_stderr`(믿지 않는 표준 오류의 끝). 마지막 `check` 기록의 `tool_sha256`이 지금 파일과 다르면 `broken`이다. 처음 한 번만 쓰는 파일이 바뀐 것이기 때문이다.
@@ -2176,7 +2176,8 @@ tools/<툴 ID>/
 2. 식 카드(16.1). 집은 것 먼저.
 3. 코드 고치기, 받다 만 코드 카드, 새 코드 카드.
 
-- 코드는 하루(한국 날짜) `code_per_day`(5)번, 고치기는 `code_repairs_per_day`(5)번까지 부른다(13.3의 `[run]`). 세는 것은 [calls_today](../../../src/roboframework/agents/convert_code.py#calls_today)가 `calls.jsonl`의 줄로 한다. 다시 부른 것도 한 번씩 세고, 한도에 걸려 부르지 않은 것은 세지 않는다.
+- 코드는 하루(한국 날짜) `code_per_day`(5)번, 고치기는 `code_repairs_per_day`(5)번까지 부른다(13.3의 `[run]`). 세는 것은 [calls_today](../../../src/roboframework/agents/convert_code.py#calls_today)가 `calls.jsonl`의 줄로 한다. 다시 부른 것도 한 번씩 세고, 한도에 걸려 부르지 않은 것은 세지 않는다. 클라이언트가 안에서 다음 모델이나 유료로 넘긴 것은 부름 하나다. `run.json`을 읽을 수 없는 실행의 줄도 센다.
+- **다시 부르기도 이 수 안이다.** 실행기의 다시 부르기(13.8의 두 번까지)는 부르기 앞에 남은 수에서 하나를 뺀 만큼까지다. 남은 수가 모자라 다시 부르지 못하면 그 할 일은 LLM의 실패(`failed`)로 끝나고 다음 날 다시 고른다. 실제로 부른 것이 실패한 것이라 `given_up`의 세 번에 든다. 세지 않으면 하루의 수가 적을 때 늘 실패하는 카드 하나가 뒤를 끝없이 막는다.
 - 수가 다하면 할 일로 내지 않는다. 실행 가운데 다하면 `skipped`다. 둘 다 실패로 세지 않고 다음 날 잇는다. 돈의 몫이 다한 것은 13.8대로 줄 없이 끝난다.
 - 새 카드는 **고치기의 수도 남아 있을 때만** 집는다. 처음 받은 코드가 떨어지면 그 자리에서 고쳐야 하기 때문이다.
 - 출력은 [CODE_MAX_OUTPUT_TOKENS](../../../src/roboframework/agents/convert_code.py#CODE_MAX_OUTPUT_TOKENS)(3,072)까지다. 부르기 앞에 잡는 값이 이만큼 커지므로 부품 하나에 드는 만큼만 둔다. `gemini-3.5-flash-lite`에서 출력이 약 12원이고, 바이트로 세는 입력까지 더해 한 번에 약 17원을 잡는다(고칠 앞의 코드가 크면 그만큼 더. 실제로 쓰는 값은 이보다 적다).
@@ -2188,7 +2189,9 @@ tools/<툴 ID>/
 - 방향은 카드의 것이 먼저이고(16.3의 4), 예측 기간은 답, 카드, 처음 값의 차례다.
 - **검사 제안에는 첫 벌(`example` 0)만 넣는다.** 카드 하나가 새 후보 하나다. 여러 벌을 넣으면 좋은 것을 고르는 셈이 된다.
 - 거절된 코드의 까닭은 `runs/convert/`의 `items.jsonl`에 상태로 남는다: 19.8.1의 셋과, 이미 고친 툴이 떨어진 `tool_rejected`, 고치지 않는 `tool_unstable`, `tool_broken`.
-- `tool.json`을 읽을 수 없는 툴은 어느 카드의 것인지 몰라 없는 것으로 보고, 그 카드로 코드를 한 번 더 받는다.
+- `tool.json`을 읽을 수 없는 툴은 어느 카드의 것인지 몰라 없는 것으로 본다. 그 뒤는 할 일 ID가 앞에 끝난 것과 같은지로 갈린다.
+  - 새 카드를 집어 처음 받은 툴이면, 집은 뒤에는 카드의 지문이 달라 새 할 일이다. **코드를 한 번 더 받는다.**
+  - 집은 뒤에 받은 툴이나 **고친 툴**이면 같은 할 일(첫 답, 앞 툴의 고치기)이 이미 끝나 있다. 다시 묻지 않고 카드가 `taken`에 남는다. `status`의 `stuck_cards`에 보이고, 사람이 `tool.json`을 백업에서 되살리거나 카드를 거절한다.
 - 사람이 부르는 사이에 카드를 거절하거나 보류했으면 카드를 바꾸지 않고 `skipped`로 적는다. 보류를 풀면 이어진다.
 
 **보내는 글**([code_messages](../../../src/roboframework/agents/convert_code.py#code_messages)).
@@ -2200,7 +2203,7 @@ tools/<툴 ID>/
 
 **보기.** 켰을 때 명령줄에만 더한다([tool_view](../../../src/roboframework/agents/tool_view.py)). **엔진 API의 답은 그대로다.**
 
-- `status`의 `tools`([tools_status](../../../src/roboframework/agents/tool_view.py#tools_status)): 판을 알았는지(`version_known`), 상태마다의 수, 밤을 기다리는 새 툴의 수([count_waiting](../../../src/roboframework/agents/convert_code.py#count_waiting), 밀림에 더하는 수), `unstable`이나 `broken`인 툴의 ID.
+- `status`의 `tools`([tools_status](../../../src/roboframework/agents/tool_view.py#tools_status)): 판을 알았는지(`version_known`), 상태마다의 수, 밤을 기다리는 새 툴의 수([count_waiting](../../../src/roboframework/agents/convert_code.py#count_waiting), 밀림에 더하는 수), `unstable`이나 `broken`인 툴의 ID(`unusable`), 부품은 있는데 `tool.json`을 읽을 수 없는 툴의 수(`unreadable`, [count_unreadable_tools](../../../src/roboframework/agents/tool_files.py#count_unreadable_tools)), 그래서 `taken`에 남은 카드(`stuck_cards`, [stuck_cards](../../../src/roboframework/agents/convert_code.py#stuck_cards)), 코드를 기다리는 카드 가운데 가장 오래된 것이 기다린 날 수(`oldest_waiting_days`. 기다리기 시작한 때부터 온전히 지난 날, 없으면 `null`).
 - `cards show`의 `tools`([card_tools](../../../src/roboframework/agents/tool_view.py#card_tools)): 그 카드의 툴마다 지금 상태, 마지막 검사의 결과와 까닭의 이름, 고친 앞 툴, 지금 툴인지. 상자 안의 표준 오류는 보이지 않는다.
 
 ### 19.9 처음에 다루지 않는 것

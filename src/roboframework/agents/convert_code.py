@@ -39,6 +39,7 @@ from roboframework.agents.runner import (
     ItemResult,
     RunContext,
     WorkItem,
+    given_up_items,
     item_history,
 )
 from roboframework.agents.settings import AgentSettings
@@ -460,18 +461,18 @@ class CodeCards:
     def _make_tool(self, store: CardStore, card: Card, rejected: ListedTool | None, context: RunContext) -> ItemResult:
         """코드를 받아 툴로 쓴다. rejected를 주면 그 툴의 고치기이고, 아니면 처음이라 그 자리에서 한 번 고치게 할 수 있다."""
         if rejected is None:
-            answer, problem = self._ask(context, CODE_CALLER, self._client, code_messages(card), card)
+            answer, problem = self._ask(context, CODE_CALLER, code_messages(card), card)
             repaired = False
             if problem is not None and self._settings.calls_per_item >= 2 and self._left(context)[1] > 0:
                 source = None if answer is None else rewrite_source(answer.part)
                 messages = code_messages(card, problem=problem, code=source)
-                answer, problem = self._ask(context, CODE_REPAIR_CALLER, self._repair_client, messages, card)
+                answer, problem = self._ask(context, CODE_REPAIR_CALLER, messages, card)
                 repaired = True
         else:
             reason = str(read_records(context.paths, rejected.tool_id)[-1].get("reason"))
             part = load_code_tool(context.paths, rejected.tool_id).part
             messages = code_messages(card, problem=reason, code=rewrite_source(part))
-            answer, problem = self._ask(context, CODE_REPAIR_CALLER, self._repair_client, messages, card)
+            answer, problem = self._ask(context, CODE_REPAIR_CALLER, messages, card)
             repaired = True
         now = context.clock()
         if answer is None or problem is not None:
@@ -493,11 +494,13 @@ class CodeCards:
         }, answer.part)
         return ItemResult("done", (card.card_id,))
 
-    @staticmethod
-    def _ask(context: RunContext, caller: str, client: LLMClient, messages: Sequence[Message],
+    def _ask(self, context: RunContext, caller: str, messages: Sequence[Message],
              card: Card) -> tuple[CodeAnswer | None, str | None]:
+        codes, fixes = self._left(context)
+        client, left = (self._client, codes) if caller == CODE_CALLER else (self._repair_client, fixes)
         completion = context.complete(caller, client, messages, max_output_tokens=CODE_MAX_OUTPUT_TOKENS,
-                                      response_schema=CODE_ANSWER_SCHEMA, thinking_level="minimal")
+                                      response_schema=CODE_ANSWER_SCHEMA, thinking_level="minimal",
+                                      retries=left - 1)
         try:
             answer = check_code_answer(completion.text)
         except ValueError:
@@ -526,6 +529,19 @@ def count_waiting(paths: AgentPaths, scan: CardScan, status: Callable[[AgentPath
     return sum(steps.of(card) is None for card in _taken(scan))
 
 
+def stuck_cards(paths: AgentPaths, scan: CardScan, status: Callable[[AgentPaths, str], ToolStatus]) -> tuple[str, ...]:
+    """`taken`인데 할 일이 이미 끝나 저절로는 다시 고르지 않는 카드의 ID. 받은 툴의 `tool.json`을 읽을 수 없게 된 때다.
+
+    사람이 `revive`로 살리는 `given_up`은 들지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1982-코드-카드의-변환
+    """
+    steps = _Steps(paths, status)
+    ended = item_history(paths.runs_dir("convert")).finished - given_up_items(paths, "convert").keys()
+    return tuple(sorted(card.card_id for card in _taken(scan) if (step := steps.of(card)) is not None
+                        and _item(card, step, resumes=True).item_id in ended))
+
+
 def calls_today(paths: AgentPaths, now: dt.datetime) -> dict[str, int]:
     """오늘(한국 날짜) 변환이 계산 코드를 받거나 고치려고 실제로 부른 수. 한도에 걸려 부르지 않은 줄은 세지 않는다.
 
@@ -537,10 +553,13 @@ def calls_today(paths: AgentPaths, now: dt.datetime) -> dict[str, int]:
     folders = sorted((path for path in runs.iterdir() if path.name.isdigit()), reverse=True) if runs.is_dir() else []
     for folder in folders:
         try:
-            started = (read_json(folder / "run.json", _RECORD_MAX_BYTES) or {}).get("started_at")
-            # 자정을 넘긴 실행의 줄까지 보고 그 앞의 실행은 보지 않는다.
-            if started is not None and _day(started) < today - dt.timedelta(days=1):
-                break
+            started = _day((read_json(folder / "run.json", _RECORD_MAX_BYTES) or {}).get("started_at"))
+        except (AgentFileError, AttributeError, ValueError):
+            started = today  # 언제 시작했는지 몰라도 부른 줄은 센다.
+        # 자정을 넘긴 실행의 줄까지 보고 그 앞의 실행은 보지 않는다.
+        if started < today - dt.timedelta(days=1):
+            break
+        try:
             lines = read_lines(folder / "calls.jsonl", _RECORD_MAX_BYTES)
         except (AgentFileError, ValueError):
             continue

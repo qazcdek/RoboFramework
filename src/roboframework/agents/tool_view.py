@@ -5,29 +5,43 @@
 @doc: knowledge/semantic/design/EngineAgents.md#1982-코드-카드의-변환
 """
 
+import datetime as dt
 from typing import Any
 
+from roboframework.agents.backlog import code_waiting_cards
 from roboframework.agents.cards import CardStore
-from roboframework.agents.convert_code import count_waiting, current_tools, read_check_version
+from roboframework.agents.convert_code import count_waiting, current_tools, read_check_version, stuck_cards
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.paths import AgentPaths
-from roboframework.agents.tool_files import ToolStatus, list_code_tools, read_records, tool_status
+from roboframework.agents.tool_files import (
+    ToolStatus,
+    count_unreadable_tools,
+    list_code_tools,
+    read_records,
+    tool_status,
+)
 
 
-def tools_status(paths: AgentPaths) -> dict[str, Any]:
-    """`status`의 `tools`: 검사 판을 알 수 있었는지, 상태마다의 수, 밤의 검사를 기다리는 새 툴의 수, 쓸 수 없게 된 툴의 ID.
+def tools_status(paths: AgentPaths, now: dt.datetime) -> dict[str, Any]:
+    """`status`의 `tools`: 검사 판을 알 수 있었는지, 상태마다의 수, 밤의 검사를 기다리는 새 툴의 수, 쓸 수 없게 된 툴의 ID,
+    읽을 수 없는 툴의 수, 그래서 `taken`에 남은 카드, 코드를 기다리는 카드 가운데 가장 오래된 것이 기다린 날 수(없으면 None).
 
     @doc: knowledge/semantic/design/EngineAgents.md#1982-코드-카드의-변환
     """
     tools = list_code_tools(paths)
     version = read_check_version() if tools else None
+    scan = CardStore(paths).scan()
+    waiting = code_waiting_cards(scan)
     statuses = {tool.tool_id: tool_status(paths, tool.tool_id, version or "") for tool in tools}
     return {
         "version_known": version is not None,
         "counts": {str(status): list(statuses.values()).count(status) for status in ToolStatus},
-        "waiting_check": count_waiting(paths, CardStore(paths).scan(), lambda _, tool_id: statuses[tool_id]),
+        "waiting_check": count_waiting(paths, scan, lambda _, tool_id: statuses[tool_id]),
         "unusable": sorted(name for name, status in statuses.items()
                            if status in (ToolStatus.UNSTABLE, ToolStatus.BROKEN)),
+        "unreadable": count_unreadable_tools(paths),
+        "stuck_cards": list(stuck_cards(paths, scan, lambda _, tool_id: statuses[tool_id])),
+        "oldest_waiting_days": (now - min(card.since for card in waiting)).days if waiting else None,
     }
 
 

@@ -178,6 +178,16 @@ def list_code_tools(paths: AgentPaths) -> list[ListedTool]:
     return sorted(found, key=lambda tool: (tool.created_at, tool.tool_id))
 
 
+def count_unreadable_tools(paths: AgentPaths) -> int:
+    """부품과 `tool.json`이 다 있는데 `tool.json`을 코드 툴로 읽을 수 없는 툴의 수. 어느 카드의 것인지는 알 수 없다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#198-툴의-파일과-상태
+    """
+    listed = {tool.tool_id for tool in list_code_tools(paths)}
+    return sum(folder.parent.name not in listed and os.path.lexists(folder.parent / "tool.json")
+               for folder in paths.tools_dir.glob("*/part.py"))
+
+
 def write_code_tool(paths: AgentPaths, record: Mapping[str, Any], part: bytes) -> str:
     """새 코드 툴을 쓰고 그 ID를 준다. record는 `format`, `format_version`, `tool_id`, `kind`를 뺀 `tool.json`의 칸이다.
 

@@ -191,8 +191,8 @@ def leave(desk: LiveDesk, reason: str) -> bool:
 
 
 def finish_leave(environ: Mapping[str, str], clock: Callable[[], datetime]) -> bool:
-    """낮에 남긴 물러나기의 요청이 있으면 현금으로 바꾸고 참이다. 없으면 거짓이다. 터미널 없이 저녁의 살핌이 부른다. 못 하면
-    NotChanged이고 요청이 남아 다음 살핌에 다시 한다.
+    """낮에 남긴 물러나기의 요청이 있으면 현금으로 바꾸고 참이다. 없으면 거짓이다. 터미널 없이 저녁에 실전 매매 서비스가 부른다. 못 하면
+    NotChanged이고 요청이 남아 다음에 다시 한다.
 
     @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
     """

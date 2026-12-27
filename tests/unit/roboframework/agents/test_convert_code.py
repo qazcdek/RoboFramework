@@ -441,6 +441,7 @@ def test_llm_failures_give_up_and_revive(days: Days, monkeypatch: pytest.MonkeyP
     assert days.status(third) == "taken" and len(days.tools()) == 2
     (item_id,) = given_up_items(days.paths, "convert")
     assert item_id.startswith(card) and item_id.endswith(":new")
+    assert tool_view.tools_status(days.paths, EVENING)["stuck_cards"] == []  # 살릴 수 있는 것은 남은 것이 아니다
     revive_item(days.paths, "convert", item_id, at=EVENING)
     days.llm.answers = [answer(1)]
     lines, _ = days.evening(6)
@@ -654,7 +655,7 @@ def test_counts_are_checked_again_before_each_call(days: Days, monkeypatch: pyte
     assert outcomes(lines) == [("rejected", "skipped")] and days.asked == (1, 0)
     other = days.code_card(2)
     days.repair.answers, days.llm.answers = [answer(3)], ["{}"]
-    use((0, 0), (0, 0), (0, 0), (1, 5))
+    use(*[(0, 0)] * 5, (1, 5))
     lines, _ = days.evening()
     assert outcomes(lines) == [("rejected", "done"), ("new", "no_usable_code")]
     assert days.asked == (2, 1) and days.status(other) == "failed"
@@ -677,6 +678,70 @@ def test_a_finished_item_does_not_use_the_count(days: Days) -> None:
     lines, _ = days.evening(2)
     assert outcomes(lines) == [("new", "done")] and lines[0]["item_id"].startswith(other)
     assert days.status(card) == "taken" and days.asked == (3, 0)
+    shown = tool_view.tools_status(days.paths, EVENING)
+    assert shown["stuck_cards"] == [card] and shown["unreadable"] == 2
+    days.night()
+    for file in days.paths.tools_dir.glob("*/tool.json"):
+        file.unlink()  # 없는 것은 쓰다 만 것과 같다.
+    assert tool_view.tools_status(days.paths, EVENING)["unreadable"] == 0
+    decide(days.paths, card, "reject", at=EVENING, by="cli")
+    assert tool_view.tools_status(days.paths, EVENING)["stuck_cards"] == []
+
+
+def test_an_unreadable_repair_leaves_the_card(days: Days) -> None:
+    """고친 툴의 `tool.json`이 깨지면 앞 툴의 고치기가 이미 끝나 있어 다시 묻지 않는다. 카드는 `taken`에 남고 `status`에 보인다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    card = days.code_card(1)
+    days.llm.answers, days.repair.answers, days.results = [answer(1)], [answer(2)], ["crashed"]
+    days.evening(0)
+    days.night()
+    days.evening(1)
+    assert tool_view.tools_status(days.paths, EVENING)["stuck_cards"] == []
+    (days.paths.tools_dir / days.tools()[1] / "tool.json").write_text("{")
+    assert days.evening(2) == ([], "idle") and days.asked == (1, 1) and days.status(card) == "taken"
+    shown = tool_view.tools_status(days.paths, EVENING)
+    assert shown["stuck_cards"] == [card] and shown["unreadable"] == 1
+
+
+@pytest.mark.parametrize(("limit", "calls"), [(5, [3, 2]), (4, [3, 1]), (2, [2]), (1, [1])])
+def test_retries_stay_inside_the_daily_count(days: Days, monkeypatch: pytest.MonkeyPatch, limit: int,
+                                              calls: list[int]) -> None:
+    """실행기의 다시 부르기까지 세어 하루의 수를 넘지 않는다. 받기와 고치기가 저마다이고, 다음 날 이어진다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
+    """
+    cards = [days.code_card(number) for number in range(1, 4)]
+    real, asked = ScriptLLM._complete, []
+
+    def fail(self: ScriptLLM, *args: Any) -> Any:
+        asked.append(self)
+        raise LLMError("no", kind=LLMFailure.SERVER, retryable=True)
+
+    monkeypatch.setattr(ScriptLLM, "_complete", fail)
+    days.settings = AgentSettings(code_tools=True, code_per_day=limit)
+    lines, _ = days.evening(0)
+    file = days.paths.runs_dir("convert") / "000001" / "calls.jsonl"
+    items = [json.loads(line)["item_id"] for line in file.read_text().splitlines()]
+    assert [items.count(item) for item in dict.fromkeys(items)] == calls and len(asked) == limit
+    assert [line["status"] for line in lines if line["status"] != "skipped"] == ["failed"] * len(calls)
+    assert [days.status(card) for card in cards] == ["taken"] * len(calls) + ["ready"] * (3 - len(calls))
+    assert days.evening(0) == ([], "idle") and len(asked) == limit
+    monkeypatch.setattr(ScriptLLM, "_complete", real)
+    days.settings = ON
+    days.llm.answers = [answer(number) for number in (1, 2, 3)]
+    lines, _ = days.evening(1)
+    assert [line["status"] for line in lines] == ["done"] * 3 and {days.status(card) for card in cards} == {"taken"}
+    # 고치기
+    days.results = ["crashed"] * 3
+    days.night()
+    asked.clear()
+    monkeypatch.setattr(ScriptLLM, "_complete", fail)
+    days.settings = AgentSettings(code_tools=True, code_repairs_per_day=limit)
+    days.evening(2)
+    assert len(asked) == limit and set(asked) == {days.repair}
+    assert calls_today(days.paths, EVENING + 2 * DAY) == {CODE_CALLER: 0, CODE_REPAIR_CALLER: limit}
 
 
 def test_the_current_tool_is_the_repaired_one(days: Days) -> None:
@@ -723,7 +788,7 @@ def test_a_used_up_share_is_not_a_failure(days: Days, monkeypatch: pytest.Monkey
 
 
 def test_the_count_follows_the_korean_day(days: Days) -> None:
-    """하루는 한국 날짜다. 한도로 부르지 않은 줄은 세지 않고, 깨진 실행 기록은 건너뛴다.
+    """하루는 한국 날짜다. 한도로 부르지 않은 줄은 세지 않고, `run.json`이 깨진 실행의 줄은 센다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1910-구현-단계와-시험
     """
@@ -740,7 +805,7 @@ def test_the_count_follows_the_korean_day(days: Days) -> None:
             for at, outcome in rows))
     for zone in (midnight.tzinfo, dt.UTC):
         now = (midnight + dt.timedelta(hours=1)).astimezone(zone)
-        assert calls_today(days.paths, now) == {CODE_CALLER: 2, CODE_REPAIR_CALLER: 0}
+        assert calls_today(days.paths, now) == {CODE_CALLER: 4, CODE_REPAIR_CALLER: 0}
 
 
 # 보내는 글
@@ -1028,8 +1093,15 @@ def test_the_state_of_the_tools_on_the_command_line(days: Days, monkeypatch: pyt
     assert "tools" not in show("status") and "tools" not in show("cards", "show", card)
     off = show("cards", "show", card)
     days.paths.settings_file.write_text("[enable]\ncode_tools = true\n")
+    now = dt.datetime.now(dt.UTC)
+    for age in (0, 3, 1):
+        waits = days.code_card(50 + age)
+        file = days.paths.cards_dir / f"{waits}.json"
+        file.write_text(file.read_text().replace((EVENING - 2 * DAY + dt.timedelta(seconds=50 + age)).isoformat(),
+                                                 (now - age * DAY - dt.timedelta(hours=1)).isoformat()))
     assert show("status")["tools"] == {
         "version_known": True, "waiting_check": 1, "unusable": [second],
+        "unreadable": 0, "stuck_cards": [], "oldest_waiting_days": 3,
         "counts": {"needs_check": 1, "registered": 0, "rejected": 1, "unstable": 1, "broken": 0}}
     found = show("cards", "show", card)
     rows = found.pop("tools")
