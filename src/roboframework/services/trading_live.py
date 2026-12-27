@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from roboframework.services.trading import TradingServiceSettings
 
 __all__ = [
-    "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "approval_text", "live_not_approved", "live_problems", "live_request_id",
+    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "approval_text", "clean_line", "live_not_approved",
+    "live_problems", "live_request_id", "lock_refusal", "locked_listing", "locked_notice", "locked_preview_text",
     "locked_text", "service_problems", "trouble_text", "write_request",
 ]  # fmt: skip
 
@@ -34,19 +35,28 @@ AUTO_OFF_LIVE_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 실
 # 스스로 잠긴 뒤의 회차가 `live_refused`로 끝날 때 메시지의 앞(trading/live_stop.py의 글).
 LOCKED_MESSAGE = "live trading is locked"
 _UNTIL_CLEAR = "까닭을 본 뒤 `live clear`를 하기 전에는 다음 날에도 주문하지 않아요."
+# 엔진이 이상을 만났지만 잠그지 못했을 때 까닭에 붙이는 말(trading/cli.py).
+_NOT_LOCKED = "NOT locked"
+# 앞의 회차가 시작만 남기고 죽은 뒤 다시 불러 `already_ran`으로 끝났을 때의 글. 결과가 남지 않아 무엇을 냈는지 모른다.
+ALREADY_RAN_TEXT = "오늘의 회차가 앞서 시작돼 다시 주문하지 않았어요. 앞의 회차에서 주문이 나갔을 수 있어요."
 _CAUSE_LIMIT = 300
 _LOCKED_SINCE = re.compile(r"live trading is locked since (\S+): (.*)", re.DOTALL)
 _LOCKED_UNFINISHED = re.compile(r"live trading is locked: (\S+) started at (\S+) and did not finish")
 
 
-def locked_text(stopped: object, message: object) -> str | None:
+def locked_text(stopped: object, message: object, *, is_locked: bool = True) -> str | None:
     """실전이 이번에 스스로 잠갔거나(stopped) 이미 잠겨 거절했을(message) 때의 글. 둘 다 아니면 None이다.
 
-    까닭은 계좌번호와 키 꼴을 가린 뒤 자른다.
+    까닭은 계좌번호와 키 꼴을 가린 뒤 자른다. `is_locked`가 거짓이거나 까닭이 잠그지 못했다고 하면 잠겼다고 하지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
     if isinstance(stopped, str):
+        if not is_locked or _NOT_LOCKED in stopped:
+            return (
+                "실전에 이상이 있었는데 스스로 잠그지 못했어요. 지금 /halt를 보내 주문을 막고 까닭을 보세요.\n"
+                f"까닭: {_cause(stopped)}"
+            )
         return f"실전이 스스로 잠겼어요. {_UNTIL_CLEAR}\n까닭: {_cause(stopped)}"
     if not isinstance(message, str) or not message.startswith(LOCKED_MESSAGE):
         return None
@@ -58,13 +68,59 @@ def trouble_text(trading_dir: Path) -> str:
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
-    from roboframework.trading.live_stop import LiveStop
-
     look = "증권사 앱에서 오늘의 주문과 체결을 확인하세요."
-    refusal = LiveStop(AccountPaths(trading_dir)).refusal()
+    refusal = lock_refusal(trading_dir)
     if refusal is None:
         return f"{look} 실전은 잠기지 않았어요. 다음 거래일의 회차가 주문하기 앞에 기록과 증권사를 다시 견줘요."
     return f"실전이 잠겨 있어요. {look} {_UNTIL_CLEAR}\n까닭: {_locked_cause(refusal)}"
+
+
+def lock_refusal(trading_dir: Path) -> str | None:
+    """지금 실전이 스스로 잠겨 있으면 엔진의 까닭. 읽을 수 없는 것도 잠긴 것이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.trading.live_stop import LiveStop
+
+    return LiveStop(AccountPaths(trading_dir)).refusal()
+
+
+def locked_notice(refusal: str) -> str:
+    """잠겨 있다는 것과 까닭. 다른 글의 뒤나 저녁의 알림에 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    return f"실전이 잠겨 있어요. {_UNTIL_CLEAR}\n까닭: {_locked_cause(refusal)}"
+
+
+def locked_listing(text: str) -> str:
+    """잠긴 날의 주문 목록. 첫 줄 바로 아래에 나가지 않는 주문이라고 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    head, line, rest = text.partition("\n")
+    return f"{head}\n실전이 잠겨 있어 이 주문은 나가지 않아요. 잠기지 않았다면 냈을 주문이에요.{line}{rest}"
+
+
+def locked_preview_text(day: date, refusal: str) -> str:
+    """잠긴 날 아침에 승인 글 대신 보내는 글. 승인 단추가 없으므로 할 일을 여기서 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    return (
+        f"{LIVE_HEAD} {day} 실전이 잠겨 있어 오늘은 주문하지 않아요. 승인도 묻지 않아요.\n"
+        f"까닭: {_locked_cause(refusal)}\n"
+        "푸는 법: 증권사 앱과 기록에서 까닭을 확인하고, 컴퓨터의 터미널에서 `live clear --reason <까닭>`을 하세요. "
+        "오늘 풀면 다음 거래일부터 다시 물어요."
+    )
+
+
+def clean_line(text: str) -> str:
+    """명령의 오류 줄이나 메시지를 계좌번호와 키 꼴을 가리고 자른 한 줄로 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    return _cause(text)
 
 
 def _locked_cause(message: str) -> str:
@@ -84,9 +140,9 @@ def _cause(text: str) -> str:
 def _when(text: str) -> str:
     try:
         at = datetime.fromisoformat(text)
-    except ValueError:
+        return f"{at.astimezone(Market.KR.timezone):%m-%d %H:%M}" if at.tzinfo is not None else "알 수 없는 때"
+    except (ValueError, OverflowError):  # 한국 시각으로 바꾸면 달력을 넘치는 시각도 있다
         return "알 수 없는 때"
-    return f"{at.astimezone(Market.KR.timezone):%m-%d %H:%M}" if at.tzinfo is not None else "알 수 없는 때"
 
 
 def service_problems(settings: "TradingServiceSettings") -> list[str]:

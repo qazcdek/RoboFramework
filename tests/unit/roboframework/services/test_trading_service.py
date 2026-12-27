@@ -1112,6 +1112,8 @@ def test_a_live_run_that_locks_itself_is_told(tmp_path: Path, status: str) -> No
     """
     world = World(tmp_path)
     world.loop._settings = replace(world.settings, account="live")
+    world.settings.trading_dir.chmod(0o700)
+    (world.settings.trading_dir / "stopped.json").write_text("[")
     why = "place_failed: account 12345678-01 " + "x " * 400
     record = {"at": kst(DAY, 9, 2).isoformat(), "status": status, "message": why, "stopped": why, "orders": [], "decisions": [],
               "issues": []}
@@ -1121,6 +1123,72 @@ def test_a_live_run_that_locks_itself_is_told(tmp_path: Path, status: str) -> No
     assert len(lines) == 2
 
 
+@pytest.mark.parametrize("has_file", [True, False])
+def test_a_lock_that_was_not_written_is_not_called_locked(tmp_path: Path, has_file: bool) -> None:
+    """엔진이 잠그지 못했다고 했거나 잠금 파일이 없으면 잠겼다고 하지 않고 /halt를 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account="live")
+    world.settings.trading_dir.chmod(0o700)
+    why = "wrong_account: x"
+    if has_file:
+        (world.settings.trading_dir / "stopped.json").write_text("[")
+        why = f"wrong_account: {'x ' * 400} (NOT locked: stopped.json cannot be written: OSError)"
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "wrong_account", "message": why, "stopped": why, "orders": [],
+              "decisions": [], "issues": []}
+    text = "\n".join(result_lines(world, record))
+    assert "스스로 잠그지 못했어요. 지금 /halt" in text and "스스로 잠겼어요" not in text and "잠겨 있어요" not in text
+
+
+def test_a_result_that_does_not_mention_the_lock_ends_with_it(tmp_path: Path) -> None:
+    """회차의 결과가 다른 까닭이어도 실전이 잠겨 있으면 글의 끝에 붙인다. 모의는 그 파일을 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    world = World(tmp_path)
+    world.settings.trading_dir.chmod(0o700)
+    (world.settings.trading_dir / "stopped.json").write_text("[")
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "live_refused", "message": "there is no live permit", "orders": [],
+              "decisions": [], "issues": []}
+    paper = result_lines(world, record)
+    world.loop._settings = replace(world.settings, account="live")
+    live = result_lines(world, record)
+    assert live[: len(paper)] == paper and live[len(paper)].startswith("실전이 잠겨 있어요.") and len(live) == len(paper) + 2
+
+
+def test_live_messages_and_error_lines_are_masked_and_cut(tmp_path: Path) -> None:
+    """실전의 메시지, 문제, 표준 오류 줄은 계좌번호와 키 꼴을 가리고 자른다. 모의의 줄은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services import trading
+
+    secret = "account 12345678-01 " + "x " * 400
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "halted", "message": secret, "orders": [], "decisions": [],
+              "issues": [{"kind": "k", "symbol": None, "detail": secret}]}
+    said = {}
+    for account in (None, "live"):
+        (tmp_path / str(account)).mkdir()
+        world = World(tmp_path / str(account))
+        world.settings.trading_dir.chmod(0o700)
+        world.loop._settings = replace(world.settings, account=account)
+        failed = CommandResult(1, "", f"{secret}\n")
+        without = world.loop._result_text(DAY, failed, kst(DAY, 9, 1))
+        (world.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        said[account] = [without, world.loop._result_text(DAY, failed, kst(DAY, 9, 1)),
+                         trading._dry_run_failure(failed, is_live=account == "live")]
+        world.commands.fills = [failed]
+        world.now = kst(DAY, 16)
+        world.loop._after_close(DAY)
+        said[account].append((world.days.read(DAY).after_close or {})["detail"])
+    assert all("12345678-01" in text and secret.strip() in text for text in said[None])
+    assert said[None][1].count(secret.strip()) == 3
+    for text in said["live"]:
+        assert "12345678" not in text and "account (가림)" in text and "x " * 200 not in text
+
+
 @pytest.mark.parametrize(("message", "cause"), [
     ("live trading is locked since 2026-12-28T00:03:00+00:00: reconcile_stopped: order 12345678-01",
      "12-28 09:03에 잠김, reconcile_stopped: order (가림)"),
@@ -1128,6 +1196,8 @@ def test_a_live_run_that_locks_itself_is_told(tmp_path: Path, status: str) -> No
      "12-28 09:03에 시작한 2026-12-28-daily 이 끝나지 않은 채 남았어요. 그때 주문이 나갔을 수 있어요."),
     ("live trading is locked: stopped.json has another format", "stopped.json has another format"),
     ("live trading is locked since yesterday: a: b", "알 수 없는 때에 잠김, a: b"),
+    ("live trading is locked since 9999-12-31T23:59:00+00:00: a: b", "알 수 없는 때에 잠김, a: b"),
+    ("live trading is locked since 0001-01-01T00:00:00+23:00: a: b", "알 수 없는 때에 잠김, a: b"),
 ])  # fmt: skip
 def test_a_locked_live_account_says_so_the_next_day(tmp_path: Path, message: str, cause: str) -> None:
     """잠긴 다음 날의 미리 보기와 주문 결과는 허가 따위가 아니라 잠긴 것을 말한다.

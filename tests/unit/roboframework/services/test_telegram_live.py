@@ -33,6 +33,7 @@ from roboframework.services.telegram_service import BotLoop
 from roboframework.services.trading import TradingDays, TradingLoop, TradingServiceSettings, TradingStateError
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermit, PermitLevel
+from roboframework.trading.live_stop import LiveStop
 
 KST = Market.KR.timezone
 DAY = date(2027, 1, 4)
@@ -904,6 +905,7 @@ class Trading:
             (root / name).mkdir()
         (root / "holidays.json").write_text(json.dumps({"2027": []}))
         (root / "risk.toml").write_text("")
+        (root / "account").chmod(0o700)  # 남이 쓸 수 있는 폴더는 엔진이 잠긴 것으로 본다
         self.settings = TradingServiceSettings(
             trading_dir=root / "account", targets_dir=root / "targets", risk_settings=root / "risk.toml",
             telegram_dir=root / "messages", holidays_file=root / "holidays.json", approval_days=0, account=account,
@@ -911,6 +913,8 @@ class Trading:
         self.now = NOW
         self.rounds: list[tuple[str, ...]] = []
         self.code = 0
+        self.stdout = self.stderr = ""
+        self.has_orders, self.dies, self.status = True, False, ""
         self.folder = TelegramFolder(root / "messages")
         self.restart()
 
@@ -937,10 +941,15 @@ class Trading:
                 "orders": [order | {"symbol": "005930", "approved": True, "reasons": []},
                            order | {"symbol": "000660", "approved": False, "reasons": ["order_value"]}],
                 "unfilled": [], "issues": [],
-            }))  # fmt: skip
-        elif "--dry-run" not in args:
+            } | ({} if self.has_orders else {"orders": []})))  # fmt: skip
+        elif "--dry-run" not in args and args[0] == "run":
             self.rounds.append(tuple(args))
-        return CommandResult(self.code, "", "")
+            if self.dies:
+                raise KeyboardInterrupt
+            if self.status:
+                record = {"at": self.now.isoformat(), "status": self.status, "message": "run already started"}
+                (self.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        return CommandResult(self.code, self.stdout, self.stderr)
 
     def at(self, moment: datetime) -> None:
         self.now = moment
@@ -994,6 +1003,139 @@ def test_the_live_loop_asks_and_reads_its_own_answer(tmp_path: Path, press: str 
     assert texts and all(text.startswith(LIVE_HEAD) for text in texts)
     state = json.loads((trading.settings.trading_dir / "service" / "days" / f"{DAY}.json").read_text())
     assert state["account"] == "live"
+
+
+def _lock(trading: Trading, *, is_running: bool = False) -> LiveStop:
+    paths = AccountPaths(trading.settings.trading_dir)
+    paths.account_file.write_text("{}")
+    stop = LiveStop(paths)
+    if is_running:
+        assert stop.arm(f"{DAY}-daily", OPEN)
+    else:
+        stop.lock("run-1", "place_failed", "order of 12345678-01 failed", NOW - timedelta(days=1))
+    return stop
+
+
+@pytest.mark.parametrize("has_orders", [True, False])
+def test_a_locked_morning_shows_the_list_without_asking(tmp_path: Path, has_orders: bool) -> None:
+    """잠긴 아침: 목록은 보이고, 나가지 않는다는 말과 까닭과 푸는 법을 적고, 단추 없이 그날을 끝낸다. 그날 풀어도 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.has_orders = has_orders
+    name = trading.targets("첫째")
+    stop = _lock(trading)
+    trading.at(NOW)
+    listing, told = trading.outbox()
+    assert {listing["kind"], told["kind"]} == {"text"} and not {"request_id", "offer"} & {*listing, *told}
+    lines = listing["text"].splitlines()
+    assert lines[0].startswith(f"{LIVE_HEAD} {DAY} 주문 목록") and lines[1].startswith("실전이 잠겨 있어 이 주문은 나가지 않아요.")
+    assert ("005930 매수 3주" in listing["text"]) is has_orders and ("주문 없음" in listing["text"]) is not has_orders
+    assert told["text"].startswith(f"{LIVE_HEAD} {DAY} 실전이 잠겨 있어 오늘은 주문하지 않아요.")
+    assert "place_failed: order of (가림) failed" in told["text"] and "live clear --reason" in told["text"]
+    assert "12345678" not in told["text"] and "승인할까요" not in told["text"]
+    assert not AccountPaths(trading.settings.trading_dir).live_request_file(name).exists()
+    stop.clear("보았다", NOW)
+    trading.restart()
+    for minutes in (1, 61, 62):
+        trading.at(NOW + timedelta(minutes=minutes))
+    assert trading.rounds == [] and len(trading.outbox()) == 2
+
+
+def test_a_failed_preview_of_a_locked_day_says_it_is_locked(tmp_path: Path) -> None:
+    """잠긴 날의 미리 보기가 실패해도 잠긴 것을 말한다. 엔진이 메시지 뒤에 이은 잠금의 글은 그대로 옮기지 않고, 오류 줄은 가린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    said = {}
+    refused = "run None: live_refused (dry run), exit code 1\nprices from x\nmessage: there is no live permit"
+    for name, out, error in (
+        ("permit", f"{refused}; live trading is locked since x: y: 12345678-01; no order goes out until live clear\n", ""),
+        ("down", "", f"stopped: BrokerError: account 12345678-01 {'x ' * 400}\n"),
+    ):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        trading.targets("첫째")
+        trading.code, trading.stdout, trading.stderr = 1, out, error
+        _lock(trading)
+        trading.at(NOW)
+        (item,) = trading.outbox()
+        said[name] = item["text"]
+        assert said[name].count("실전이 잠겨 있어요.") == 1 and "12345678" not in said[name] and len(said[name]) < 900
+        assert "live trading is locked" not in said[name] and "place_failed" in said[name]
+    assert "there is no live permit\n" in said["permit"] and "BrokerError: account (가림)" in said["down"]
+
+
+@pytest.mark.parametrize("is_locked", [True, False])
+def test_a_round_that_already_ran_says_orders_may_be_out(tmp_path: Path, is_locked: bool) -> None:
+    """주문 도중 서비스와 명령이 함께 죽었다 다시 켜진 날. 종료 코드가 0이어도 주문이 나갔을 수 있다는 것과 잠금을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.telegram_folder import StoredAnswer
+
+    trading = Trading(tmp_path)
+    name = trading.targets("첫째")
+    trading.at(NOW)
+    trading.folder.write_answer(StoredAnswer(request_id=name, decision="approved", expired=False, answered_at=NOW))
+    trading.dies = True
+    with pytest.raises(KeyboardInterrupt):
+        trading.at(OPEN + timedelta(minutes=1))
+    if is_locked:
+        _lock(trading, is_running=True)
+    trading.dies = False
+    trading.status = "already_ran"
+    trading.restart()
+    trading.at(OPEN + timedelta(minutes=3))
+    text = trading.outbox()[-1]["text"]
+    assert "주문 결과: already_ran (종료 코드 0)" in text and "주문이 나갔을 수 있어요" in text and "증권사 앱에서" in text
+    assert ("실전이 잠겨 있어요" in text, "잠기지 않았어요" in text) == (is_locked, not is_locked)
+    assert (f"{DAY}-daily 이 끝나지 않은 채" in text) is is_locked and text.count("까닭:") == is_locked
+
+
+def test_a_quiet_evening_still_says_it_is_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """저녁의 체결 적기가 탈 없이 끝나도 잠겨 있으면 한 번 말한다. 두지 못했으면 다시 하고, 잠기지 않았으면 말이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    evening = OPEN + timedelta(hours=10)
+    for name in ("free", "locked", "full"):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        if name != "free":
+            _lock(trading)
+        with monkeypatch.context() as patch:
+            if name == "full":
+                patch.setattr(TelegramFolder, "post_text", lambda *args, **more: (_ for _ in ()).throw(OSError("full")))
+            trading.loop._clock = lambda: evening
+            trading.loop._after_close(DAY)
+        state = trading.loop._days.read(DAY).after_close or {}
+        assert (state["status"], state["fills"]) == ("pending" if name == "full" else "done", 0)
+        trading.loop._clock = lambda: evening + timedelta(minutes=40)
+        trading.loop._after_close(DAY)
+        texts = [item["text"] for item in trading.outbox()]
+        assert len(texts) == (name != "free")
+        for text in texts:
+            assert text.startswith(f"{LIVE_HEAD} {DAY} 오늘의 체결은 적었다.\n실전이 잠겨 있어요.") and "place_failed" in text
+        assert (trading.loop._days.read(DAY).after_close or {})["status"] == "done"
+
+
+def test_an_evening_that_was_missed_says_it_is_locked_once(tmp_path: Path) -> None:
+    """체결을 한 번도 적지 못한 채 저녁이 지났어도 잠겨 있으면 한 번 말한다. 잠기지 않았으면 앞과 같이 말이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    for name, is_locked in (("free", False), ("locked", True)):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        if is_locked:
+            _lock(trading)
+        trading.loop._clock = lambda: OPEN.replace(hour=23, minute=50)
+        for _ in range(2):
+            trading.loop._after_close(DAY)
+        texts = [item["text"] for item in trading.outbox()]
+        assert len(texts) == is_locked and all("체결을 적지 못했다.\n실전이 잠겨 있어요." in text for text in texts)
 
 
 def test_a_paper_answer_or_an_old_answer_is_not_a_live_approval(tmp_path: Path) -> None:

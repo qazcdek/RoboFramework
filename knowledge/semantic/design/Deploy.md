@@ -1992,8 +1992,13 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **요청 파일**: 묻기 바로 앞에 `<실전 계좌 폴더>/service/requests/<이름>.json`을 쓴다([주문 구성 요소 설계 8.2](EngineTrading.md#82-실전에서만-보는-것)의 모양). 쓰지 못하면 묻지 않고 그날을 끝낸다. 주문 명령은 이 파일과 답을 스스로 다시 본다.
 - **스스로 잠근 것**([주문 구성 요소 설계 9.5](EngineTrading.md#95-종료-코드), EngineLive.md 7.3). 엔진은 이상을 보면 실전을 잠그고, 사람이 `live clear`를 하기 전에는 다음 날에도 주문하지 않는다. 서비스는 [locked_text](../../../src/roboframework/services/trading_live.py#locked_text)로 알린다.
   - 결과 파일에 `stopped`가 있으면 상태가 `done`이어도 주문 결과의 둘째 줄에 잠겼다는 것과 까닭을 적는다. 까닭은 계좌번호와 키 꼴을 가리고 300자에서 자르며, 가리지 않은 메시지 줄은 따로 적지 않는다.
-  - 잠긴 다음 날에는 미리 보기가 `live_refused`(메시지가 `live trading is locked`로 시작)로 끝난다. "실전이 스스로 잠긴 채라 주문하지 않았어요"와 잠긴 때, 까닭을 적는다. 그 밖의 거절은 13.7.6 그대로다.
+  - 까닭에 `NOT locked`가 있거나 잠금 파일이 없으면 잠겼다고 하지 않는다. "스스로 잠그지 못했어요"라고 하고 `/halt`를 말한다.
+  - **잠긴 날의 아침**: 이상이 있어도 읽기는 되므로(EngineLive.md 7.3) 시험 회차가 목록을 만든다. 서비스는 잠금 파일을 보고([lock_refusal](../../../src/roboframework/services/trading_live.py#lock_refusal)) 목록마다 나가지 않는 주문이라고 적어 보이고([locked_listing](../../../src/roboframework/services/trading_live.py#locked_listing)), 이어서 잠긴 까닭과 푸는 법을 적는다([locked_preview_text](../../../src/roboframework/services/trading_live.py#locked_preview_text)). 승인 단추도 요청 파일도 없고 그날은 거기서 끝난다. 오늘 풀어도 다음 거래일부터 다시 묻는다. 시험 회차가 다른 까닭으로 실패하면 그 까닭 뒤에 잠긴 것을 붙인다([locked_notice](../../../src/roboframework/services/trading_live.py#locked_notice)).
+  - 진짜 회차가 `live trading is locked`로 거절되면 "실전이 스스로 잠긴 채라 주문하지 않았어요"와 잠긴 때, 까닭을 적는다. 그 밖의 거절은 13.7.6 그대로다. 결과가 잠금을 말하지 않는데 잠금 파일이 있으면 글의 끝에 붙인다.
+  - **`already_ran`**: 주문하는 도중에 서비스와 명령이 함께 죽었다 다시 켜지면, 다시 부른 회차가 종료 코드 0으로 끝난다. 앞의 회차에서 주문이 나갔을 수 있다는 것과, 잠금 파일을 보아 잠겼는지를 적는다.
+  - **저녁**: 체결 적기가 탈 없이 끝나도 잠겨 있으면 날마다 한 번 말한다. 보낼 함에 두지 못했으면 다음 시도에 다시 한다. 체결 적기를 한 번도 하지 못한 채 저녁이 지났을 때도 잠겨 있으면 말한다.
   - 명령이 결과 파일을 남기지 못하고 끝났거나 장 마감 뒤의 체결 적기를 끝내 하지 못했으면 서비스가 잠금 파일을 보고 [trouble_text](../../../src/roboframework/services/trading_live.py#trouble_text)를 적는다. 잠겼으면 잠긴 것과 까닭, 증권사 앱에서 확인할 것, `live clear`를 하기 전에는 다음 날에도 주문하지 않는다는 것이다. 체결을 읽지 못한 채 저녁이 끝나면 늘 이렇다. "다음 날 매매는 그대로 한다"는 모의에서만 말한다. 잠기지 않은 실패(잠그기 앞의 설정 오류)면 잠기지 않았다고 적는다.
+  - 실전의 메시지, 문제, 표준 오류 줄은 계좌번호와 키 꼴을 가리고 300자에서 자른다([clean_line](../../../src/roboframework/services/trading_live.py#clean_line)).
   - 모의의 결과에는 이 칸도 상태도 없어 글이 앞과 바이트까지 같다.
 - **보낼 함과 답**은 실전의 텔레그램 폴더에만 있다. 서비스마다 `ROBOFRAMEWORK_TELEGRAM_DIR`이 하나라 남의 답을 읽을 길이 없다. 두 폴더를 잘못 같게 이어도 이름이 달라 모의의 답은 실전의 답이 되지 않는다.
 
