@@ -393,7 +393,7 @@ def _run_trading(
     except ValueError as error:
         _logger.error("invalid settings: %s", error)
         return EXIT_BAD_SETTINGS
-    loop = TradingLoop(trading, ModuleRunner(environ, stop), stop, clock=_utc_now)
+    loop = TradingLoop(trading, ModuleRunner(environ, stop), stop, clock=_utc_now, environ=environ)
     warn_if_outside(environ, TelegramFolder(trading.telegram_dir))
     if trading.account is not None:
         _logger.info("the account is %s", trading.account)
