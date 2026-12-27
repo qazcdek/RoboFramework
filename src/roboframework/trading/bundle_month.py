@@ -866,6 +866,72 @@ def read_bundle(file: Mapping[str, Any], sources: MonthSources) -> Bundle:
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EntryCheck:
+    """실전에 넣을 묶음과 그 목표 파일. problems가 비어야 넣을 수 있다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+
+    file: Mapping[str, Any] | None
+    bundle: Bundle | None
+    problems: tuple[str, ...]
+
+
+def check_entry(sources: MonthSources, month: str, live: Bundle | None, *, today: date, last_day: date) -> EntryCheck:
+    """month에 지킨 모의의 묶음을 지금 실전에 넣어도 되는지. live는 지금 실전의 묶음, last_day는 가장 최근 거래일이다.
+
+    모르는 것도 problems에 든다. 아무것도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    problems = []
+    if _next_month(_month_text(month)) != today.isoformat()[:7]:
+        problems.append(f"{month}은 가장 최근에 끝난 달이 아니다")
+    report = count_month(sources, month, today=today)
+    if report.status is not MonthStatus.MET:
+        failed = [item.name for item in report.conditions if item.is_met is not True]
+        problems.append(f"{month}의 결과가 {report.status.value}다({', '.join(failed)})")
+    if report.differs:
+        problems.append(f"굳힌 달과 지금 다시 센 것이 다르다({', '.join(report.differs)})")
+    if unsettled := _unsettled(sources, month):
+        problems.append(f"굳히지 않은 달이 있다({', '.join(unsettled)})")
+    day = _read_day(sources, _read_journal(sources.paths), last_day)
+    if day.bundle is None or day.bundle.choices is None or day.bundle.setting is None:
+        problems.append(f"모의가 {last_day}에 쓴 묶음을 모른다")
+        return EntryCheck(file=None, bundle=None, problems=tuple(problems))
+    if report.bundle is None or same_bundle(day.bundle, report.bundle) is not True:
+        problems.append(f"모의가 {last_day}에 쓴 묶음이 {month}의 묶음과 같지 않다")
+    if day.length != "full":
+        problems.append(f"모의의 {last_day} 목표가 모든 날로 배운 것이 아니다")
+    change = bundle_change(live, day.bundle)
+    if change is BundleChange.NONE:
+        problems.append("이미 실전에 든 묶음이다")
+    elif change is None or change is not report.change:
+        problems.append(f"지금 실전에서 바뀌는 층이 {month}에 센 것과 다르다")
+    qualified = _qualified(sources, [day], report.change)
+    if qualified.is_met is not True:
+        problems.append(f"지금의 판으로 자격이 없거나 모른다({', '.join(_shortened(qualified.reasons))})")
+    return EntryCheck(file=day.file, bundle=day.bundle, problems=tuple(problems))
+
+
+def _unsettled(sources: MonthSources, month: str) -> list[str]:
+    """모의가 받아들인 달부터 month까지 가운데 굳히지 않은 달. 알 수 없으면 month다."""
+    journal = _read_journal(sources.paths)
+    try:
+        marks = read_marks(sources.paths)
+    except BundleMonthError:
+        return [month]
+    if journal is None:
+        return [month]
+    found, at = [], min(journal.adopted_on.isoformat()[:7], month)
+    while at <= month:
+        if marks.settled_month(at) is None:
+            found.append(at)
+        at = _next_month(at)
+    return found
+
+
 # ---- 한 달 -------------------------------------------------------------------------------
 
 

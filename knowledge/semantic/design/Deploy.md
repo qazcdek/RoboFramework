@@ -57,6 +57,7 @@
 | [roboframework.services.session_check](../../../src/roboframework/services/session_check.py) | 매매 서비스의 회원 로그인 확인. 13.9절 |
 | [roboframework.services.mount_reach](../../../src/roboframework/services/mount_reach.py) | 긴급 정지 파일이 매매 컨테이너에 정말 닿는지 보기(읽기만). 17.5절 |
 | [roboframework.services.engine_api](../../../src/roboframework/services/engine_api.py) | 엔진 API를 매매 컨테이너와 같은 폴더로 띄우기(호스트 명령). 17절 |
+| [roboframework.services.engine_service](../../../src/roboframework/services/engine_service.py) | 엔진 API를 따로 켜 두는 systemd 서비스를 깔고 바꾸고 지우기(호스트 명령). 19절 |
 | [roboframework.services.docker_cleanup](../../../src/roboframework/services/docker_cleanup.py) | 쓰지 않는 Docker 이미지와 빌드 캐시 정리(호스트 명령). 16절 |
 | [roboframework.services.agent_schedule](../../../src/roboframework/services/agent_schedule.py) | 에이전트를 정한 때 돌리는 사용자 systemd timer(호스트 명령). 18절 |
 
@@ -314,6 +315,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나, 열쇠·저장소를 쓸 수 없거나, 실전 주문용 키의 자리가 틀리면 `2` |
 | `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
+| `engine-api <install\|update\|status\|uninstall>` | 엔진 API를 앱과 따로 켜 두는 사용자 systemd 서비스를 깔고, 새 판으로 바꾸고, 보고, 지운다(19절). 저장소에서 부른다. | 19.3절 |
 | `live-check [--paper-env-file <파일>] [--live-env-file <파일>]` | 모의와 실전의 설정을 나란히 놓고 폴더, 저장 파일, 구성의 이름이 겹치지 않는지 본다. 아무것도 쓰거나 만들지 않는다(13.14절). | 통과 `0`, 문제 `1`, 인자가 틀림 `2`, 모름 `3`, 준비되지 않음 `4` |
 | `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `agents <install [--dry-run]\|status\|stop\|uninstall\|run <이름>\|quiet> [--json]` | 에이전트의 사용자 systemd timer를 설치하거나(미리 보기 포함) 보고, 멈추고, 지운다. `run`과 `quiet`는 단위가 부른다(18절). | 됨 `0`, systemctl이 없거나 실패 `1`, 환경이 틀림 `2`. `run`은 에이전트의 종료 코드 |
@@ -352,9 +354,10 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
 | [test_compose_files](../../../tests/unit/roboframework/services/test_compose_files.py) | 3절: 이미지를 쓰는 모든 구성에 `pull_policy: never`가 있고(블록 꼴과 한 줄 꼴 모두), 구성·설치 스크립트·이 문서의 `docker run`과 `docker create`가 우리 이미지에 `--pull never`를 준다 |
-| [test_live_check](../../../tests/unit/roboframework/services/test_live_check.py) | 13.14 두 계좌의 설정 확인(지어낸 설정과 임시 폴더): 통과, 같은 폴더·안에 든 폴더·링크·하드 링크·다른 자리에 붙인 폴더, 빠짐·없음·상대 경로·느슨한 권한, 모름의 종료 코드, 준비되지 않음, 키의 값과 틀린 값이 출력에 없음, 아무것도 바꾸지 않음, 구성의 경로 변수를 모두 앎 |
+| [test_live_check](../../../tests/unit/roboframework/services/test_live_check.py) | 13.14 두 계좌의 설정 확인(지어낸 설정과 임시 폴더): 통과, 같은 폴더·안에 든 폴더·링크·하드 링크·다른 자리에 붙인 폴더, 빠짐·없음·상대 경로·느슨한 권한, 모름의 종료 코드, 준비되지 않음, 키의 값과 틀린 값이 출력에 없음, 아무것도 바꾸지 않음, 구성의 경로 변수를 모두 앎, 붙인 자리의 목록(`/proc`)이 없으면 모름으로 막음. 통과를 보는 시험 12개와 틀린 바이트의 파일 이름은 Linux에서만 돈다. Mac에서는 이 확인이 늘 모름이기 때문이다 |
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
+| [test_engine_service](../../../tests/unit/roboframework/services/test_engine_service.py) | 19절 까는 도구(가짜 systemd·프로세스·시계, 임시 폴더, 진짜 git): 19.6의 목록. 단계마다 죽인 뒤의 `update`, `--recover`, `install`. 가짜는 [Machine](../../../tests/unit/roboframework/services/test_engine_service.py#Machine), [machine](../../../tests/unit/roboframework/services/test_engine_service.py#machine), [Killed](../../../tests/unit/roboframework/services/test_engine_service.py#Killed)다 |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 17.5의 여섯 때와 링크·`tmpfs`·덮어 붙임은 `no`, 볼 수 없거나 바뀌는 중이거나 다른 데몬이면 `unknown`(가짜 `/proc`), 넘기는 `.env`의 경로와 `current` 링크 풀기. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
 | [test_bundle_settle](../../../tests/unit/roboframework/services/test_bundle_settle.py) | 13.13 지난달의 묶음 굳히기(가짜 명령과 가짜 시계): 부르는 때와 수, 세는 달이 없으면 알리지 않음, 글마다의 때, 수치와 자리를 싣지 않음, 실패·예외·멈춤·쓰지 못함과 열 번의 한도, 같은 글은 한 번, 빈 폴더를 하나씩 붙인 달은 진짜 명령으로도 굳지 않음, 끄면 앞과 같음 |
 | [test_telegram_retrain](../../../tests/unit/roboframework/services/test_telegram_retrain.py) | 14.8 다시 학습의 알림과 버튼(가짜 HTTP, 다시 학습의 코드가 쓴 파일과 읽은 요청으로 두 쪽의 약속을 봄) |
@@ -1987,6 +1990,16 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **날마다 승인을 묻는다.** `ROBOFRAMEWORK_APPROVAL_DAYS`를 보지 않는다. 허가의 단계(`run`, `sell`)에 따라 묻지 않는 날과 바뀐 뒤 몇째 날인지는 7단계에서 장부와 허가를 이을 때 더한다. 그때까지는 더 많이 묻는 쪽이다. 몇째 날(`changed_day`)은 1~3만 글에 넘긴다.
 - **글**은 `live_approval`([외부 연결 설계 8.7](Connectors.md#87-모의와-실전을-가르는-글과-버튼))이고 미리 보기에서 위험 관리가 받아들인 주문만 적는다. 그 앞에 막힌 주문까지 있는 주문 목록(13.5.1)을 `[실전매매]`로 보낸다. 다 적을 수 없게 많으면 그날은 주문하지 않는다. 글로 바꾸라는 안내는 없다. 서비스의 다른 글도 모두 `[실전매매]`로 시작하고, 자동 투자를 켜는 곳은 컴퓨터의 명령만 말한다.
 - **요청 파일**: 묻기 바로 앞에 `<실전 계좌 폴더>/service/requests/<이름>.json`을 쓴다([주문 구성 요소 설계 8.2](EngineTrading.md#82-실전에서만-보는-것)의 모양). 쓰지 못하면 묻지 않고 그날을 끝낸다. 주문 명령은 이 파일과 답을 스스로 다시 본다.
+- **스스로 잠근 것**([주문 구성 요소 설계 9.5](EngineTrading.md#95-종료-코드), EngineLive.md 7.3). 엔진은 이상을 보면 실전을 잠그고, 사람이 `live clear`를 하기 전에는 다음 날에도 주문하지 않는다. 서비스는 [locked_text](../../../src/roboframework/services/trading_live.py#locked_text)로 알린다.
+  - 결과 파일에 `stopped`가 있으면 상태가 `done`이어도 주문 결과의 둘째 줄에 잠겼다는 것과 까닭을 적는다. 까닭은 계좌번호와 키 꼴을 가리고 300자에서 자르며, 가리지 않은 메시지 줄은 따로 적지 않는다.
+  - 까닭에 `NOT locked`가 있거나 잠금 파일이 없으면 잠겼다고 하지 않는다. "스스로 잠그지 못했어요"라고 하고 `/halt`를 말한다.
+  - **잠긴 날의 아침**: 이상이 있어도 읽기는 되므로(EngineLive.md 7.3) 시험 회차가 목록을 만든다. 서비스는 잠금 파일을 보고([lock_refusal](../../../src/roboframework/services/trading_live.py#lock_refusal)) 목록마다 나가지 않는 주문이라고 적어 보이고([locked_listing](../../../src/roboframework/services/trading_live.py#locked_listing)), 이어서 잠긴 까닭과 푸는 법을 적는다([locked_preview_text](../../../src/roboframework/services/trading_live.py#locked_preview_text)). 승인 단추도 요청 파일도 없고 그날은 거기서 끝난다. 오늘 풀어도 다음 거래일부터 다시 묻는다. 시험 회차가 다른 까닭으로 실패하면 그 까닭 뒤에 잠긴 것을 붙인다([locked_notice](../../../src/roboframework/services/trading_live.py#locked_notice)).
+  - 진짜 회차가 `live trading is locked`로 거절되면 "실전이 스스로 잠긴 채라 주문하지 않았어요"와 잠긴 때, 까닭을 적는다. 그 밖의 거절은 13.7.6 그대로다. 결과가 잠금을 말하지 않는데 잠금 파일이 있으면 글의 끝에 붙인다.
+  - **`already_ran`**: 주문하는 도중에 서비스와 명령이 함께 죽었다 다시 켜지면, 다시 부른 회차가 종료 코드 0으로 끝난다. 앞의 회차에서 주문이 나갔을 수 있다는 것과, 잠금 파일을 보아 잠겼는지를 적는다.
+  - **저녁**: 체결 적기가 탈 없이 끝나도 잠겨 있으면 날마다 한 번 말한다. 보낼 함에 두지 못했으면 다음 시도에 다시 한다. 체결 적기를 한 번도 하지 못한 채 저녁이 지났을 때도 잠겨 있으면 말한다.
+  - 명령이 결과 파일을 남기지 못하고 끝났거나 장 마감 뒤의 체결 적기를 끝내 하지 못했으면 서비스가 잠금 파일을 보고 [trouble_text](../../../src/roboframework/services/trading_live.py#trouble_text)를 적는다. 잠겼으면 잠긴 것과 까닭, 증권사 앱에서 확인할 것, `live clear`를 하기 전에는 다음 날에도 주문하지 않는다는 것이다. 체결을 읽지 못한 채 저녁이 끝나면 늘 이렇다. "다음 날 매매는 그대로 한다"는 모의에서만 말한다. 잠기지 않은 실패(잠그기 앞의 설정 오류)면 잠기지 않았다고 적는다.
+  - 실전의 메시지, 문제, 표준 오류 줄은 계좌번호와 키 꼴을 가리고 300자에서 자른다([clean_line](../../../src/roboframework/services/trading_live.py#clean_line)).
+  - 모의의 결과에는 이 칸도 상태도 없어 글이 앞과 바이트까지 같다.
 - **보낼 함과 답**은 실전의 텔레그램 폴더에만 있다. 서비스마다 `ROBOFRAMEWORK_TELEGRAM_DIR`이 하나라 남의 답을 읽을 길이 없다. 두 폴더를 잘못 같게 이어도 이름이 달라 모의의 답은 실전의 답이 되지 않는다.
 
 ## 14. 텔레그램 봇 서비스
@@ -2021,7 +2034,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 - **보내기에서 기다리지 않는다**(`/halt`가 늦지 않게): 봇은 모든 보내기를 연결의 기다리지 않는 보내기(`quick=True`, Connectors 8.2, 8.5)로 한다. 보내기 하나의 시간 한도는 `SEND_TIMEOUT` 10초이고, 같은 파일이 보냈는지 모르는 실패를 낸 뒤의 시도는 `LONG_SEND_TIMEOUT` 25초다(답이 늘 12초쯤 걸리는 텔레그램에서도 두 번째에는 보낸 것으로 남아, 승인 요청의 버튼이 연결의 상태 파일에 적힌다). 버튼 응답의 답(알림과 메시지 고치기)은 `poll(..., quick=True, send_timeout_seconds=3)`(`BUTTON_TIMEOUT`)이라, 답마다 10초씩 걸려도 버튼 다섯 번 뒤의 `/halt`가 30초쯤 안에 실행된다. 받기의 `429`에서도 잠들지 않게 연결을 `max_rate_limit_retries=0`으로 만든다. 전에는 `429`마다 연결이 `retry_after`만큼(길어야 60초, 세 번까지) 잠들어, 한 고리의 `/halt`와 버튼이 수백 초 늦고 그 사이 꺼지면 받기 위치를 남긴 `/halt`가 사라질 수 있었다.
 - **보낼 함이 막히면 시각만 적는다**: 보낼 함의 메시지가 `TelegramNotSent`(텔레그램이 받지 않음)이고 `429`면 모든 보내기를 `retry_after`(없으면 5초, 길어야 `HOLD_LIMIT` 5분) 동안 멈춘다. `retry_after`가 한 시간이어도 5분 뒤에 다시 해 보므로 승인 요청은 만료 전에 다시 시도된다. 그 밖의 실패(`TelegramMaybeSent`: 시간 초과, 5xx, 끊김, 모양이 틀린 답, 또는 `400`이 아닌 4xx)는 5초부터 두 배씩 길어야 60초 동안 멈춘다. 그 파일과 뒤의 것은 남기고, 다음에 보낼 시각만 적은 뒤 그 고리는 기다리지 않고 받기로 간다. 그 시각 전의 고리는 보낼 함을 건너뛰고 받기와 명령만 한다. `400`은 지금처럼 `failed/`로 옮긴다.
 - **되풀이되는 실패는 뒤로 돌린다**: 같은 파일이 `429`와 `400`이 아닌 실패를 잇달아 `ROTATE_AFTER` 3번 내면 그 파일을 보낼 함의 맨 뒤로 돌리고(메모리에만, 다시 켜면 처음 차례), 그 파일만 따로 기다리게 한다(1분, 2분, 그 뒤 5분마다). 그동안 뒤의 파일은 차례대로 간다. 보냈을 수 있는 실패(`TelegramMaybeSent`)도 다시 보낸다: 승인 요청과 급락·실패 알림은 두 번 가더라도 놓치지 않는 쪽이다(S58).
-- **다시 보내는 횟수의 한도**: 닿았을 수 있는 같은 알림이 수십 번 가지 않게, 보냈는지 모르는 실패를 센다. 다만 그 파일의 앞 시도 뒤로 받기(`poll`)가 한 번이라도 성공했을 때만 센다(처음 시도는 마지막 받기가 성공했을 때). 인터넷이 끊긴 동안의 실패는 닿지 않았으므로 세지 않는다. 승인 요청은 횟수로 버리지 않고 만료까지 5분마다 보낸다(만료가 지나면 지금처럼 `failed/`). 그 밖의 알림은 센 수가 `MAYBE_SENT_LIMIT` 10번이 차면 한 시간마다(`SLOW_WAIT`)로 늦춰 보내고, 둔 날(KST, 파일 이름의 시각)의 끝과 둔 뒤 12시간(`KEEP_AT_LEAST`) 가운데 늦은 때가 지나면 `failed/`로 옮기고 오류 로그를 남긴다(밤늦게 둔 알림도 적어도 12시간은 보낸다). 텔레그램이 받지 않은 실패(`TelegramNotSent`)는 두 번 가지 않으므로 세지 않는다.
+- **다시 보내는 횟수의 한도**: 닿았을 수 있는 같은 알림이 수십 번 가지 않게, 보냈는지 모르는 실패를 센다. 다만 그 파일의 앞 시도 뒤로 받기(`poll`)가 한 번이라도 성공했을 때만 센다(처음 시도는 마지막 받기가 성공했을 때). 인터넷이 끊긴 동안의 실패는 닿지 않았으므로 세지 않는다. 승인 요청은 횟수로 버리지 않고 만료까지 5분마다 보낸다(만료가 지나면 지금처럼 `failed/`). 그 밖의 알림은 센 수가 `MAYBE_SENT_LIMIT` 10번이 차면 한 시간마다(`SLOW_WAIT`)로 늦춰 보내고, 둔 날(KST, 파일 이름의 시각)의 끝과 둔 뒤 12시간(`KEEP_AT_LEAST`) 가운데 늦은 때가 지나면 `failed/`로 옮기고 오류 로그를 남긴다(밤늦게 둔 알림도 적어도 12시간은 보낸다). 긴급 정지의 글은 14.11의 규칙을 따른다. 텔레그램이 받지 않은 실패(`TelegramNotSent`)는 두 번 가지 않으므로 세지 않는다.
 - **다시 이어지면 곧 보낸다**: 받기가 실패한 뒤 다시 성공하면 파일의 기다림(뒤로 돌린 파일)과 보내기의 멈춤(`429`로 멈춘 것은 빼고)을 지우고, 보내기는 다음 고리(곧바로 이어짐)에 맡긴다(한 고리에서 보낼 함을 잇달아 두 번 보내지 않음). 한 시간마다로 늦춘 파일의 기다림은 지우지 않는다: 받기가 자주 끊겼다 이어지면 같은 글이 여덟 시간에 수백 번 갈 수 있기 때문이다. 그래서 인터넷이 32분, 55분, 3시간 끊겨도 승인 요청과 알림은 다시 이어진 뒤 곧 한 번씩 간다.
 - **늦게 보내는 글의 만든 때**: 장중 알림의 글에는 `장중 알림 HH:MM`만 있고 날짜가 없다. 그래서 보낼 함에 둔 뒤 5분(`LATE_AFTER`)이 지나 보내는 글에는 끝에 `(만든 때 YYYY-MM-DD HH:MM KST, 늦게 보냄)`을 붙인다(첫 조각을 보낼 때 정한다).
 - **보낼 함의 시간 몫**: 한 고리에서 보낼 함에 쓰는 시간은 `OUTBOX_BUDGET` 15초까지이고 남은 것은 다음 고리에 보낸다. 긴 글과 아침 목록은 봇이 줄바꿈에서 조각(3500자까지)으로 나눠 하나씩 보내고, 조각 사이에서도 시간 몫을 본다. 보낸 조각의 수는 메모리에 두어 다음 고리는 남은 조각부터 보낸다(다시 켜면 처음부터, 두 번 갈 수 있음). 그래서 보내기가 막혀도 `/halt`는 늦어도 15초와 보내기 하나의 한도 뒤의 받기에서 실행된다.
@@ -2034,7 +2047,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 
 | 경로 | 쓰는 쪽 | 내용 |
 | --- | --- | --- |
-| `outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 매매 서비스 | 보낼 것 하나. `{"kind": "text", "text"}`, `{"kind": "confirmation", "request_id", "text", "expires_at"}`, `{"kind": "order_list", "request_id", "texts": [글…], "expires_at"}`(아침 목록, 13.5.2. 버튼 없이 글을 차례로 보낸다). 피드백을 켰을 때만 확인 요청에 `"supersedes": <앞 요청>`이 붙고, 목표가 바뀌어 다시 묻는 확인 요청에는 `"again": true`가 붙고(13.5.3), `{"kind": "close_confirmation", "request_id", "note"}`(그날의 버튼을 닫음, 13.11.2)가 온다. 다시 학습을 켰을 때만 글에 `"offer": "rollback"`(매매 서비스, 14.8.4)이나 `"buttons": [[[글, 값], …], …]`(봇 자신이 둠, 14.8.2)이 붙는다. 창구를 끈 봇은 두 칸을 보지 않고 글만 보낸다 |
+| `outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 매매 서비스 | 보낼 것 하나. `{"kind": "text", "text"}`, `{"kind": "confirmation", "request_id", "text", "expires_at"}`, `{"kind": "order_list", "request_id", "texts": [글…], "expires_at"}`(아침 목록, 13.5.2. 버튼 없이 글을 차례로 보낸다). 피드백을 켰을 때만 확인 요청에 `"supersedes": <앞 요청>`이 붙고, 목표가 바뀌어 다시 묻는 확인 요청에는 `"again": true`가 붙고(13.5.3), `{"kind": "close_confirmation", "request_id", "note"}`(그날의 버튼을 닫음, 13.11.2)가 온다. 다시 학습을 켰을 때만 글에 `"offer": "rollback"`(매매 서비스, 14.8.4)이나 `"buttons": [[[글, 값], …], …]`(봇 자신이 둠, 14.8.2)이 붙는다. 창구를 끈 봇은 두 칸을 보지 않고 글만 보낸다. 긴급 정지를 말하는 글에만 봇이 `"halts": {"paper": true}`(계좌마다 글이 말하는 켜짐, 볼 수 없다는 글이면 `null`)를 붙인다(14.11) |
 | `feedback/sent/<request_id>.json` | 봇 | 아침 목록을 다 보냈다는 표시 `{"request_id", "sent_at"}`. 매매 서비스가 주문 단계에서 있는지만 본다(13.5.2). |
 | `answers/<request_id>.json` | 봇 | 버튼 응답. `{"request_id", "decision": "approved"\|"rejected", "expired", "answered_at"}`. 처음 답만 남는다(연결이 두 번째 답을 무시한다). |
 | `failed/` | 봇 | 보낼 수 없는 것(틀린 모양, 만료, 텔레그램이 `400`으로 거절)을 옮겨 둔다. |
@@ -2042,6 +2055,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 | `retrain/told.json` | 봇 | 다시 학습의 창구를 켰을 때만(14.8.2). 보낼 함에 옮긴 알릴 일의 표시 |
 | `retrain/trouble.json` | 봇 | 다시 학습의 창구에 탈이 났을 때만(14.8.6). 알린 까닭과 때 |
 | `agents/outbox/`, `agents/sent/<id>.json`, `agents/failed/` | 봇과 그 자식 프로세스 | 에이전트 창구를 켰을 때만(14.7.3). 창구의 보낼 함, 주간 요약을 보낸 표시, 보내지 못한 것 |
+| `halt_seen.json` | 봇 | 긴급 정지에 대해 사용자가 아는 것(14.11). 정지가 한 번도 바뀌지 않았으면 없다 |
 | `bot_state.json` | 봇 | 연결의 상태 파일(받기 위치와 보낸 확인 요청) |
 | `bot.lock` | 봇 | 14.2의 잠금 |
 | `auto_request.json` | 봇 | `/auto off`·`/auto on`의 요청 하나(13.10). `{"enabled", "reason", "requested_at"}`(`requested_at`은 메시지의 보낸 시각). 끄기는 앞의 요청을 덮는다. 켜기는 처리되지 않은 끄기가 있으면 덮지 않고 넘기지 않는다. |
@@ -2431,7 +2445,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - 변수는 있는데 폴더가 없거나, 하나만 적었거나, 경로가 틀렸거나, 모의의 폴더와 같은 곳이거나, 안의 `outbox`·`answers`가 모의의 것과 이어져 있거나, 두 정지 파일이 같은 파일이어도 **봇은 뜬다.** 모의의 승인과 긴급 정지를 잃지 않기 위해서다. 무엇이 틀렸는지 모의의 보낼 함으로 한 번 알리고, 그 뒤의 `/halt`는 실전을 멈추지 못했다고 답한다.
 - 한 바퀴마다 두 폴더를 읽고 쓸 수 있는지 본다. 못 하게 되면 **한 번** 알리고, 다시 되면 이어서 하며, 또 막히면 또 한 번 알린다. 그동안 모의의 일은 그대로 한다. 실전의 답을 적을 수 없는 동안은 실전의 요청도 보내지 않는다.
-- 실전 폴더의 파일도 14.3처럼 보통 파일만 1MiB까지 읽고, 한 바퀴에 100개까지만 본다. 파일 하나나 쌓인 파일이 모의의 `/halt`를 늦추지 않게 하기 위해서다. 디스크 자체가 멈춘 때(끊긴 네트워크 디스크 따위)는 폴더를 보는 것도 멈추므로, 두 폴더는 이 컴퓨터의 디스크에 둔다.
+- 실전 폴더의 파일도 14.3처럼 보통 파일만 1MiB까지 읽고, 한 번에 100개까지만 고른다. **확인 요청을 먼저 고른다.** 보내지지 않는 글이 쌓여도 그날의 승인이 뒤에 묻히지 않게 하기 위해서다. 어느 파일이 확인 요청인지는 새것부터 한 번에 100개까지 읽어 이름으로 기억하고, 남은 것은 다음 바퀴에 읽는다. 파일 하나나 쌓인 파일이 모의의 `/halt`를 늦추지 않게 하기 위해서다. 디스크 자체가 멈춘 때(끊긴 네트워크 디스크 따위)는 폴더를 보는 것도 멈추므로, 두 폴더는 이 컴퓨터의 디스크에 둔다.
 
 **보내기.** 모의의 보낼 함을 먼저 보내고, 남은 시간 몫(14.2)으로 실전의 것을 보낸다. 되풀이되는 실패를 뒤로 돌리는 규칙은 같다.
 
@@ -2454,7 +2468,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `/halt [까닭]` | 두 계좌를 나란히 멈춘다. 한쪽이 실패하거나 느려도 다른 쪽은 한다. 모의를 멈춘 뒤 실전을 3초까지만 더 기다리고, 그때까지 확인하지 못하면 실전을 멈추지 못했다고 답한다(뒤늦게 멈출 수는 있다). 답은 `halt_answer`이고, 멈추지 못한 쪽이 있으면 컴퓨터에서 할 명령을 적는다. 실전은 파일이 정말 있는지 다시 본 것만 멈춘 것으로 센다. **두 계좌의 정지 파일이 링크를 풀어 같은 파일이면**(14.10) 모의는 멈추고 실전은 멈추지 못했다고 답한다. 모의를 풀 때 함께 풀리기 때문이다 |
+| `/halt [까닭]` | 두 계좌를 나란히 멈춘다. 한쪽이 실패하거나 느려도 다른 쪽은 한다. 모의를 멈춘 뒤 실전을 3초까지만 더 기다리고, 그때까지 끝나지 않으면 **아직 확인하지 못했다**고 답하고 컴퓨터에서 할 일을 함께 적는다. 실패가 확인된 "멈추지 못했어요"와 다르다. 정지는 뒤에서 계속하고, 켜진 것이 보이면 14.11이 알린다. 뒤늦게 실패로 끝나면 그것도 한 번 알린다. 앞의 정지가 아직 끝나지 않았는데 또 보내면 **앞의 결과를 이번 답으로 쓰지 않고**, 앞의 것이 끝난 뒤 정지를 새로 한 번 한다. 앞의 것이 멈춘 뒤에 누가 풀었을 수 있기 때문이다. 3초 안에 새 정지까지 끝나지 않으면 아직 확인하지 못했다고 답한다. 스레드는 하나이고, 기다리는 정지도 하나로 모은다(보낼 때마다 쌓이지 않게). 정지가 어떤 예외(`SystemExit`도)로 끝나도 멈추지 못한 것으로 답하고, 다음 `/halt`는 새로 멈춘다. 답은 `halt_answer`이고, 멈추지 못한 쪽이 있으면 컴퓨터에서 할 명령을 적는다. 실전은 파일이 정말 있는지 다시 본 것만 멈춘 것으로 센다. **두 계좌의 정지 파일이 링크를 풀어 같은 파일이면**(14.10) 모의는 멈추고 실전은 멈추지 못했다고 답한다. 모의를 풀 때 함께 풀리기 때문이다 |
 | `/resume` | 어느 쪽인지 묻고 아무것도 풀지 않는다 |
 | `/resume 모의` | 모의만 푼다. 두 정지 파일이 같은 파일이면 지우지 않고 거절한다. `/resume 실전`은 풀지 않고 컴퓨터에서 풀라고 답한다. 봇에는 실전의 정지 파일을 지우는 코드가 없다 |
 | `/auto off [까닭]` | 두 텔레그램 폴더에 끄기 요청을 둔다. 답은 `auto_off_answer`이고 꺼졌다고 하지 않고 맡겼다고 한다. 매매 서비스가 30초 안에 스위치에 옮긴다. 끄기 요청이 남아 있는 동안 매매 서비스는 새 회차를 부르지 않는다(13.10) |
@@ -2476,6 +2490,27 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - **두 계좌의 정지 파일을 견준다**([is_same_file](../../../src/roboframework/services/halt_place.py#is_same_file)). 폴더가 아니라 [halt_file_of](../../../src/roboframework/services/halt_place.py#halt_file_of)가 준 실제 파일끼리, 링크를 푼 자리로 본다. 아직 없는 파일도, 같은 폴더를 두 이름으로 붙인 것도 같은 것으로 본다. 같을 때의 봇의 일은 14.9의 표에 있다.
 - 켤 때 한 번만 보므로 도는 동안 고친 `halt_file`은 다시 켜야 알린다. 호스트와 컨테이너의 자리가 같은지는 17.5가 본다.
 - **시험**: [test_halt_place.py](../../../tests/unit/roboframework/services/test_halt_place.py)
+
+### 14.11 긴급 정지의 켜짐과 풀림을 알리기
+
+어디에서 누르든(앱, 컴퓨터의 명령, 다른 프로그램) 봇이 텔레그램으로 알린다(사용자 결정). 코드는 [halt_watch](../../../src/roboframework/services/halt_watch.py)의 [HaltWatch](../../../src/roboframework/services/halt_watch.py#HaltWatch)다.
+
+**엔진 API가 알리지 않고 봇이 파일을 본다.** 봇이 보는 정지 파일은 매매 서비스와 같은 폴더의 것이다. 그래서 알림이 왔다는 것은 앱의 정지가 봇의 폴더에 정말 닿았다는 뜻이기도 하다. 앱에서 멈췄는데 알림이 오지 않으면 `/halt`를 보낸다. 토큰을 쥔 프로세스가 봇 하나인 규칙(S46)도 그대로다. 봇이 여기서 하는 것은 보기뿐이고 정지 파일을 만들거나 지우지 않는다.
+
+- **언제 보나**: 한 바퀴의 끝마다([halt_round](../../../src/roboframework/services/telegram_service.py#BotLoop.halt_round)). 그 바퀴에 받은 `/halt`와 버튼을 모두 다룬 뒤라 정지와 승인이 늦어지지 않는다. 한 바퀴가 길어야 10초쯤의 받기라 알림도 그쯤 늦다. 받기가 끊겨도 보기는 하고, 이어지면 보낸다.
+- **보내기**: 봇의 보낼 함에 글로 둔다. 다시 보내기, 뒤로 돌리기, 늦은 글에 만든 때를 붙이기는 14.2와 같다. 두지 못하면(디스크가 가득 참) 다음 바퀴에 다시 한다. 어떤 실패도 고리를 멈추지 않는다.
+- **마지막에 가는 글이 지금과 맞게**: 보내기가 끊긴 동안 켜졌다 풀리면, 여러 번 실패해 뒤로 밀린 "켜졌어요"가 "풀렸어요"보다 늦게 갈 수 있다. 그래서 긴급 정지를 말하는 글은 보내기 직전에 정지 파일을 다시 보고, 글과 다르면 "지난 글이에요. 긴급 정지는 지금 풀려 있어요"를 붙인다. 볼 수 없으면 볼 수 없다고 붙인다. 차례를 지키는 것보다 이쪽이 낫다. 차례를 지키려고 막힌 글 뒤에 새 글을 세우면 풀림이 늦어진다. `429`로 보낼 함에 둔 `/halt`와 `/resume`의 답도 같다.
+- **그만 보내는 때**: 보냈는지 모르는 실패가 이어지면 14.2처럼 10번이 찬 뒤 한 시간마다로 늦춘다. 둔 날의 끝(적어도 12시간)이 지나면 말하는 계좌의 정지 파일을 다시 보고, **모두 지금 상태와 다른 지난 글이면 `failed/`로 옮긴다.** 상태가 바뀌었으면 바뀐 것을 말하는 새 글이 따로 있다. 지금 상태와 맞거나 볼 수 없으면 버리지 않고 하루에 한 번(`HALT_SLOW_WAIT`)으로 늦추고, 둔 뒤 7일(`HALT_KEEP`)이 지나면 그만 보낸다. 그때까지 열 번 넘게 닿았을 수 있는 글이다. 몇 번 보내 보지 않은 글은 지난 글이어도 버리지 않는다. 끊긴 동안 정지가 있었다는 것을 알아야 하기 때문이다. 늦춘 정지의 글이 다음 때를 기다리는 동안에는 에이전트의 창구(14.7.3)를 세우지 않는다.
+- **무엇이 바뀐 것인가**: 사용자가 아는 것을 `halt_seen.json`에 계좌마다 `{"halted", "mark", "unseen"}`으로 적고, 지금 본 것(`halt_state`)과 다르면 한 번 알린다. `mark`는 정지 파일의 고친 때와 크기다. 풀렸다가 그 사이에 다시 켜진 것은 새 정지로 알린다. 파일이 없으면 꺼짐을 아는 것으로 본다. 그래서 정지가 없는 날에는 이 파일도 글도 생기지 않는다.
+- **봇이 다시 켜질 때**: 적어 둔 것과 견준다. 앞에 알린 정지면 말하지 않고, 꺼져 있던 동안 켜졌거나 풀렸으면 알린다. `halt_seen.json`이 있는데 읽지 못하면(망가짐, 권한) 사용자가 무엇을 아는지 모르므로 켜져 있든 꺼져 있든 지금 상태를 한 번 알린다. 글을 먼저 두고 파일을 쓰므로 그 사이에 꺼지면 두 번 갈 수는 있어도 빠지지는 않는다.
+- **글**: 켜짐에는 누른 곳, 시각(KST), 까닭을 적는다. 누른 곳은 정지 파일의 `reason`이 `desktop`으로 시작하면 데스크톱 앱, `telegram`이면 텔레그램, 그 밖은 "컴퓨터의 명령이나 다른 프로그램"이다. 까닭은 한 줄로 펴고 계좌번호와 키처럼 보이는 글자를 실전의 글(`notify/live.py`)과 같은 가리기로 가린 다음 200자에서 자르며, 꾸밈 글자는 연결의 `send_text`가 글자 그대로 보이게 한다. 파일의 모양이 달라도(손으로 만든 빈 파일) 켜진 것으로 알리고 시각은 파일의 고친 때를 쓴다. 풀림은 파일이 없어지는 것이라 누가 풀었는지 남지 않는다. 봇이 안 시각만 적고, 직접 푼 것이 아니면 `/halt`를 보내라고 한다.
+- **겹치지 않게**: `/halt`와 `/resume`의 답으로 이미 말한 것은 알리지 않는다. 명령이 성공했고 **그 답을 정말 보냈거나 보낼 함에 둔 뒤에만** `halt_seen.json`에 바로 적는다. 답을 잃었으면 적지 않으므로 알림이 대신 간다(닿았는지 모르는 실패면 두 번 갈 수 있다). 적는 것은 답이 말한 것이지 파일의 지금 모습이 아니다. `/halt`가 켰다고 답한 직후에 풀려 파일이 이미 없어도 켜짐을 아는 것으로 적고, 다음에 볼 때 풀렸다고 알린다. 이미 다른 곳에서 켠 정지에 `/halt`를 보냈으면 그 정지는 따로 알린다. 다만 앞서 알린 바로 그 정지(`mark`가 같음)면 다시 알리지 않는다.
+- **앱의 정지와 `/resume`이 같은 바퀴에 오면** 그 정지는 알리기 전에 풀린다. 그래서 `/resume`은 풀기 직전에 파일을 보고, 아직 알리지 않은 텔레그램 밖의 정지였으면 답에 어디서 언제 왜 켰는지와 함께 풀렸다는 것을 한 줄 더한다.
+- `/halt`의 답이 실전을 멈췄다고 하지 못했는데 뒤늦게 멈췄으면 그것도 알린다.
+- **볼 수 없으면** 켜짐이나 풀림이라고 하지 않는다. 한도 파일을 읽지 못해 정지 파일의 자리를 모르는 것도 같다. 1분 넘게 이어지면 볼 수 없다고 한 번 알리고, 다시 보이면 지금의 상태를 알린다. 실전의 폴더가 막힌 것은 14.9가 이미 알리므로 여기서는 말하지 않는다.
+- **두 계좌**: 모의는 `[모의매매]`, 실전은 14.9의 폴더를 정했을 때만 `[실전매매]`로 따로 알린다. 14.1의 `ROBOFRAMEWORK_RISK_SETTINGS`가 없으면 모의의 정지는 보지 않는다.
+- **한계**: (1) 한 바퀴 안에 켜졌다 풀리면(보통 10초쯤, 연결이 나쁘면 더 길다) 봇이 보지 못해 알림이 없다. 켜진 줄을 모르고 지나간 것이라 멈춘 줄 아는 일은 없다. 다만 바로 그 사이에 `/status`로 켜짐을 본 사용자에게도 풀림을 알리지 못한다. `/resume` 직전의 보기와 풀기 사이의 짧은 틈도 같다. (2) 디스크가 가득 차 `halt_seen.json`을 쓰지 못하면 켜져 있는 동안은 메모리의 것으로 맞게 알리지만, 그대로 봇이 다시 켜지면 옛 파일을 믿는다. 같은 알림이 한 번 더 갈 수 있고, 켜짐을 알린 뒤 봇이 꺼져 있는 동안 풀렸으면 옛 파일이 꺼짐이라 **풀림을 알리지 못한다**. 디스크가 차기 전에 알리는 것은 8.7이 한다. (3) 텔레그램이 `400`으로 거절한 글은 14.2처럼 `failed/`로 가고 다시 알리지 않는다.
+- **시험**: [test_halt_watch.py](../../../tests/unit/roboframework/services/test_halt_watch.py)
 
 ## 15. 실시간 호가 서비스
 
@@ -2789,6 +2824,7 @@ uv run --extra api python -m roboframework.services engine-api check   # 떠 있
 - `run`은 확인이 되면 1의 환경 변수를 더한 환경으로 `python -m roboframework.api --host 127.0.0.1 --port <포트>`를 같은 프로세스에서 실행한다(`exec`). 그래서 앱이 띄운 프로세스가 곧 엔진 API이고, `SIGTERM`이 바로 닿는다. `--extra api`의 묶음이 없으면 엔진 API가 오류로 끝난다.
 - `--json`이면 띄우기 전에 아래의 JSON 한 줄을 쓴다. 글이면 첫 줄에 상태를, 할 일이 있으면 둘째 줄에 `-> <할 일>`을 쓴다(9절의 `engine_api`가 이 두 줄을 읽는다). `run`은 `.env`의 절대 경로를 `ROBOFRAMEWORK_ENGINE_ENV_FILE`로 넘기고, 자기 파이썬이 `current` 링크를 거친 것이면 그 링크만 푼다(19.2, 19.4).
 - JSON에는 아래의 칸 말고도 `stop_reach`와 `findings`가 있다(17.5).
+- `check --show-passed`는 JSON에 `passed`를 더한다. 엔진 API가 받을 환경 변수와, 넘기지 않아 기본 자리로 정해지는 경로(키 저장소, 열쇠, 세션, Docker 정리의 설정·기록, 단위 폴더)다. 까는 도구가 두 환경을 견줄 때 쓴다(19.3). 우리가 아는, 키가 아닌 이름(`KNOWN_NAMES`)만 값을 내고, 키나 모르는 이름은 있다는 것만 적는다.
 
 ```json
 {"state": "ready", "port": 8731, "token_file": "/home/me/RoboFramework/private/trading/api/token",
@@ -3170,7 +3206,7 @@ uv run python -m roboframework.services agents uninstall                        
 
 ## 19. 엔진 API를 앱과 따로 띄우기
 
-**19.6의 차례 1만 코드가 있다.** `run`이 `.env`의 경로를 넘기고 링크를 푼 자리로 띄운다. 이 절의 다른 명령과 단위 파일은 아직 없다. 17절의 방법은 앱이 저장소에서 `uv run … engine-api run`을 부른다. 설치한 앱(M7-T5)은 저장소도 `uv`도 모르므로 그렇게 띄울 수 없고, 이미 떠 있는 엔진 API에 붙기만 한다. 여기서는 그 엔진 API를 누가 어떻게 띄우는지 정한다. 저장소에서 켠 개발용 앱은 17절 그대로다.
+**19.6의 차례 1~4까지 코드가 있고, 진짜 컴퓨터에는 아직 깔지 않았다(차례 5).** 까는 도구는 [engine_service](../../../src/roboframework/services/engine_service.py)다. 17절의 방법은 앱이 저장소에서 `uv run … engine-api run`을 부른다. 설치한 앱(M7-T5)은 저장소도 `uv`도 모르므로 그렇게 띄울 수 없고, 이미 떠 있는 엔진 API에 붙기만 한다. 여기서는 그 엔진 API를 누가 어떻게 띄우는지 정한다. 저장소에서 켠 개발용 앱은 17절 그대로다.
 
 저장소와 `uv`가 없는 것은 **앱**이지 엔진이 도는 컴퓨터가 아니다. 매매 컨테이너를 띄우는 Ubuntu 컴퓨터에는 `.env`와 저장소가 이미 있다. 그래서 그 컴퓨터에 서비스 하나를 까는 것으로 충분하다.
 
@@ -3241,14 +3277,16 @@ WantedBy=default.target
 - **`KillMode=process`인 까닭.** 기본값은 서비스를 멈출 때 자식까지 끝낸다([systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)). 그러면 화면에서 시작한 Docker 정리가 지우다 멈춘다. 엔진 API는 꺼져도 정리 자식은 끝까지 돌게 정해져 있다(EngineApi.md 2.24). systemd 문서는 이 값을 권하지 않으므로 대가를 적는다: 엔진 API가 갑자기 죽으면 자료를 읽던 자식이 잠시 남을 수 있다. 정상으로 끌 때는 엔진 API가 그 자식들을 먼저 끝낸다.
 - **`NoNewPrivileges`와 snap의 docker.** snap으로 깐 `docker`는 켤 때 권한을 올리므로 이 속성 아래에서 돌지 않을 수 있다. 9절은 snap의 Docker를 이미 받지 않는다. 짐작하지 않고, 깔 때 같은 속성으로 돌려 본다(19.3의 2). 안 되면 속성을 빼지 않고 까는 것을 멈춘다.
 - `UMask=`는 정하지 않는다. 정지 파일처럼 매매 컨테이너가 읽는 파일의 권한이 앱이 띄운 때와 달라질 수 있어서다. 만들 때 두 방법의 파일 권한을 견주어 본다.
-- 값의 따옴표와 `%`는 18.6의 규칙을 따른다.
+- 값의 따옴표와 `%`는 18.6의 규칙을 따른다. 따옴표, 역빗금, `$`, 줄바꿈이 든 경로는 받지 않는다.
+- 글은 [UnitValues](../../../src/roboframework/services/engine_service.py#UnitValues)가 만들고, 깔린 단위에서 폴더·`.env`의 자리·포트·셸에서 온 값을 다시 읽는다. 지우는 이름에는 키의 이름도 넣는다. systemd가 물려받은 키가 엔진 API에 들어가지 않게 하기 위해서다.
 
 ### 19.3 명령, 업데이트, 로그, 끄기
 
 **저장소의 `.venv`를 쓰지 않고 따로 둔 파이썬 환경에서 돌린다.** 저장소는 날마다 고치는 중이고, `.venv`는 그 소스를 바로 가리킨다. 엔진 API는 요청마다 자식을 새로 띄우므로, 떠 있는 옛 코드와 고치다 만 새 코드가 섞인다. 켜는 때에 소스가 깨져 있으면 화면의 긴급 정지도 없다.
 
-- 자리: `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/engine/`(권한 700)에 환경 둘(`a`, `b`)과 지금 것을 가리키는 링크 `current`, 환경마다 만든 기록(커밋, 시각), 업데이트의 진행 기록 `update.json`, 바꾸기 전의 단위 파일 `unit.previous`, 잠금 파일 `update.lock`을 둔다. 단위 파일은 셸에서 정해진 이 폴더의 절대 경로를 적으므로 뒤에 `XDG_DATA_HOME`이 바뀌어도 같은 자리를 본다.
-- 만들기: 작업 폴더의 고치던 파일이 섞이지 않게 `git archive <커밋>`(기본 `HEAD`)을 임시 폴더에 풀고, 거기서 `uv sync --locked --no-dev --no-editable --extra api`를 쉬는 쪽에 한다. Rust 확장은 넣지 않는다. 없으면 엔진이 파이썬 코드로 돈다.
+- 자리: `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/engine/`(권한 700)에 환경 둘(`a`, `b`)과 지금 것을 가리키는 링크 `current`, 환경마다 만든 기록(커밋, 시각), 업데이트의 진행 기록 `update.json`, 바꾸기 전의 단위 파일 `unit.previous`, 잠금 파일 `update.lock`, 이 도구의 폴더라는 표 `roboframework-engine-folder`를 둔다. 단위 파일은 셸에서 정해진 이 폴더의 절대 경로를 적으므로 뒤에 `XDG_DATA_HOME`이 바뀌어도 같은 자리를 본다.
+- **남의 것을 지우지 않는다.** `install`(`--dry-run`도), `update`, `uninstall`은 무엇이든 바꾸거나 끄기 앞에 엔진 폴더를 본다. 폴더가 비어 있지 않은데 표가 없거나, 이름이 `roboframework/engine`이 아니거나, 가는 길에 링크가 있어 정해진 자리와 실제 자리가 다르거나, 다른 사용자의 것이면 멈춘다. 링크를 막는 까닭은 둘이다. 프로세스의 경로로 누가 이 폴더를 쓰는지 다 찾지 못하고, 지울 때 링크 너머의 폴더를 지운다. 깔린 채 멈췄으면 서비스만 끄는 명령도 알린다. `uninstall`은 표를 맨 뒤에 지운다. 도중에 끊겨도 다시 지울 수 있다.
+- 만들기: 작업 폴더의 고치던 파일이 섞이지 않게 `git archive <커밋>`(기본 `HEAD`)을 임시 폴더에 풀고, 거기서 `uv sync --locked --no-dev --no-editable --extra api`를 쉬는 쪽에 한다. Rust 확장은 넣지 않는다. 없으면 엔진이 파이썬 코드로 돈다. 커밋되지 않은 고침과 새 파일이 있으면 들어가지 않는 파일이 몇 개인지 말하고 그대로 한다. 이름은 말하지 않는다.
 - Docker 정리의 예약(16.3)은 부른 파이썬의 경로를 단위 파일에 적는다. 엔진 API가 `a`나 `b`로 뜨므로 그대로 적으면 다음 업데이트 뒤 옛 환경을 가리킨다. 그래서 `docker-cleanup enable`은 자기 파이썬이 엔진 폴더의 `a`나 `b`이면 `current`의 경로를 적는다(infra의 코드).
 
 | 명령 | 하는 일 |
@@ -3261,12 +3299,17 @@ WantedBy=default.target
 
 `install`, `update`, `uninstall`은 시작할 때 `update.lock`을 쥔다. 다른 것이 쥐고 있으면 기다리지 않고 아무것도 바꾸지 않은 채 끝난다. 둘이 함께 쉬는 쪽을 고쳐 쓰지 않게 하기 위해서다.
 
+- [run_cli](../../../src/roboframework/services/engine_service.py#run_cli)가 해석하고 [EngineTool](../../../src/roboframework/services/engine_service.py#EngineTool)이 한다. 실패는 [ToolError](../../../src/roboframework/services/engine_service.py#ToolError)의 까닭 한 줄과 종료 코드(확인이 막은 것은 17.3의 코드, 그 밖은 `1`)로 끝난다. 자리는 [Places](../../../src/roboframework/services/engine_service.py#Places)가 정한다. 바깥의 명령은 모두 [Runner](../../../src/roboframework/services/engine_service.py#Runner)([run_command](../../../src/roboframework/services/engine_service.py#run_command))로 부르고 셸을 쓰지 않는다. 떴는지 볼 때의 `/v1/health`는 [fetch_health](../../../src/roboframework/services/engine_service.py#fetch_health)가 프록시 없이 부른다.
+- 이 명령들은 **저장소에서, 저장소의 파이썬으로** 부른다(`uv run --extra api python -m roboframework.services engine-api install`). 부른 폴더의 저장소에서 커밋을 꺼내고 그 폴더의 `.env`를 쓴다. 엔진 폴더의 파이썬으로 부르면 자기가 쓰는 환경을 고치게 되므로 멈춘다.
+- 새 판의 단위 파일은 새 환경의 파이썬이 만든다(안에서만 쓰는 `engine-api unit`). 그래서 이 도구가 없는 옛 커밋으로는 깔거나 바꿀 수 없다. 만든 글의 폴더, 포트, 셸에서 온 값이 지금 것과 다르면 바꾸지 않는다.
+- `docker-cleanup enable`이 적을 파이썬은 [steady_python](../../../src/roboframework/services/engine_service.py#steady_python)이 정한다.
+
 **까는 차례**
 
-1. **토큰 파일의 잠금을 다른 엔진 API가 쥐고 있으면 멈춘다**(앱이나 사람이 띄운 것). 그대로 깔면 서비스는 `3`으로 되풀이만 하고, 확인할 때 남의 것이 답한다. 먼저 그것을 끄라고 알린다.
+1. **토큰 파일의 잠금을 다른 엔진 API가 쥐고 있으면 멈춘다**(앱이나 사람이 띄운 것). 그대로 깔면 서비스는 `3`으로 되풀이만 하고, 확인할 때 남의 것이 답한다. 먼저 그것을 끄라고 알린다. 포트를 다른 프로그램이 쓰는 때도 여기서 멈춘다. 포트는 1024~65535만 받는다. 그 아래는 보통의 사용자가 열지 못한다.
 2. 환경을 만든다. 그다음 새 환경의 `check`를 두 번 돌린다: 지금 셸에서, 그리고 단위와 같은 환경과 속성의 일회용 서비스(`systemd-run --user --wait --pipe --collect`에 `NoNewPrivileges=yes`, `Environment=`, `UnsetEnvironment=`, `WorkingDirectory=`를 똑같이 줌)에서.
 3. **두 결과를 통째로 견준다.** `state`, `container`, `stop_reach`, `settings`뿐 아니라 엔진 API에 넘길 환경 변수 전체, 그리고 넘기지 않아 기본 자리로 정해지는 것(키 저장소, 열쇠 파일, 세션 파일, Docker 정리의 설정과 기록)의 경로를 본다. `check`에 이것을 내는 선택(`--show-passed`)을 더한다. 다르면 다른 **이름**을 알리고 깔지 않는다. 같아도 종료 코드가 `0`이 아니면 깔지 않는다. 셸에만 있는 옛 값이 여기서 걸린다.
-4. 단위를 쓰고 `daemon-reload`, `enable --now`를 한 뒤 아래의 "떴는지 보기"를 한다. 실패하면 16.3처럼 되돌리고, 엔진은 깔기 전처럼 없다고 말한다.
+4. 단위를 쓰고 `daemon-reload`, `enable --now`를 한 뒤 아래의 "떴는지 보기"를 한다. 실패하면 16.3처럼 되돌리고, 엔진은 깔기 전처럼 없다고 말한다. 되돌리다 `disable`까지 실패하면 단위 파일을 남기고 끄는 명령을 알린다. 파일이 없으면 켜진 채의 서비스를 `status`가 깔려 있지 않다고 한다.
 5. 앱에 넣을 주소와 토큰 파일의 경로를 쓴다(토큰은 쓰지 않는다).
 
 **업데이트하는 차례**
@@ -3276,9 +3319,10 @@ WantedBy=default.target
 3. 쉬는 쪽을 비우고 새로 만든 뒤, 까는 차례의 2와 3을 새 환경으로 한다. 여기까지 실패하면 돌던 것은 그대로다.
 4. `current`를 거쳐 뜬 프로세스(예약이 돌린 정리)가 있으면 같은 말로 멈춘다. 링크가 바뀌면 그 프로세스가 뒤늦게 읽는 모듈이 새 것이 되기 때문이다. 이 확인과 5 사이에 예약이 막 시작되는 틈은 남는다. 그때는 그 정리 한 번이 실패할 수 있고 다음 예약에서 다시 한다.
 5. **단위의 모양이 달라졌는지 본다.** 새 환경의 코드가 만들 단위 파일과 깔린 것을 견준다. 다르면(새 판이 속성이나 지울 이름을 더한 때) 깔린 것을 `unit.previous`로 남긴다. 셸에서 온 값(`PATH`, `XDG_*`, `DOCKER_*`)과 포트, `.env`의 자리는 깔린 단위의 것을 그대로 쓴다. 3의 일회용 서비스도 이 새 모양으로 돌린다. `update.json`에 앞의 쪽, 새 쪽, 커밋, 단위를 바꾸는지를 쓰고 디스크에 내린 다음, 바꿀 때면 새 단위를 이름 바꾸기로 놓고 `daemon-reload`를 한 뒤, 새 링크를 만들어 이름 바꾸기로 `current`를 한 번에 바꾼다. 돌던 엔진 API는 풀린 자리로 떠 있어 영향이 없다.
-6. `systemctl --user restart` 한 번으로 끄고 켠다. 끄기와 켜기를 따로 부르지 않는다. 그 사이에 이 도구가 죽으면 엔진이 꺼진 채 남는다.
+6. `systemctl --user restart` 한 번으로 끄고 켠다. 끄기와 켜기를 따로 부르지 않는다. 그 사이에 이 도구가 죽으면 엔진이 꺼진 채 남는다. 바로 앞에 "지금부터 앱의 긴급 정지가 닿지 않는다. 보통 몇 초이고, 새 판이 뜨지 않으면 1~2분이다. 그 사이에 멈춰야 하면 텔레그램 `/halt`"라고 말한다.
 7. "떴는지 보기"를 통과하면 `update.json`과 `unit.previous`를 지우고 끝낸다. 앞의 쪽은 다음 업데이트까지 남긴다.
-8. 통과하지 못하면 링크를 앞의 쪽으로, 단위를 바꿨으면 `unit.previous`로 함께 되돌리고(`daemon-reload`) 다시 `restart`해 같은 확인을 한다. 통과하면 "업데이트하지 못했고 앞의 것이 돈다"며 실패로 끝난다.
+8. 통과하지 못하면 링크를 앞의 쪽으로, 단위를 바꿨으면 `unit.previous`로 함께 되돌리고(`daemon-reload`) 다시 `restart`해 같은 확인을 한다. 다시 띄우기 앞에 6과 같은 말을 한다. 통과하면 "업데이트하지 못했고 앞의 것이 돈다"며 실패로 끝난다.
+9. **6 앞에서 실패하면 도는 것을 끄지 않는다.** 디스크가 찼거나 `daemon-reload`가 실패한 때다. 앞의 것이 그대로 돌면 링크와 단위만 제자리로 돌리고 다시 띄우지 않는다. 그 되돌리기도 실패했으면 프로세스와 소켓, 토큰, `/v1/health`를 systemd에 묻지 않고 바로 본다. 돌고 있으면 "뜨지 않는다"거나 끄라고 하지 않고, 지금 돌고 앱의 긴급 정지도 되니 까닭을 고친 뒤 `--recover`를 하라고 말한다. `--recover`도 같다.
 
 **떴는지 보기.** `/v1/health`가 답하는 것만으로는 모자란다. 앞의 것이나 남의 엔진 API가 답했을 수 있다. 60초 안에 아래가 모두 맞고, 10초 뒤에도 같은 프로세스여야 한다.
 
@@ -3292,15 +3336,16 @@ WantedBy=default.target
 | --- | --- | --- |
 | 5 앞에서 도구가 죽음 | 돌던 것과 링크가 그대로. 쉬는 쪽만 반쯤 만들어짐 | 다시 `update`. 쉬는 쪽은 처음부터 만든다 |
 | 링크를 바꾼 직후(6 앞) 죽음 | 앞의 엔진 API가 계속 돌고 긴급 정지도 된다. 다시 뜨면 새 것이다 | `status`가 끊겼다고 알린다. `update --recover` |
+| 6 앞이나 되돌리는 도중에 디스크, systemd가 실패했고 엔진 API는 돎 | 도는 것과 긴급 정지는 그대로. 링크나 단위가 새 것일 수 있어 다시 뜨면 어느 판일지 모른다 | 도구가 돌고 있다고 말한다. 까닭을 고치고 `update --recover` |
 | 6 뒤에 죽음 | systemd가 새 것을 띄운다. 뜨지 않으면 60초마다 되풀이하고, 되돌릴 도구가 없다 | `update --recover` |
 | 8에서 되돌려도 뜨지 않음 | 링크는 앞의 쪽, 단위는 켜진 채 60초마다 되풀이. **화면과 화면의 긴급 정지가 없다** | 도구가 크게 알린다: 정지는 텔레그램 `/halt`로 한다, 까닭은 저널에 있다, 급하면 단위를 끄고 저장소에서 17절의 명령으로 띄운다. `update.json`은 남긴다. 다음은 `update --recover`이고, 그래도 안 뜨면 아래의 길로 빠져나온다 |
 
-`--recover`는 새 쪽으로 이미 떠 있으면 "떴는지 보기"를 하고, 통과하면 기록을 지운다. 그 밖에는 앞의 쪽으로 되돌리고 8을 한다. 앞의 쪽은 5를 지난 뒤로 고치지 않으므로 늘 온전하다. 단위 파일도 `unit.previous`가 있으면 함께 되돌린다.
+`--recover`는 새 쪽으로 이미 떠 있으면 "떴는지 보기"를 하고, 통과하면 기록을 지운다. 그 밖에는 앞의 쪽으로 되돌리고, 앞의 것이 이미 돌고 있으면 그대로 두고 아니면 8을 한다. 앞의 쪽은 5를 지난 뒤로 고치지 않으므로 늘 온전하다. 단위 파일도 `unit.previous`가 있으면 함께 되돌린다.
 
 **앞의 쪽도 뜨지 않을 때 빠져나오는 길.** 까닭이 코드가 아니라 `.env`, 디스크, Docker이면 어느 쪽으로도 뜨지 않는다. 그때 `--recover`가 늘 실패하고 `update.json`이 `update`를 막으면 갇힌다. 그래서 `--recover`는 앞의 쪽으로 되돌리는 데까지 하고 뜨지 않으면, 앞의 쪽과 단위가 제자리인지만 확인하고 `update.json`과 `unit.previous`를 지운 뒤 "되돌리기는 끝났고 엔진 API는 뜨지 않는다"와 마지막 종료 코드의 뜻을 말하며 실패로 끝난다. 그 뒤로는 끊긴 업데이트가 아니라 보통의 뜨지 않는 서비스다. 까닭을 고치면 60초 안에 저절로 뜨고, 코드가 까닭이면 `update --ref <고친 커밋>`을 할 수 있다. `update`는 돌던 것이 없어도 한다.
 
 - **자동 시작**: `default.target`에 걸려 사용자가 로그인하면 켜지고 마지막 로그인이 끝나면 꺼진다. 앱을 쓰는 동안에는 늘 로그인해 있으므로 이것으로 충분하다. 로그인 없이 켜 두는 `loginctl enable-linger`([설명](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html))는 이 사용자의 다른 예약(18절)까지 바꾸므로 하지 않는다(리드 결정).
-- **업데이트하는 동안**: 몇 초 동안 엔진 API가 없고 토큰이 바뀐다. 앱은 부를 때마다 토큰 파일을 새로 읽으므로(Desktop.md 4.3) 다시 붙는다. 그 사이의 정지는 텔레그램으로 한다. 매매 컨테이너는 건드리지 않는다. `api_version`이 올라가는 업데이트는 앱을 먼저 맞춘다.
+- **업데이트하는 동안**: 보통 몇 초 동안 엔진 API가 없고 토큰이 바뀐다. 새 판이 뜨지 않아 되돌리면 1~2분이다. 그동안 앱의 긴급 정지가 닿지 않는다. 앱은 부를 때마다 토큰 파일을 새로 읽으므로(Desktop.md 4.3) 다시 붙는다. 그 사이의 정지는 텔레그램으로 한다. 매매 컨테이너는 건드리지 않는다. `api_version`이 올라가는 업데이트는 앱을 먼저 맞춘다.
 - **`.env`를 고친 뒤**: `systemctl --user restart roboframework-engine-api`. 떠 있는 것은 옛 값을 쓴다.
 - **로그**: `journalctl --user -u roboframework-engine-api`. 켤 때의 JSON 한 줄(17.3)과 오류가 남는다. 폴더 경로는 있고 키와 토큰은 없다. 접근 로그는 끈 그대로다. 서비스가 뜨지 않은 까닭(`2`~`5`)도 여기와 `status`에 있다. 앱은 연결되지 않는다는 것만 안다.
 - **끄기**: `systemctl --user stop roboframework-engine-api`(이번만), `disable --now`(다음 로그인에도). 정상으로 끝나 토큰 파일을 지우고, 종료 코드가 `0`이라 저절로 되살아나지 않는다. 17.1의 `kill -TERM <번호>`도 같다. 앱을 닫아도 꺼지지 않는다.
@@ -3401,6 +3446,8 @@ mkdir -p -m 700 ~/.roboframework
 
 **17.5의 시험.** 가짜 docker와 가짜 `/proc`으로 표의 여섯이 저마다 `no`와 `5`인지, 심볼릭 링크, `tmpfs`로 덮음, 위험 관리 파일만 덮어 붙임, `bind`가 아닌 붙임, 컨테이너 둘 가운데 하나만 어긋남을 본다. `/proc`을 볼 수 없음, 보는 사이에 컨테이너가 바뀜, 데몬이 다른 컴퓨터, 망가진 위험 관리 파일은 `unknown`이어야 한다. 바른 기본 구성은 `yes`여야 한다. 통합 시험([test_mount_reach](../../../tests/integration/test_mount_reach.py))은 네트워크 없는 시험용 컨테이너로 바른 구성, 잠시 멈춤, 폴더를 옮기고 새로 만든 때, `tmpfs`, 다른 사용자의 컨테이너를 진짜로 보고 그 컨테이너만 지운다. 매매 컨테이너의 이름표를 붙이지 않는다. 붙이면 도는 앱의 확인이 시험용을 매매 컨테이너로 센다.
 
+**차례 4의 시험.** [test_engine_service](../../../tests/integration/test_engine_service.py)가 지금 작업 트리의 코드를 임시 저장소에 커밋하고 도구가 하는 그대로 환경을 만들어([Engine](../../../tests/integration/test_engine_service.py#Engine), [engine](../../../tests/integration/test_engine_service.py#engine), [started](../../../tests/integration/test_engine_service.py#started) 픽스처) 빈 포트에 띄운다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. docker가 없는 `PATH`로 띄워 도는 매매 컨테이너와 견주지 않는다. 패키지는 이 컴퓨터의 `uv` 보관함에서 먼저 찾는다. systemd는 부르지 않으므로 단위의 속성 아래에서 도는지는 차례 5에서 본다.
+
 **까는 도구의 시험.** 가짜 systemctl, 임시 폴더, 지어낸 프로세스로 한다.
 
 - 다른 엔진 API가 잠금을 쥔 채의 `install`과 `update`: 아무것도 바꾸지 않고 멈춘다.
@@ -3411,6 +3458,36 @@ mkdir -p -m 700 ~/.roboframework
 - 새 것이 뜨지 않으면 앞의 것으로 돌아간다. 되돌려도 뜨지 않으면 표의 넷째 줄대로 끝난다.
 - 차례의 단계마다 도구를 죽인 뒤: `current`가 늘 온전한 환경을 가리키고, `status`가 끊긴 것을 말하며, `--recover`가 끝낸다.
 - 고치던 파일이 새 환경에 들어가지 않는다. 까는 도중의 실패마다 단위 파일이 앞으로 돌아간다.
+- 다시 띄우기와 되돌리기의 바로 앞에 정지가 닿지 않는 동안을 말한다. 그 앞에서 디스크가 차거나 `daemon-reload`가 실패하면 도는 프로세스가 그대로이고, 뜨지 않는다고 하지 않는다.
+- 표 없는 폴더, 링크, 틀린 이름: 아무것도 지우거나 끄지 않는다. 커밋되지 않은 파일의 수, 포트의 양 끝, `disable`까지 실패한 깔기도 본다.
 - 단위의 모양이 달라진 업데이트: 새 단위로 뜨고, 실패하면 링크와 단위가 함께 돌아간다. 앞의 쪽도 뜨지 않으면 `--recover`가 기록을 지우고 끝나 다음 `update`를 할 수 있다.
+
+**진짜로 깔 때의 순서(차례 5).** 저장소에서 위에서부터 한다. 아래의 `engine-api`는 `uv run --extra api python -m roboframework.services engine-api`다. 하나라도 말한 대로 되지 않으면 거기서 멈춘다.
+
+1. **매매가 없는 때를 고른다.** 휴장일이나 그날의 매매가 끝난 저녁이다. 정지를 시험하므로 다음 매매까지 시간이 넉넉해야 한다.
+2. **텔레그램 `/halt`가 되는지 먼저 본다.** 깔고 바꾸는 동안 멈출 길은 이것뿐이다. `/halt`를 보내 멈췄다는 답을 받고, 해제한 뒤 풀렸는지 본다.
+3. 앱을 닫는다. 앱이나 사람이 띄운 엔진 API가 남아 있으면 `install`이 멈추고 알린다. 그때는 그것을 띄운 터미널에서 Ctrl+C로 끈다.
+4. `git status`와 `git log -1`로 깔 커밋을 확인한다. 커밋되지 않은 것은 들어가지 않는다.
+5. `engine-api install --dry-run`으로 단위 파일의 `.env` 자리, 포트, `PATH`를 읽는다.
+6. `engine-api install`. 끝에 나오는 주소와 토큰 파일의 경로를 적어 둔다.
+7. `engine-api status`에서 `active`, 로그인하면 켜짐, 커밋, 떠 있는 것이 "이 서비스"인지 본다. `journalctl --user -u roboframework-engine-api`에 오류가 없는지, 키와 토큰이 없는지 본다.
+8. 앱을 켜 6의 주소와 토큰 파일로 연결한다. 앱을 닫았다 다시 켜도 서비스가 그대로인지 본다.
+9. **앱에서 긴급 정지를 누르고 해제한다.** 텔레그램에서도 멈춘 것과 풀린 것이 보여야 한다. 해제를 빠뜨리면 다음 매매가 없다.
+10. 로그아웃했다 다시 로그인해 `status`를 본다. 늦게 붙는 디스크나 Docker가 있으면 1분쯤 뒤에 한 번 더 본다.
+11. `engine-api update`를 한 번 한다. 커밋이 같아도 된다. 다시 띄우기 앞의 말이 나오고, 쪽(`a`, `b`)이 바뀌고, 앱이 저절로 다시 붙는지 본다.
+12. **되돌리기를 일부러 일으킨다.** 확인은 통과하고 뜨지만 않는 커밋을 임시 작업 폴더에서 만든다. 지금 브랜치와 작업 폴더는 바뀌지 않는다. 1~2분 뒤 "업데이트하지 못했고 앞의 것이 돈다"로 끝나야 한다. `status`의 커밋이 11의 것이고 앱이 다시 붙는지 본다.
+
+    ```bash
+    folder=$(mktemp -d)
+    git worktree add --detach "$folder/broken" HEAD
+    echo 'raise SystemExit(1)' > "$folder/broken/src/roboframework/api/__main__.py"
+    git -C "$folder/broken" commit --no-verify -am "되돌리기 시험(버린다)"
+    uv run --extra api python -m roboframework.services engine-api update --ref "$(git -C "$folder/broken" rev-parse HEAD)"
+    git worktree remove --force "$folder/broken"
+    ```
+
+13. 마지막으로 텔레그램 `/status`로 정지가 풀려 있는지, 매매 컨테이너가 그대로 도는지 본다.
+
+그만두려면 어디서든 `engine-api uninstall`을 하고 앱에서 전처럼 엔진 API를 띄운다. `uninstall`이 멈추면 `systemctl --user disable --now roboframework-engine-api.service`로 서비스만 끈다. `.env`, 계좌 폴더, 키 저장소, 매매 컨테이너는 어느 쪽에서도 바뀌지 않는다.
 
 1과 2는 앱의 설치 패키지보다 먼저 되어 있어야 한다. 3이 늦어도 앱은 사람이 17절의 명령으로 띄운 엔진 API에 붙을 수 있다.

@@ -160,7 +160,7 @@
 | [live_permit](../../../src/roboframework/trading/live_permit.py) | 허가 파일과 `account.json`을 읽고 쓰고, 계좌의 확인값을 셈한다 |
 | [live_access](../../../src/roboframework/trading/live_access.py) | [LiveAccess](../../../src/roboframework/trading/live_access.py#LiveAccess): 허가, 계좌의 짝, 장부를 파일에서 물을 때마다 새로 읽어 [LiveGuard](EngineTrading.md#82-실전에서만-보는-것)에 답한다 |
 | [open_broker](../../../src/roboframework/trading/open_broker.py) | 증권사 연결을 만드는 함수 하나 |
-| [live_commands](../../../src/roboframework/trading/live_commands.py) | `live permit`, `live revoke` |
+| [live_commands](../../../src/roboframework/trading/live_commands.py) | `live permit`, `live revoke`, `live clear`(7.3) |
 
 **허가 파일의 모양.** 3.2의 칸에 `format`(`roboframework.live-permit`), `format_version`(1), `image`(번호를 읽은 이미지의 ID)를 더한다. 칸은 꼭 이것뿐이다.
 
@@ -277,6 +277,7 @@ python -m roboframework.trading live revoke
 | 증권사 쪽의 하루 한 번 | 증권사의 오늘 주문 가운데 우리 기록에 없는 것이 있으면 멈춘다. 기록이 지워졌거나 다른 곳에서 주문한 때를 막는다 | 같음 |
 | 거래일 | 휴장일 파일로 본다. 파일이나 그해가 없으면 거래일이 아니다 | 같음 |
 | 시간대 | 개장부터 개장 30분 뒤까지만 시작한다(지금 매매 서비스의 기준과 같음). 주문마다 다시 보아 개장 45분 뒤가 지나면 남은 주문을 내지 않는다 | 보지 않음 |
+| 스스로 잠근 것 | `stopped.json`이 있거나 읽을 수 없으면 돌지 않는다. 읽기와 매매를 따로 막는 표는 [7.3](#73-이상이-났을-때)에 있다 | 됨. 까닭을 말한다 |
 | 그 밖 | 허가(`sell`이면 매수를 모두 거절하고 목표가 현금이어야 함), 계좌의 짝, 장부, 스위치, 긴급 정지 | 같음(`read` 허가로 됨) |
 
 - 승인이 필요 없는 날(`run`의 보통 날, `sell`)에는 허가를 만든 것이 승인이다. 나머지 줄은 모두 그대로 본다. `sell`은 현금으로 바뀐 바로 뒤에도 묻지 않는다. 파는 것이 늦어지지 않게 하기 위해서다.
@@ -378,7 +379,7 @@ python -m roboframework.trading live revoke
 
 ### 6.1 장부의 코드
 
-[roboframework.trading.live_ledger](../../../src/roboframework/trading/live_ledger.py)가 장부를 쓰고 읽는다. 주문도, 조회도, 가리키는 파일을 바꾸는 일도 하지 않는다. 쓰는 함수를 부르는 명령(`live open`, `enter`, `repair` 등)은 9단계에서 만든다.
+[roboframework.trading.live_ledger](../../../src/roboframework/trading/live_ledger.py)가 장부를 쓰고 읽는다. 주문도, 조회도, 가리키는 파일을 바꾸는 일도 하지 않는다. 쓰는 함수를 부르는 명령(`live open`, `enter`, `rollback`, `leave`, `repair`)은 [7.5](#75-묶음을-바꾸는-명령)에 있다.
 
 | 함수 | 하는 일 |
 | --- | --- |
@@ -388,15 +389,15 @@ python -m roboframework.trading live revoke
 | [enter_change](../../../src/roboframework/trading/live_ledger.py#enter_change)`(folder, number, at=)`, [cancel_change](../../../src/roboframework/trading/live_ledger.py#cancel_change)`(folder, number, reason=, at=)` | `entered`, `cancelled` |
 | [record_length](../../../src/roboframework/trading/live_ledger.py#record_length)`(folder, experiment_id=, first_day=, account=, reason=, at=)` | `length`. 마지막 `length` 줄([TestedLength](../../../src/roboframework/trading/live_ledger.py#TestedLength))이 이미 그 1층이면 적지 않고 `False` |
 | [repair_ledger](../../../src/roboframework/trading/live_ledger.py#repair_ledger)`(folder)` | 쓰다 끊긴 것만 맞춘다. 깨진 장부와 끝맺지 않은 `planned`는 건드리지 않는다 |
-| [pointer_digest](../../../src/roboframework/trading/live_ledger.py#pointer_digest)`(document)`, [LiveChange.is_pointer](../../../src/roboframework/trading/live_ledger.py#LiveChange.is_pointer)`(document)` | 가리키는 파일의 해시와, 그 파일이 이 줄이 넣으려던 것인지. 회차의 견줌(5단계)과 `live repair`(9단계)가 함께 쓴다 |
+| [pointer_digest](../../../src/roboframework/trading/live_ledger.py#pointer_digest)`(document)`, [LiveChange.is_pointer](../../../src/roboframework/trading/live_ledger.py#LiveChange.is_pointer)`(document)` | 가리키는 파일의 해시와, 그 파일이 이 줄이 넣으려던 것인지. 회차의 견줌(3.4)과 묶음을 바꾸는 명령(7.5)이 함께 쓴다 |
 
 - **파일.** [LEDGER_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#LEDGER_FILE_NAME)(`bundles.jsonl`), [HEAD_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#HEAD_FILE_NAME)(`bundles.head.json`). 권한은 600이고 링크는 따라가지 않는다. 읽는 쪽도 장부를 잠그므로, 쓰는 가운데의 줄과 머리 파일 사이를 보지 않는다. 읽는 쪽은 잠금을 [READ_LOCK_SECONDS](../../../src/roboframework/trading/live_ledger.py#READ_LOCK_SECONDS)(5초)까지만 기다리고, 넘으면 모름(`LiveLedgerError`)이다. 다른 프로그램이 잠근 채 멈추어도 회차와 목표 만들기가 끝없이 서 있지 않게 하기 위해서다. 한 번 쓰는 일은 짧아 보통은 이 안에 풀린다. 쓰는 쪽은 한도 없이 기다린다.
 - **줄의 칸.** 표의 칸에 `number`(1부터), `previous`(앞줄의 `sha256`, 첫 줄은 0이 64개), `sha256`(그 칸을 뺀 줄의 해시)를 더한다. `planned`의 근거는 `month`(묶음)와 `reason`(현금) 가운데 하나만 있고 나머지는 `null`이다. `length`의 계좌는 `account`(`paper`, `live`)다. 이 코드가 쓰는 모양과 한 바이트라도 다르면 깨진 줄이다.
 - **쓸 때와 읽을 때의 규칙이 같다.** 맞지 않는 줄은 쓰지 않고 거절하고, 그런 줄이 있는 장부는 깨진 것이다.
   - `opened`는 첫 줄 하나뿐이다. `at`은 앞줄보다 앞설 수 없다.
-  - 끝맺지 않은 `planned`가 있으면 새 `planned`를 적지 않는다. `length`는 적는다.
+  - 끝맺지 않은 `planned`가 있으면 새 `planned`를 적지 않는다. `length`는 적는다. 하나만 다르다. **끝맺지 않은 현금은 새 현금의 `planned`가 대신한다.** 현금은 그만둘 수 없는데, 파일을 바꾸기 앞에 끊긴 채 날이 지나면 그 줄이 적어 둔 파일(바꾼 때가 듦)은 더 쓸 수 없어 길이 막히기 때문이다. 대신해도 현금으로 가던 뜻은 그대로이고, 끝맺기 앞에는 여전히 모름이다.
   - `from`은 적는 날의 뒤다. 07:00 앞에 적은 것만 그날일 수 있다. 묶음의 `from`은 앞서 들어간 것의 `from`보다 앞설 수 없다. 그래서 끝난 달의 답이 뒤에 적은 줄로 바뀌지 않는다.
-  - **물러나기는 앞날의 묶음에 막히지 않는다.** 현금의 `from`은 앞서 들어간 묶음의 `from`보다 앞선 날이어도 된다. 뒤에 들어간 것이 이기므로 아직 쓰이지 않은 그 묶음은 하루도 들어 있던 것이 아니고, 달마다의 답에도 나오지 않는다. 그 앞에 끝맺지 않은 다른 `planned`가 있으면 먼저 끝맺거나 그만둔다(`live leave`가 함께 한다. 9단계).
+  - **물러나기는 앞날의 묶음에 막히지 않는다.** 현금의 `from`은 앞서 들어간 묶음의 `from`보다 앞선 날이어도 된다. 뒤에 들어간 것이 이기므로 아직 쓰이지 않은 그 묶음은 하루도 들어 있던 것이 아니고, 달마다의 답에도 나오지 않는다. 그 앞에 끝맺지 않은 다른 `planned`가 있으면 먼저 끝맺거나 그만둔다(`live leave`가 함께 한다).
   - 묶음은 포트폴리오와 3층의 설정을 모두 알아야 한다. `leave`는 현금만 넣고, 현금으로 가던 `planned`는 그만두지 못한다.
 - **쓰다 끊긴 것.** 머리 파일은 장부를 열 때 0번으로 먼저 만들므로, 어느 줄에서 죽어도 "꼭 한 줄 앞섬"이나 "끝에 줄이 되지 못한 조각"이다. 둘 다 모름이고 `repair_ledger`가 맞춘다. 앞의 것은 머리 파일이 따라오게 하고, 조각은 줄이 된 적이 없으므로 버린다. 디스크가 가득 차 쓰지 못한 것도 `LiveLedgerError`이고, 장부는 앞의 상태 그대로이거나 이 둘 가운데 하나다. 장부의 끝이 잘린 것은 온전한 줄이 머리 파일보다 적어 조각과 갈린다.
 - **지금의 것.** [LiveLedger.current](../../../src/roboframework/trading/live_ledger.py#LiveLedger.current)는 마지막으로 들어간 것이다. 현금도 들고, 하나도 없으면 `None`이다. 끝맺지 않은 `planned`가 있으면 오류다.
@@ -437,12 +438,12 @@ python -m roboframework.trading live revoke
 
 | 끊긴 자리 | 그날의 회차 | 이으면 |
 | --- | --- | --- |
-| ① 뒤 | 끝맺지 않은 `planned`라 사지도 팔지도 않음 | ②부터 |
+| ① 뒤 | 끝맺지 않은 `planned`라 사지도 팔지도 않음 | ①부터. 새 현금의 `planned`가 앞의 것을 대신한다(6.1) |
 | ② 뒤 | 같음 | 파일의 해시가 맞으므로 ③부터 |
 | ③ 뒤, 앞의 허가가 `ask`나 `run`으로 남음 | 승인한 날만 판다(현금으로 바뀐 것도 묶음이 바뀐 것이라 `run`도 세 거래일은 승인). 목표가 현금이라 사는 주문은 없음 | ④. 그 뒤로는 승인 없이 팖 |
 | ③ 뒤, 쓸 수 있는 허가가 없음 | 팔지 않고 "아직 팔지 않았다"를 날마다 알림 | ④ |
 
-- 가리키는 파일을 바꾸지 않는 07:00~18:00에 치면 ④의 허가와 요청만 남기고 18:10의 살핌이 ①~③을 한다. 그날 아침의 주문이 아직이면 `/halt`를 먼저 보내라고 말한다.
+- 가리키는 파일을 바꾸지 않는 07:00~18:00에 치면 ④의 허가와 요청만 남기고 18:10의 살핌이 ①~③을 한다. 그날 아침의 주문이 아직이면 `/halt`를 먼저 보내라고 말한다. 요청은 7.5에 있다. 살핌이 없어도 18:00 뒤에 `live leave`를 다시 치면 된다.
 - 명령 `live rollback`은 버튼처럼 장부와 파일만 바꾼다. 앞이 현금이면 `live leave`를 치라고 말하고 끝난다.
 - **코드를 옛것으로**: 실전 컨테이너를 먼저 멈춘 뒤 바꾼다. 모의는 따로 된 구성이라 그대로 돈다.
 
@@ -454,6 +455,42 @@ python -m roboframework.trading live revoke
 - 회차 뒤의 조회 실패, 장 마감 뒤 체결 적기의 문제
 - 낸 주문 수나 금액이 그날의 판정과 다름, 승인한 목록에 없던 주문이 증권사에 있음
 
+**잠그는 코드.** [LiveStop](../../../src/roboframework/trading/live_stop.py#LiveStop)이 계좌 폴더의 `stopped.json`([AccountPaths.live_stop_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_stop_file))을 쓰고 읽는다. 회차와 `fills`가 주문 기록의 잠금 안에서 부른다. 회차 앞에서 틀린 계좌를 만난 것도 그 잠금을 얻어 적는다([lock_waiting](../../../src/roboframework/trading/live_stop.py#LiveStop.lock_waiting)). 다른 회차가 자기 표를 지우는 것과 겹치면 까닭이 함께 사라지기 때문이다. [LOCK_WAIT_SECONDS](../../../src/roboframework/trading/live_stop.py#LOCK_WAIT_SECONDS)(30초)까지 기다려도 얻지 못하면 잠금 없이라도 적는다.
+
+- **먼저 잠그고, 탈 없이 끝나면 푼다.** 진짜 회차는 `run_started` 앞에 `status`가 `running`인 파일을 만들고, 이상 없이 끝났을 때만 지운다. 그래서 전원이 나가거나, 프로세스가 죽거나, 디스크가 차서 까닭을 적지 못해도 잠긴 채 남는다. 먼저 만들지 못하면 증권사를 부르지 않고 `LIVE_REFUSED`다. 끝난 뒤 지우지 못한 것도 잠긴 것이다.
+- **파일이 있으면 잠긴 것이다.** 읽을 수 없는 것, 모양이 다른 것, 링크, 남이 쓸 수 있는 것도 같다. 잠겼으면 진짜 회차는 증권사를 부르지 않고 `LIVE_REFUSED`이며 그날의 한 번을 쓰지 않는다. 읽기는 된다(아래의 표). 처음 적은 **이상**을 남기고 뒤의 것으로 덮지 않는다. `running`은 이상이 아니라 끝나지 않았다는 표라서, 누가 건 것이든 진짜 이상이 나면 그 까닭으로 바꿔 적고 끝나지 않은 일의 이름을 글에 남긴다.
+- **잠그는 회차의 끝**: `JOURNAL_ERROR`, `WRONG_ACCOUNT`, `LIVE_ACCOUNT`, `INTERRUPTED`, `RECONCILE_STOPPED`(기록에 없는 오늘 주문도 이것이다), `PLACE_FAILED`, `CRASHED`. 상태가 무엇이든 주문 뒤에 본 다음도 잠근다: 낸 주문이 판정을 지난 것과 다름, 증권사가 받자마자 거절한 주문, 뒤의 계좌 조회 실패, **주문 뒤에 다시 읽은 오늘 주문**에 기록에 없는 것이 있거나 읽지 못함.
+- **잠그지 않는 것**: 긴급 정지, 꺼진 스위치, 허가·승인·거래일·한도의 거절, 주문 앞의 조회 실패와 계좌 상태·자금 배분의 실패. 주문이 나가지 않았고 다음 회차가 처음부터 다시 본다. **목표의 묶음이 장부와 다르거나 장부를 모르는 것**(4.2의 3)도 `WRONG_ACCOUNT`지만 잠그지 않는다. 새 묶음의 첫날 앞이나 끊긴 바꾸기처럼 보통 있는 일이고, 회차마다 다시 본다. 목표 파일의 계좌 이름이 다른 것과 키가 다른 계좌의 것은 잠근다.
+- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 모의의 폴더를 잘못 가리킨 때다. 그때도 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
+- **체결 적기**(`fills`)도 먼저 잠그고 시작한다. 실전에서는 그날의 주문을 모두 읽어 기록의 `placed` 줄과 양쪽으로 견주는 것을 더한다([9.9](EngineTrading.md#99-체결-내역)). 문제가 하나라도 있거나 기록이 깨졌으면 까닭을 적는다. **증권사를 읽지 못했으면 `running`인 채 남고, 같은 날의 `fills`를 다시 해서 문제 없이 끝나면 풀린다.** 매매 서비스가 되풀이해 부르므로 잠깐 끊긴 것에 사람을 부르지 않기 위해서다. 끝내 읽지 못하면 사람이 풀 때까지 잠겨 있다. **저절로 풀리는 것은 읽지 못한 것뿐이다.** 읽지 못한 날이 둘이면 `run_id`에 둘을 빈칸으로 이어 적고, 둘을 모두 다시 해야 풀린다. 읽다가 이미 찾은 문제가 있으면 나머지를 읽지 못했어도 그 문제로 잠근다. `fill` 줄만 적고 끊긴 앞의 시도가 있을 수 있으므로, 끝에 기록에서 그날의 합친 체결 수량을 모두 다시 셈해 `overfilled`를 찾는다. 회차가 잠근 것은 `fills`가 풀지 않는다. `fills`를 아예 부르지 않은 날은 이 잠금이 알지 못하고, 다음 회차의 맞춰 보기가 본다.
+- 잠근 회차의 결과에는 `stopped`(까닭)가 붙고 종료 코드는 1이다([9.6](EngineTrading.md#96-회차-결과-파일)). `status`는 실전이면 `live stop:` 줄을 보인다.
+
+```json
+{"format": "roboframework.live-stop", "format_version": 1, "account": "live", "at": "2027-01-04T09:00:12+09:00",
+ "run_id": "2027-01-04-daily", "status": "place_failed", "message": "order 20270104-daily-001 failed: BrokerError"}
+```
+
+**읽기와 매매를 따로 막는다**(사용자 결정). 이상이 생겨도 까닭을 찾으려면 계좌를 보아야 하므로 매매만 막는다. 증권사를 부르지 않는 `status`는 어느 때나 된다.
+
+| 막는 것 | 조회(`fills`, 받아들이기) | 시험 회차 | 주문 |
+| --- | --- | --- | --- |
+| 긴급 정지 | 됨 | 계좌를 읽고 목록까지 만든다. 주문은 모두 거부로 보이고 `HALTED`다 | 안 됨 |
+| 꺼진 스위치 | 됨 | 안 됨. 계좌를 읽지 않고 `AUTO_OFF`다 | 안 됨 |
+| 스스로 잠그기 | 됨 | 됨. 잠겨 있어 주문이 나가지 않는다는 말과 까닭을 메시지에 적는다 | 안 됨 |
+| 허가 없음 | 안 됨. 키도 읽지 않는다 | 안 됨 | 안 됨 |
+| 허가의 기간이 지남(앞도) | 안 됨 | 안 됨 | 안 됨 |
+
+- **잠긴 동안 증권사 연결은 `read`로만 열린다.** 허가가 `ask`, `run`, `sell`이어도 [LiveAccess.order_level](../../../src/roboframework/trading/live_access.py#LiveAccess.order_level)이 `read`를 준다. 회차를 거치지 않고 주문을 부르는 코드가 있어도 연결이 보내지 않는다. 회차 자신도 주문마다 잠금을 다시 본다. 막는 자리가 둘이다.
+- 도는 회차도 `running`으로 잠겨 있다. 주문할 수 있는 것은 **그 표를 만든 바로 그 프로세스의 회차**뿐이다([LiveStop.order_refusal](../../../src/roboframework/trading/live_stop.py#LiveStop.order_refusal)). 죽은 회차가 남긴 표, `fills`의 표, 다른 일의 이름이 더해진 표로는 주문하지 못한다.
+- 시험 회차의 종료 코드와 상태는 잠기지 않은 때와 같다. 시험 회차, 조회, 받아들이기가 잘 되어도 이상의 잠금은 풀리지 않는다. 기록이 깨졌거나 끝나지 않은 회차가 있으면 시험 회차도 그 까닭으로 멈춘다.
+
+**푸는 명령.** `python -m roboframework.trading live clear --reason <까닭>`. 다른 `live` 명령처럼 터미널에서만 되고, `ROBOFRAMEWORK_ACCOUNT=live`, 계좌 폴더, 실전 장부의 폴더가 정해져 있어야 한다. 아니면 아무것도 만들지 않고 1로 끝난다.
+
+- 주문 기록을 읽을 수 없거나, 다른 계좌의 것이거나, 끝나지 않은 회차가 있으면 풀지 않는다. 풀어도 바로 다시 잠기기 때문이다. 계좌를 다시 받아들이면 끝나지 않은 회차가 정리된다. 받아들이기는 잠겨 있어도 된다.
+- 잠근 파일의 내용과 푼 까닭을 `live_clears.jsonl`([AccountPaths.live_clears_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_clears_file))에 한 줄로 남긴 뒤 지운다. 남기지 못하면 풀지 않는다. 지운 뒤 다시 보아 여전히 잠겨 있으면(폴더에 다른 사용자의 쓰기 권한이 있는 때 등) 풀었다고 하지 않고 1로 끝난다.
+- **긴급 정지, 스위치, 허가는 건드리지 않는다.** 그 가운데 아직 주문을 막는 것을 하나씩 말한다. 잠겨 있지 않으면 그렇게 말하고 0이다.
+- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)이다.
+
 사람이 하는 차례다.
 
 1. **`/halt`를 보낸다.** 까닭을 찾기 앞에 먼저 한다.
@@ -462,7 +499,7 @@ python -m roboframework.trading live revoke
 4. 아니면 기록을 **치우거나 고치지 않고** 폴더째 복사해 둔다. 리드가 그것으로 까닭을 찾는다.
 5. 보유를 그대로 둘지, 앱에서 팔지 정한다. 모르겠으면 그대로 두고 매매만 멈춘다.
 6. 까닭을 고치고, 같은 고장을 가짜 증권사의 시험으로 더한다.
-7. 계좌를 다시 받아들이고 `live clear`를 한 뒤 긴급 정지를 푼다. 실전의 스위치도 켜져 있는지 본다. 허가는 `ask`로 낮추고 승인한 날을 처음부터 다시 센다.
+7. 계좌를 다시 받아들인다. **`live clear`는 그날의 `fills`가 끝난 뒤에** 한다. 앞에 풀면 그날의 체결에서 찾을 이상을 보지 않고 푼 것이 되고, `fills`가 같은 까닭으로 다시 잠근다. 그 뒤 긴급 정지를 푼다. 실전의 스위치도 켜져 있는지 본다. 허가는 `ask`로 낮추고 승인한 날을 처음부터 다시 센다.
 
 같은 이상이 두 번 나거나 까닭을 찾지 못하면 허가를 없애고 모의로만 돌린다. 누적 손실 한도에 닿은 것은 고장이 아니지만 매수가 멈추고, 계속할지 사용자가 정한다.
 
@@ -484,6 +521,60 @@ python -m roboframework.trading live revoke
 | `max_price_deviation` | 5% | 5% | 지정가 주문에만 듣는다. 엔진은 시장가만 낸다 |
 
 - 실제 손실을 확실히 묶는 것은 한도가 아니라 **계좌에 넣은 돈**이다. 미수와 신용을 쓰지 않고 공매도하지 않으므로, 잃을 수 있는 가장 큰 금액은 넣은 돈이다.
+
+### 7.5 묶음을 바꾸는 명령
+
+[live_change](../../../src/roboframework/trading/live_change.py)가 장부와 가리키는 파일을 함께 바꾼다. 증권사를 부르지 않고, 허가와 정지와 스위치를 바꾸지 않는다. `live leave`의 허가는 [live_commands](../../../src/roboframework/trading/live_commands.py)가 만든다. 가리키는 파일은 `write_live_pointer`([실험 설계 5.6.6](Experiments.md#566-실전-계좌의-목표))로만 바꾼다.
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `live open` | 장부를 연다(`opened` 한 줄). 첫 허가의 조건이라 계좌 폴더는 보지 않는다 |
+| `live enter --month <달> --paper-trading-dir <폴더>` | [enter](../../../src/roboframework/trading/live_change.py#enter). 5.1의 1~3을 다시 보고 묶음을 넣는다. 모의의 계좌 폴더는 인자로 준다. 실전의 환경 변수에는 모의의 자리가 없기 때문이다 |
+| `live rollback` | [roll_back](../../../src/roboframework/trading/live_change.py#roll_back). 바로 앞의 묶음을 다시 넣는다 |
+| `live leave --reason <까닭> [--image] [--max-account-value] [--until]` | [leave](../../../src/roboframework/trading/live_change.py#leave) 뒤 `sell` 허가. 세 인자를 주지 않으면 앞 허가의 이미지와 금액, 오늘부터 30일을 쓴다. 앞 허가를 읽을 수 없으면 `--image`와 `--max-account-value`를 달라고 말한다 |
+| `live repair` | [repair](../../../src/roboframework/trading/live_change.py#repair). 쓰다 끊긴 줄을 맞추고 끝맺지 않은 바꾸기를 끝맺는다 |
+
+**모두에 같은 것.**
+
+- 터미널에서만 된다. `ROBOFRAMEWORK_ACCOUNT=live`, 장부의 폴더(`ROBOFRAMEWORK_LIVE_LEDGER_DIR`)와 그 안의 장부, 가리키는 파일의 폴더(`ROBOFRAMEWORK_LIVE_POLICY_POINTER`), 실전의 계좌 폴더(`account.json`이 있음) 가운데 하나라도 없으면 **아무것도 만들지 않고** 거절한다([open_desk](../../../src/roboframework/trading/live_change.py#open_desk)). 까닭은 [NotChanged](../../../src/roboframework/trading/live_change.py#NotChanged)다.
+- 두 명령이 겹치지 않게 장부의 폴더를 잠근다. 다른 명령이 쥐고 있으면 기다리지 않고 거절한다.
+- `at`과 `changed_at`은 바꾸는 바로 그때의 시각이다. 07:00~18:00이면 장부에 적기 앞에 거절한다. `from`은 그날 뒤의 첫 거래일이다. 물러나기는 달력을 읽지 못해도 막지 않고 달력의 날로 적는다.
+- 끝날 때 아직 주문을 막는 것(잠금, 정지, 스위치, 허가)을 하나씩 말한다.
+
+**바꾸기의 사이.** 차례는 `planned` → 가리키는 파일 → `entered`다. 어디서 끊겨도 장부에 끝맺지 않은 `planned`가 남아 모름이고, 주문하지 않는다.
+
+| 끊기거나 실패한 자리 | 명령이 하는 일 | `live repair`가 하는 일 |
+| --- | --- | --- |
+| 파일을 바꾸지 못했고, 다시 읽은 파일이 새것이 아님. 묶음 | `cancelled`를 적고 1로 끝난다. 앞 묶음이 그대로다 | (죽었으면) `cancelled` |
+| 같음. 현금 | 끝맺지 않은 채 두고 1로 끝난다. 현금은 그만둘 수 없다 | 현금을 다시 넣는다. 07:00~18:00에는 거절 |
+| 파일이 새것이거나 읽을 수 없어 모름 | 끝맺지 않은 채 두고 1로 끝난다 | 새것이면 `entered`(낮에도 됨). 파일을 열지 못하면 거절 |
+| 파일은 바꿨고 `entered`를 적지 못함 | 1로 끝난다 | `entered` |
+
+- 끝맺지 않은 것이 없는데 가리키는 파일이 장부의 지금 것과 다르면 `repair`는 고치지 않고 1로 끝난다. 백업에서 셋을 함께 되살리거나 `live leave`를 친다. 그동안 회차는 주문하지 않는다(4.2의 3).
+
+**`enter`가 보는 것.** [check_entry](../../../src/roboframework/trading/bundle_month.py#check_entry)가 모의의 기록으로 답하고([EntryCheck](../../../src/roboframework/trading/bundle_month.py#EntryCheck)), 하나라도 아니거나 모르면 까닭을 모두 말하고 거절한다.
+
+- 그달이 이번 달의 바로 앞 달이고, 굳혔고, 결과가 `met`이고, 굳힌 것이 지금 다시 센 것과 다르지 않다. 모의가 받아들인 달부터 그달까지 모두 굳혔다.
+- 모의의 가장 최근 거래일의 목표가 그달과 같은 묶음이고 모든 날로 배운 것이며, **그 파일의 자격을 지금의 판으로 다시 보아도** 있다.
+- 지금 장부의 묶음에서 바뀐 층이 그달에 센 것과 같다. 이미 들어 있는 묶음은 거절된다. 물러나 현금이면 넣는 것은 다시 처음 묶음이다. 그래서 **처음 묶음으로 센 달이면, 그 달로 넣었다가 물러난 묶음도 같은 달을 근거로 다시 넣을 수 있다**(7.2의 "다시 켤 때"). 다른 조건은 모두 다시 보고, `sell` 허가로는 안 되므로 새 허가가 먼저다. 그 달이 가장 최근에 끝난 달이 아니게 되면 다음 달로 센다. 실전에 묶음이 들어 있던 달(물러난 달도 듦, 6.1)은 처음 묶음으로 센 것이 아니어서, 물러난 뒤에는 그 달로 넣을 수 없다. 묶음이 하루도 들어 있지 않은 달부터 다시 처음 묶음으로 센다.
+- 지금 실전의 묶음이 없으면(처음이나 현금) 첫 받아들이기를 마쳤고 오늘 쓸 수 있는 허가가 있어야 한다(5.3).
+- 끝맺지 않은 바꾸기나 물러나기의 요청이 있으면 거절한다.
+- **지금 넣을 수 있는 3층은 배우지 않는 규칙(`equal_weight`)뿐이다.** 가리키는 파일은 운용 시도의 강화학습 정책을 가리킬 수 없고, 다시 배운 정책은 다시 학습의 (나)가 넣는다.
+
+**`rollback`.** 장부의 바로 앞 것을 넣었던 파일을 가리키는 파일의 `previous/`에서 찾아(`is_pointer`) `changed_at`과 `planned`만 새로 적는다. 앞이 현금이거나 없으면 `live leave`를 치라고 말한다. 지금이 현금이거나 이미 되돌린 것이면 거절한다. 묶음의 자격은 다시 보지 않는다. 목표를 만들 수 있는 짝인지(1층의 자격도 듦)는 `write_live_pointer`가 보고, 아니면 바꾸지 않는다.
+
+**`leave`.**
+
+- 맨 먼저 키의 확인값이 `account.json`의 것인지 보고 끝 네 자리를 묻는다. 묶음의 자격과 달은 보지 않는다.
+- 쓰다 끊긴 장부를 맞춘다. 끝맺지 않은 묶음은 파일을 보고 끝맺거나 그만둔다. 그 뒤 현금을 넣는다. 이미 현금이고 파일도 맞으면 `sell` 허가부터 한다. 넣은 적이 없으면 물러날 것이 없다고 말하고 끝난다.
+- **허가를 만들지 못해도 장부와 파일은 현금이다.** 무엇이 됐고 무엇이 남았는지 말하고 1로 끝난다. 연습(11단계)을 보는 코드가 없는 지금은 늘 이렇게 끝난다.
+- **낮의 요청.** 장부의 폴더에 [LEAVE_REQUEST_FILE](../../../src/roboframework/trading/live_change.py#LEAVE_REQUEST_FILE)(`leave.request.json`: 때와 까닭)을 남긴다. 저녁의 살핌이 [finish_leave](../../../src/roboframework/trading/live_change.py#finish_leave)를 부르면 ①~③을 하고 지운다. 터미널이 없어도 되고, 요청이 없으면 아무것도 하지 않는다. 사람이 마음을 바꾸면 18:00 앞에 파일을 지운다. 살핌에 잇는 것은 infra의 몫이다.
+
+- **가리키는 파일 때문에 실패하면**(링크, 읽거나 쓸 수 없음, 디스크가 참) 그 파일의 자리와 함께, 먼저 고친 뒤 `live leave`를 다시 치라고 말하고 지금 멈추려면 텔레그램으로 `/halt`를 보내라고 말한다. 고치지 않고 다시 치면 같은 자리에서 다시 실패하기 때문이다. 바꾸는 사이에 07:00이 되어 실패한 것이면 18:00 뒤에 다시 치라고 한다.
+
+**`repair`가 하는 말.** 쓰다 끊긴 줄을 맞췄으면 지금 실전에 든 것(묶음의 첫날과 1층, 현금, 없음)을 함께 말한다. 버린 조각이 무엇이었는지는 알 수 없다. 그래서 지금 든 것이 묶음이면, 물러나던 중이었으면 `live leave`를 다시 치라고 말한다. 그 뒤에 실패해도 맞춘 것을 함께 말한다.
+
+시험은 [trading/test_live_change](../../../tests/unit/roboframework/trading/test_live_change.py)다.
 
 ## 8. 만드는 단계
 

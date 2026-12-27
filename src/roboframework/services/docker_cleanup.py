@@ -766,8 +766,11 @@ def run_cli(
         return _preview(stream, as_json, settings, runner)
     if action == "run":
         return _run(stream, as_json, settings, paths, runner, clock)
+    # 따로 둔 엔진의 파이썬이면 업데이트 뒤에도 맞는 자리를 적는다(19.3).
+    from roboframework.services.engine_service import steady_python
+
     files = ScheduleFiles.build(
-        settings, paths, python=python, working_dir=working_dir or Path.cwd()
+        settings, paths, python=steady_python(python), working_dir=working_dir or Path.cwd()
     )
     try:
         if action == "enable":

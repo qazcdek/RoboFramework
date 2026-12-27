@@ -78,6 +78,13 @@ OPTIONAL_NAMES = (*MODEL_NAMES, *SERVICE_SECRET_FILES)
 COMPARED = (TRADING_DIR, TARGETS_DIR, RISK_DIR, RISK_NAME, DATA_DIR)
 # 어느 .env로 떴는지 엔진 API에 알린다. `/v1/engine-check`가 같은 파일로 다시 견준다(19.4).
 ENGINE_ENV_FILE = "ROBOFRAMEWORK_ENGINE_ENV_FILE"
+# 엔진 API가 읽는, 키가 아닌 이름. `check --show-passed`는 이것의 값만 낸다(19.3).
+KNOWN_NAMES = (
+    *COMPARED, RISK_SETTINGS, *OPTIONAL_NAMES, *PASSED_PATHS, *PASSED_TEXT, ENGINE_ENV_FILE,
+    "ROBOFRAMEWORK_ACCOUNT", "ROBOFRAMEWORK_DOCKER_CLEANUP_LOG", "ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS",
+    "ROBOFRAMEWORK_LLM_DIR", "ROBOFRAMEWORK_TRADE_GATE_DIR",
+)  # fmt: skip
+_ENGINE_PREFIXES = ("ROBOFRAMEWORK_", "SUPABASE_", "KIS_", "TELEGRAM_", "DART_", "DATA_GO_KR_", "GEMINI_")
 DAEMON_OFF_MARKS = ("Cannot connect to the Docker daemon", "Is the docker daemon running")
 
 
@@ -512,6 +519,7 @@ def run_cli(
     is_port_free: Callable[[int], bool] = port_free,
     python: str = sys.executable,
     proc: Path = Path("/proc"),
+    show_passed: bool = False,
     out: TextIO | None = None,
 ) -> int:
     """`engine-api check|run`을 돌려 종료 코드를 돌려준다.
@@ -544,6 +552,13 @@ def run_cli(
         stop_reach=plan.stop_reach,
         findings=[{"code": code, "reach": reach} for code, reach in plan.findings.items()],
     )
+    # 셸의 모델 화면 값과 나눈 키 파일 경로는 확인한 것(api_environment)만 넘긴다.
+    inherited = {name: text for name, text in environ.items() if name not in (*OPTIONAL_NAMES, ENGINE_ENV_FILE)}
+    environment = {**inherited, **plan.api_environment()}
+    if env_file is not None:
+        environment[ENGINE_ENV_FILE] = os.path.abspath(env_file)
+    if show_passed:
+        body["passed"] = _passed(environment, plan.trading_dir)
     if plan.problems:
         body["state"] = "mismatch"
         return _emit(stream, as_json, body, EXIT_MISMATCH)
@@ -559,14 +574,35 @@ def run_cli(
     if action == "check":
         return EXIT_OK
     stream.flush()
-    # 셸의 모델 화면 값과 나눈 키 파일 경로는 확인한 것(api_environment)만 넘긴다.
-    inherited = {name: text for name, text in environ.items() if name not in (*OPTIONAL_NAMES, ENGINE_ENV_FILE)}
-    environment = {**inherited, **plan.api_environment()}
-    if env_file is not None:
-        environment[ENGINE_ENV_FILE] = os.path.abspath(env_file)
     argv = [_settled_python(python), "-m", "roboframework.api", "--host", HOST, "--port", str(port)]
     execute(argv, environment)
     return EXIT_OK
+
+
+def _passed(environment: Mapping[str, str], trading_dir: Path) -> dict[str, str]:
+    """엔진 API가 받을 값과 기본 자리로 정해지는 경로. 까는 도구가 두 환경을 견준다(19.3).
+
+    모르는 이름은 키일 수 있어 값을 내지 않는다.
+    """
+    from roboframework.secrets import SecretPaths
+    from roboframework.services.docker_cleanup import CleanupPaths
+    from roboframework.trading.accounts import AccountPaths
+
+    found = {
+        name: value if name in KNOWN_NAMES else "(있음)"
+        for name, value in environment.items()
+        if name.startswith(_ENGINE_PREFIXES) and value.strip()
+    }
+    cleanup, account = CleanupPaths.from_env(environment), AccountPaths(trading_dir)
+    session = account.session_file(environment) or account.supabase_session_file
+    places = {"세션 파일": session, "Docker 정리 설정": cleanup.settings_file, "Docker 정리 기록": cleanup.log_file,
+              "단위 폴더": cleanup.unit_dir}  # fmt: skip
+    try:
+        secrets = SecretPaths.from_env(environment)
+        places |= {"키 저장소": secrets.store_file, "열쇠 파일": secrets.key_file}
+    except ValueError:
+        found["키 저장소"] = "(틀린 경로)"
+    return found | {name: str(path) for name, path in places.items()}
 
 
 def _emit(stream: TextIO, as_json: bool, body: Mapping[str, Any], code: int) -> int:

@@ -31,7 +31,9 @@ from roboframework.services.telegram_folder import (
 )
 
 if TYPE_CHECKING:
+    from roboframework.broker.client import AccountMode
     from roboframework.notify.telegram import ChatMessage, ConfirmationAnswer, TelegramError
+    from roboframework.services.halt_watch import HaltWatch
     from roboframework.services.telegram_agents import AgentsDesk
     from roboframework.services.telegram_agents_bot import AgentsReceiver
     from roboframework.services.telegram_feedback import FeedbackDesk
@@ -72,6 +74,9 @@ MAYBE_SENT_LIMIT = 10
 # 늦춘 파일의 기다림. 둔 날(KST)의 끝과 둔 뒤 KEEP_AT_LEAST 가운데 늦은 때가 지나면 failed/로 옮긴다.
 SLOW_WAIT = 3600.0
 KEEP_AT_LEAST = timedelta(hours=12)
+# 그때가 지나도 남는 긴급 정지의 글(지금 상태와 맞는 것)의 기다림과, 그만 보내는 때(14.11).
+HALT_SLOW_WAIT = 86400.0
+HALT_KEEP = timedelta(days=7)
 # 둔 뒤 이만큼 지나 보내는 글에는 만든 때를 붙인다(14.2).
 LATE_AFTER = timedelta(minutes=5)
 # 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
@@ -144,6 +149,61 @@ class _Tries:
     pieces_done: int = 0  # 보낸 조각의 수
     rotated: bool = False
     not_before: float | None = None
+    is_slow_halt: bool = False  # 한 시간이나 하루마다로 늦춘 긴급 정지의 글(14.11)
+
+
+class _HaltAnswer(str):
+    """긴급 정지를 켜거나 푼 명령의 답. 받으면 사용자가 알게 될 것을 계좌마다 지닌다(14.11)."""
+
+    said: "dict[AccountMode, Any]"
+
+
+class _LiveStop:
+    """실전의 정지 한 번의 부탁과 그 결과."""
+
+    def __init__(self, reason: str, now: datetime) -> None:
+        self.reason, self.now = reason, now
+        self.is_done, self.is_stopped = threading.Event(), False
+
+
+class _LiveStops:
+    """실전의 정지를 스레드 하나로 차례대로 한다. 부탁한 뒤에 시작한 정지의 결과만 그 부탁의 답이 된다(14.9)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._is_working = False
+        self._waiting: _LiveStop | None = None
+
+    def ask(self, live: "LiveDesk", reason: str, now: datetime) -> _LiveStop:
+        """정지를 부탁한다. 앞의 것이 돌고 있으면 그 뒤에 새로 한 번 하고, 아직 시작하지 않은 것이 있으면 그것을 함께 기다린다."""
+        with self._lock:
+            if self._waiting is not None:
+                return self._waiting
+            stop = _LiveStop(reason, now)
+            if self._is_working:
+                _LOG.error("an earlier live halt is still running; halting again after it")
+                self._waiting = stop
+                return stop
+            self._is_working = True
+        try:
+            threading.Thread(target=self._work, args=(live, stop), name="live-halt", daemon=True).start()
+        except RuntimeError as error:  # 모의는 꼭 멈춘다.
+            _LOG.error("cannot start halting the live account: %s", type(error).__name__)
+            with self._lock:
+                self._is_working = False
+            stop.is_done.set()
+        return stop
+
+    def _work(self, live: "LiveDesk", stop: _LiveStop | None) -> None:
+        while stop is not None:
+            try:
+                stop.is_stopped = live.halt(stop.reason, stop.now) is True
+            except BaseException as error:  # noqa: BLE001 - SystemExit이어도 실패로 세고 다음 부탁을 받는다.
+                _LOG.error("halting the live account failed: %s", type(error).__name__)
+            stop.is_done.set()
+            with self._lock:
+                stop, self._waiting = self._waiting, None
+                self._is_working = stop is not None
 
 
 class _BudgetUsed(Exception):
@@ -243,10 +303,16 @@ class BotLoop:
         retrain: "RetrainDesk | None" = None,
         account: str | None = None,
         live: "LiveDesk | None" = None,
+        halts: "HaltWatch | None" = None,
     ) -> None:
         self._bot = bot
+        # 정지 파일을 보고 켜짐과 풀림을 알린다(14.11). None이면 보지 않는다.
+        self._halts = halts
         # 실전의 창구(14.9). None이면(끈 때) 이 기능 전과 같다.
         self._live = live
+        # 아직 끝나지 않았을 수 있는 실전의 정지: 하는 스레드와 그 결과(14.9).
+        self._live_stops = _LiveStops()
+        self._late_stops: list[_LiveStop] = []  # 아직 확인하지 못했다고 답한 것
         # 환경 변수에 적힌 계좌의 이름 그대로. 틀려도 봇은 뜨고(긴급 정지를 잃지 않게) 스위치의 상태만 모른다고 답한다.
         self._account = account
         # 다시 학습의 창구(14.8). None이면(끈 때) 이 기능 전과 같다. 켰으면 bot은 그 버튼을 가리는 받기(RetrainReceiver)다.
@@ -286,6 +352,7 @@ class BotLoop:
         """종료할 때까지 돈다."""
         while not self._stop.is_set():
             wait = self.step()
+            self.halt_round()
             if self._agents is not None and not wait:
                 self.agents_round()
             if self._retrain is not None:
@@ -587,6 +654,9 @@ class BotLoop:
                     if tries.maybe_sent >= MAYBE_SENT_LIMIT and _kind(item) != "confirmation":
                         # 닿았을 수 있는 알림이 수십 번 가지 않게 한 시간마다로 늦춘다. 승인 요청은 만료까지 5분마다.
                         wait = SLOW_WAIT
+                        if _halts(item):
+                            tries.is_slow_halt = True
+                            wait = HALT_SLOW_WAIT if self._is_day_over(item) else SLOW_WAIT
                     tries.not_before = self._monotonic() + wait
                     _LOG.warning(
                         "cannot send %s %d times in a row (%s, code %s); moved behind, trying again in %.0fs",
@@ -604,6 +674,61 @@ class BotLoop:
             self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
 
+    def halt_round(self) -> None:
+        """긴급 정지가 켜지거나 풀렸으면 보낼 함에 알림을 둔다. 받은 명령과 버튼을 모두 다룬 뒤에 하고, 보내기는 다음 고리가 한다.
+
+        어떤 실패도 고리를 멈추지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
+        """
+        try:
+            self._tell_late_stop()
+        except Exception as error:  # noqa: BLE001 - 다음 고리에 다시 한다.
+            _LOG.error("cannot tell the failed live halt: %s", type(error).__name__)
+        if self._halts is None:
+            return
+        try:
+            self._halts.look()
+        except Exception as error:  # noqa: BLE001 - 알리지 못해도 정지와 승인은 그대로 돈다. 다음 고리에 다시 한다.
+            _LOG.error("cannot watch or tell the emergency halt: %s", type(error).__name__)
+
+    def _halt_answer(self, text: str, *, halted: bool, paper: bool = True, live: bool = False) -> str:
+        """성공한 명령의 답에 그 답이 말하는 켜짐이나 풀림을 단다. 보낸 뒤에 `_reply`가 적는다. 실패해도 답은 그대로 한다."""
+        if self._halts is None:
+            return text
+        from roboframework.broker.client import AccountMode
+
+        answer = _HaltAnswer(text)
+        answer.said = {}
+        for account, is_said in ((AccountMode.PAPER, paper), (AccountMode.LIVE, live)):
+            if is_said:
+                try:
+                    answer.said[account] = self._halts.said(account, halted=halted)
+                except Exception as error:  # noqa: BLE001 - 한 번 더 알릴 뿐이다.
+                    _LOG.error("cannot note the answered halt: %s", type(error).__name__)
+        return answer
+
+    def _halt_answered(self, text: str) -> None:
+        """그 답을 보냈거나 보낼 함에 두었다. 이제 겹쳐 알리지 않는다."""
+        if self._halts is None or not isinstance(text, _HaltAnswer):
+            return
+        for account, said in text.said.items():
+            try:
+                self._halts.answered(account, said)
+            except Exception as error:  # noqa: BLE001 - 다음 바퀴가 다시 쓰거나 한 번 더 알린다.
+                _LOG.error("cannot note the answered halt: %s", type(error).__name__)
+
+    def _halt_now(self, item: OutboxItem) -> str:
+        """긴급 정지를 말하는 글을 보내는 지금의 상태가 글과 다르면 붙일 줄. 그 밖의 글에는 비었다."""
+        halts = _halts(item)
+        if not halts:
+            return ""
+        try:
+            return "" if self._halts is None else self._halts.now_text(halts)
+        except Exception as error:  # noqa: BLE001 - 상태를 모른 채 지난 글만 보내지 않는다.
+            _LOG.error("cannot look at the emergency halt while sending: %s", type(error).__name__)
+            return "\n지금 상태는 /status 로 확인하세요."
+
     def agents_round(self) -> None:
         """에이전트 창구의 호출을 하나 한다: 버튼의 짧은 알림이나 글 하나. 받기가 되고, 보내기가 멈춰 있지 않고, 매매의 보낼 함이 비었을 때만이다.
 
@@ -611,10 +736,13 @@ class BotLoop:
 
         @doc: knowledge/semantic/design/Deploy.md#1473-보내기
         """
-        if self._agents is None or self._receiver is None or self._receiving_down or self._sending_blocked() or self._tries or self._unresolved:
+        if self._agents is None or self._receiver is None or self._receiving_down or self._sending_blocked() or self._unresolved:
+            return
+        # 늦춘 긴급 정지의 글이 기다리는 동안에는 창구를 세우지 않는다(14.11).
+        if any(not self._is_resting(tries) for tries in self._tries.values()):
             return
         try:
-            if next(iter(self._folder.outbox()), None) is not None:
+            if any(not self._is_resting(self._tries.get(_key(item))) for item in self._folder.outbox()):
                 return
             # 이 묶음의 긴급 정지와 승인은 모두 다뤘고 답도 보냈다. 알림을 띄웠으면 글은 다음 바퀴에 보낸다.
             if self._receiver.show_notice():
@@ -649,9 +777,29 @@ class BotLoop:
             return otherwise
 
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
-        """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
-        if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
+        """늦춘 알림(승인 요청이 아님)이 때를 넘겨 그만 보낼 것인가.
+
+        긴급 정지의 글은 지금 상태와 다를 때만 그렇고, 맞거나 볼 수 없으면 7일까지 둔다(14.11).
+        """
+        if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation" or not self._is_day_over(item):
             return False
+        if not (halts := _halts(item)):
+            return True
+        try:
+            if self._halts is not None and self._halts.is_past(halts):
+                return True
+        except Exception as error:  # noqa: BLE001 - 볼 수 없으면 아직 버리지 않는다.
+            _LOG.error("cannot look at the emergency halt before giving up: %s", type(error).__name__)
+        posted = _posted_at(item)
+        now = require_aware(self._clock(), "clock()")
+        return posted is not None and now >= posted + HALT_KEEP
+
+    def _is_resting(self, tries: _Tries | None) -> bool:
+        """여러 번 보내 본 긴급 정지의 글이 다음 때를 기다리는 중인가."""
+        return tries is not None and tries.is_slow_halt and tries.not_before is not None and self._monotonic() < tries.not_before
+
+    def _is_day_over(self, item: OutboxItem) -> bool:
+        """둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
         posted = _posted_at(item)
         if posted is None:
             return False
@@ -796,7 +944,8 @@ class BotLoop:
             result = self._run_module(
                 "roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True
             )
-            return f"[긴급 정지]\n{_shown(result)}"
+            text = f"[긴급 정지]\n{_shown(result)}"
+            return self._halt_answer(text, halted=True) if result.code == 0 else text
         if name == "resume":
             if self._live is not None:
                 if (refusal := _resume_refusal(args)) is not None:
@@ -805,8 +954,12 @@ class BotLoop:
                     from roboframework.services.telegram_live import RESUME_SHARED_REFUSED
 
                     return RESUME_SHARED_REFUSED
+            untold = self._untold_halt()
             result = self._run_module("roboframework.risk", ["resume"], COMMAND_TIMEOUT, True)
-            return f"[긴급 정지 끄기]\n{_shown(result)}"
+            text = f"[긴급 정지 끄기]\n{_shown(result)}"
+            if result.code != 0:
+                return text
+            return self._halt_answer(text if untold is None else f"{text}\n{untold}", halted=False)
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
         text = HELP_TEXT
@@ -820,37 +973,54 @@ class BotLoop:
             text = f"{text}\n{HELP_LINES}"
         return text
 
+    def _untold_halt(self) -> str | None:
+        """풀려는 정지가 아직 알리지 않은 것이면 답에 더할 줄. 보지 못해도 풀기는 그대로 한다."""
+        if self._halts is None:
+            return None
+        from roboframework.broker.client import AccountMode
+
+        try:
+            return self._halts.untold_line(AccountMode.PAPER)
+        except Exception as error:  # noqa: BLE001 - 덧붙이는 줄일 뿐이다.
+            _LOG.error("cannot look at the halt before resuming: %s", type(error).__name__)
+            return None
+
     def _halt_both(self, live: "LiveDesk", reason: str) -> str:
         """두 계좌를 나란히 멈춘다. 한쪽이 실패하거나 느려도 다른 쪽을 막지 않는다(14.9)."""
         from roboframework.services.telegram_live import halt_text
 
-        done: list[bool] = []
-
-        def stop_live() -> None:
-            try:
-                done.append(live.halt(reason, now))
-            except Exception as error:  # noqa: BLE001 - 답을 못 받은 것으로 센다.
-                _LOG.error("halting the live account failed: %s", type(error).__name__)
-
-        now = require_aware(self._clock(), "clock()")
-        thread = threading.Thread(target=stop_live, name="live-halt", daemon=True)
-        try:
-            thread.start()
-        except RuntimeError as error:  # 모의는 꼭 멈춘다.
-            _LOG.error("cannot start halting the live account: %s", type(error).__name__)
+        stop = self._live_stops.ask(live, reason, require_aware(self._clock(), "clock()"))
         try:
             result = self._run_module("roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True)
             paper_stopped, detail = result.code == 0, _shown(result)
         except Exception as error:  # noqa: BLE001 - 실전을 멈췄는지는 꼭 답한다.
             _LOG.error("halting the paper account failed: %s", type(error).__name__)
             paper_stopped, detail = False, type(error).__name__
-        if thread.ident is not None:
-            thread.join(LIVE_HALT_WAIT)
-        if not done:
+        # 끝나지 않았으면 None이다. 멈추지 못한 것과 다르다.
+        live_stopped = stop.is_stopped if stop.is_done.wait(LIVE_HALT_WAIT) else None
+        if live_stopped is None:
             _LOG.error("the live halt is not confirmed in time")
-        live_stopped = done == [True]
+            if stop not in self._late_stops:
+                self._late_stops.append(stop)
+        else:
+            self._late_stops.clear()  # 앞의 것보다 뒤에 한 정지의 결과를 지금 답한다
         text = halt_text(paper_stopped=paper_stopped, live_stopped=live_stopped)
-        return text if paper_stopped else f"{text}\n\n[모의의 명령]\n{detail}"
+        if not paper_stopped:
+            text = f"{text}\n\n[모의의 명령]\n{detail}"
+        return self._halt_answer(text, halted=True, paper=paper_stopped, live=live_stopped is True)
+
+    def _tell_late_stop(self) -> None:
+        """아직 확인하지 못했다고 답한 실전의 정지가 뒤늦게 실패했으면 한 번 알린다. 켜졌으면 14.11의 보기가 알린다."""
+        finished = [stop for stop in self._late_stops if stop.is_done.is_set()]
+        if not finished or self._live is None:
+            return
+        if not finished[-1].is_stopped:
+            from roboframework.risk.emergency import halt_state
+            from roboframework.services.telegram_live import LATE_HALT_FAILED
+
+            path = self._live.halt_file()
+            self._folder.post_text(LATE_HALT_FAILED, halts={"live": None if path is None else halt_state(path)})
+        self._late_stops = [stop for stop in self._late_stops if stop not in finished]
 
     def answer_auto(self, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
         """`/auto`의 답. 상태는 스위치 파일을 읽기만 하고, 끄고 켜기는 텔레그램 폴더에 요청을 둔다.
@@ -952,7 +1122,7 @@ class BotLoop:
                 raise ValueError("malformed text")
             line, rows = self._ask_retrain("buttons", ("", []), content)
             if tries.pieces is None or tries.pieces_done == 0:  # 첫 조각을 보낼 때의 늦음으로 정한다
-                tries.pieces = _pieces([text + line + self._late_note(item)])
+                tries.pieces = _pieces([text + line + self._late_note(item) + self._halt_now(item)])
             self._send_pieces(tries.pieces, tries, started, timeout, rows)
             return None
         if content["kind"] == "order_list":
@@ -1054,25 +1224,28 @@ class BotLoop:
     def _reply(self, text: str) -> None:
         """명령의 답을 기다리지 않고 보낸다. 텔레그램이 받지 않았으면(429) 보낼 함에 두어 뒤에 보낸다(14.2).
 
-        보냈는지 모르는 실패는 다시 보내지 않는다(명령은 이미 실행되었고 답만 잃는다).
+        보냈는지 모르는 실패는 다시 보내지 않는다(명령은 이미 실행되었고 답만 잃는다). 긴급 정지의 답을 잃으면 14.11이 알린다.
         """
         from roboframework.notify.telegram import TelegramError, TelegramNotSent
 
-        text = text[:_REPLY_LIMIT]
+        answer, text = text, text[:_REPLY_LIMIT]
         if not self._sending_blocked():
             try:
                 self._bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT)
+                self._halt_answered(answer)
                 return
             except TelegramError as error:
                 _LOG.warning("cannot reply: %s (code %s)", error.kind, error.code)
                 self._note_rate_limit(error)
                 if not (isinstance(error, TelegramNotSent) and error.code == _RATE_LIMITED):
                     return
+        said = answer.said if isinstance(answer, _HaltAnswer) else {}
         try:
-            self._folder.post_text(text)
+            self._folder.post_text(text, halts={account.value: seen.halted for account, seen in said.items()})
         except OSError as error:
             _LOG.error("cannot keep the reply for later: %s", type(error).__name__)
             return
+        self._halt_answered(answer)
         _LOG.info("the reply is kept in the outbox and sent later")
 
     def _sending_blocked(self) -> bool:
@@ -1169,6 +1342,10 @@ def _key(item: OutboxItem) -> str:
 
 def _kind(item: OutboxItem) -> object:
     return item.content.get("kind") if item.content is not None else None
+
+
+def _halts(item: OutboxItem) -> object:
+    return item.content.get("halts") if item.content is not None else None
 
 
 def _posted_at(item: OutboxItem) -> datetime | None:

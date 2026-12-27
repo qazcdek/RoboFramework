@@ -111,7 +111,7 @@ def read_permit(folder: Path, *, now: datetime, release: int = LIVE_RELEASE) -> 
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
-    document = _read(folder, PERMIT_FILE_NAME)
+    document = read_own_file(folder, PERMIT_FILE_NAME)
     if document is None:
         raise LivePermitError(f"{PERMIT_FILE_NAME} does not exist")
     return _permit(document, now, release)
@@ -123,7 +123,7 @@ def previous_release(folder: Path) -> int | None:
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
     try:
-        found = (_read(folder, PERMIT_FILE_NAME) or {}).get("release")
+        found = (read_own_file(folder, PERMIT_FILE_NAME) or {}).get("release")
     except LivePermitError:
         return None
     return found if type(found) is int else None
@@ -161,7 +161,7 @@ def write_permit(
         "reason": reason,
     }
     _permit(document, at, release)
-    _write(folder, PERMIT_FILE_NAME, document, is_replacing=True)
+    write_own_file(folder, PERMIT_FILE_NAME, document, is_replacing=True)
     return read_permit(folder, now=at, release=release)
 
 
@@ -172,7 +172,7 @@ def remove_permit(folder: Path) -> bool:
     """
     try:
         os.unlink(folder / PERMIT_FILE_NAME)
-        _sync(folder)
+        sync_folder(folder)
     except FileNotFoundError:
         return False
     except OSError as error:
@@ -235,7 +235,7 @@ def read_account(path: Path) -> str | None:
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
-    document = _read(path.parent, path.name)
+    document = read_own_file(path.parent, path.name)
     if document is None:
         return None
     _require_shape(document, _ACCOUNT_FIELDS, _ACCOUNT_FORMAT, path.name)
@@ -250,7 +250,7 @@ def record_account(path: Path, check: str) -> None:
     document = {**_ACCOUNT_FORMAT, "account": AccountMode.LIVE.value, "account_check": check}
     _require_shape(document, _ACCOUNT_FIELDS, _ACCOUNT_FORMAT, path.name)
     if read_account(path) is None:
-        _write(path.parent, path.name, document, is_replacing=False)
+        write_own_file(path.parent, path.name, document, is_replacing=False)
     if read_account(path) != check:
         raise LivePermitError(f"{path.name} is of another account")
 
@@ -272,8 +272,11 @@ def _require_shape(document: Mapping[str, Any], fields: set[str], kind: Mapping[
         raise LivePermitError(f"{name} has a wrong account_check")
 
 
-def _read(folder: Path, name: str) -> dict[str, Any] | None:
-    """폴더 안의 파일을 링크를 따라가지 않고 읽는다. 폴더나 파일이 없으면 None이다."""
+def read_own_file(folder: Path, name: str) -> dict[str, Any] | None:
+    """폴더 안의 JSON 파일을 링크를 따라가지 않고 읽는다. 폴더나 파일이 없으면 None, 주인이나 권한이 틀리면 LivePermitError다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     try:
         place = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -321,8 +324,11 @@ def _without_twins(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return found
 
 
-def _write(folder: Path, name: str, document: Mapping[str, Any], *, is_replacing: bool) -> None:
-    """600의 임시 파일에 다 쓴 뒤 제자리로 옮긴다. 바꾸는 것이 아니면 있는 파일을 덮지 않는다."""
+def write_own_file(folder: Path, name: str, document: Mapping[str, Any], *, is_replacing: bool) -> None:
+    """600의 임시 파일에 다 쓴 뒤 제자리로 옮긴다. 바꾸는 것이 아니면 있는 파일을 덮지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     temporary = None
     try:
         descriptor, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}-")
@@ -336,7 +342,7 @@ def _write(folder: Path, name: str, document: Mapping[str, Any], *, is_replacing
             os.link(temporary, folder / name)
             os.unlink(temporary)
         temporary = None
-        _sync(folder)
+        sync_folder(folder)
     except OSError as error:
         raise LivePermitError(f"{name} cannot be written: {type(error).__name__}") from None
     finally:
@@ -344,7 +350,11 @@ def _write(folder: Path, name: str, document: Mapping[str, Any], *, is_replacing
             Path(temporary).unlink(missing_ok=True)
 
 
-def _sync(folder: Path) -> None:
+def sync_folder(folder: Path) -> None:
+    """폴더의 이름 바뀜과 지움을 디스크에 내린다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
+    """
     descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)

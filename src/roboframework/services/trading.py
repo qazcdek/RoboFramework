@@ -180,6 +180,10 @@ WRONG_ACCOUNT = "wrong_account"
 WRONG_ACCOUNT_TEXT = "목표, 주문 기록, 증권사 연결 가운데 정한 계좌의 것이 아닌 것이 있어 주문하지 않고 멈췄다"
 # 주문 명령의 회차 상태 live_refused(EngineTrading.md 8.2)의 글. 주문을 내는 도중에 걸릴 수도 있다.
 LIVE_REFUSED = "live_refused"
+# 앞의 회차가 시작만 남긴 뒤 다시 부른 회차의 상태(EngineTrading.md 9.5). 종료 코드는 0이다.
+ALREADY_RAN = "already_ran"
+# 실전이 스스로 잠긴 날의 확인 단계를 끝낸 까닭(13.15).
+LIVE_LOCKED = "live trading is locked"
 # @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
 LIVE_REFUSED_TEXT = "실전에서만 보는 검사(허가, 승인, 거래일, 시각 따위)에 걸려 더는 주문하지 않고 멈췄다"
 # 체결 적기가 틀린 계좌라고 멈춘 때의 표준 오류 마지막 줄의 앞(trading/fills.py, trading/journal.py의 글)과 알림의 글.
@@ -863,8 +867,8 @@ class TradingLoop:
         if result.code == AUTO_OFF_EXIT:
             return self._end_auto_off(state)
         if result.code not in _DRY_RUN_OK:
-            detail = _dry_run_failure(result)
-            self._post(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}")
+            detail = _dry_run_failure(result, is_live=self._is_live)
+            self._post(self._with_lock(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}"))
             state = replace(state, confirmation={"status": "failed", "detail": detail})
             self._days.write(state)
             return state
@@ -877,6 +881,8 @@ class TradingLoop:
             names = read_names(self._settings.data_dir, day)
             previous = read_previous_day(self._settings.trading_dir / JOURNAL_FILE_NAME, day)
             listing = order_list_messages(preview, names, tag=tag)
+            if self._is_live and (refusal := self._lock_refusal()) is not None:
+                return self._show_locked(state, listing, refusal)
             if self._is_live:
                 from roboframework.services.trading_live import approval_text
 
@@ -936,6 +942,15 @@ class TradingLoop:
             )
         self._days.write(state)
         return state
+
+    def _show_locked(self, state: TradingDayState, listing: Sequence[str], refusal: str) -> TradingDayState:
+        """실전이 스스로 잠긴 날(13.15): 목록은 보이고, 승인을 묻지 않고 그날을 끝낸다."""
+        from roboframework.services.trading_live import locked_listing, locked_preview_text
+
+        for text in listing:
+            self._post(locked_listing(text))
+        ended = replace(state, confirmation={"status": "failed", "detail": LIVE_LOCKED})
+        return self._end_day(ended, locked_preview_text(state.day, refusal))
 
     def _send_list(self, state: TradingDayState) -> tuple[TradingDayState, bool]:
         """아침 목록을 만들어 버튼 없이 보낸다(13.5.2). 만들지 못해도 그날을 멈추지 않고 주문 단계로 간다.
@@ -1453,6 +1468,10 @@ class TradingLoop:
         if self._local().time() >= AFTER_CLOSE_END:
             if attempts:
                 self._after_close_failed(state, step, attempts)
+            elif self._is_live and (refusal := self._lock_refusal()) is not None:
+                from roboframework.services.trading_live import locked_notice
+
+                self._tell_once(day, "locked", f"[매매] {day} 오늘의 체결을 적지 못했다.\n{locked_notice(refusal)}")
             # 한 번도 하지 못했으면 알리지 않는다. 다음 거래일의 올리기가 함께 올린다.
             return
         if (
@@ -1474,7 +1493,8 @@ class TradingLoop:
             step["fills"] = fills.code
             if fills.code != 0:
                 is_wrong = fills.code == 1 and fills.last_error_line.startswith(_WRONG_FILLS)
-                failures.append(f"체결 적기: {_WRONG_FILLS_TEXT if is_wrong else _command_failure(fills)}")
+                why = _WRONG_FILLS_TEXT if is_wrong else _command_failure(fills, is_live=self._is_live)
+                failures.append(f"체결 적기: {why}")
         final = False
         alias = self._settings.sync_alias
         if alias is not None and self._session is not None and "session" not in step:
@@ -1501,6 +1521,12 @@ class TradingLoop:
                 failures.append(f"올리기: {_command_failure(sync)}")
             elif sync.code != 0:
                 failures.append(f"올리기: {_command_failure(sync)}")
+        if not failures and self._is_live and (refusal := self._lock_refusal()) is not None:
+            from roboframework.services.trading_live import locked_notice
+
+            # 체결을 탈 없이 적었어도 잠긴 채면 말한다. 두지 못했으면 다음 시도에 다시 한다.
+            if not self._post(f"[매매] {day} 오늘의 체결은 적었다.\n{locked_notice(refusal)}"):
+                failures.append("잠긴 것을 알리지 못함")
         step |= {"attempts": attempts, "at": self._now().isoformat(), "detail": "\n".join(failures)}
         if not failures:
             step["status"] = "done"
@@ -1533,6 +1559,10 @@ class TradingLoop:
                 if _WRONG_FILLS_TEXT in detail
                 else "주문과 다음 날 매매는 그대로 한다."
             )
+            if self._is_live:
+                from roboframework.services.trading_live import trouble_text
+
+                after = trouble_text(self._settings.trading_dir)
             text = f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({attempts}번 시도). {after}\n{detail}"
         self._post(text)
 
@@ -1570,16 +1600,33 @@ class TradingLoop:
     def _result_text(self, day: date, result: CommandResult, started: datetime) -> str:
         record = _read_result(self._settings.trading_dir / "last_result.json", started)
         code = result.code if result.code is not None else "없음(시간 초과)"
+        clean = self._clean
         if record is None:
-            reason = result.last_error_line or "결과 파일이 없음"
-            return f"[매매] {day} 주문 결과: 끝나지 못함 (종료 코드 {code})\n{reason}"
+            reason = clean(result.last_error_line) if result.last_error_line else "결과 파일이 없음"
+            text = f"[매매] {day} 주문 결과: 끝나지 못함 (종료 코드 {code})\n{reason}"
+            if self._is_live:
+                from roboframework.services.trading_live import trouble_text
+
+                text += f"\n주문이 나갔을 수 있어요. {trouble_text(self._settings.trading_dir)}"
+            return text
         lines = [f"[매매] {day} 주문 결과: {record.get('status')} (종료 코드 {code})"]
         if record.get("status") == WRONG_ACCOUNT:
             lines.append(f"{WRONG_ACCOUNT_TEXT}. 저절로 풀리지 않으니 계좌 폴더와 목표 폴더, {ACCOUNT_ENV}를 본다.")
-        if record.get("status") == LIVE_REFUSED:
+        refusal = self._lock_refusal() if self._is_live else None
+        locked = _locked_text(
+            record.get("status"), record.get("stopped"), record.get("message"),
+            is_locked=not self._is_live or refusal is not None,
+        )  # fmt: skip
+        if self._is_live and locked is None and record.get("status") == ALREADY_RAN:
+            from roboframework.services.trading_live import ALREADY_RAN_TEXT, trouble_text
+
+            lines.append(f"{ALREADY_RAN_TEXT} {trouble_text(self._settings.trading_dir)}")
+        if locked is not None:
+            lines.append(locked)  # 까닭이 메시지를 대신한다
+        elif record.get("status") == LIVE_REFUSED:
             lines.append(f"{LIVE_REFUSED_TEXT}. 까닭은 아래의 메시지다.")
-        if record.get("message"):
-            lines.append(f"메시지: {record['message']}")
+        if record.get("message") and locked is None:
+            lines.append(f"메시지: {clean(str(record['message'])) if self._is_live else record['message']}")
         refused = [item for item in record.get("decisions") or [] if not item.get("approved", True)]
         lines += loss_notes(
             [str(reason) for item in refused for reason in item.get("reasons") or []], _FREED_AFTER_RUN, is_past=True
@@ -1618,10 +1665,12 @@ class TradingLoop:
         for left in split.values():  # 하나도 내지 못한 나눈 매도
             lines += left
         for issue in record.get("issues") or []:
-            lines.append(f"문제 {issue.get('kind')} {issue.get('symbol') or '-'}: {issue.get('detail')}")
+            detail = clean(str(issue.get("detail"))) if self._is_live else issue.get("detail")
+            lines.append(f"문제 {issue.get('kind')} {issue.get('symbol') or '-'}: {detail}")
         if result.code not in (0, 3) and result.last_error_line:
-            lines.append(result.last_error_line)
-        return "\n".join(lines)
+            lines.append(clean(result.last_error_line))
+        text = "\n".join(lines)
+        return text if locked is not None or record.get("status") == ALREADY_RAN else self._with_lock(text)
 
     # ---- 도움 ----
 
@@ -1643,6 +1692,28 @@ class TradingLoop:
     @property
     def _is_live(self) -> bool:
         return self._settings.account == LIVE
+
+    def _lock_refusal(self) -> str | None:
+        """실전이 스스로 잠겨 있으면 엔진의 까닭(13.15). 실전에서만 부른다."""
+        from roboframework.services.trading_live import lock_refusal
+
+        return lock_refusal(self._settings.trading_dir)
+
+    def _with_lock(self, text: str) -> str:
+        """실전이 잠겨 있고 글이 아직 말하지 않았으면 잠긴 것을 뒤에 붙인다. 모의의 글은 그대로다."""
+        if not self._is_live or (refusal := self._lock_refusal()) is None:
+            return text
+        from roboframework.services.trading_live import locked_notice
+
+        return f"{text}\n{locked_notice(refusal)}"
+
+    def _clean(self, line: str) -> str:
+        """실전이면 오류 줄의 계좌번호와 키 꼴을 가리고 자른다. 모의의 줄은 그대로다."""
+        if not self._is_live:
+            return line
+        from roboframework.services.trading_live import clean_line
+
+        return clean_line(line)
 
     def _tag(self) -> str:
         """메시지의 머리말. 실전으로 정한 서비스는 주문 기록이 아직 없어도 실전이다(13.15)."""
@@ -1834,21 +1905,40 @@ def _quantity(items: Sequence[Mapping[str, Any]]) -> str:
         return "?"
 
 
-def _dry_run_failure(result: CommandResult) -> str:
+def _locked_text(status: object, stopped: object, message: object, *, is_locked: bool = True) -> str | None:
+    """실전이 스스로 잠근 것의 글(13.15). 모의의 결과에는 없는 것이라 실전의 모듈도 가져오지 않는다."""
+    if stopped is None and status != LIVE_REFUSED:
+        return None
+    from roboframework.services.trading_live import locked_text
+
+    return locked_text(stopped, message, is_locked=is_locked)
+
+
+def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:
     # 이 두 상태는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
     first, _, rest = result.stdout.partition("\n")
     if result.code == 1 and f": {WRONG_ACCOUNT} " in first:
         return WRONG_ACCOUNT_TEXT
     if result.code == 1 and f": {LIVE_REFUSED} " in first:
-        why = next((line for line in rest.splitlines() if line.startswith("message: ")), "")
-        return LIVE_REFUSED_TEXT + (f": {why.removeprefix('message: ')}" if why else "")
-    return _command_failure(result)
+        why = next((line for line in rest.splitlines() if line.startswith("message: ")), "").removeprefix("message: ")
+        if is_live and why:
+            from roboframework.services.trading_live import LOCKED_MESSAGE, clean_line
+
+            # 엔진이 까닭 뒤에 이어 적은 잠금은 부르는 쪽이 파일을 보고 우리말로 붙인다.
+            why = clean_line(why.partition(f"; {LOCKED_MESSAGE}")[0])
+        return _locked_text(LIVE_REFUSED, None, why) or LIVE_REFUSED_TEXT + (f": {why}" if why else "")
+    return _command_failure(result, is_live=is_live)
 
 
-def _command_failure(result: CommandResult) -> str:
+def _command_failure(result: CommandResult, *, is_live: bool = False) -> str:
     if result.code is None:
         return "시간 안에 끝나지 않음"
-    return f"종료 코드 {result.code}" + (f", {result.last_error_line}" if result.last_error_line else "")
+    line = result.last_error_line
+    if line and is_live:
+        from roboframework.services.trading_live import clean_line
+
+        line = clean_line(line)
+    return f"종료 코드 {result.code}" + (f", {line}" if line else "")
 
 
 def _read_result(path: Path, started: datetime) -> dict[str, Any] | None:

@@ -24,7 +24,7 @@ from roboframework.marketdata.http import HttpResponse
 from roboframework.notify.live import LIVE_HEAD, account_of_request
 from roboframework.notify.telegram import TelegramBot
 from roboframework.risk.cli import main as risk_main
-from roboframework.services import telegram_live, telegram_service
+from roboframework.services import telegram_folder, telegram_live, telegram_service
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import result_path
 from roboframework.services.telegram_folder import AnswerFileError, TelegramFolder, read_small_text
@@ -33,6 +33,7 @@ from roboframework.services.telegram_service import BotLoop
 from roboframework.services.trading import TradingDays, TradingLoop, TradingServiceSettings, TradingStateError
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermit, PermitLevel
+from roboframework.trading.live_stop import LiveStop
 
 KST = Market.KR.timezone
 DAY = date(2027, 1, 4)
@@ -309,6 +310,9 @@ def test_halt_survives_errors_of_either_side(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(telegram_live, "halt", lambda *given, **named: (_ for _ in ()).throw(RuntimeError("bug")))
     assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
     assert (tmp_path / "risk" / "HALT").exists()
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no thread")))
+    text = world.loop.answer_command("halt", ())
+    assert "실제 돈을 멈추지 못했어요!" in text and "[모의매매]는 멈췄어요" in text
 
 
 def _pipe(path: Path) -> None:
@@ -371,19 +375,202 @@ def test_many_live_files_are_read_a_part_at_a_time(tmp_path: Path) -> None:
 
 
 def test_a_slow_live_halt_does_not_hold_paper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """실전의 정지가 끝나지 않아도 모의는 바로 멈추고, 답은 실전을 멈추지 못했다고 한다.
+    """실전의 정지가 끝나지 않아도 모의는 바로 멈추고, 답은 아직 확인하지 못했다고 하며 할 일을 적는다. 또 보내도 스레드는 하나다.
 
     @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
     """
     world, let_go = World(tmp_path), threading.Event()
     monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
-    monkeypatch.setattr(LiveDesk, "halt", lambda self, reason, now: let_go.wait(30))
+    reasons: list[str] = []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        reasons.append(reason)
+        return let_go.wait(30) and real(self, reason, now)
+
+    real = LiveDesk.halt
+    monkeypatch.setattr(LiveDesk, "halt", halt)
     try:
         started = time.monotonic()
-        assert "실제 돈을 멈추지 못했어요!" in world.say("/halt")
+        for _ in range(4):
+            text = world.say("/halt")
+            assert "아직 확인하지 못했어요" in text and "실제 돈을 멈추지 못했어요" not in text and "모두 멈췄어요" not in text
+            assert "docker stop roboframework-trading-live-trading-1" in text and "trading-trading-1" not in text
         assert (tmp_path / "risk" / "HALT").exists() and time.monotonic() - started < 15
+        assert len(reasons) == 1 and [thread.name for thread in threading.enumerate()].count("live-halt") == 1
+        (tmp_path / "risk" / "risk.toml").write_text("망가짐")
+        text = world.say("/halt")
+        assert "아직 확인하지 못했어요" in text and "[모의매매]는 멈추지 못했어요!" in text
+        assert "docker stop roboframework-trading-trading-1" in text
     finally:
         let_go.set()
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0)
+    # 기다리던 여러 번은 새 정지 한 번으로 모인다. 마지막 것이 거기 모였는지는 때에 달렸다.
+    assert "아직" not in world.say("/halt 다시") and len(reasons) in (2, 3)
+
+
+def _wait_for(is_so: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not is_so() and time.monotonic() < end:
+        time.sleep(0.005)
+    assert is_so()
+
+
+@pytest.mark.parametrize("is_second_quick", [True, False])
+def test_an_earlier_live_halt_does_not_answer_a_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_second_quick: bool
+) -> None:
+    """앞의 정지가 멈춘 뒤 풀렸으면, 그것을 기다린 /halt는 새로 멈춘다. 새 정지가 늦으면 멈췄다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, gates = World(tmp_path), [threading.Event(), threading.Event()]
+    real, calls = LiveDesk.halt, []
+    path = tmp_path / "live-halt" / "HALT"
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        gate = gates[len(calls)]
+        calls.append(reason)
+        assert gate.wait(30)
+        done = real(self, reason, now)
+        if len(calls) == 1:
+            path.unlink()  # 멈춘 바로 뒤에 다른 곳에서 풀었다
+        return done
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt 하나")
+        run = world.loop._run_module
+
+        def slow(*given: Any) -> CommandResult:
+            gates[0].set()
+            if is_second_quick:
+                gates[1].set()
+                _wait_for(path.exists)
+            else:
+                _wait_for(lambda: len(calls) == 2)
+            return run(*given)
+
+        monkeypatch.setattr(world.loop, "_run_module", slow)
+        monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0 if is_second_quick else 0.05)
+        text = world.say("/halt 둘")
+        assert calls == ["telegram: 하나", "telegram: 둘"] and path.exists() is is_second_quick
+        assert ("모두 멈췄어요" if is_second_quick else "아직 확인하지 못했어요") in text
+    finally:
+        for gate in gates:
+            gate.set()
+
+
+@pytest.mark.parametrize("error", [SystemExit(1), KeyboardInterrupt(), GeneratorExit(), RuntimeError("x")])
+def test_a_live_halt_that_died_does_not_answer_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """실전의 정지가 어떻게 끝났든 멈추지 못했다고 바로 답하고, 다음 /halt는 실전을 새로 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, real, calls = World(tmp_path), LiveDesk.halt, []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        calls.append(reason)
+        if len(calls) < 3:
+            raise error
+        return real(self, reason, now)
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    for _ in range(2):
+        text = world.say("/halt")
+        assert "실제 돈을 멈추지 못했어요" in text and "아직" not in text and (tmp_path / "risk" / "HALT").exists()
+    assert "모두 멈췄어요" in world.say("/halt") and (tmp_path / "live-halt" / "HALT").exists() and len(calls) == 3
+
+
+@pytest.mark.parametrize("is_answered_later", [False, True])
+def test_a_live_halt_that_fails_late_is_told_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_answered_later: bool
+) -> None:
+    """확인하지 못했다고 답한 정지가 뒤늦게 실패하면 한 번 알린다. 그 뒤의 /halt가 멈췄다고 답했으면 옛 실패를 말하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, let_go = World(tmp_path), threading.Event()
+    real, calls = LiveDesk.halt, []
+
+    def halt(self: LiveDesk, reason: str, now: datetime) -> bool:
+        calls.append(reason)
+        return real(self, reason, now) if len(calls) > 1 else not let_go.wait(30)
+
+    monkeypatch.setattr(LiveDesk, "halt", halt)
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt")
+        world.loop.halt_round()
+        assert list(world.paper.outbox()) == []
+    finally:
+        let_go.set()
+    _wait_for(world.loop._late_stops[0].is_done.is_set)
+    if is_answered_later:
+        monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 10.0)
+        assert "모두 멈췄어요" in world.say("/halt")
+        world.loop.halt_round()
+        assert list(world.paper.outbox()) == []
+        return
+    with monkeypatch.context() as patch:
+        patch.setattr(TelegramFolder, "post_text", lambda *given, **more: (_ for _ in ()).throw(OSError(28, "full")))
+        world.loop.halt_round()
+    for _ in range(3):
+        world.loop.halt_round()
+    (item,) = world.paper.outbox()
+    assert item.content is not None and item.content["halts"] == {"live": False}
+    assert item.content["text"].startswith("[실전매매] 실제 돈을 멈추지 못했어요!")
+    assert "docker stop roboframework-trading-live-trading-1" in item.content["text"]
+
+
+@pytest.mark.parametrize("texts", [99, 100, 350])
+def test_a_request_is_picked_before_piled_up_texts(tmp_path: Path, texts: int) -> None:
+    """보내지지 않는 글이 쌓여도 확인 요청을 먼저 보낸다. 요청이 글보다 먼저 있었든 뒤에 있었든 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    ask = f"{LIVE_HEAD} 실제 돈으로 하는 주문이에요. 승인할까요?"
+    for number in range(texts):
+        world.live.post_text(f"글 {number}")
+    world.live.post_confirmation(LIVE_ID, ask, expires_at=OPEN)
+    desk = world.loop._live
+    assert desk is not None
+    for _ in range(3):
+        items = desk.items()
+        assert len(items) == 100 and items[0].content is not None and items[0].content["kind"] == "confirmation"
+        assert [item.content["text"] for item in items[1:4] if item.content] == ["글 0", "글 1", "글 2"]
+    world.loop.step()
+    assert world.buttons() == [("실전 승인", f"a:{LIVE_ID}")]
+
+
+def test_an_old_request_under_new_texts_is_found_in_later_rounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """가운데 묻힌 요청도 몇 바퀴 안에 찾는다. 읽지 못하던 파일은 읽히면 요청인 줄 안다. 한 번에 읽는 수에는 한도가 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world = World(tmp_path)
+    for number in range(400):
+        if number == 180:
+            asked = world.live.post_confirmation(LIVE_ID, f"{LIVE_HEAD} 승인할까요?", expires_at=OPEN)
+        world.live.post_text(f"글 {number}")
+    content = asked.read_text()
+    asked.write_text("{")
+    desk = world.loop._live
+    assert desk is not None
+    reads: list[Path] = []
+    real = telegram_folder.read_small_text
+    monkeypatch.setattr(telegram_folder, "read_small_text", lambda path: (reads.append(path), real(path))[1])
+    for _ in range(5):
+        reads.clear()
+        assert all(item.path != asked for item in desk.items())
+        assert len(reads) <= 200
+    asked.write_text(content)
+    assert desk.items()[0].path == asked
+    asked.unlink()
+    assert all(item.path != asked for item in desk.items()) and asked.name not in desk._asks
 
 
 @pytest.mark.parametrize("feedback", [False, True])
@@ -741,6 +928,7 @@ class Trading:
             (root / name).mkdir()
         (root / "holidays.json").write_text(json.dumps({"2027": []}))
         (root / "risk.toml").write_text("")
+        (root / "account").chmod(0o700)  # 남이 쓸 수 있는 폴더는 엔진이 잠긴 것으로 본다
         self.settings = TradingServiceSettings(
             trading_dir=root / "account", targets_dir=root / "targets", risk_settings=root / "risk.toml",
             telegram_dir=root / "messages", holidays_file=root / "holidays.json", approval_days=0, account=account,
@@ -748,6 +936,8 @@ class Trading:
         self.now = NOW
         self.rounds: list[tuple[str, ...]] = []
         self.code = 0
+        self.stdout = self.stderr = ""
+        self.has_orders, self.dies, self.status = True, False, ""
         self.folder = TelegramFolder(root / "messages")
         self.restart()
 
@@ -774,10 +964,15 @@ class Trading:
                 "orders": [order | {"symbol": "005930", "approved": True, "reasons": []},
                            order | {"symbol": "000660", "approved": False, "reasons": ["order_value"]}],
                 "unfilled": [], "issues": [],
-            }))  # fmt: skip
-        elif "--dry-run" not in args:
+            } | ({} if self.has_orders else {"orders": []})))  # fmt: skip
+        elif "--dry-run" not in args and args[0] == "run":
             self.rounds.append(tuple(args))
-        return CommandResult(self.code, "", "")
+            if self.dies:
+                raise KeyboardInterrupt
+            if self.status:
+                record = {"at": self.now.isoformat(), "status": self.status, "message": "run already started"}
+                (self.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        return CommandResult(self.code, self.stdout, self.stderr)
 
     def at(self, moment: datetime) -> None:
         self.now = moment
@@ -831,6 +1026,139 @@ def test_the_live_loop_asks_and_reads_its_own_answer(tmp_path: Path, press: str 
     assert texts and all(text.startswith(LIVE_HEAD) for text in texts)
     state = json.loads((trading.settings.trading_dir / "service" / "days" / f"{DAY}.json").read_text())
     assert state["account"] == "live"
+
+
+def _lock(trading: Trading, *, is_running: bool = False) -> LiveStop:
+    paths = AccountPaths(trading.settings.trading_dir)
+    paths.account_file.write_text("{}")
+    stop = LiveStop(paths)
+    if is_running:
+        assert stop.arm(f"{DAY}-daily", OPEN)
+    else:
+        stop.lock("run-1", "place_failed", "order of 12345678-01 failed", NOW - timedelta(days=1))
+    return stop
+
+
+@pytest.mark.parametrize("has_orders", [True, False])
+def test_a_locked_morning_shows_the_list_without_asking(tmp_path: Path, has_orders: bool) -> None:
+    """잠긴 아침: 목록은 보이고, 나가지 않는다는 말과 까닭과 푸는 법을 적고, 단추 없이 그날을 끝낸다. 그날 풀어도 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.has_orders = has_orders
+    name = trading.targets("첫째")
+    stop = _lock(trading)
+    trading.at(NOW)
+    listing, told = trading.outbox()
+    assert {listing["kind"], told["kind"]} == {"text"} and not {"request_id", "offer"} & {*listing, *told}
+    lines = listing["text"].splitlines()
+    assert lines[0].startswith(f"{LIVE_HEAD} {DAY} 주문 목록") and lines[1].startswith("실전이 잠겨 있어 이 주문은 나가지 않아요.")
+    assert ("005930 매수 3주" in listing["text"]) is has_orders and ("주문 없음" in listing["text"]) is not has_orders
+    assert told["text"].startswith(f"{LIVE_HEAD} {DAY} 실전이 잠겨 있어 오늘은 주문하지 않아요.")
+    assert "place_failed: order of (가림) failed" in told["text"] and "live clear --reason" in told["text"]
+    assert "12345678" not in told["text"] and "승인할까요" not in told["text"]
+    assert not AccountPaths(trading.settings.trading_dir).live_request_file(name).exists()
+    stop.clear("보았다", NOW)
+    trading.restart()
+    for minutes in (1, 61, 62):
+        trading.at(NOW + timedelta(minutes=minutes))
+    assert trading.rounds == [] and len(trading.outbox()) == 2
+
+
+def test_a_failed_preview_of_a_locked_day_says_it_is_locked(tmp_path: Path) -> None:
+    """잠긴 날의 미리 보기가 실패해도 잠긴 것을 말한다. 엔진이 메시지 뒤에 이은 잠금의 글은 그대로 옮기지 않고, 오류 줄은 가린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    said = {}
+    refused = "run None: live_refused (dry run), exit code 1\nprices from x\nmessage: there is no live permit"
+    for name, out, error in (
+        ("permit", f"{refused}; live trading is locked since x: y: 12345678-01; no order goes out until live clear\n", ""),
+        ("down", "", f"stopped: BrokerError: account 12345678-01 {'x ' * 400}\n"),
+    ):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        trading.targets("첫째")
+        trading.code, trading.stdout, trading.stderr = 1, out, error
+        _lock(trading)
+        trading.at(NOW)
+        (item,) = trading.outbox()
+        said[name] = item["text"]
+        assert said[name].count("실전이 잠겨 있어요.") == 1 and "12345678" not in said[name] and len(said[name]) < 900
+        assert "live trading is locked" not in said[name] and "place_failed" in said[name]
+    assert "there is no live permit\n" in said["permit"] and "BrokerError: account (가림)" in said["down"]
+
+
+@pytest.mark.parametrize("is_locked", [True, False])
+def test_a_round_that_already_ran_says_orders_may_be_out(tmp_path: Path, is_locked: bool) -> None:
+    """주문 도중 서비스와 명령이 함께 죽었다 다시 켜진 날. 종료 코드가 0이어도 주문이 나갔을 수 있다는 것과 잠금을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.telegram_folder import StoredAnswer
+
+    trading = Trading(tmp_path)
+    name = trading.targets("첫째")
+    trading.at(NOW)
+    trading.folder.write_answer(StoredAnswer(request_id=name, decision="approved", expired=False, answered_at=NOW))
+    trading.dies = True
+    with pytest.raises(KeyboardInterrupt):
+        trading.at(OPEN + timedelta(minutes=1))
+    if is_locked:
+        _lock(trading, is_running=True)
+    trading.dies = False
+    trading.status = "already_ran"
+    trading.restart()
+    trading.at(OPEN + timedelta(minutes=3))
+    text = trading.outbox()[-1]["text"]
+    assert "주문 결과: already_ran (종료 코드 0)" in text and "주문이 나갔을 수 있어요" in text and "증권사 앱에서" in text
+    assert ("실전이 잠겨 있어요" in text, "잠기지 않았어요" in text) == (is_locked, not is_locked)
+    assert (f"{DAY}-daily 이 끝나지 않은 채" in text) is is_locked and text.count("까닭:") == is_locked
+
+
+def test_a_quiet_evening_still_says_it_is_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """저녁의 체결 적기가 탈 없이 끝나도 잠겨 있으면 한 번 말한다. 두지 못했으면 다시 하고, 잠기지 않았으면 말이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    evening = OPEN + timedelta(hours=10)
+    for name in ("free", "locked", "full"):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        if name != "free":
+            _lock(trading)
+        with monkeypatch.context() as patch:
+            if name == "full":
+                patch.setattr(TelegramFolder, "post_text", lambda *args, **more: (_ for _ in ()).throw(OSError("full")))
+            trading.loop._clock = lambda: evening
+            trading.loop._after_close(DAY)
+        state = trading.loop._days.read(DAY).after_close or {}
+        assert (state["status"], state["fills"]) == ("pending" if name == "full" else "done", 0)
+        trading.loop._clock = lambda: evening + timedelta(minutes=40)
+        trading.loop._after_close(DAY)
+        texts = [item["text"] for item in trading.outbox()]
+        assert len(texts) == (name != "free")
+        for text in texts:
+            assert text.startswith(f"{LIVE_HEAD} {DAY} 오늘의 체결은 적었다.\n실전이 잠겨 있어요.") and "place_failed" in text
+        assert (trading.loop._days.read(DAY).after_close or {})["status"] == "done"
+
+
+def test_an_evening_that_was_missed_says_it_is_locked_once(tmp_path: Path) -> None:
+    """체결을 한 번도 적지 못한 채 저녁이 지났어도 잠겨 있으면 한 번 말한다. 잠기지 않았으면 앞과 같이 말이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    for name, is_locked in (("free", False), ("locked", True)):
+        (tmp_path / name).mkdir()
+        trading = Trading(tmp_path / name)
+        if is_locked:
+            _lock(trading)
+        trading.loop._clock = lambda: OPEN.replace(hour=23, minute=50)
+        for _ in range(2):
+            trading.loop._after_close(DAY)
+        texts = [item["text"] for item in trading.outbox()]
+        assert len(texts) == is_locked and all("체결을 적지 못했다.\n실전이 잠겨 있어요." in text for text in texts)
 
 
 def test_a_paper_answer_or_an_old_answer_is_not_a_live_approval(tmp_path: Path) -> None:
@@ -987,3 +1315,21 @@ def test_the_live_loop_stops_on_a_paper_day_file(tmp_path: Path) -> None:
     assert days.path(DAY).read_bytes() == before and trading.rounds == []
     (text,) = [item["text"] for item in trading.outbox()]
     assert text.startswith(LIVE_HEAD) and "상태 파일이 깨져" in text
+
+
+def test_a_live_halt_that_ends_well_late_is_not_a_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """확인하지 못했다고 답한 정지가 뒤늦게 되었으면 실패라고 알리지 않는다. 켜진 것은 14.11의 보기가 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    world, let_go, real = World(tmp_path), threading.Event(), LiveDesk.halt
+    monkeypatch.setattr(LiveDesk, "halt", lambda *given: let_go.wait(30) and real(*given))
+    monkeypatch.setattr(telegram_service, "LIVE_HALT_WAIT", 0.05)
+    try:
+        assert "아직 확인하지 못했어요" in world.say("/halt")
+    finally:
+        let_go.set()
+    _wait_for(world.loop._late_stops[0].is_done.is_set)
+    world.loop.halt_round()
+    assert (tmp_path / "live-halt" / "HALT").exists()
+    assert list(world.paper.outbox()) == [] and world.loop._late_stops == []

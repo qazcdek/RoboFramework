@@ -1104,6 +1104,182 @@ def test_a_live_refusal_is_told_in_plain_words(tmp_path: Path) -> None:
         f"[모의매매] {DAY} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {trading.LIVE_REFUSED_TEXT}: no permit"]
 
 
+@pytest.mark.parametrize("status", ["done", "place_failed"])
+def test_a_live_run_that_locks_itself_is_told(tmp_path: Path, status: str) -> None:
+    """실전이 스스로 잠갔으면 다 돈 날이어도 둘째 줄에 말한다. 까닭은 가리고 자르고, 가리지 않은 메시지를 적지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account="live")
+    world.settings.trading_dir.chmod(0o700)
+    (world.settings.trading_dir / "stopped.json").write_text("[")
+    why = "place_failed: account 12345678-01 " + "x " * 400
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": status, "message": why, "stopped": why, "orders": [], "decisions": [],
+              "issues": []}
+    lines = result_lines(world, record)
+    assert lines[0] == "실전이 스스로 잠겼어요. 까닭을 본 뒤 `live clear`를 하기 전에는 다음 날에도 주문하지 않아요."
+    assert lines[1].startswith("까닭: place_failed: account (가림) x x") and len(lines[1]) == len("까닭: ") + 301
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize("has_file", [True, False])
+def test_a_lock_that_was_not_written_is_not_called_locked(tmp_path: Path, has_file: bool) -> None:
+    """엔진이 잠그지 못했다고 했거나 잠금 파일이 없으면 잠겼다고 하지 않고 /halt를 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account="live")
+    world.settings.trading_dir.chmod(0o700)
+    why = "wrong_account: x"
+    if has_file:
+        (world.settings.trading_dir / "stopped.json").write_text("[")
+        why = f"wrong_account: {'x ' * 400} (NOT locked: stopped.json cannot be written: OSError)"
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "wrong_account", "message": why, "stopped": why, "orders": [],
+              "decisions": [], "issues": []}
+    text = "\n".join(result_lines(world, record))
+    assert "스스로 잠그지 못했어요. 지금 /halt" in text and "스스로 잠겼어요" not in text and "잠겨 있어요" not in text
+
+
+def test_a_result_that_does_not_mention_the_lock_ends_with_it(tmp_path: Path) -> None:
+    """회차의 결과가 다른 까닭이어도 실전이 잠겨 있으면 글의 끝에 붙인다. 모의는 그 파일을 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    world = World(tmp_path)
+    world.settings.trading_dir.chmod(0o700)
+    (world.settings.trading_dir / "stopped.json").write_text("[")
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "live_refused", "message": "there is no live permit", "orders": [],
+              "decisions": [], "issues": []}
+    paper = result_lines(world, record)
+    world.loop._settings = replace(world.settings, account="live")
+    live = result_lines(world, record)
+    assert live[: len(paper)] == paper and live[len(paper)].startswith("실전이 잠겨 있어요.") and len(live) == len(paper) + 2
+
+
+def test_live_messages_and_error_lines_are_masked_and_cut(tmp_path: Path) -> None:
+    """실전의 메시지, 문제, 표준 오류 줄은 계좌번호와 키 꼴을 가리고 자른다. 모의의 줄은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services import trading
+
+    secret = "account 12345678-01 " + "x " * 400
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "halted", "message": secret, "orders": [], "decisions": [],
+              "issues": [{"kind": "k", "symbol": None, "detail": secret}]}
+    said = {}
+    for account in (None, "live"):
+        (tmp_path / str(account)).mkdir()
+        world = World(tmp_path / str(account))
+        world.settings.trading_dir.chmod(0o700)
+        world.loop._settings = replace(world.settings, account=account)
+        failed = CommandResult(1, "", f"{secret}\n")
+        without = world.loop._result_text(DAY, failed, kst(DAY, 9, 1))
+        (world.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        said[account] = [without, world.loop._result_text(DAY, failed, kst(DAY, 9, 1)),
+                         trading._dry_run_failure(failed, is_live=account == "live")]
+        world.commands.fills = [failed]
+        world.now = kst(DAY, 16)
+        world.loop._after_close(DAY)
+        said[account].append((world.days.read(DAY).after_close or {})["detail"])
+    assert all("12345678-01" in text and secret.strip() in text for text in said[None])
+    assert said[None][1].count(secret.strip()) == 3
+    for text in said["live"]:
+        assert "12345678" not in text and "account (가림)" in text and "x " * 200 not in text
+
+
+@pytest.mark.parametrize(("message", "cause"), [
+    ("live trading is locked since 2026-12-28T00:03:00+00:00: reconcile_stopped: order 12345678-01",
+     "12-28 09:03에 잠김, reconcile_stopped: order (가림)"),
+    ("live trading is locked: 2026-12-28-daily started at 2026-12-28T00:03:00+00:00 and did not finish",
+     "12-28 09:03에 시작한 2026-12-28-daily 이 끝나지 않은 채 남았어요. 그때 주문이 나갔을 수 있어요."),
+    ("live trading is locked: stopped.json has another format", "stopped.json has another format"),
+    ("live trading is locked since yesterday: a: b", "알 수 없는 때에 잠김, a: b"),
+    ("live trading is locked since 9999-12-31T23:59:00+00:00: a: b", "알 수 없는 때에 잠김, a: b"),
+    ("live trading is locked since 0001-01-01T00:00:00+23:00: a: b", "알 수 없는 때에 잠김, a: b"),
+])  # fmt: skip
+def test_a_locked_live_account_says_so_the_next_day(tmp_path: Path, message: str, cause: str) -> None:
+    """잠긴 다음 날의 미리 보기와 주문 결과는 허가 따위가 아니라 잠긴 것을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services import trading
+
+    expected = (
+        "실전이 스스로 잠긴 채라 주문하지 않았어요. 까닭을 본 뒤 `live clear`를 하기 전에는 다음 날에도 주문하지 않아요.\n"
+        f"까닭: {cause}"
+    )
+    result = CommandResult(1, f"run None: live_refused (dry run), exit code 1\nprices from x\nmessage: {message}\n", "")
+    assert trading._dry_run_failure(result) == expected
+    record = {"at": kst(DAY, 9, 2).isoformat(), "status": "live_refused", "message": message, "orders": [], "decisions": [],
+              "issues": []}
+    assert result_lines(World(tmp_path), record) == expected.splitlines()
+
+
+def test_the_lock_words_are_the_engines(tmp_path: Path) -> None:
+    """글을 고르는 모양이 엔진이 정말 쓰는 글과 맞는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.services.trading_live import locked_text
+    from roboframework.trading.accounts import AccountPaths
+    from roboframework.trading.live_stop import LiveStop
+
+    tmp_path.chmod(0o700)
+    paths = AccountPaths(tmp_path)
+    paths.account_file.write_text("{}")
+    stop = LiveStop(paths)
+    assert stop.refusal() is None and locked_text(None, None) is None and locked_text(None, "no permit") is None
+    assert stop.arm("run-1", kst(DAY, 9, 3))
+    assert f"{DAY:%m-%d} 09:03에 시작한 run-1" in (locked_text(None, stop.refusal()) or "")
+    stop.lock("run-1", "place_failed", "down", kst(DAY, 9, 4))
+    assert f"{DAY:%m-%d} 09:04에 잠김, place_failed: down" in (locked_text(None, stop.refusal()) or "")
+    paths.live_stop_file.write_text("[")
+    assert "잠긴 채라" in (locked_text(None, stop.refusal()) or "")
+
+
+@pytest.mark.parametrize("lock", [None, "running", "broken"])
+def test_a_live_day_that_cannot_finish_says_if_it_is_locked(tmp_path: Path, lock: str | None) -> None:
+    """실전의 명령이 결과 없이 끝나거나 체결을 끝내 적지 못하면 잠금 파일을 보고 말한다. 모의의 말은 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.trading.accounts import AccountPaths
+    from roboframework.trading.live_stop import LiveStop
+
+    world = World(tmp_path)
+    world.loop._settings = replace(world.settings, account="live")
+    paths = AccountPaths(world.settings.trading_dir)
+    paths.folder.chmod(0o700)
+    if lock == "running":
+        assert LiveStop(paths).arm(f"fills-{DAY}", kst(DAY, 16))
+    elif lock == "broken":
+        paths.live_stop_file.write_text("[")
+    world.loop._after_close_failed(TradingDayState(day=DAY), {"fills": 1, "detail": "체결 적기: 종료 코드 1"}, 5)
+    told = world.texts()[0]
+    ended = world.loop._result_text(DAY, CommandResult(1, "", "boom\n"), kst(DAY, 9, 1))
+    assert "주문이 나갔을 수 있어요" in ended and "나갔을 수" not in told and told.endswith("체결 적기: 종료 코드 1")
+    for text in (told, ended):
+        assert "그대로" not in text and "증권사 앱에서" in text
+        assert ("실전이 잠겨 있어요" in text, "잠기지 않았어요" in text) == (lock is not None, lock is None)
+        assert ("`live clear`를 하기 전에는 다음 날에도" in text) is (lock is not None)
+        assert (f"{DAY:%m-%d} 16:00에 시작한 fills-{DAY} 이 끝나지 않은 채" in text) is (lock == "running")
+
+
+def test_a_paper_day_that_cannot_finish_says_what_it_said(tmp_path: Path) -> None:
+    """모의의 글은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path)
+    assert world.loop._result_text(DAY, CommandResult(1, "", "boom\n"), kst(DAY, 9, 1)) == (
+        f"[매매] {DAY} 주문 결과: 끝나지 못함 (종료 코드 1)\nboom"
+    )
+    world.loop._after_close_failed(TradingDayState(day=DAY), {"fills": 1, "detail": "x"}, 3)
+    assert world.texts()[0].endswith("(3번 시도). 주문과 다음 날 매매는 그대로 한다.\nx")
+
+
 def test_the_switch_is_read_and_written_for_the_account(tmp_path: Path) -> None:
     """실전으로 정한 고리는 스위치 파일이 없으면 꺼짐으로 보고 켜기를 거절한다. 모의는 앞과 같이 켜짐으로 본다.
 
@@ -1204,7 +1380,7 @@ def split_day(limits: RiskLimits, *, placed: int | None = None, statuses: tuple[
     done = [SimpleNamespace(order_id="1", request=request, status=status) for request, status in itertools.zip_longest(
         approved, statuses[:len(approved)], fillvalue=OrderStatus.FILLED)]
     result = SimpleNamespace(run_id="r", status=status, dry_run=False, message=None, issues=(), decisions=decisions,
-                             orders=done, adjusted=None, account=state, unsplittable=unsplittable,
+                             orders=done, adjusted=None, account=state, unsplittable=unsplittable, stopped=None,
                              allocation=SimpleNamespace(trades={}, target_shares={}))
     record = result_record(result, at=kst(DAY, 9, 2), exit_code=3)  # type: ignore[arg-type]
     target = SimpleNamespace(target=SimpleNamespace(weights={}), attempt=None, cash=Decimal(1))

@@ -51,7 +51,7 @@ _MINUTE = dt.timedelta(seconds=60)
 
 # 무료 등급을 쓸 수 있는 caller. 코드에만 두고 설정으로 늘리지 않는다.
 # 계좌, 주문, 보유 종목, 사용자가 쓴 글, 키, 이메일을 다루는 caller는 넣지 않는다.
-# 연결 시험과, 공개 글만 읽는 에이전트 셋(S69: 공개 글은 무료 LLM으로 읽음)이다.
+# 연결 시험과, 공개 글만 읽는 에이전트의 이름 다섯(S69: 공개 글은 무료 LLM으로 읽음)이다.
 # @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
 FREE_TIER_CALLERS: frozenset[str] = frozenset(
     {
@@ -59,6 +59,8 @@ FREE_TIER_CALLERS: frozenset[str] = frozenset(
         "agent.collect.read",
         "agent.convert.formula",
         "agent.convert.repair",
+        "agent.convert.code",
+        "agent.convert.code_repair",
     }
 )
 _CALLER = re.compile(r"[A-Za-z0-9._-]{1,64}")

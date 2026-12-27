@@ -27,6 +27,8 @@ from roboframework.trading.bundle_sources import read_target_bundle
 from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.live_access import LiveAccess
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
+from roboframework.trading.live_guard import LiveGuard
+from roboframework.trading.live_stop import LiveStop
 from roboframework.trading.live_permit import CONFIRMATIONS, account_check, read_permit, record_account, write_permit
 from roboframework.trading.live_release import LIVE_ORDERS_RELEASED, LIVE_RELEASE
 from roboframework.trading.open_broker import open_broker
@@ -489,6 +491,28 @@ def test_the_level_of_the_permit_reaches_every_order(ordering, level: PermitLeve
             with pytest.raises(LiveOrderRefusedError):
                 action()
     assert ordering.sent() == allowed
+
+
+@pytest.mark.parametrize("level", [PermitLevel.ASK, PermitLevel.RUN, PermitLevel.SELL])
+def test_a_locked_account_opens_for_reading_only(ordering, level: PermitLevel) -> None:
+    """스스로 잠긴 동안에는 허가가 있어도 연결이 주문과 취소를 보내지 않고 조회는 한다. 회차가 건 표만 그 연결의 주문을 막지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+    """
+    ordering.live.permit(level)
+    access = LiveAccess(ordering.live.paths, ordering.live.env, lambda: ordering.today.now)
+    broker = open_broker(ordering.live.paths, MarketView(last_day=date(2026, 12, 23)), ordering.live.env, access)
+    stop = access.inputs().stop
+    assert LiveGuard.from_env(ordering.live.paths, access.inputs(), ordering.live.env).stop is stop
+    LiveStop(ordering.live.paths).lock("x", "place_failed", "까닭", ordering.today.now)
+    for action in (lambda: broker.place_order(_ask(OrderSide.SELL)), lambda: broker.cancel_order("0001569157")):
+        with pytest.raises(LiveOrderRefusedError):
+            action()
+    assert ordering.sent() == [] and broker.get_day_orders(date(2026, 12, 24)) is not None
+    stop.clear("고쳤다", ordering.today.now)
+    stop.arm("2026-12-24-daily", ordering.today.now, is_ordering=True)
+    broker.place_order(_ask(OrderSide.SELL, "s"))
+    assert ordering.sent() == ["0011U"]
 
 
 def _revoke(world: SimpleNamespace) -> None:

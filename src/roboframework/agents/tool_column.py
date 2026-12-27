@@ -54,6 +54,7 @@ from roboframework.features import (
     ToolColumnDay,
     ToolColumnError,
     ToolColumnInfo,
+    ToolColumnTooLarge,
     UniverseRule,
     find_part,
     read_tool_column,
@@ -95,6 +96,15 @@ COLUMN_LIMITS = SandboxLimits(
 # 앞선 열 파일이 깨졌을 때의 까닭. 뒤에 `:<파일 이름>`이 붙는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
 BROKEN_COLUMN = "broken_column"
+# 열 파일 하나의 한도(features/tool_columns.py가 읽고 쓰는 한도와 같다)와, 묻기 앞의 어림에서 값 하나의 글자 수.
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+COLUMN_MAX_BYTES = 2**30
+# @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
+VALUE_BYTES = 20
+# 값 말고 종목 하나(코드와 기호)와 하루(날짜, 지문)에 드는 글자 수.
+_STOCK_BYTES = 12
+_DAY_BYTES = 128
+_TOO_LARGE = "too_large"
 # 종목군 크기의 몇 배까지 물을지.
 _ASKED_TIMES = 2
 _EXIT_REFUSED = 2
@@ -264,12 +274,22 @@ def make_column(
             if not lines.full:
                 raise _Failed("no_days")
             newest = next((sha for sha, key in files if key == info.key), None)
-            days = {} if newest is None else _kept_days(_read(folder, newest), lines)
+            days, kept_bytes = {}, 0
+            if newest is not None:
+                column = _read(folder, newest)
+                days = _kept_days(column, lines)
+                # 이을 날의 몫만 센다. 달라진 날은 아래에서 새로 물을 날로 센다.
+                kept_bytes = (folder / f"{newest}.jsonl").stat().st_size * len(days) // len(column.days)
             fresh = [position for position in range(len(lines.days)) if position not in days]
             if newest is not None and not fresh and _has_same_days(folder, newest, lines):
                 return ColumnOutcome(tool_id, number, "reused", part=_to_part(info, newest))
             days |= {place: lines.empty_day(place) for place in fresh if place < lines.first}
             asked = [place for place in fresh if place >= lines.first]
+            if kept_bytes + sum(lines.size(place) for place in fresh) > COLUMN_MAX_BYTES:
+                raise _Failed(_TOO_LARGE)
+            for sha, _ in files:
+                if sha != newest:
+                    _read(folder, sha)  # 깨졌으면 셈하기 앞에 멈춘다
             days |= asker.ask(lines, asked)
             start = draw_start(len(lines.full)) if len(lines.full) > 1 else 0
             turned = [*lines.full[start:], *lines.full[:start]]
@@ -277,9 +297,7 @@ def make_column(
             for sha, _ in files:
                 if sha != newest:
                     _require_same(_read(folder, sha), days.values())
-            made = write_tool_column(
-                folder, info, (days[place] for place in range(len(lines.days))), expected_days=lines.days
-            )
+            made = _write(folder, info, [days[place] for place in range(len(lines.days))], lines.days)
         except _Failed as error:
             return ColumnOutcome(tool_id, number, "failed", str(error))
         except _Unstable as error:
@@ -339,6 +357,13 @@ class _Lines:
             }
             for stock, series in market.series.items()
         }
+
+    def size(self, position: int) -> int:
+        """그날의 줄이 열 파일에서 차지할 크기의 어림."""
+        count = len(self._candidates[self.days[position]])
+        if position < self.first:
+            return _DAY_BYTES + count * _STOCK_BYTES
+        return _DAY_BYTES + min(count, self._limit) * (_STOCK_BYTES + VALUE_BYTES * (self._example.length or 1))
 
     def question(self, position: int) -> tuple[Question, str]:
         """그날의 물음과 지문."""
@@ -480,6 +505,13 @@ def _read(folder: Path, sha256: str) -> ToolColumn:
     except ToolColumnError:
         # 견줄 수 없는 채로 새로 뽑지 않는다. 사람이 보게 한다.
         raise _Failed(f"{BROKEN_COLUMN}:{sha256}") from None
+
+
+def _write(folder: Path, info: ToolColumnInfo, days: Sequence[ToolColumnDay], expected: Sequence[dt.date]) -> str:
+    try:
+        return write_tool_column(folder, info, days, expected_days=expected)
+    except ToolColumnTooLarge:
+        raise _Failed(_TOO_LARGE) from None
 
 
 def _kept_days(column: ToolColumn, lines: _Lines) -> dict[int, ToolColumnDay]:

@@ -204,9 +204,10 @@ class _Replay:
         self.hashes.append(record["sha256"])
 
     def _plan(self, record: Mapping[str, Any], at: datetime) -> None:
-        if self.pending is not None:
-            raise ValueError(f"the change planned in line {self.pending.number} is not finished")
         bundle = None if _canonical(record["bundle"]) == _canonical(_CASH) else Bundle.from_document(record["bundle"])
+        # 끝맺지 않은 현금은 새 현금만 대신한다. 그만둘 수 없는 줄이라 날이 지나면 달리 끝맺을 길이 없다.
+        if self.pending is not None and not (self.pending.bundle is None and bundle is None):
+            raise ValueError(f"the change planned in line {self.pending.number} is not finished")
         month, reason, by = record["month"], record["reason"], record["by"]
         if bundle is None:
             _text(reason)
@@ -331,7 +332,7 @@ def plan_change(
     reason: str | None = None,
 ) -> LiveChange:
     """묶음(None이면 현금)을 first_day부터 넣으려 한다고 적는다(`planned`). pointer는 넣을 가리키는 파일의 pointer_digest다.
-    묶음은 근거가 된 달(month), 현금은 까닭(reason)이 있어야 한다. 돌려준 것의 sha256을 가리키는 파일의 `planned`에 적는다.
+    묶음은 근거가 된 달(month), 현금은 까닭(reason)이 있어야 한다. 끝맺지 않은 현금은 새 현금이 대신한다. 돌려준 것의 sha256을 가리키는 파일의 `planned`에 적는다.
 
     @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
     """

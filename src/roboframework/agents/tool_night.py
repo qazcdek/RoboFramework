@@ -52,7 +52,7 @@ COLUMN_FAILURES_KEPT = dt.timedelta(days=30)
 # 열마다의 실패를 적는 파일(`runs/execute/` 안). 까닭이 null인 줄은 그 열을 만들었다는 것이다.
 # @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
 COLUMN_FAILURES_FILE = "column_failures.jsonl"
-# 끝난 툴 검사를 창과 함께 적는 파일(`runs/execute/` 안).
+# 툴 검사를 시작하기 앞에 창과 함께 적는 파일(`runs/execute/` 안).
 # @doc: knowledge/semantic/design/EngineAgents.md#1981-새-툴의-저녁과-밤
 TOOL_CHECKS_FILE = "tool_checks.jsonl"
 _MAX_LINES_BYTES = 32 * 1024 * 1024
@@ -153,7 +153,7 @@ class ToolNight:
     failures: int = 0
     _versions: ToolVersions | None = None
     _tried: set[str] = field(default_factory=set)
-    _has_read_checks: bool = False
+    _can_check: bool | None = None
     _columns: dict[str, Mapping[str, Any]] = field(default_factory=dict)
     _failed: dict[str, str] = field(default_factory=dict)
     _ready: dict[int, Any] = field(default_factory=dict)
@@ -270,6 +270,8 @@ class ToolNight:
             raise ProposalRefused("column_failed", recorded=False)
         if key in self._failed or any(line["window"] == self._window for line in failures):
             return "tool_failed_tonight"
+        if not self._is_writable(COLUMN_FAILURES_FILE):
+            return "tool_failed_tonight"
         if self._is_unavailable():
             return "sandbox_unavailable"
         if not self.can_run("column"):
@@ -317,16 +319,34 @@ class ToolNight:
     def _window(self) -> str:
         return self.window.isoformat()
 
-    def _note(self, name: str, row: Mapping[str, Any]) -> None:
+    def _note(self, name: str, row: Mapping[str, Any]) -> bool:
+        """한 줄을 덧붙인다. 쓰지 못했으면 거짓이다."""
         path = self.paths.runs_dir("execute") / name
-        trim_unfinished_line(path)
-        append_line(path, {**row, "window": self._window, "at": self.now().isoformat()})
+        try:
+            trim_unfinished_line(path)
+            append_line(path, {**row, "window": self._window, "at": self.now().isoformat()})
+        except (AgentFileError, OSError):
+            self._note_unreadable(name)
+            return False
+        return True
+
+    def _is_writable(self, name: str) -> bool:
+        path = self.paths.runs_dir("execute") / name
+        # 아직 없으면 적을 때 만든다
+        if os.access(next(place for place in (path, *path.parents) if place.exists()), os.W_OK):
+            return True
+        self._note_unreadable(name)
+        return False
+
+    def _note_unreadable(self, name: str) -> None:
+        names = {*filter(None, str(self.report.get("unreadable", "")).split(", ")), name}
+        self.report["unreadable"] = ", ".join(sorted(names))
 
     def _lines(self, name: str) -> Sequence[Mapping[str, Any]] | None:
         try:
             return read_lines(self.paths.runs_dir("execute") / name, _MAX_LINES_BYTES)
         except AgentFileError:
-            self.report["unreadable"] = name
+            self._note_unreadable(name)
             return None
 
     def _failures(self, column: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
@@ -350,13 +370,14 @@ class ToolNight:
         return found
 
     def _was_checked(self, tool_id: str) -> bool:
-        """이 실행이나 같은 창의 앞 실행에서 검사했는가."""
-        if not self._has_read_checks:
-            self._has_read_checks = True
-            for line in self._lines(TOOL_CHECKS_FILE) or ():
+        """이 실행이나 같은 창의 앞 실행에서 검사했는가. 적은 파일을 믿을 수 없으면 모두 한 것으로 보아 검사를 멈춘다."""
+        if self._can_check is None:
+            lines = self._lines(TOOL_CHECKS_FILE)
+            self._can_check = lines is not None
+            for line in lines or ():
                 if line.get("window") == self._window:
-                    self._tried.add(str(line.get("tool")))
-        return tool_id in self._tried
+                    (self._tried.discard if line.get("undone") else self._tried.add)(str(line.get("tool")))
+        return not self._can_check or tool_id in self._tried
 
     def _check(self, tool_id: str) -> bool:
         """툴 하나를 검사한다. 이 창에 이미 했으면 넘어간다. 지금 검사를 시작할 수 없으면 거짓."""
@@ -364,15 +385,20 @@ class ToolNight:
             return True
         if self._is_unavailable() or not self.can_run("tool_check"):
             return False
+        # 먼저 적는다. 검사하다 실행기가 죽거나 끝난 뒤에 적지 못해도 이 창에 두 번 하지 않는다.
+        if not self._note(TOOL_CHECKS_FILE, {"tool": tool_id}):
+            self._can_check = False
+            return True
         self._tried.add(tool_id)
         child, answer = self._run(
             [sys.executable, "-m", "roboframework.agents.tool_check", tool_id],
             dt.timedelta(seconds=ESTIMATE_SECONDS["tool_check"]) + _CHECK_GRACE)
         if child.returncode == EXIT_UNAVAILABLE and child.killed is None:
+            self._note(TOOL_CHECKS_FILE, {"tool": tool_id, "undone": True})
             self._note_unavailable("the check command had no sandbox")
             return False
-        if child.returncode != _EXIT_REFUSED or child.killed is not None:
-            self._note(TOOL_CHECKS_FILE, {"tool": tool_id})
+        if child.returncode == _EXIT_REFUSED and child.killed is None:
+            self._note(TOOL_CHECKS_FILE, {"tool": tool_id, "undone": True})
         self.report.setdefault("checks", []).append({
             "tool": tool_id, "status": answer.get("status", "failed"),
             "reason": answer.get("reason") if answer else _death(child)})

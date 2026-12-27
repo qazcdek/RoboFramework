@@ -19,6 +19,7 @@ from roboframework.trading.journal import JournalError, OrderJournal
 from roboframework.trading.live_guard import LiveInputs, LivePermit, LivePermitError, PermitLevel
 from roboframework.trading.live_ledger import LiveChange, LiveLedgerError, read_ledger
 from roboframework.trading.live_permit import permit_folder, read_account, read_permit, record_account
+from roboframework.trading.live_stop import LiveStop
 
 # @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
 LEDGER_DIR_ENV = "ROBOFRAMEWORK_LIVE_LEDGER_DIR"
@@ -47,6 +48,7 @@ class LiveAccess:
         self._now = now
         self._is_adopting = is_adopting
         self._opened: str | None = None
+        self._stop = LiveStop(paths)
 
     def inputs(self) -> LiveInputs:
         """LiveGuard가 묻는 것 모두.
@@ -60,6 +62,7 @@ class LiveAccess:
             wrong_account=self.wrong_account,
             wrong_targets=self.wrong_targets,
             record_account=self.record_account,
+            stop=self._stop,
         )
 
     def permit(self) -> LivePermit:
@@ -77,10 +80,11 @@ class LiveAccess:
         return self._now().astimezone(_SEOUL).date()
 
     def order_level(self) -> PermitLevel | None:
-        """지금 주문에 쓸 수 있는 허가의 단계. 오늘이 기간 밖이거나 계좌의 짝이 맞지 않으면 None이다.
+        """지금 주문에 쓸 수 있는 허가의 단계. 스스로 잠겨 있으면 read이고, 오늘이 기간 밖이거나 계좌의 짝이 맞지 않으면 None이다.
 
         실전 구현이 요청마다 부른다. 부를 때마다 파일을 새로 읽고, 허가를 읽지 못하면 LivePermitError다.
 
+        @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
         @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
         """
         if self._is_adopting:
@@ -91,7 +95,7 @@ class LiveAccess:
             return None
         if self._opened != file.account_check or read_account(self._paths.account_file) != file.account_check:
             return None
-        return file.permit.level
+        return file.permit.level if self._stop.order_refusal() is None else PermitLevel.READ
 
     def open_with(self, check: str) -> None:
         """이 확인값의 키로 연결을 만들어도 되는지 보고 기억한다. 다른 계좌의 것이면 WrongAccountError다.

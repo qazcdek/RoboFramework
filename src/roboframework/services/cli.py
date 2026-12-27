@@ -117,9 +117,14 @@ def _build_parser() -> argparse.ArgumentParser:
     api = commands.add_parser(
         "engine-api", help="check or start the engine api with the trading container's folders"
     )
-    api.add_argument("action", choices=["check", "run"])
+    api.add_argument("action", choices=["check", "run", "install", "update", "status", "uninstall", "unit"])
     api.add_argument("--env-file", help="env file to read (default: .env in this folder)")
     api.add_argument("--port", type=int, default=8731)
+    api.add_argument("--show-passed", action="store_true", help="check: add the values and default places the api would get")
+    api.add_argument("--dry-run", action="store_true", help="install: show the unit file and commands only")
+    api.add_argument("--ref", default="HEAD", help="update: commit to build (default: HEAD)")
+    api.add_argument("--recover", action="store_true", help="update: finish or undo an interrupted update")
+    api.add_argument("--unit-file", help="unit: read the values from this unit file (used by install and update)")
     api.add_argument("--json", action="store_true", help="write one JSON object")
     agents = commands.add_parser(
         "agents", help="install, show, stop or remove the agent systemd user timers"
@@ -154,8 +159,15 @@ def _engine_api(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     else:
         default = Path.cwd() / ".env"
         env_file = default if default.exists() else None
+    if args.action not in ("check", "run"):
+        from roboframework.services.engine_service import run_cli as run_service_tool
+
+        return run_service_tool(
+            args.action, environ=environ, env_file=env_file, port=args.port, ref=args.ref, recover=args.recover,
+            dry_run=args.dry_run, as_json=args.json, unit_file=Path(args.unit_file) if args.unit_file else None,
+        )  # fmt: skip
     return run_cli(
-        args.action, env_file=env_file, port=args.port, as_json=args.json, environ=environ
+        args.action, env_file=env_file, port=args.port, as_json=args.json, environ=environ, show_passed=args.show_passed
     )
 
 
@@ -399,6 +411,7 @@ def _run_telegram(
     from roboframework.notify.telegram import TelegramBot, TelegramError
     from roboframework.services.commands import ModuleRunner
     from roboframework.services.halt_place import warn_if_outside
+    from roboframework.services.halt_watch import HaltWatch
     from roboframework.services.telegram_folder import TelegramFolder
     from roboframework.services.telegram_service import (
         BotLoop,
@@ -458,6 +471,8 @@ def _run_telegram(
                 desk = _feedback_desk(bot, folder, environ)
                 if desk is None:
                     return EXIT_BAD_SETTINGS
+            risk_settings = environ.get("ROBOFRAMEWORK_RISK_SETTINGS", "").strip()
+            halts = HaltWatch(folder, Path(risk_settings) if risk_settings else None, live, clock=_utc_now)
             loop = BotLoop(
                 bot,
                 folder,
@@ -470,6 +485,7 @@ def _run_telegram(
                 retrain=retrain_desk,
                 account=environ.get("ROBOFRAMEWORK_ACCOUNT"),
                 live=live,
+                halts=halts,
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]

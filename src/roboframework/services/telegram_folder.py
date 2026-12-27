@@ -104,9 +104,12 @@ class TelegramFolder:
     def lock_file(self) -> Path:
         return self._folder / LOCK_FILE_NAME
 
-    def post_text(self, text: str, *, buttons: list[list[list[str]]] | None = None, offer: str | None = None) -> Path:
+    def post_text(
+        self, text: str, *, buttons: list[list[list[str]]] | None = None, offer: str | None = None,
+        halts: dict[str, bool | None] | None = None,
+    ) -> Path:  # fmt: skip
         """글 하나를 보낼 함에 둔다. `buttons`(다시 학습의 알림의 버튼)와 `offer`(봇이 보낼 때 달 버튼의 이름, 14.8)는
-        주었을 때만 적고, 다시 학습의 창구를 끈 봇은 보지 않는다."""
+        주었을 때만 적고, 다시 학습의 창구를 끈 봇은 보지 않는다. `halts`는 글이 말하는 계좌마다의 긴급 정지다(14.11)."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty str")
         content: dict[str, Any] = {"kind": "text", "text": text}
@@ -114,6 +117,8 @@ class TelegramFolder:
             content["buttons"] = buttons
         if offer is not None:
             content["offer"] = offer
+        if halts:
+            content["halts"] = halts
         return self._post(content)
 
     def post_confirmation(
@@ -181,20 +186,27 @@ class TelegramFolder:
 
     def outbox(self) -> Iterator[OutboxItem]:
         """보낼 함의 파일을 이름 순(둔 순)으로 준다."""
-        folder = self._folder / _OUTBOX
+        for name in self.outbox_names():
+            if (item := self.outbox_item(name)) is not None:
+                yield item
+
+    def outbox_names(self) -> list[str]:
+        """보낼 함의 파일 이름을 둔 순으로 준다. 내용은 읽지 않는다."""
         try:
-            names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
+            return sorted(name for name in os.listdir(self._folder / _OUTBOX) if name.endswith(".json"))
         except FileNotFoundError:
-            return
-        for name in names:
-            path = folder / name
-            try:
-                content = json.loads(read_small_text(path))
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError, RecursionError):
-                content = None
-            yield OutboxItem(path, content if isinstance(content, dict) else None)
+            return []
+
+    def outbox_item(self, name: str) -> OutboxItem | None:
+        """보낼 함의 파일 하나를 읽는다. 그 사이에 없어졌으면 None이다."""
+        path = self._folder / _OUTBOX / name
+        try:
+            content = json.loads(read_small_text(path))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError):
+            content = None
+        return OutboxItem(path, content if isinstance(content, dict) else None)
 
     def remove(self, item: OutboxItem) -> None:
         """보낸 것을 지운다."""

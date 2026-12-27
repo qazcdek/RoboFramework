@@ -542,7 +542,7 @@ class TestWriting:
         real = os.fsync
 
         def fail(descriptor: int) -> None:
-            if os.readlink(f"/proc/self/fd/{descriptor}") == str(account.folder.resolve()):
+            if os.path.samestat(os.fstat(descriptor), account.folder.stat()):
                 assert path.read_bytes() != before
                 raise OSError("the disk is gone")
             real(descriptor)

@@ -28,6 +28,8 @@ def exit_code_for(result: RunResult) -> int:
 
     @doc: knowledge/semantic/design/EngineTrading.md#95-종료-코드
     """
+    if result.stopped is not None:
+        return EXIT_STOPPED
     if result.status is RunStatus.ALREADY_RAN:
         return EXIT_OK
     if result.status is RunStatus.AUTO_OFF:
@@ -91,6 +93,9 @@ def result_record(
     if account is not None:
         # 계좌의 이름을 정한 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
         record["account"] = account.value
+    if result.stopped is not None:
+        # 실전이 스스로 잠근 회차에만 붙인다.
+        record["stopped"] = result.stopped
     if result.adjusted is not None:
         # 조정 파일로 돈 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
         record["adjust"] = {

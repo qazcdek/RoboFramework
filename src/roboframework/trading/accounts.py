@@ -68,6 +68,22 @@ class AccountPaths:
         return self.folder / "account.json"
 
     @property
+    def live_stop_file(self) -> Path:
+        """실전이 스스로 잠근 것. 모의의 폴더에는 없다.
+
+        @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+        """
+        return self.folder / "stopped.json"
+
+    @property
+    def live_clears_file(self) -> Path:
+        """사람이 잠금을 푼 기록.
+
+        @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+        """
+        return self.folder / "live_clears.jsonl"
+
+    @property
     def lock_file(self) -> Path:
         return self.folder / LOCK_FILE_NAME
 

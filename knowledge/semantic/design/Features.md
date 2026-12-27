@@ -1200,7 +1200,7 @@ DART의 다중회사 주요계정(분기·반기·사업보고서)으로 만들 
 - **어떤 종목을 물어야 하나.** 실험은 종목군 부품의 점수가 높은 종목부터 내려가며, 통계량이 하나라도 없는 종목을 건너뛰고 정한 수(200개)를 채운다([8.2](#82-종목군)). 그래서 200개만 물으면 하나라도 비는 날에 201번째가 없어 거절된다. 만드는 쪽은 [universe_candidates](../../../src/roboframework/features/selected.py#universe_candidates)`(trading_days, series, days, *, universe, limit) -> {날: 점수가 높은 차례의 종목}`으로 넉넉히 고른다(후보가 `limit`보다 적으면 모두). 얼마나 넉넉히 둘지는 만드는 쪽이 정한다.
 - **쓰기**: [write_tool_column](../../../src/roboframework/features/tool_columns.py#write_tool_column)`(folder, info, days, *, expected_days) -> 파일의 SHA-256`. `days`는 이른 날부터의 [ToolColumnDay](../../../src/roboframework/features/tool_columns.py#ToolColumnDay)이고, 날들이 `expected_days`와 꼭 같아야 한다. 하나라도 빠지거나 겹치면 쓰지 않는다. 같은 폴더의 임시 파일에 다 쓰고 디스크까지 내린 뒤 이름을 바꾼다. 읽는 함수는 임시 이름을 열지 않으므로 끊겨도 반쯤 쓴 파일이 읽히지 않는다. 내용이 이름이라 다른 열을 덮지 않는다.
 - **읽기**: [read_tool_column](../../../src/roboframework/features/tool_columns.py#read_tool_column)`(folder, sha256) -> `[ToolColumn](../../../src/roboframework/features/tool_columns.py#ToolColumn). 아래는 모두 `ToolColumnError`다: 파일이 없음, 심볼릭 링크나 보통 파일이 아닌 것, 내용의 해시가 이름과 다름, 읽을 수 없는 줄, 모르거나 빠진 칸과 겹친 칸, 모르는 판, 날의 차례가 틀리거나 겹침, 유한하지 않은 값, 길이가 다른 흐름, 끝줄이 없거나 수가 다름, 열쇠가 머리와 다름.
-- 한도: 한 줄 4MiB, 파일 1GiB. 메모리에 모두 올린다.
+- 한도: 한 줄 4MiB, 파일 1GiB. 메모리에 모두 올린다. 쓰다가 넘으면 [ToolColumnTooLarge](../../../src/roboframework/features/tool_columns.py#ToolColumnTooLarge)(`ValueError`의 바로 아래)이고 쓰던 파일은 남지 않는다. 속성 `limit`이 넘은 한도다: `"line"`(한 줄. 둘 다 넘어도 이것) 또는 `"file"`. 읽다가 넘으면 다른 깨진 파일처럼 `ToolColumnError`다.
 - **읽는 쪽은 지문을 견주지 않는다.** 시세가 바로잡힌 뒤에도 옛 파일은 그대로 읽힌다. 지금 자료와 맞는지는 만드는 쪽이 실험 앞에 지문을 견줘 잇는 일(19.7의 "잇기")로 지킨다. 옛 실험이 읽은 값을 다시 볼 수 있어야 하므로 파일은 지우지 않는다.
 
 ### 13.2 읽는 부품과 설정 파일

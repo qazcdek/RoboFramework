@@ -5,16 +5,19 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from roboframework.allocation import CostModel, TradeSide
-from roboframework.broker import AccountMode, BrokerClient, DayOrder, OrderFillSummary, OrderSide
+from roboframework.broker import AccountMode, BrokerClient, BrokerError, DayOrder, OrderFillSummary, OrderSide
 from roboframework.market import require_aware
-from roboframework.trading.journal import OrderJournal, other_account
+from roboframework.trading.journal import JournalError, OrderJournal, other_account
 from roboframework.trading.records import decode_request, encode_instrument
+
+if TYPE_CHECKING:
+    from roboframework.trading.live_stop import LiveStop
 
 _ZERO = Decimal(0)
 
@@ -59,8 +62,11 @@ def record_fills(
     cost_model: CostModel,
     at: datetime,
     account: AccountMode = AccountMode.PAPER,
+    stop: "LiveStop | None" = None,
 ) -> FillReport:
     """그날 체결을 읽어 합친 수량이 늘어난 주문만 fill 줄로 더한다.
+
+    stop(실전)을 주면 그날의 주문도 기록과 견주고, 문제가 있으면 스스로 잠근다. 끝나지 못한 것도 잠긴 채 남는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#99-체결-내역
     """
@@ -70,83 +76,159 @@ def record_fills(
     if broker.mode is not account:
         raise WrongAccountError(f"refusing to read fills of a {broker.mode.value} account")
     with journal.lock():
-        records = journal.records()
-        wrong = other_account(records, account)
-        if wrong is not None:
-            raise WrongAccountError(wrong)
-        summaries = broker.get_fill_summaries(day)
-        # 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로 (날짜, 주문 번호)로 찾는다.
-        ours = _our_orders(records)
-        last: dict[tuple[str, str], Decimal] = {}
-        originals: dict[tuple[str, str], str | None] = {}
-        for record in records:
-            if record["type"] == "fill":
-                key = (record["day"], record["order_id"])
-                last[key] = Decimal(record["filled_quantity"])
-                originals[key] = record.get("original_order_id")
+        if stop is None:
+            return _record(journal, broker, day=day, cost_model=cost_model, at=at, account=account)
+        run_id = f"fills-{day.isoformat()}"
+        is_armed = stop.arm(run_id, at)
+        try:
+            report = _record(journal, broker, day=day, cost_model=cost_model, at=at, account=account)
+            # 앞의 시도가 fill 줄만 적고 끊겼을 수 있어, 새로 적은 줄이 아니라 기록의 합 모두로 다시 본다.
+            others = [issue for issue in report.issues if issue.kind != "overfilled"]
+            report = replace(report, issues=(*others, *_overfilled(journal.records(), day)))
+            try:
+                report = replace(report, issues=(*report.issues, *_order_issues(journal, broker, day, report)))
+            except BrokerError:
+                if report.issues:
+                    stop.lock(run_id, "fills", _summary(report.issues), at)
+                raise
+        except (JournalError, WrongAccountError) as error:
+            stop.lock(run_id, "fills", str(error), at)
+            raise
+        if report.issues:
+            stop.lock(run_id, "fills", _summary(report.issues), at)
+        elif is_armed:
+            stop.disarm(run_id)
+        return report
+
+
+def _summary(issues: Iterable[FillIssue]) -> str:
+    return "; ".join(f"{issue.kind} {issue.order_id}" for issue in issues)
+
+
+def _overfilled(records: list[dict[str, Any]], day: date) -> list[FillIssue]:
+    """기록에 적힌 그날의 합친 체결 수량이 주문 수량을 넘은 주문."""
+    today = day.isoformat()
+    try:
+        requests = {request["client_order_id"]: request for (at, _), request in _our_orders(records).items() if at == today}
+        last = {record["order_id"]: record for record in records if record["type"] == "fill" and record["day"] == today}
         totals: dict[str, Decimal] = defaultdict(lambda: _ZERO)
-        for key, quantity in last.items():
-            request = _lookup(ours, key[0], key[1], originals[key])
-            if request is not None:
-                totals[request["client_order_id"]] += quantity
-        today = day.isoformat()
-        written: list[dict[str, Any]] = []
-        issues: list[FillIssue] = []
-        unchanged = 0
-        costs = cost_model.on(day)
-        for summary in summaries:
-            symbol = summary.instrument.symbol
-            request = _lookup(ours, today, summary.order_id, summary.original_order_id)
-            if request is None:
-                issues.append(
-                    FillIssue(
-                        "unknown_order",
-                        summary.order_id,
-                        symbol,
-                        "not an order placed by this account's runs (a manual order, or a place_failed order that went out)",
-                    )
+        for record in last.values():
+            totals[record["client_order_id"]] += Decimal(record["filled_quantity"])
+        return [
+            FillIssue("overfilled", record["order_id"], record["instrument"]["symbol"],
+                      f"order {name} filled {totals[name]} of {requests[name]['quantity']}")
+            for name, record in {record["client_order_id"]: record for record in last.values()}.items()
+            if totals[name] > Decimal(requests[name]["quantity"])
+        ]  # fmt: skip
+    except (KeyError, TypeError, ValueError, ArithmeticError) as error:
+        raise JournalError(f"fills in the journal are unknown: {type(error).__name__}") from None
+
+
+def _record(
+    journal: OrderJournal, broker: BrokerClient, *, day: date, cost_model: CostModel, at: datetime, account: AccountMode
+) -> FillReport:
+    records = journal.records()
+    wrong = other_account(records, account)
+    if wrong is not None:
+        raise WrongAccountError(wrong)
+    summaries = broker.get_fill_summaries(day)
+    # 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로 (날짜, 주문 번호)로 찾는다.
+    ours = _our_orders(records)
+    last: dict[tuple[str, str], Decimal] = {}
+    originals: dict[tuple[str, str], str | None] = {}
+    for record in records:
+        if record["type"] == "fill":
+            key = (record["day"], record["order_id"])
+            last[key] = Decimal(record["filled_quantity"])
+            originals[key] = record.get("original_order_id")
+    totals: dict[str, Decimal] = defaultdict(lambda: _ZERO)
+    for key, quantity in last.items():
+        request = _lookup(ours, key[0], key[1], originals[key])
+        if request is not None:
+            totals[request["client_order_id"]] += quantity
+    today = day.isoformat()
+    written: list[dict[str, Any]] = []
+    issues: list[FillIssue] = []
+    unchanged = 0
+    costs = cost_model.on(day)
+    for summary in summaries:
+        symbol = summary.instrument.symbol
+        request = _lookup(ours, today, summary.order_id, summary.original_order_id)
+        if request is None:
+            issues.append(
+                FillIssue(
+                    "unknown_order",
+                    summary.order_id,
+                    symbol,
+                    "not an order placed by this account's runs (a manual order, or a place_failed order that went out)",
                 )
-                continue
-            ordered = decode_request(request)
-            if ordered.instrument.symbol != symbol or ordered.side is not summary.side:
-                issues.append(
-                    FillIssue(
-                        "mismatch",
-                        summary.order_id,
-                        symbol,
-                        f"order {ordered.client_order_id} is {ordered.side.value} {ordered.instrument.symbol}",
-                    )
+            )
+            continue
+        ordered = decode_request(request)
+        if ordered.instrument.symbol != symbol or ordered.side is not summary.side:
+            issues.append(
+                FillIssue(
+                    "mismatch",
+                    summary.order_id,
+                    symbol,
+                    f"order {ordered.client_order_id} is {ordered.side.value} {ordered.instrument.symbol}",
                 )
-                continue
-            before = last.get((today, summary.order_id), _ZERO)
-            if summary.filled_quantity == before:
-                unchanged += 1
-                continue
-            if summary.filled_quantity < before:
-                issues.append(
-                    FillIssue(
-                        "decreased",
-                        summary.order_id,
-                        symbol,
-                        f"filled quantity went down from {before} to {summary.filled_quantity}",
-                    )
+            )
+            continue
+        before = last.get((today, summary.order_id), _ZERO)
+        if summary.filled_quantity == before:
+            unchanged += 1
+            continue
+        if summary.filled_quantity < before:
+            issues.append(
+                FillIssue(
+                    "decreased",
+                    summary.order_id,
+                    symbol,
+                    f"filled quantity went down from {before} to {summary.filled_quantity}",
                 )
-                continue
-            values = _fill_values(summary, ordered.client_order_id, request, before, costs, day)
-            journal.append("fill", at=at, **values)
-            written.append({"type": "fill", **values})
-            last[(today, summary.order_id)] = summary.filled_quantity
-            totals[ordered.client_order_id] += summary.filled_quantity - before
-            if totals[ordered.client_order_id] > ordered.quantity:
-                issues.append(
-                    FillIssue(
-                        "overfilled",
-                        summary.order_id,
-                        symbol,
-                        f"order {ordered.client_order_id} filled {totals[ordered.client_order_id]} of {ordered.quantity}",
-                    )
+            )
+            continue
+        values = _fill_values(summary, ordered.client_order_id, request, before, costs, day)
+        journal.append("fill", at=at, **values)
+        written.append({"type": "fill", **values})
+        last[(today, summary.order_id)] = summary.filled_quantity
+        totals[ordered.client_order_id] += summary.filled_quantity - before
+        if totals[ordered.client_order_id] > ordered.quantity:
+            issues.append(
+                FillIssue(
+                    "overfilled",
+                    summary.order_id,
+                    symbol,
+                    f"order {ordered.client_order_id} filled {totals[ordered.client_order_id]} of {ordered.quantity}",
                 )
+            )
     return FillReport(written=tuple(written), unchanged=unchanged, issues=tuple(issues))
+
+
+def _order_issues(journal: OrderJournal, broker: BrokerClient, day: date, report: FillReport) -> list[FillIssue]:
+    """증권사의 그날 주문과 기록의 placed 줄이 서로 빠짐없이 같은지. 다 읽지 못하면 BrokerError다."""
+    try:
+        orders = broker.get_day_orders(day)
+    except Exception as error:
+        raise BrokerError(f"orders of the day are unknown: {type(error).__name__}") from None
+    try:
+        records = journal.records()
+        unknown = unknown_day_orders(records, orders, day)
+        ours = {order_id: request for (at, order_id), request in _our_orders(records).items() if at == day.isoformat()}
+    except (KeyError, TypeError, ValueError, ArithmeticError) as error:
+        raise JournalError(f"orders in the journal are unknown: {type(error).__name__}") from None
+    told = {issue.order_id for issue in report.issues}
+    seen = {order.order.order_id for order in orders}
+    issues = [
+        FillIssue("unknown_order", item.order.order_id, item.order.request.instrument.symbol, "not an order in the journal")
+        for item in unknown
+        if item.order.order_id not in told
+    ]
+    for order_id, request in ours.items():
+        if order_id not in seen:
+            issues.append(FillIssue("missing_order", order_id, request["instrument"]["symbol"], "the broker does not know this order"))
+    return issues
 
 
 def unknown_day_orders(records: list[dict[str, Any]], orders: Iterable[DayOrder], day: date) -> tuple[DayOrder, ...]:

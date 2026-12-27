@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import pickle
 import random
 import struct
 import subprocess
@@ -29,6 +30,7 @@ from roboframework.features import (
     ToolColumnDay,
     ToolColumnError,
     ToolColumnInfo,
+    ToolColumnTooLarge,
     compute_selected_features,
     find_part,
     read_tool_column,
@@ -328,6 +330,25 @@ class TestWriteToolColumn:
         ):
             with pytest.raises(ValueError, match="is not a stock of"):
                 _write(tmp_path, [ToolColumnDay(DAYS[0], _HASH, {stock: 0.5})])
+
+    @pytest.mark.parametrize(("name", "limit"), [("LINE", "line"), ("FILE", "file")])
+    def test_tells_which_limit_was_passed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, limit: str
+    ) -> None:
+        # 한도와 꼭 같으면 되고, 한 바이트라도 넘으면 안 된다.
+        content = (tmp_path / f"{_write(tmp_path, [_day(0), _day(1)])}.jsonl").read_bytes()
+        size = max(map(len, content.splitlines(keepends=True))) if name == "LINE" else len(content)
+        module = "roboframework.features.tool_columns"
+        before = sorted(tmp_path.iterdir())
+        monkeypatch.setattr(f"{module}._MAX_{name}_BYTES", size)
+        _write(tmp_path, [_day(0), _day(1)])
+        monkeypatch.setattr(f"{module}._MAX_{name}_BYTES", size - 1)
+        with pytest.raises(ToolColumnTooLarge, match="^the column is too large$") as caught:
+            _write(tmp_path, [_day(0), _day(1)])
+        assert caught.value.limit == limit
+        assert pickle.loads(pickle.dumps(caught.value)).limit == limit
+        assert ToolColumnTooLarge.__bases__ == (ValueError,)
+        assert sorted(tmp_path.iterdir()) == before
 
     def test_a_killed_writer_leaves_nothing_to_read(self, tmp_path: Path) -> None:
         code = f"""

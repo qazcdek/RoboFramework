@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -90,7 +91,7 @@ def main(
         if args.command == "run" and args.adjust is not None and args.adjust_sha256 is None and not args.dry_run:
             raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
         if args.command == "live":
-            return live_commands.run(args, env, now())
+            return live_commands.run(args, env, now)
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
@@ -124,7 +125,7 @@ def main(
         if args.command == "auto":
             return _auto(paths, args, now(), account)
         if args.command == "fills":
-            return _fills(paths, env, args, now, make_broker, account)
+            return _fills(paths, env, args, now, make_broker, account, live)
         if args.command == "compare":
             return _compare(paths, env, args, now)
         if args.command == "bundle":
@@ -141,7 +142,7 @@ def main(
             if args.preview_out is not None:
                 Path(args.preview_out).unlink(missing_ok=True)  # 남은 파일이 이번 것으로 읽히지 않게 한다
             wrong = RunResult(status=RunStatus.WRONG_ACCOUNT, message=str(error), dry_run=args.dry_run)
-            return _finish_run(wrong, paths, market, at=now(), named=named)
+            return _finish_run(_lock_wrong(wrong, live, now()), paths, market, at=now(), named=named)
         runner = OrderRunner(
             broker=broker,
             gate=RiskGate.from_env(env, account),
@@ -401,6 +402,9 @@ def _run(
     else:
         # 증권사를 부르지 않고 주문 기록에도 남기지 않는다. 바른 목표가 오면 그날 다시 돌 수 있다.
         result = RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong, dry_run=args.dry_run)
+        if not target.is_for(account):
+            # 묶음이 장부와 다른 것은 잠그지 않는다. 회차마다 다시 보고, 장부를 바꾼 날에는 보통 있는 일이다.
+            result = _lock_wrong(result, live, now())
     code = _finish_run(result, paths, market, at=now(), named=named)
     if preview is not None:
         record = preview_record(
@@ -420,6 +424,18 @@ def _run(
     return code
 
 
+def _lock_wrong(result: RunResult, live: LiveGuard | None, at: datetime) -> RunResult:
+    """실전의 진짜 회차가 부르기 앞에 틀린 계좌를 만났으면 스스로 잠근다."""
+    if live is None or result.dry_run:
+        return result
+    reason = f"{result.status.value}: {result.message}"
+    try:
+        live.stop.lock_waiting(f"{at.astimezone(_SEOUL).date()}-daily", result.status.value, result.message, at)
+    except LivePermitError as error:
+        reason = f"{reason} (NOT locked: {error})"
+    return replace(result, stopped=reason)
+
+
 def _finish_run(result: RunResult, paths: AccountPaths, market: MarketView, *, at: datetime, named: AccountMode | None) -> int:
     """결과 파일을 쓰고(시험 회차는 빼고) 보인 뒤 종료 코드를 돌려준다."""
     code = exit_code_for(result)
@@ -435,6 +451,8 @@ def _print_result(result: RunResult, code: int, market: MarketView) -> None:
     print(f"prices from {market.last_day}")
     if result.message:
         print(f"message: {result.message}")
+    if result.stopped is not None:
+        print(f"live trading is locked: {result.stopped}. Look into it, then run live clear")
     for issue in result.issues:
         symbol = "-" if issue.instrument is None else issue.instrument.symbol
         print(f"issue {issue.kind.value} {symbol}: {issue.detail}")
@@ -476,6 +494,10 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: A
     if view.unfinished:
         print(f"unfinished runs: {', '.join(view.unfinished)}")
     print(f"emergency halt: {halted}")
+    if account is AccountMode.LIVE:
+        from roboframework.trading.live_stop import LiveStop
+
+        print(f"live stop: {LiveStop(paths).refusal() or 'no'}")
     switch = read_auto_switch(paths, account)
     print(f"auto trading: {'on' if switch.enabled else 'off'}" + (f" ({switch.problem})" if switch.problem else ""))
     return EXIT_OK
@@ -613,6 +635,7 @@ def _fills(
     now: Callable[[], datetime],
     broker_factory: BrokerFactory,
     account: AccountMode,
+    live: LiveGuard | None,
 ) -> int:
     today = now().astimezone(_SEOUL).date()
     try:
@@ -624,13 +647,20 @@ def _fills(
     except (_UsageError, StalePricesError):
         # 체결은 우리 주문의 종목으로 적으므로 최근가가 없어도 된다.
         market = MarketView(last_day=today)
+    try:
+        broker = broker_factory(paths, market)
+    except WrongAccountError as error:
+        if live is not None:
+            live.stop.lock_waiting(f"fills-{day}", "fills", str(error), now())
+        raise
     report = record_fills(
         OrderJournal(paths.folder),
-        broker_factory(paths, market),
+        broker,
         day=day,
         cost_model=KisCostModel.bankis(),
         at=now(),
         account=account,
+        stop=None if live is None else live.stop,
     )
     return _print_fills(report, day)
 
