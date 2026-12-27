@@ -42,8 +42,18 @@ HOLDER_SECONDS = 120.0
 HOLDER_MEMORY_MB = 256
 HOLDER_CPUS = 1.0
 TAIL_BYTES = 4096
+# SIGKILL로 끝난 종료 코드. 메모리 한도로 죽은 것도 이것이다.
+KILLED_CODE = 137
+# 137의 까닭을 더 찾는 시간(4.5)과, 끊긴 만들기가 늦게 만든 컨테이너를 보는 시간(4.2의 4단계).
+KILLED_WAIT_SECONDS = 2.0
+LATE_CREATE_SECONDS = 3.0
+_LOOK_SECONDS = 0.2
+REMOVE_TRIES = 3
+_REMOVE_PAUSE_SECONDS = 0.5
+_TIMED_OUT = 124
 _MiB = 1024 * 1024
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
 _VOLUME_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}")
 _LOG = logging.getLogger(__name__)
 
@@ -85,10 +95,10 @@ class CommandHost:
         """짧은 명령. 실행 파일이 없으면 `FileNotFoundError`를 그대로 낸다."""
         try:
             done = subprocess.run(  # 인자 목록으로 부르고 셸을 쓰지 않는다
-                list(args), capture_output=True, text=True, check=False, timeout=timeout
-            )
+                list(args), capture_output=True, text=True, errors="replace", check=False, timeout=timeout
+            )  # 커널 기록에는 안쪽이 정한 프로세스 이름이 있어 UTF-8이 아닐 수 있다
         except subprocess.TimeoutExpired as error:
-            return CommandResult(124, "", f"{args[0]} timed out after {error.timeout}s")
+            return CommandResult(_TIMED_OUT, "", f"{args[0]} timed out after {error.timeout}s")
         return CommandResult(done.returncode, done.stdout, done.stderr)
 
     def spawn(self, args: Sequence[str]) -> SandboxProcess:
@@ -309,10 +319,10 @@ def run_once(
     labels = sandbox_labels(deadline, owner)
     folder = _reserve_folder(spec, work_root, run, run.owner(deadline, owner))
     try:
+        run.volume_made = True  # 부르기 전에 적는다. 도중에 끊겨도 만들어졌을 수 있다
         made = _call(host, volume_create_args(run.volume, limits, labels))
         if made.returncode != 0:
             raise SandboxUnavailable(f"docker volume create failed: {_last_line(made.stderr)}")
-        run.volume_made = True
         run.holder_id = _create(host, holder_create_args(spec, run.holder_name, run.volume, labels), run)
         run.sandbox_id = _create(host, docker_create_args(spec, folder, labels, run.volume), run)
         folder.write_owner(run.owner(deadline, owner))
@@ -320,7 +330,7 @@ def run_once(
         seconds = limits.wall_seconds + GRACE_SECONDS + HOLDER_SECONDS
         armed = _call(host, _timer_args(run.timer, [run.sandbox_id, run.holder_id], seconds))
         if armed.returncode != 0:
-            run.timer = None
+            run.forget_timer(armed)
             raise SandboxUnavailable(f"cannot arm the outer time limit: {_last_line(armed.stderr)}")
         return _attach(spec, run, line, clock, poll_seconds)
     except SandboxError:
@@ -359,6 +369,8 @@ class _Run:
         self.volume_made = False
         self.holder_id: str | None = None
         self.sandbox_id: str | None = None
+        self.creating: str | None = None  # 만들기를 불렀으나 ID를 받지 못한 이름
+        self.creating_unsure = False  # 만들기가 도중에 끊겨 늦게 생길 수 있다
         self.timer: str | None = None
         self.folder: RunFolder | None = None
         self.processes: list[SandboxProcess] = []
@@ -369,6 +381,11 @@ class _Run:
             "volume": self.volume, "deadline": deadline, "owner": owner, "memory_mb": self.memory_mb,
         }
 
+    def forget_timer(self, armed: CommandResult) -> None:
+        """걸지 못한 타이머를 잊는다. 시간 한도로 끊겼으면 걸렸을 수 있으므로 거둘 때 멈추게 둔다."""
+        if armed.returncode != _TIMED_OUT:
+            self.timer = None
+
     def discard(self) -> None:
         """컨테이너(ID로), 볼륨을 거두고, 컨테이너가 모두 지워졌을 때만 타이머와 실행 폴더를 거둔다(4.2의 9단계).
 
@@ -378,10 +395,10 @@ class _Run:
         try:
             removed_all = True
             for container in (self.sandbox_id, self.holder_id):
-                if container is not None:
-                    removed = _quiet(self.host, ["docker", "rm", "--force", container])
-                    if removed is None or removed.returncode != 0:
-                        removed_all = False
+                if container is not None and not _remove(self.host, container):
+                    removed_all = False
+            if self.creating is not None and not _remove_unnamed(self.host, self.creating, self.creating_unsure):
+                removed_all = False
             for process in self.processes:  # 컨테이너가 지워졌으므로 docker CLI도 곧 끝난다
                 _stop(process)
             if self.volume_made:
@@ -406,6 +423,7 @@ def _attach(spec: SandboxSpec, run: _Run, line: str, clock: Callable[[], float],
     holding = _spawn(host, ["docker", "start", "--attach", "--interactive", run.holder_id], run)
     if not _ready(holding):
         raise SandboxUnavailable("the output holder did not start")
+    began = time.time()
     started = clock()
     process = _spawn(host, ["docker", "start", "--attach", "--interactive", run.sandbox_id], run)
     out = _Collector(process.stdout, limits.stdout_kb * 1024)
@@ -433,8 +451,8 @@ def _attach(spec: SandboxSpec, run: _Run, line: str, clock: Callable[[], float],
         raise SandboxTimeout(f"sandbox ran longer than {limits.wall_seconds}s")
     if reason == "stdout" or out.over or err.over:
         raise SandboxOutputTooLarge("sandbox stdout or stderr exceeded its limit")
-    state = _state(host, run.sandbox_id)
-    if state.get("OOMKilled"):
+    state, over_memory = _end_state(host, run.sandbox_id, began)
+    if over_memory:
         raise SandboxMemoryExceeded(
             f"sandbox exceeded {limits.memory_mb}MB (files in /out and /tmp count toward it)"
         )
@@ -554,15 +572,80 @@ def _spawn(host: CommandHost, args: Sequence[str], run: _Run) -> SandboxProcess:
 
 
 def _create(host: CommandHost, args: list[str], run: _Run) -> str:
+    """만들고 ID를 돌려준다. ID를 받지 못하면(예외로 끊긴 때도) 이름을 `run.creating`에 남겨 거둘 때 지우게 한다."""
+    run.creating = args[args.index("--name") + 1]  # 이 실행만의 무작위 이름이다
+    run.creating_unsure = True
     created = _call(host, args)
-    name = args[args.index("--name") + 1]
+    # 시간 한도나 신호로 끊긴 CLI는 답을 받지 못한 것이라, 컨테이너가 뒤늦게 생길 수 있다.
+    run.creating_unsure = created.returncode == _TIMED_OUT or created.returncode < 0
     if created.returncode != 0:
         raise SandboxUnavailable(f"docker create failed: {_last_line(created.stderr)}")
     words = created.stdout.split()
     if not words:
-        _quiet(host, ["docker", "rm", "--force", name])  # 이 실행만의 무작위 이름이다
         raise SandboxUnavailable("docker create printed no container ID")
+    run.creating = None
     return words[-1]
+
+
+def _remove(host: CommandHost, container: str) -> bool:
+    """컨테이너를 지운다. 다른 지우기와 겹쳐 거절되면 잠깐 쉬고 다시 부른다(없는 것은 지워진 것이다)."""
+    for attempt in range(REMOVE_TRIES):
+        if attempt:
+            time.sleep(_REMOVE_PAUSE_SECONDS)
+        removed = _quiet(host, ["docker", "rm", "--force", container])
+        if removed is None:
+            return False
+        if removed.returncode == 0:
+            return True
+    return False
+
+
+def _remove_unnamed(host: CommandHost, name: str, unsure: bool) -> bool:
+    """ID를 받지 못한 컨테이너를 이름으로 지운다. `unsure`면 늦게 생기는 것까지 잠깐 거듭 본다."""
+    until = time.monotonic() + (LATE_CREATE_SECONDS if unsure else 0.0)
+    while True:
+        removed = _quiet(host, ["docker", "rm", "--force", name])
+        if removed is None:
+            return True  # docker를 부르지 못한다. 만들지도 못했다
+        if removed.returncode != 0:
+            return _remove(host, name)
+        if removed.stdout.strip() or time.monotonic() >= until:  # 지웠을 때만 이름을 쓴다
+            return True
+        time.sleep(_LOOK_SECONDS)
+
+
+def _end_state(host: CommandHost, container_id: str, began: float) -> tuple[dict[str, Any], bool]:
+    """끝난 컨테이너의 `State`와, 메모리 한도로 죽었는지(4.5). 우리가 죽이지 않은 끝에만 부른다.
+
+    Docker가 메모리 부족을 드물게 놓치므로, 137인데 `OOMKilled`가 거짓이면 커널 기록과 `State`를 잠깐 더 본다.
+    `began`은 샌드박스를 시작한 유닉스 초다.
+    """
+    state = _state(host, container_id)
+    until = time.monotonic() + KILLED_WAIT_SECONDS
+    while not state.get("OOMKilled"):
+        if state.get("ExitCode") != KILLED_CODE:
+            return state, False
+        if _kernel_saw_memory_kill(host, container_id, began):
+            return state, True
+        if time.monotonic() >= until:
+            return state, False
+        time.sleep(_LOOK_SECONDS)
+        state = _state(host, container_id)
+    return state, True
+
+
+def _kernel_saw_memory_kill(host: CommandHost, container_id: str, began: float) -> bool:
+    """커널 기록에 이 컨테이너의 메모리 한도로 죽인 줄이 있는지. 읽지 못하면 거짓(모름)이다."""
+    if not _CONTAINER_ID.fullmatch(container_id):
+        return False
+    found = _quiet(host, [
+        "journalctl", "--dmesg", "--no-pager", "--quiet", "--output", "cat",
+        "--since", f"@{int(began) - 60}", "--grep", container_id,
+    ], timeout=10.0)
+    if found is None or found.returncode != 0:
+        return False
+    line = re.compile(rf"oom-kill:constraint=CONSTRAINT_MEMCG,.*\boom_memcg=[^,]*{container_id}[^,]*,task_memcg=.*")
+    return any(line.match(text) for text in found.stdout.splitlines())
 
 
 def _state(host: CommandHost, container_id: str) -> dict[str, Any]:

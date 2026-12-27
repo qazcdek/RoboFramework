@@ -22,11 +22,11 @@ from .docker import (
     _call,
     _Collector,
     _create,
+    _end_state,
     _last_line,
     _reserve_folder,
     _Run,
     _spawn,
-    _state,
     _stop,
     _timer_args,
     clean_text,
@@ -87,6 +87,7 @@ class SandboxSession:
         self._clock = clock
         self._poll = poll_seconds
         self._started = clock()
+        self._began = time.time()
         self._next = 1
         self._lock = threading.Lock()  # ask가 진행 중인 동안 쥔다
         self._closing = threading.Lock()  # _closed를 한 번만 참으로 바꾸게 한다
@@ -209,8 +210,10 @@ class SandboxSession:
         code = _stop(self._process)
         self._err.finish()
         assert self._run.sandbox_id is not None
-        state = _state(self._run.host, self._run.sandbox_id)
-        if state.get("OOMKilled"):
+        if self._lines.violation is not None:  # 읽는 스레드가 어김을 보고 막 죽인 것이다
+            raise SandboxProtocolError(self._lines.violation)
+        state, over_memory = _end_state(self._run.host, self._run.sandbox_id, self._began)
+        if over_memory:
             raise SandboxMemoryExceeded(f"sandbox exceeded {self._spec.limits.memory_mb}MB")
         exit_code = state.get("ExitCode", code)
         exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else code
@@ -300,7 +303,7 @@ def open_session(
         run.timer = f"sandbox-kill-{name}"
         armed = _call(host, _timer_args(run.timer, [run.sandbox_id], limits.wall_seconds + GRACE_SECONDS))
         if armed.returncode != 0:
-            run.timer = None
+            run.forget_timer(armed)
             raise SandboxUnavailable(f"cannot arm the outer time limit: {_last_line(armed.stderr)}")
         process = _spawn(host, ["docker", "start", "--attach", "--interactive", run.sandbox_id], run)
         return SandboxSession(spec, run, process, clock, poll_seconds)

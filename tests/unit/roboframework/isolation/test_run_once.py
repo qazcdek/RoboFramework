@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.isolation import (
+    CommandHost,
     CommandResult,
     SandboxCrashed,
     SandboxError,
@@ -502,3 +503,192 @@ def test_run_stops_first_where_owners_cannot_be_told(tmp_path, host, monkeypatch
     with pytest.raises(SandboxUnavailable, match="needs Linux"):
         _run(tmp_path, host)
     assert host.calls == [] and host.reaps == [] and not _work(tmp_path).exists()
+
+
+def _oom_line(limit: str, task: str | None = None, constraint: str = "CONSTRAINT_MEMCG") -> str:
+    scope = "/system.slice/docker-{}.scope"
+    return (
+        f"oom-kill:constraint={constraint},nodemask=(null),cpuset=docker-{limit}.scope,mems_allowed=0,"
+        f"oom_memcg={scope.format(limit)},task_memcg={scope.format(task or limit)},task=python,pid=7,uid=65534\n"
+    )
+
+
+def _killed(host: FakeHost) -> None:
+    host.state = {"ExitCode": 137, "OOMKilled": False}
+    host.behave = lambda out: (b"", b"", 137)
+
+
+def test_memory_kill_written_late_is_still_memory(tmp_path, host) -> None:
+    """137인데 `OOMKilled`가 늦게 적히면 다시 읽어 `SandboxMemoryExceeded`로 가른다.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    _killed(host)
+    answer, looks = host.run, []
+
+    def late(args: Sequence[str], timeout: float = 0) -> CommandResult:
+        if _key(list(args)) == "docker inspect":
+            looks.append(1)
+            host.state["OOMKilled"] = len(looks) >= 3
+        return answer(args, timeout)
+
+    host.run = late  # type: ignore[method-assign]
+    with pytest.raises(SandboxMemoryExceeded):
+        _run(tmp_path, host)
+    assert len(looks) == 3 and _left(tmp_path) == []
+
+
+def test_memory_kill_docker_missed_is_found_in_the_kernel_log(tmp_path, host) -> None:
+    """Docker가 끝내 적지 않아도 커널 기록에 그 컨테이너의 한도로 죽인 줄이 있으면 `SandboxMemoryExceeded`.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    _killed(host)
+    host.fail["journalctl --dmesg"] = CommandResult(0, "Memory cgroup stats:\n" + _oom_line(SANDBOX_ID))
+    with pytest.raises(SandboxMemoryExceeded):
+        _run(tmp_path, host)
+    (asked,) = [call for call in host.calls if call[0] == "journalctl"]
+    assert asked[asked.index("--grep") + 1] == SANDBOX_ID and "--since" in asked
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        CommandResult(1),
+        CommandResult(1, "", "No journal files were opened due to insufficient permissions.\n"),
+        CommandResult(0, _oom_line(HOLDER_ID)),
+        CommandResult(0, _oom_line(HOLDER_ID, SANDBOX_ID)),
+        CommandResult(0, _oom_line(SANDBOX_ID, constraint="CONSTRAINT_NONE")),
+        CommandResult(0, f"python[7]: {_oom_line(SANDBOX_ID)}"),
+        CommandResult(0, f"Memory cgroup stats for /system.slice/docker-{SANDBOX_ID}.scope:\n"),
+        None,
+    ],
+    ids=["no-line", "no-permission", "other", "other-limit", "whole-host", "not-the-kernel-line", "only-stats", "no-journalctl"],
+)
+def test_a_kill_without_evidence_has_no_made_up_cause(tmp_path, host, monkeypatch, log) -> None:
+    """근거가 없으면 137의 까닭을 지어내지 않고, 모른다고 적은 `SandboxCrashed`다.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    monkeypatch.setattr("roboframework.isolation.docker.KILLED_WAIT_SECONDS", 0.3)
+    _killed(host)
+    if log is None:
+        host.missing.add("journalctl")
+    else:
+        host.fail["journalctl --dmesg"] = log
+    with pytest.raises(SandboxCrashed, match="cause is unknown") as caught:
+        _run(tmp_path, host)
+    assert caught.value.exit_code == 137 and _left(tmp_path) == []
+    assert host.names_called().count("docker inspect") >= 2
+
+
+def test_other_exit_codes_are_not_looked_up(tmp_path, host) -> None:
+    """137이 아닌 종료에는 기다리지 않고 커널 기록도 읽지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    host.state, host.behave = {"ExitCode": 3, "OOMKilled": False}, lambda out: (b"", b"", 3)
+    with pytest.raises(SandboxCrashed, match="^sandbox exited with 3$"):
+        _run(tmp_path, host)
+    assert host.names_called().count("docker inspect") == 1 and "journalctl --dmesg" not in host.names_called()
+
+
+class LateDocker(FakeHost):
+    """만들기의 CLI가 답 없이 끊기고, 컨테이너는 이름으로 몇 번 찾은 뒤에야 생기는 docker.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+
+    def __init__(self, tmp_path: Path, broken: CommandResult | BaseException, appears_after: int) -> None:
+        super().__init__(tmp_path)
+        self.broken = broken
+        self.appears_after = appears_after
+        self.asked: list[str] = []
+        self.name = ""
+        self.removed = False
+
+    def run(self, args: Sequence[str], timeout: float = 0) -> CommandResult:
+        args = list(args)
+        if _key(args) == "docker create":
+            self.name = args[args.index("--name") + 1]
+            if isinstance(self.broken, BaseException):
+                raise self.broken
+            return self.broken
+        if args[:3] == ["docker", "rm", "--force"] and args[3] == self.name:
+            self.asked.append(args[3])
+            if len(self.asked) <= self.appears_after or self.removed:
+                return CommandResult(0, "", "Error response from daemon: No such container\n")
+            self.removed = True
+            return CommandResult(0, self.name + "\n")
+        return super().run(args, timeout)
+
+
+@pytest.mark.parametrize(
+    ("broken", "raised"),
+    [
+        (CommandResult(124, "", "docker timed out after 120s"), SandboxUnavailable),
+        (CommandResult(-9), SandboxUnavailable),
+        (KeyboardInterrupt(), KeyboardInterrupt),
+    ],
+    ids=["timeout", "killed", "ctrl-c"],
+)
+def test_a_container_made_after_a_broken_create_is_removed(tmp_path, broken, raised) -> None:
+    """만들기가 끊겨 ID를 받지 못했는데 컨테이너가 늦게 생겨도 이름으로 지운다. 볼륨과 실행 폴더도 거둔다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    host = LateDocker(tmp_path, broken, appears_after=2)
+    with pytest.raises(raised):
+        _run(tmp_path, host)
+    assert host.removed and len(host.asked) == 3 and host.name.endswith("-hold")
+    assert "docker volume rm" in host.names_called() and _left(tmp_path) == []
+
+
+def test_a_refused_create_is_not_waited_for(tmp_path) -> None:
+    """docker가 만들기를 거절했으면(이미지가 없음 등) 이름으로 한 번만 지워 보고 기다리지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    host = LateDocker(tmp_path, CommandResult(1, "", "No such image: x\n"), appears_after=99)
+    with pytest.raises(SandboxUnavailable, match="No such image"):
+        _run(tmp_path, host)
+    assert len(host.asked) == 1 and _left(tmp_path) == []
+
+
+def test_a_removal_in_progress_is_tried_again(tmp_path, host) -> None:
+    """다른 지우기와 겹쳐 `docker rm`이 거절되면 다시 부르고, 되면 타이머와 실행 폴더까지 거둔다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    answer, refused = host.run, []
+
+    def busy(args: Sequence[str], timeout: float = 0) -> CommandResult:
+        if list(args) == ["docker", "rm", "--force", SANDBOX_ID] and not refused:
+            refused.append(1)
+            return CommandResult(1, "", "removal of container is already in progress\n")
+        return answer(args, timeout)
+
+    host.run = busy  # type: ignore[method-assign]
+    assert _run(tmp_path, host).status == "done"
+    assert refused and ["docker", "rm", "--force", SANDBOX_ID] in host.calls
+    assert "systemctl --user" in host.names_called() and _left(tmp_path) == []
+
+
+def test_a_timer_cut_off_by_the_time_limit_is_stopped(tmp_path, host) -> None:
+    """타이머 걸기가 시간 한도로 끊겼으면 걸렸을 수 있으므로 거둘 때 멈춘다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    host.fail["systemd-run"] = CommandResult(124, "", "systemd-run timed out after 120s")
+    with pytest.raises(SandboxUnavailable, match="outer time limit"):
+        _run(tmp_path, host)
+    assert "systemctl --user" in host.names_called() and _left(tmp_path) == []
+
+
+def test_kernel_lines_that_are_not_utf8_do_not_break_the_command() -> None:
+    """안쪽이 정한 프로세스 이름처럼 UTF-8이 아닌 글이 출력에 섞여도 예외를 내지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    done = CommandHost().run([sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'a\xff\xfeb\n')"], 30)
+    assert done.returncode == 0 and done.stdout.startswith("a") and done.stdout.endswith("b\n")

@@ -438,6 +438,24 @@ def test_ending_without_an_answer(tmp_path, host, state: dict, error: type) -> N
     assert _left(tmp_path) == []
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_a_kill_docker_did_not_explain(tmp_path, host, monkeypatch, known: bool) -> None:
+    """세션도 137의 까닭을 커널 기록에서 찾고, 근거가 없으면 모른다고 적은 `SandboxCrashed`다.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    monkeypatch.setattr("roboframework.isolation.docker.KILLED_WAIT_SECONDS", 0.3)
+    host.state = {"ExitCode": 137, "OOMKilled": False}
+    scope = f"/system.slice/docker-{SANDBOX_ID}.scope"
+    if known:
+        host.fail["journalctl --dmesg"] = CommandResult(
+            0, f"oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),oom_memcg={scope},task_memcg={scope},task=python,pid=7\n")
+    host.respond = lambda request, process: process.end(137)
+    with pytest.raises(SandboxMemoryExceeded if known else SandboxCrashed):
+        _open(tmp_path, host).ask({"day": "a"})
+    assert _left(tmp_path) == []
+
+
 def test_stderr_over_the_limit(tmp_path, host) -> None:
     """표준 오류가 `stdout_kb`를 넘으면 `SandboxOutputTooLarge`.
 

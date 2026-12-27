@@ -33,7 +33,7 @@ class SandboxTimeout(SandboxError):
 
 
 class SandboxMemoryExceeded(SandboxError):
-    """메모리 한도를 넘어 커널이 죽였다(`State.OOMKilled`).
+    """메모리 한도를 넘어 커널이 죽였다(`State.OOMKilled`나 커널 기록).
 
     @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
     """
@@ -54,12 +54,13 @@ class SandboxProtocolError(SandboxError):
 
 
 class SandboxCrashed(SandboxError):
-    """그 밖의 0이 아닌 종료. 종료 코드와 표준 오류의 끝을 담는다.
+    """그 밖의 0이 아닌 종료. 종료 코드와 표준 오류의 끝을 담는다. 137은 까닭을 모른다고 적는다.
 
     @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
     """
 
     def __init__(self, exit_code: int, stderr_tail: str) -> None:
-        super().__init__(f"sandbox exited with {exit_code}")
+        unknown = " (killed, or it chose this code; the cause is unknown)" if exit_code == 137 else ""
+        super().__init__(f"sandbox exited with {exit_code}{unknown}")
         self.exit_code = exit_code
         self.stderr_tail = stderr_tail

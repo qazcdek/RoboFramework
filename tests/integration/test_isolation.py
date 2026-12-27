@@ -1,6 +1,6 @@
 """격리 실행을 진짜 docker로 본다(7절 2~7단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
 
-만들어 둔 샌드박스 이미지를 쓰고(여기서 만들지 않는다), 컨테이너 이름에 `iso-test`를 붙이며 자기 것만 지운다.
+만들어 둔 샌드박스 이미지를 쓰고(여기서 만들지 않는다), 컨테이너 이름에 돌릴 때마다 다른 앞말(`iso-test-<무작위>`)을 붙이며 자기 것만 지운다.
 
 @doc: knowledge/semantic/design/Isolation.md#7-구현-단계와-시험
 """
@@ -10,6 +10,8 @@ import os
 import time
 import shutil
 import subprocess
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -33,7 +35,8 @@ from roboframework.isolation import (
 from roboframework.isolation.session import SESSION_HELPER
 
 IMAGE = os.environ.get("ROBOFRAMEWORK_SANDBOX_TEST_IMAGE", SANDBOX_IMAGE)
-PREFIX = "iso-test"
+# 함께 도는 다른 시험의 것을 남은 것으로 세거나 지우지 않게 돌릴 때마다 다르다.
+PREFIX = f"iso-test-{uuid.uuid4().hex[:8]}"
 
 PROBE = r'''
 import json, os, socket, subprocess, sys, time
@@ -174,11 +177,12 @@ pytestmark = pytest.mark.skipif(not _docker_ready(), reason=f"docker, systemd-ru
 
 
 def _own_containers() -> list[str]:
+    """남은 자기 컨테이너마다 `이름 | 상태 | 만든 때`."""
     listed = subprocess.run(
-        ["docker", "ps", "--all", "--quiet", "--filter", f"name=^{PREFIX}-"],
-        capture_output=True, text=True, check=False,
+        ["docker", "ps", "--all", "--filter", f"name=^{PREFIX}-", "--format", "{{.Names}} | {{.Status}} | {{.CreatedAt}}"],
+        capture_output=True, text=True, check=True,
     )
-    return listed.stdout.split()
+    return listed.stdout.splitlines()
 
 
 def _own_volumes() -> list[str]:
@@ -199,7 +203,7 @@ def _own_timers() -> list[str]:
 
 @pytest.fixture
 def sandbox(tmp_path):
-    """시험용 실행 요청을 만들고, 끝나면 `iso-test` 컨테이너와 타이머가 남지 않았는지 보고 남은 자기 것만 지운다.
+    """시험용 실행 요청을 만들고, 끝나면 이 앞말의 컨테이너와 타이머가 남지 않았는지 보고 남은 자기 것만 지운다.
 
     @doc: knowledge/semantic/design/Isolation.md#7-구현-단계와-시험
     """
@@ -228,18 +232,35 @@ def sandbox(tmp_path):
     _check_nothing_left(work)
 
 
-def _check_nothing_left(work: Path) -> None:
-    """`iso-test` 컨테이너, 타이머, 볼륨, 실행 폴더가 남지 않았는지 보고, 남은 자기 것만 지운다."""
+def _remove_what_is_left() -> str:
+    """남은 자기 컨테이너, 타이머, 볼륨을 지우고, 무엇이 어느 시험에서 남았는지 적은 글을 돌려준다. 없으면 빈 글."""
     left = _own_containers()
     timers = _own_timers()
     for container in left:  # 자기 것만 지운다
-        subprocess.run(["docker", "rm", "--force", container], capture_output=True, check=False)
+        subprocess.run(["docker", "rm", "--force", container.split(" | ")[0]], capture_output=True, check=False)
     for unit in timers:
         subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, check=False)
     volumes = _own_volumes()
     for volume in volumes:
         subprocess.run(["docker", "volume", "rm", "--force", volume], capture_output=True, check=False)
-    assert left == [] and timers == [] and volumes == [], f"left behind: {left} {timers} {volumes}"
+    if not (left or timers or volumes):
+        return ""
+    return f"left behind at {os.environ.get('PYTEST_CURRENT_TEST')}: containers {left}, timers {timers}, volumes {volumes}"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def nothing_left_at_the_end() -> Iterator[None]:
+    """시험이 모두 끝난 뒤 이 앞말의 컨테이너, 타이머, 볼륨이 하나도 없는지 본다.
+
+    @doc: knowledge/semantic/design/Isolation.md#7-구현-단계와-시험
+    """
+    yield
+    assert _remove_what_is_left() == ""
+
+
+def _check_nothing_left(work: Path) -> None:
+    """이 앞말의 컨테이너, 타이머, 볼륨, 실행 폴더가 남지 않았는지 보고, 남은 자기 것만 지운다."""
+    assert _remove_what_is_left() == ""
     assert sorted(p.name for p in work.iterdir()) == [".lock", ".roboframework-sandbox"]
 
 
@@ -263,7 +284,7 @@ def predict(message):
 
 @pytest.fixture
 def agent_session(tmp_path):
-    """세션 도우미로 에이전트 코드를 여는 함수. 끝나면 `iso-test`의 것이 남지 않았는지 본다.
+    """세션 도우미로 에이전트 코드를 여는 함수. 끝나면 이 앞말의 것이 남지 않았는지 본다.
 
     @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
     """
@@ -387,8 +408,6 @@ def test_an_image_id_keeps_running_after_the_name_moves(tmp_path) -> None:
 
     @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
     """
-    import uuid
-
     name = f"iso-test-{uuid.uuid4().hex[:8]}:moved"
     empty = subprocess.run(["docker", "import", "-"], input=b"\0" * 10240, capture_output=True, check=True).stdout.decode().strip()
     try:
@@ -768,8 +787,6 @@ def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_sessi
 
     @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
     """
-    import uuid
-
     from roboframework.isolation import ReapResult, reap_sandboxes
 
     live = agent_session()
@@ -785,7 +802,7 @@ def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_sessi
         left = _running(DEAD_PREFIX)
         subprocess.run(["docker", "kill", *left], capture_output=True, check=False)  # 바깥 타이머가 든 것처럼 멈춘다
         (run_folder,) = [p.name for p in work.iterdir() if p.name.startswith(f"{DEAD_PREFIX}-")]
-        # 앞말은 꼭 맞아야 한다: `iso-test`로 좁힌 정리는 `iso-test-dead-…`도, 살아 있는 세션도 건드리지 않는다.
+        # 앞말은 꼭 맞아야 한다: `PREFIX`로 좁힌 정리는 `PREFIX-dead-…`도, 살아 있는 세션도 건드리지 않는다.
         assert reap_sandboxes(environ=env, work_root=work, prefix=PREFIX) == ReapResult()
         result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
         assert sorted(result.containers) == sorted([run_folder, f"{run_folder}-hold"])
