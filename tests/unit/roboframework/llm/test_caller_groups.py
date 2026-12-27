@@ -25,6 +25,7 @@ from roboframework.llm.settings import load_settings
 NOON = dt.datetime(2026, 12, 25, 12, 0, tzinfo=KST)
 MODEL = "gemini-3.5-flash-lite"
 USAGE = Usage(input_tokens=1, output_tokens=1)
+CONVERT_CALLERS = ("agent.convert.formula", "agent.convert.repair", "agent.convert.code", "agent.convert.code_repair")
 
 
 def _reserve(
@@ -75,9 +76,9 @@ def test_default_groups_and_the_free_list_is_unchanged() -> None:
         "agent.model.propose": 12,
         "agent.trade.propose": 6,
     }
-    # 무료 허락 목록은 연결 시험과 공개 글을 읽는 에이전트 셋이다(S69). 셋은 무리 한도에 든다.
+    # 무료 허락 목록은 연결 시험과 공개 글을 읽는 에이전트의 이름 다섯이다(S69). 다섯은 무리 한도에 든다.
     assert frozenset(
-        {"llm.connection-test", "agent.collect.read", "agent.convert.formula", "agent.convert.repair"}
+        {"llm.connection-test", "agent.collect.read", *CONVERT_CALLERS}
     ) == FREE_TIER_CALLERS
     assert all(any(name.startswith(prefix) for prefix in groups) for name in FREE_TIER_CALLERS if name.startswith("agent."))
 
@@ -124,6 +125,22 @@ def test_paid_group_daily_and_monthly_limits(tmp_path: Path) -> None:
     with pytest.raises(LLMBudgetError, match="monthly limit 600"):
         _reserve(month, "agent.a", "250", settings=settings)
     _reserve(month, "agent.a", "250", settings=settings, now=NOON + dt.timedelta(days=7))
+
+
+def test_the_four_convert_callers_share_one_free_amount(tmp_path: Path) -> None:
+    """변환의 이름 넷은 무료 그림자 값 하루 100원을 함께 쓰고, 이름마다의 하루 수는 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+    """
+    assert not set(CONVERT_CALLERS) & set(DEFAULT_SETTINGS.caller_daily_limits)
+    ledger = CostLedger(tmp_path / "c.jsonl")
+    for caller in CONVERT_CALLERS:
+        _reserve(ledger, caller, "25", tier="free")
+    for caller in CONVERT_CALLERS:
+        with pytest.raises(LLMBudgetError, match="agent.convert. free shadow daily limit 100"):
+            _reserve(ledger, caller, "1", tier="free")
+    # 수집의 몫은 따로다.
+    _reserve(ledger, "agent.collect.read", "25", tier="free")
 
 
 def test_free_group_shadow_limit_and_every_group_is_kept(tmp_path: Path) -> None:

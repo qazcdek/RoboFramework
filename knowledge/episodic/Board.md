@@ -42,13 +42,6 @@
 - 평가: 간단
 - 참고: EngineLive.md 5.2, 6.1, 7.2, 7.5
 
-### M5-T2 → connectors
-
-- 목표: 변환이 계산 코드를 받을 때 쓸 부르는 이름을 무료의 허락 목록에 더한다.
-- 범위: `src/roboframework/llm/**`, 그 시험, Connectors.md
-- 완료 조건: (1) `agent.convert.code`와 `agent.convert.code_repair`를 무료의 허락 목록에 둔다. 무료의 하루 수, 유료로 잇기(S73: 그날 무료로 답을 받은 수를 넘지 않음), 묶음의 하루 돈 한도는 지금의 `agent.convert.formula`, `agent.convert.repair`와 같은 규칙이다. (2) `agents/` 밖에서 이 이름을 빌려 쓰면 떨어지는 시험에 둘을 더한다. (3) 지금 있는 이름의 동작, 하루 수, 돈의 셈은 앞과 같다. 새 둘이 나눠 쓰는 한도가 있으면 문서에 적는다. (4) 진짜 LLM을 부르지 않는다.
-- 참고: Connectors.md 4절, EngineAgents.md 19.8.1과 19.11의 2, S67, S73
-
 ### M5-T2 → engine
 
 - 목표: 에이전트 설계 19.10의 7단계를 만든다. 변환이 코드 카드에 계산 코드를 받아 툴로 쓰고, 거절되면 한 번 고치고, 합격하면 검사 제안을 쓴다. 켜지 않은 채다.

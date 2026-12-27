@@ -166,8 +166,8 @@ def test_callers_outside_the_allow_list_never_reach_the_free_tier(env: Env, call
     assert direct.value.kind is LLMFailure.NOT_ALLOWED and env.sent == []
 
 
-def test_allow_list_is_the_connection_test_and_three_public_text_agents() -> None:
-    """허락 목록은 연결 시험과 공개 글만 읽는 에이전트 셋(S69)이다.
+def test_allow_list_is_the_connection_test_and_five_public_text_agents() -> None:
+    """허락 목록은 연결 시험과 공개 글만 읽는 에이전트의 이름 다섯(S69)이다.
 
     @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
     """
@@ -178,6 +178,8 @@ def test_allow_list_is_the_connection_test_and_three_public_text_agents() -> Non
                 "agent.collect.read",
                 "agent.convert.formula",
                 "agent.convert.repair",
+                "agent.convert.code",
+                "agent.convert.code_repair",
             }
         )
         == FREE_TIER_CALLERS

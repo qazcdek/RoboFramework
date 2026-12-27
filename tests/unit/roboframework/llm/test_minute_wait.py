@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.llm import BudgetedLLM, CostLedger, LLMBudgetError, LLMError, LLMLimit
-from roboframework.llm.budget import KST, create_llm
+from roboframework.llm.budget import create_llm
 from roboframework.llm.client import LLMCause, LLMFailure
 from roboframework.llm.gemini import FREE_KEY_NAME, KEY_NAME, GeminiClient, HttpRequest, HttpResponse
 from roboframework.llm.settings import DEFAULT_SETTINGS, GroupLimit, LLMSettings
@@ -84,13 +84,14 @@ def _llm(
     paid: bool = False,
     settings: LLMSettings | None = None,
     fallbacks: tuple[str, ...] = (),
+    caller: str = CALLER,
 ) -> BudgetedLLM:
     first = GeminiClient(api_key=FREE_KEY, model=LITE, tier="free", http=http)
     return BudgetedLLM(
         first,
         settings=settings or LLMSettings(free_model_requests_per_minute={LITE: 2}),
         ledger=CostLedger(path),
-        caller=CALLER,
+        caller=caller,
         clock=lambda: clock.now,
         jitter=lambda: 0.5,
         sleep=clock.sleep,
@@ -215,7 +216,8 @@ def test_paid_money_limit_is_money_and_settings_failure_is_no_limit(tmp_path: Pa
     assert LLMError("x", cause=LLMCause.DAILY_QUOTA).limit is LLMLimit.DAY
 
 
-def test_free_limit_goes_to_paid_of_the_same_model_within_free_count(tmp_path: Path) -> None:
+@pytest.mark.parametrize("caller", [CALLER, "agent.convert.formula", "agent.convert.code", "agent.convert.code_repair"])
+def test_free_limit_goes_to_paid_of_the_same_model_within_free_count(tmp_path: Path, caller: str) -> None:
     """무료 한도에 걸리면 같은 모델의 유료로 한 번 부르고, 유료 수가 그날 답한 무료 수를 넘게 되면 기다린다.
 
     @doc: knowledge/semantic/design/Connectors.md#481-무료의-다시-부르기와-모델-넘기기
@@ -223,7 +225,7 @@ def test_free_limit_goes_to_paid_of_the_same_model_within_free_count(tmp_path: P
     http = Keyed()
     path = tmp_path / "c.jsonl"
     clock = Clock(path)
-    llm = _llm(http, path, clock, paid=True)
+    llm = _llm(http, path, clock, paid=True, caller=caller)
     for _ in range(5):
         llm.complete(HELLO, max_output_tokens=64)
     # 무료 2번(분 한도 2), 유료 2번(무료 수까지), 다섯째는 기다렸다 무료.
