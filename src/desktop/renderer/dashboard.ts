@@ -432,7 +432,7 @@ const RISK_UNKNOWN =
   "엔진이 위험 관리 설정을 몰라 긴급 정지가 켜져 있는지 알 수 없다. 이대로는 이 앱의 긴급 정지도 걸리지 않는다. 시작 화면에서 엔진을 다시 띄우거나 엔진에 ROBOFRAMEWORK_RISK_SETTINGS를 정한다.";
 
 // @doc: knowledge/semantic/design/Desktop.md#52-표시-규칙
-export function safetySummary(safety: SafetyResponse | null): SafetyView | null {
+export function safetySummary(safety: SafetyResponse | null, live = false): SafetyView | null {
   if (safety === null || safety.status === "empty") {
     return null;
   }
@@ -447,7 +447,7 @@ export function safetySummary(safety: SafetyResponse | null): SafetyView | null 
       emergencyHalted: false,
     };
   }
-  if (safety.settings_ok === false) {
+  if (safety.settings_ok === false && !live) {
     // EngineApi 2.6: 설정을 읽지 못하면 엔진이 모든 주문을 거부한다고 답한다. 긴급 정지 파일과는 다르다.
     return {
       state: "settings_broken",
@@ -466,7 +466,7 @@ export function safetySummary(safety: SafetyResponse | null): SafetyView | null 
       ? null
       : `오늘 주문 ${formatWon(safety.used?.ordered_value_today ?? null)} / 하루 한도 ${formatWon(String(safety.limits?.max_daily_order_value))} (${formatPercent(usage, 1)})`;
   // 주문 기록만 깨졌으면(broken인데 설정은 읽힘) 정지 여부는 그대로 보이고 까닭을 덧붙인다.
-  const recordNote = safety.status === "broken" ? ` · 주문 기록을 읽을 수 없음: ${safety.problem ?? "까닭 모름"}` : "";
+  const recordNote = safety.status === "broken" ? ` · ${live ? "안전 자료 일부를 읽을 수 없음" : "주문 기록을 읽을 수 없음"}: ${safety.problem ?? "까닭 모름"}` : "";
   if (safety.halted === true) {
     const reason = safety.halt?.reason ?? safety.halt?.note ?? "까닭 없음";
     return {
@@ -481,8 +481,8 @@ export function safetySummary(safety: SafetyResponse | null): SafetyView | null 
   if (safety.halted === false) {
     return {
       state: "running",
-      headline: "정상",
-      detail: safety.status === "broken" ? `정지 꺼짐${recordNote}` : `오늘 주문 ${safety.used?.order_count_today ?? 0}건`,
+      headline: live ? "긴급 정지 꺼짐" : "정상",
+      detail: safety.status === "broken" ? `정지 꺼짐${recordNote}` : live && safety.used?.order_count_today == null ? "오늘 주문 수 모름" : `오늘 주문 ${safety.used?.order_count_today ?? 0}건`,
       usage,
       usageLine,
       emergencyHalted: false,

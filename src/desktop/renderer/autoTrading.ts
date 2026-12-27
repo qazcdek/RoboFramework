@@ -58,10 +58,10 @@ export interface AutoTradingView {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#59-자동-투자-칸
-export function autoTradingView(result: AutoTradingResult | null, halted: boolean | null): AutoTradingView {
+export function autoTradingView(result: AutoTradingResult | null, halted: boolean | null, live = false): AutoTradingView {
   // 읽지 못했으면 켜짐이나 꺼짐으로 보이지 않는다. 끄기는 모를 때도 쓸 수 있다(끄는 쪽은 주문을 늘리지 않는다).
   const state = result?.state ?? null;
-  if (state === null) {
+  if (state === null || state.enabled === null) {
     if (oldEngine(result?.failure?.code)) {
       return { tone: "unknown", headline: "자동 투자: 모름", lines: [OLD_ENGINE], warnings: [], canTurnOff: false, canTurnOn: false };
     }
@@ -71,7 +71,7 @@ export function autoTradingView(result: AutoTradingResult | null, halted: boolea
   const lines: string[] = [];
   const warnings: string[] = [];
   if (state.changed_at === null) {
-    lines.push(state.problem === null ? "바꾼 기록 없음(처음부터 켜짐)" : "바꾼 기록 없음");
+    lines.push(state.problem === null && (!live || state.enabled) ? "바꾼 기록 없음(처음부터 켜짐)" : "바꾼 기록 없음");
   } else {
     const by = state.changed_by === null ? "모름" : (CHANGERS[state.changed_by] ?? state.changed_by);
     lines.push(`${formatKst(state.changed_at)}에 ${by}에서 ${state.enabled ? "켬" : "끔"}`);
@@ -96,10 +96,10 @@ export function autoTradingView(result: AutoTradingResult | null, halted: boolea
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#59-자동-투자-칸
-export function autoTradingLabel(result: AutoTradingResult | null): string {
+export function autoTradingLabel(result: AutoTradingResult | null, scoped = false): string {
   // 안전 상태 칸에 두는 한 줄.
   const state = result?.state ?? null;
-  return `자동 투자: ${state === null ? "모름" : state.enabled ? "켜짐" : "꺼짐"} (아래 칸에서 바꾼다)`;
+  return `자동 투자: ${state?.enabled == null ? "모름" : state.enabled ? "켜짐" : "꺼짐"}${scoped ? "" : " (아래 칸에서 바꾼다)"}`;
 }
 
 const MESSAGES: Record<string, string> = {
@@ -149,7 +149,7 @@ export function changeLine(change: AutoTradingChange, wanted: boolean, before: b
 // @doc: knowledge/semantic/design/Desktop.md#59-자동-투자-칸
 export function afterUnknownLine(result: AutoTradingResult, wanted: boolean, late: boolean): ResultLine {
   // 답을 받지 못한 뒤 다시 읽은 결과. 처음 다시 읽어 그대로면 엔진이 늦게 바꿀 수 있어 한 번 더 읽는다(late는 그 두 번째).
-  if (result.state === null) {
+  if (result.state?.enabled == null) {
     return { text: "답을 받지 못했고 다시 읽지도 못했다. 자동 투자 상태를 모른다.", failed: true, claims: null };
   }
   if (result.state.enabled === wanted) {

@@ -50,9 +50,9 @@ const OTHER = { senderFrame: { url: "https://example.com/" } };
 const OTHER_FILE = { senderFrame: { url: "file:///home/user/Downloads/evil.html" } };
 
 describe("registerDashboardHandlers", () => {
-  it("채널 둘을 등록하고 앱 화면의 요청에 자료를 준다", async () => {
+  it("계좌와 안전 채널을 등록하고 앱 화면의 요청에 자료를 준다", async () => {
     const handlers = register(createSampleSource());
-    expect([...handlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop].sort());
+    expect([...handlers.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
     const result = (await handlers.get(CHANNELS.load)?.(APP)) as { source: string };
     expect(result.source).toBe("sample");
   });
@@ -61,6 +61,19 @@ describe("registerDashboardHandlers", () => {
     const handlers = register(createSampleSource());
     await expect(handlers.get(CHANNELS.load)?.(OTHER)).rejects.toThrow("refused");
     await expect(handlers.get(CHANNELS.stop)?.(OTHER, "x")).rejects.toThrow("refused");
+  });
+
+  it("계좌는 고정된 이름만 전달하고 새 조회도 앱 페이지에만 허용한다", async () => {
+    const source = createSampleSource();
+    const loadDashboard = vi.fn(source.loadDashboard);
+    const handlers = register({ ...source, loadDashboard });
+    await handlers.get(CHANNELS.load)?.(APP, "live");
+    expect(loadDashboard).toHaveBeenCalledExactlyOnceWith("live");
+    await expect(handlers.get(CHANNELS.load)?.(APP, "live/../paper")).resolves.toMatchObject({ data: null });
+    expect(loadDashboard).toHaveBeenCalledTimes(1);
+    for (const name of [CHANNELS.accounts, CHANNELS.today, CHANNELS.reach]) {
+      await expect(handlers.get(name)?.(OTHER)).rejects.toThrow("refused");
+    }
   });
 
   it("같은 컴퓨터의 다른 HTML 파일은 정지를 부를 수 없다", async () => {
@@ -111,9 +124,12 @@ describe("preload", () => {
   const preload = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
   const [source, installed] = preload.split('if (process.argv.includes("--roboframework-installed")) {');
 
-  it("화면에 허용한 33개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 36개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
-    expect(source).toContain(`invoke("${CHANNELS.load}")`);
+    expect(source).toContain(`invoke("${CHANNELS.load}", account)`);
+    expect(source).toContain(`invoke("${CHANNELS.accounts}")`);
+    expect(source).toContain(`invoke("${CHANNELS.today}")`);
+    expect(source).toContain(`invoke("${CHANNELS.reach}", notBefore)`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.session}")`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.signIn}", email, password)`);
@@ -130,7 +146,7 @@ describe("preload", () => {
       // 시작 화면의 채널은 인자를 넘기지 않는다.
       expect(source).toContain(`invoke("${channel}")`);
     }
-    expect(source).toContain(`invoke("${AUTO_TRADING_CHANNELS.load}")`);
+    expect(source).toContain(`invoke("${AUTO_TRADING_CHANNELS.load}", account)`);
     expect(source).toContain(`invoke("${AUTO_TRADING_CHANNELS.set}", enabled, reason)`);
     expect(source).toContain(`invoke("${DOCKER_CLEANUP_CHANNELS.load}")`);
     expect(source).toContain(`invoke("${DOCKER_CLEANUP_CHANNELS.preview}")`);
@@ -144,9 +160,9 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.stop}")`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.resume}")`);
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
-    expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day)`);
-    expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(33);
+    expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day, account)`);
+    expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month, account)`);
+    expect(source.match(/invoke\(/g)).toHaveLength(36);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");

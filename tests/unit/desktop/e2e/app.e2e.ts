@@ -22,6 +22,9 @@ const CARD_ID = "c-1234567890abcdef";
 // preload가 내놓기로 정한 함수(Desktop.md 4.5). 이 밖의 것이 보이면 안 된다.
 const BRIDGE = [
   "loadDashboard",
+  "loadAccounts",
+  "loadLiveToday",
+  "loadAccountReach",
   "stopTrading",
   "loadSession",
   "signIn",
@@ -567,6 +570,27 @@ describe("진짜 Electron", () => {
         await until(() => page.eval<boolean>("Boolean(document.querySelector('[data-test=candidates-next]'))"), 5000, "예시 모델 후보");
       }
     }
+    expect(page.errors).toEqual([]);
+  });
+
+  it("좁은 창에서 키보드로 실전 예시 계좌를 열고 전체 끄기 결과를 읽는다", async () => {
+    const dir = tempDir();
+    const { page } = await launchApp(dir, { ...baseEnv(dir), ROBOFRAMEWORK_DESKTOP_SAMPLE_ACCOUNTS: "running" }, ["--sample"], null);
+    if (page === null) throw new Error("페이지가 없다");
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 740, deviceScaleFactor: 1, mobile: false });
+    await until(() => page.eval<boolean>("document.querySelector('[data-test=account-paper]')?.getAttribute('aria-pressed') === 'true'"), 5000, "기본 모의 계좌");
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await page.eval("document.querySelector('[data-test=account-live]').focus()");
+    expect(await page.eval<string>("document.activeElement.dataset.test")).toBe("account-live");
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    await until(() => page.eval<boolean>("document.querySelector('[data-test=account-live]').getAttribute('aria-pressed') === 'true'"), 5000, "키보드로 실전 선택");
+    await until(() => page.eval<boolean>("document.querySelector('[data-test=live-lock]')?.textContent.includes('매매 도는 중')"), 5000, "실전 상태");
+    expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+    expect(await page.eval<boolean>("!document.querySelector('[data-test=auto-on]')")).toBe(true);
+    await click(page, "all-auto-off");
+    await click(page, "confirm-all-off");
+    await until(() => page.eval<boolean>("document.querySelector('[data-test=account-off-results] [data-test=account-result-live]')?.textContent.includes('꺼짐 확인')"), 5000, "실전 끄기 결과");
     expect(page.errors).toEqual([]);
   });
 

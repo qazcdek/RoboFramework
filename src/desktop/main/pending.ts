@@ -187,9 +187,9 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
     source.watchSafety(() => tracker.startSafetyRead());
   } else if (typeof source.loadDashboard === "function") {
     const load = source.loadDashboard.bind(source);
-    wrapped.loadDashboard = async () => {
+    wrapped.loadDashboard = async (...args) => {
       const heard = tracker.startSafetyRead();
-      const result = await load();
+      const result = await load(...args);
       const safety = result?.data?.safety;
       heard(safety?.settings_ok === true ? safety.halted : null);
       return result;

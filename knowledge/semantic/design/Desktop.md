@@ -1082,3 +1082,16 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 - 개발용 앱과 설치 앱 모두 토큰을 최대 4 KiB의 보통 파일에서 읽고 2초 안에 읽지 못하면 엔진에 요청을 보내지 못했다고 알린다. 설치 앱의 시작 화면은 그룹이나 다른 사용자가 읽을 수 있는 권한을 경고한다. 연결 설정의 저장 실패와 파일 선택 취소를 구분한다. 설치 앱의 자동 투자 요청이 별도의 조회 실패와 겹쳐도 설정과 토큰이 같은 연결에서 보낸 켜기 성공 응답을 사용한다.
 - [개인 자료 검사](../../../src/desktop/packaging/verify.mjs#findPrivateContent)는 저장소 절대 경로, 개인 메일, 계좌·토큰 모양과 일부러 넣은 누출 표식을 검사한다.
 - [설치 앱 단위 시험](../../../tests/unit/desktop/main/installed.test.ts)은 가짜 API로 호환 확인과 정지의 독립성, 폴더 상태, 60초가 지난 응답과 다시 연결할 때의 토큰 교체를 검증한다. 주소·토큰 파일 저장과 공개 릴리스 확인도 외부 서비스 없이 시험한다.
+
+## 9. 모의와 실전 계좌
+
+[엔진 API 2.31](EngineApi.md#231-계좌를-고르는-경로초안-아직-없음)의 계좌 경로를 쓴다. 엔진 API 판은 1이다. 계좌 목록이 404이면 기존 모의 화면과 경로를 쓴다. 그 밖의 실패는 계좌 목록을 확인하지 못한 것이다. 계좌별 200 응답은 빈 자료와 읽지 못한 자료에도 요청한 `account`가 있어야 한다. 오류에 계좌가 있으면 요청한 계좌와 대조한다. 500·503·409에서 계좌가 필요한 경우와 공통 오류는 API 계약을 따른다.
+
+- 상단의 ‘모의’와 ‘실전’ 중 처음에는 모의를 고른다. 계좌 상세는 하나씩 보인다. `partial`은 ‘일부 설정 누락’으로 표시하고, `not_given`은 선택할 수 없는 ‘실전’과 ‘이 엔진은 실전을 모릅니다’를 보인다. 계좌나 연결을 바꾸면 이전 상세와 늦게 온 응답을 거둔다. 새 연결에서는 계좌 목록을 다시 확인한다.
+- 실전의 ‘오늘’에는 승인 요청, 매매 회차, 잠금, 허가를 서로 독립적으로 보인다. 모름은 중립색과 ‘모름’으로, 잠금은 붉은 자물쇠와 ‘실전 잠김’으로 보인다. 잠금 파일을 읽지 못해도 잠금은 켜져 있다. 잠긴 시각과 까닭, 컴퓨터의 `live clear` 안내를 둔다. `open`은 ‘잠금 없음’, `running`은 ‘매매 도는 중’이다. 회차 종료는 주문 성공의 뜻이 아니다. 상태 칸이 없더라도 읽은 허가와 잠금 상태를 보여 준다.
+- 실전 메뉴의 승인 대기 표시는 그 계좌의 현재 응답에서 가져온다. 승인 기한은 한국 시각으로 쓰고, 남은 분은 `expires_at - as_of`에서 응답을 받은 뒤 단조 시계로 지난 시간을 빼서 구한다. 기한에 닿으면 ‘기한 지남 · 확인 중’을 보이고 바로 다시 읽는다. 답은 텔레그램에서만 한다. 실전 화면은 조회와 안전 동작만 제공한다.
+- 긴급 정지와 자동 투자 끄기는 계좌 선택과 별도로 상단에 둔다. 확인에 ‘두 계좌 모두’를 밝힌다. 정지는 한 번의 `POST /v1/safety/stop`, 끄기는 한 번의 `PUT /v1/auto-trading`에 `{"enabled": false}`를 보낸다. 모의가 이미 꺼져 있어도 보낼 수 있다. 두 동작의 결과는 500 응답도 계좌별로 나눈다. 확인받지 못한 결과는 모름으로 표시하고 상태를 다시 읽는다. 계좌별 자동 투자 조작은 모의 켜기만 화면에 둔다.
+- 폴더 확인의 `accounts`에서 계좌별 `halt`와 `auto_trading`을 각각 읽는다. 파일 공유 확인과 정지·끄기 요청의 결과는 따로 표시한다. 계좌 설정이나 폴더 확인이 끝나지 않아도 긴급 정지를 보낼 수 있다. 실전이 확인되지 않으면 텔레그램 `/halt`와 `/auto off 실전`을 해당 동작에 맞게 안내한다.
+- 기존 엔진 404, 늦은 계좌 응답과 다른 계좌의 응답, 일부만 성공한 정지·끄기, 모름과 자료 없음, 이미 꺼진 모의에서 전체 끄기를 가짜 응답으로 시험한다. 예시 실행에서는 `ROBOFRAMEWORK_DESKTOP_SAMPLE_ACCOUNTS=1` 또는 브라우저의 `?sample=1&accounts=1`로 두 계좌 화면을 연다.
+
+[계좌 계약](../../../src/desktop/main/accounts.ts)은 [계좌 이름](../../../src/desktop/main/accounts.ts#TradingAccount)과 [이름 검사](../../../src/desktop/main/accounts.ts#isTradingAccount), [계좌 설정](../../../src/desktop/main/accounts.ts#AccountEntry), [목록 결과](../../../src/desktop/main/accounts.ts#AccountsResult), [실전의 오늘](../../../src/desktop/main/accounts.ts#LiveToday)을 정한다. [계좌별 결과](../../../src/desktop/main/accounts.ts#AccountOutcomes)는 [정지 결과](../../../src/desktop/main/accounts.ts#AccountStopOutcome), [자동 투자 결과](../../../src/desktop/main/accounts.ts#AccountAutoOutcome), [파일 공유 상태](../../../src/desktop/main/accounts.ts#FileReach)를 담는 [계좌별 폴더 확인](../../../src/desktop/main/accounts.ts#AccountReachReport)에 쓰인다. [두 계좌의 동작 시험](../../../tests/unit/desktop/renderer/TradingAccounts.test.ts)은 가짜 HTTP 응답을 앱까지 전달한다.

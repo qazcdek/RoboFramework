@@ -443,8 +443,8 @@ export function createLauncher(
 // @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
 export function watchDashboard<T extends DashboardSource>(source: T, launcher: Pick<LauncherSource, "engineStatus" | "recheckEngine">): T {
   // 계좌 읽기가 엔진에 닿지 않으면 붙은 엔진이 죽었는지 바로 다시 확인한다(기다리지 않는다).
-  const loadDashboard = async (): Promise<DashboardResult> => {
-    const result = await source.loadDashboard();
+  const loadDashboard: T["loadDashboard"] = async (...args): Promise<DashboardResult> => {
+    const result = await source.loadDashboard(...args);
     if (result.failure?.kind === "unreachable") {
       void launcher
         .engineStatus()
