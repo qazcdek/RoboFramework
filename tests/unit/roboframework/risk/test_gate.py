@@ -89,6 +89,7 @@ def test_broken_settings_reject_everything(tmp_path: Path, text: str | None) -> 
     ] * 2
     assert str(path) in decisions[0].rejections[0].detail
     assert gate.is_halted()
+    assert gate.halt_state() is True
 
 
 def test_settings_are_read_every_time(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@
 """
 
 from roboframework.risk.gate import LOGGER_NAME, RiskGate
-from roboframework.risk.emergency import halt, is_halted, read_halt_note, resume
+from roboframework.risk.emergency import halt, halt_state, is_halted, read_halt_note, resume
 from roboframework.risk.limits import (
     DEFAULT_HALT_FILE_NAME,
     SETTINGS_ENV,
@@ -35,6 +35,7 @@ __all__ = [
     "RiskSettings",
     "RiskSettingsError",
     "halt",
+    "halt_state",
     "is_halted",
     "load_settings",
     "read_halt_note",

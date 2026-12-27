@@ -13,7 +13,15 @@ from roboframework.market import require_aware
 
 
 def is_halted(halt_file: Path) -> bool:
-    """긴급 정지 파일이 있으면 참. 확인할 수 없으면 안전한 쪽인 참이다.
+    """긴급 정지 파일이 있으면 참. 확인할 수 없으면 안전한 쪽인 참이다. 주문을 막을지 정하는 데만 쓴다.
+
+    @doc: knowledge/semantic/design/EngineRisk.md#51-파일
+    """
+    return halt_state(halt_file) is not False
+
+
+def halt_state(halt_file: Path) -> bool | None:
+    """긴급 정지 파일을 본 때만 참, 없는 것을 본 때만 거짓, 볼 수 없으면 None. 사람에게 알릴 때 쓴다.
 
     @doc: knowledge/semantic/design/EngineRisk.md#51-파일
     """
@@ -22,12 +30,12 @@ def is_halted(halt_file: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
-        return True
+        return None
     return True
 
 
 def halt(halt_file: Path, *, reason: str, now: datetime) -> bool:
-    """긴급 정지를 켠다. 이미 켜져 있으면 건드리지 않고 거짓이다.
+    """긴급 정지를 켠다. 이미 켜져 있으면 건드리지 않고 거짓이다. 파일을 보지 못하면 OSError다.
 
     @doc: knowledge/semantic/design/EngineRisk.md#51-파일
     """
@@ -35,7 +43,7 @@ def halt(halt_file: Path, *, reason: str, now: datetime) -> bool:
         raise TypeError(f"reason must be str, got {type(reason).__name__}")
     stamp = require_aware(now, "now").isoformat()
     halt_file = Path(halt_file)
-    if is_halted(halt_file):
+    if halt_state(halt_file):
         return False
     note = json.dumps({"halted_at": stamp, "reason": reason}, ensure_ascii=False)
     # 이름 바꾸기로 만들어, 반쯤 쓴 파일을 읽는 일이 없게 한다.
@@ -47,11 +55,12 @@ def halt(halt_file: Path, *, reason: str, now: datetime) -> bool:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    os.stat(halt_file)
     return True
 
 
 def resume(halt_file: Path) -> bool:
-    """긴급 정지를 끈다. 이미 꺼져 있었으면 거짓이다.
+    """긴급 정지를 끈다. 이미 꺼져 있었으면 거짓이다. 볼 수 없으면 OSError다.
 
     @doc: knowledge/semantic/design/EngineRisk.md#51-파일
     """

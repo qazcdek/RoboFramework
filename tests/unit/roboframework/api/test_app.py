@@ -5,6 +5,7 @@
 
 import io
 import json
+import os
 import logging
 import threading
 import zipfile
@@ -410,6 +411,25 @@ def test_stop_that_cannot_write_the_halt_file_says_orders_may_go_out(engine) -> 
     assert "NOT turned on" in error["message"] and "orders may still go out" in error["message"]
     assert engine["client"]().get("/v1/safety").json()["halted"] is False
     assert engine["run"]().status is RunStatus.DONE and engine["broker"].open != []
+
+
+def test_stop_with_an_unseen_halt_file_is_not_answered_as_already_halted(engine) -> None:
+    """정지 파일의 폴더를 볼 권한이 없으면 "이미 정지"가 아니라 stop_not_applied다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#27-post-v1safetystop
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root ignores folder permissions")
+    closed = engine["risk"] / "closed"
+    closed.mkdir()
+    (engine["risk"] / "risk.toml").write_text('halt_file = "closed/HALT"\n', encoding="utf-8")
+    closed.chmod(0o000)
+    try:
+        response = engine["client"]().post("/v1/safety/stop", json={})
+    finally:
+        closed.chmod(0o700)
+
+    assert response.status_code == 500 and response.json()["error"]["code"] == "stop_not_applied"
 
 
 def test_broken_settings_refuse_orders_without_a_halt_file(engine) -> None:

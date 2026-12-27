@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from roboframework.broker import AccountMode, OrderRequest
-from roboframework.risk.emergency import is_halted
+from roboframework.risk.emergency import halt_state, is_halted
 from roboframework.risk.limits import SETTINGS_ENV, RiskLimits, RiskSettingsError, load_settings
 from roboframework.risk.review import (
     AccountState,
@@ -115,6 +115,17 @@ class RiskGate:
         except RiskSettingsError:
             return True
         return is_halted(settings.halt_file)
+
+    def halt_state(self) -> bool | None:
+        """사람에게 알릴 긴급 정지. 정지 파일을 볼 수 없으면 None이고 그 밖은 is_halted와 같다.
+
+        @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
+        """
+        try:
+            settings = load_settings(self._settings_path, self._account)
+        except RiskSettingsError:
+            return True
+        return halt_state(settings.halt_file)
 
 
 def _log(decisions: tuple[RiskDecision, ...]) -> None:

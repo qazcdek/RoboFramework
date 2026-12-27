@@ -161,9 +161,10 @@ halt_file = "HALT"
 
 긴급 정지는 파일 하나다. [설정](#31-위치와-형식)의 `halt_file`이 **있으면** 켜진 것이다. 내용은 판정에 쓰지 않는다. 파일만 만들면(손으로 `touch`해도) 켜지므로, 엔진 명령이 고장 나도 사람이 끌 수 있다.
 
-- [is_halted](../../../src/roboframework/risk/emergency.py#is_halted)`(halt_file: Path) -> bool`: 파일(이나 폴더)이 있으면 참, 없으면(`FileNotFoundError`, `NotADirectoryError`) 거짓이다. 그 밖의 이유로 확인할 수 없으면(권한 등) 참이다. 안전한 쪽으로 실패한다.
-- [halt](../../../src/roboframework/risk/emergency.py#halt)`(halt_file: Path, *, reason: str, now: datetime) -> bool`: 이미 켜져 있으면 파일을 건드리지 않고 거짓을 돌려준다. 아니면 `{"halted_at": <now의 ISO 8601>, "reason": <reason>}` JSON을 같은 폴더의 임시 파일에 쓰고 이름을 바꿔 만든 뒤 참을 돌려준다. `now`는 시간대가 있어야 한다(`require_aware`). 폴더가 없으면 `OSError`를 그대로 낸다.
-- [resume](../../../src/roboframework/risk/emergency.py#resume)`(halt_file: Path) -> bool`: 파일을 지우고 참을, 없었으면 거짓을 돌려준다.
+- [is_halted](../../../src/roboframework/risk/emergency.py#is_halted)`(halt_file: Path) -> bool`: 파일(이나 폴더)이 있으면 참, 없으면(`FileNotFoundError`, `NotADirectoryError`) 거짓이다. 그 밖의 이유로 확인할 수 없으면(권한 등) 참이다. 안전한 쪽으로 실패한다. **주문을 막을지 정하는 데만 쓴다.** 사람에게 멈췄다고 답하는 데는 아래의 `halt_state`를 쓴다.
+- [halt_state](../../../src/roboframework/risk/emergency.py#halt_state)`(halt_file: Path) -> bool | None`: 켜짐을 사람에게 알릴 때 쓴다. 파일을 **본 때만** 참, 없는 것을 본 때만 거짓, 볼 수 없으면(폴더의 권한이 없음 등) `None`이다.
+- [halt](../../../src/roboframework/risk/emergency.py#halt)`(halt_file: Path, *, reason: str, now: datetime) -> bool`: 파일이 있는 것을 보면 건드리지 않고 거짓을 돌려준다. 없거나 볼 수 없으면 `{"halted_at": <now의 ISO 8601>, "reason": <reason>}` JSON을 같은 폴더의 임시 파일에 쓰고 이름을 바꿔 만들고, 파일이 있는지 다시 본 뒤 참을 돌려준다. 만들지 못했거나 다시 볼 수 없으면 `OSError`다. 그래서 참이든 거짓이든 돌아오면 정지 파일을 정말 본 것이다. 폴더를 볼 권한이 없는데 "이미 켜짐"으로 답하면, 멈추지 않은 매매를 멈췄다고 믿게 된다. `now`는 시간대가 있어야 한다(`require_aware`). 폴더가 없어도 `OSError`다.
+- [resume](../../../src/roboframework/risk/emergency.py#resume)`(halt_file: Path) -> bool`: 파일을 지우고 참을, 없었으면 거짓을 돌려준다. 볼 수 없거나 지울 수 없으면 `OSError`를 그대로 낸다.
 - [read_halt_note](../../../src/roboframework/risk/emergency.py#read_halt_note)`(halt_file: Path) -> str | None`: 상태를 보여 줄 때 쓴다. 파일 내용을 문자열로 돌려주고, 없으면 `None`이다. 읽을 수 없으면 그 이유를 담은 문자열이다.
 
 ### 5.2 명령
@@ -174,9 +175,10 @@ halt_file = "HALT"
 | --- | --- |
 | `halt [--reason TEXT]` | 긴급 정지를 켠다. 이미 켜져 있으면 그대로 두고 알린다. 기본 이유는 `manual`. |
 | `resume` | 긴급 정지를 끈다. 이미 꺼져 있으면 알린다. |
-| `status` | 설정이 읽히는지, 긴급 정지 파일의 경로와 켜짐 여부(켜졌으면 그 내용), 지금 적용되는 한도를 보여 준다. |
+| `status` | 설정이 읽히는지, 긴급 정지 파일의 경로와 켜짐 여부(`yes`, `no`, 볼 수 없으면 `unknown`. 켜졌으면 그 내용), 지금 적용되는 한도를 보여 준다. |
 
-- 종료 코드는 성공 0, 설정 경로가 없거나 설정이 망가졌거나 파일을 쓰거나 지울 수 없으면 2([EXIT_BAD_SETTINGS](../../../src/roboframework/risk/cli.py#EXIT_BAD_SETTINGS))다. 설정이 망가졌을 때는 이미 모든 주문이 거부된다는 것을 함께 알린다. 이때 `halt`는 긴급 정지 파일 경로를 알 수 없어 만들지 않는다.
+- 종료 코드는 성공 0, 설정 경로가 없거나 설정이 망가졌거나 파일을 쓰거나 지울 수 없거나, 정지 파일을 볼 수 없으면(`status`도) 2([EXIT_BAD_SETTINGS](../../../src/roboframework/risk/cli.py#EXIT_BAD_SETTINGS))다. 설정이 망가졌을 때는 이미 모든 주문이 거부된다는 것을 함께 알린다. 이때 `halt`는 긴급 정지 파일 경로를 알 수 없어 만들지 않는다.
+- `halt`의 0은 정지 파일이 있는 것을 보았다는 뜻이다. 못 만들었거나 볼 수 없으면 까닭과 함께 `the halt is not confirmed; orders may still go out`을 표준 오류에 적고 2다. 텔레그램 봇의 `/halt`가 이 종료 코드와 글을 그대로 전한다.
 - 켜기와 끄기는 `roboframework.risk` 로거에 경고로도 남긴다.
 
 ### 5.3 켜져 있을 때
@@ -193,6 +195,7 @@ halt_file = "HALT"
 - [RiskGate.limits](../../../src/roboframework/risk/gate.py#RiskGate.limits)`() -> RiskLimits | None`: 지금 설정의 한도를 읽는다. 설정이 망가졌으면 `None`이다. 주문 구성 요소가 [한도를 넘는 매도를 나눌](EngineTrading.md#64-한도를-넘는-매도-나누기) 크기를 정하는 데만 쓴다. 통과 여부는 늘 `review`가 설정을 새로 읽어 정한다.
 - [RiskGate.settings_problem](../../../src/roboframework/risk/gate.py#RiskGate.settings_problem)`() -> str | None`: 설정을 읽을 수 없거나 그 계좌의 것이 아니면 까닭, 멀쩡하면 `None`이다. 실전 회차가 증권사를 부르기 앞에 본다([주문 구성 요소 8.2](EngineTrading.md#82-실전에서만-보는-것)).
 - [RiskGate.is_halted](../../../src/roboframework/risk/gate.py#RiskGate.is_halted)`() -> bool`: 긴급 정지가 켜져 있으면 참이다. 설정이 망가졌으면 참이다. 주문 구성 요소는 판정과 실제 주문 사이에 시간이 걸리면 주문을 내기 직전에 이것을 다시 확인한다.
+- [RiskGate.halt_state](../../../src/roboframework/risk/gate.py#RiskGate.halt_state)`() -> bool | None`: 켜짐을 사람에게 알릴 때 쓴다. 정지 파일을 볼 수 없으면 `None`이고, 그 밖은 `is_halted`와 같다(망가진 설정은 참). 주문을 막는 데는 쓰지 않는다.
 
 ## 7. 기록
 
@@ -220,6 +223,6 @@ halt_file = "HALT"
 | [risk/test_limits](../../../tests/unit/roboframework/risk/test_limits.py) | [3. 설정 파일](#3-설정-파일): 기본값, 빈 파일, 문자열·정수 값, `halt_file`의 상대·절대·기본 경로, `float`·`int`·`bool` 한도 값의 `TypeError`, 범위 밖 값의 `ValueError`, 없는 파일·TOML 문법 오류·UTF-8 아님·모르는 키·TOML 실수·수가 아닌 문자열·범위 밖 값·정수 아닌 주문 수의 `RiskSettingsError`, 계좌의 이름이 다르거나 모르는 이름, 실전에서 한도를 하나씩 빠뜨림 |
 | [risk/test_review](../../../tests/unit/roboframework/risk/test_review.py) | [4. 계좌 상태와 판정](#4-계좌-상태와-판정): 한도마다 경계값(같으면 통과·넘으면 거부, 손실은 닿으면 거부), 손실·비중 한도에 걸려도 매도는 통과, 앞서 통과한 주문의 반영과 거부한 주문의 미반영, 통화·최근가·현금·공매도 거부, 걸린 이유를 모두 담음, 긴급 정지면 매도까지 거부, `float` 상태 값의 `TypeError`, 잘못된 입력 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [3.4](#34-계좌의-이름과-실전의-한도)를 주문 명령에서: 빠진 한도면 주문이 모두 거부됨, 허가와 한도 파일 가운데 작은 총자산을 넘으면 매도만 나감 |
-| [risk/test_emergency](../../../tests/unit/roboframework/risk/test_emergency.py) | [5.1 파일](#51-파일): 켜기·끄기·확인, 이미 켜짐·꺼짐, 손으로 만든 빈 파일도 켜짐, 확인할 수 없으면 켜짐, 시간대 없는 시각 거부 |
+| [risk/test_emergency](../../../tests/unit/roboframework/risk/test_emergency.py) | [5.1 파일](#51-파일): 켜기·끄기·확인, 이미 켜짐·꺼짐, 손으로 만든 빈 파일도 켜짐, 확인할 수 없으면 막는 쪽은 켜짐이고 알리는 쪽은 모름, 볼 권한이 없는 폴더에서 켜기와 끄기가 실패함, 시간대 없는 시각 거부 |
 | [risk/test_gate](../../../tests/unit/roboframework/risk/test_gate.py) | [6. RiskGate](#6-riskgate), [7. 기록](#7-기록): 정상 설정에서의 판정, 긴급 정지 켜짐·꺼짐, 망가진·없는 설정이면 모두 거부, 설정을 고치면 다음 판정에 적용, 거부 기록, 환경 변수 없음, 총자산 한도가 매수만 막고 밖에서 준 금액은 낮추기만 함, 모델·LLM 패키지를 가져오지 않음 |
-| [risk/test_cli](../../../tests/unit/roboframework/risk/test_cli.py) | [5.2 명령](#52-명령): `halt`·`resume`·`status`, 이미 켜짐·꺼짐, 설정 경로 없음과 망가진 설정의 종료 코드 2 |
+| [risk/test_cli](../../../tests/unit/roboframework/risk/test_cli.py) | [5.2 명령](#52-명령): `halt`·`resume`·`status`, 이미 켜짐·꺼짐, 볼 권한이 없는 폴더에서 세 명령이 모두 2, 설정 경로 없음과 망가진 설정의 종료 코드 2 |

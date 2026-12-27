@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -78,3 +79,36 @@ def test_cannot_write_halt_file(tmp_path: Path) -> None:
     env = {"ROBOFRAMEWORK_RISK_SETTINGS": str(_settings(tmp_path, 'halt_file = "no/HALT"\n'))}
 
     assert main(["halt"], environ=env, now=NOW) == EXIT_BAD_SETTINGS
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+@pytest.mark.parametrize("exists", [True, False])
+def test_closed_halt_folder_fails_every_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], exists: bool
+) -> None:
+    """정지 폴더를 볼 권한이 없으면 켜짐도 꺼짐도 답하지 않고 종료 코드 2다.
+
+    @doc: knowledge/semantic/design/EngineRisk.md#52-명령
+    """
+    env = {"ROBOFRAMEWORK_RISK_SETTINGS": str(_settings(tmp_path, 'halt_file = "closed/HALT"\n'))}
+    folder = tmp_path / "closed"
+    folder.mkdir()
+    if exists:
+        (folder / "HALT").touch()
+    folder.chmod(0o000)
+    try:
+        assert main(["halt"], environ=env, now=NOW) == EXIT_BAD_SETTINGS
+        shown = capsys.readouterr()
+        assert shown.out == "" and "Permission denied" in shown.err
+        assert "the halt is not confirmed; orders may still go out" in shown.err
+
+        assert main(["resume"], environ=env) == EXIT_BAD_SETTINGS
+        shown = capsys.readouterr()
+        assert shown.out == "" and "orders may still go out" not in shown.err
+
+        assert main(["status"], environ=env) == EXIT_BAD_SETTINGS
+        shown = capsys.readouterr()
+        assert "halted: unknown" in shown.out and "halt note" not in shown.out
+        assert "max_order_value: 10000000" in shown.out and "cannot look at halt file" in shown.err
+    finally:
+        folder.chmod(0o700)

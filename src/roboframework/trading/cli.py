@@ -459,7 +459,7 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime, named: A
     account = named or AccountMode.PAPER
     value, count = view.ordered_today(today)
     try:
-        halted = "yes" if RiskGate.from_env(env, account).is_halted() else "no"
+        halted = {True: "yes", False: "no", None: "unknown"}[RiskGate.from_env(env, account).halt_state()]
     except RiskSettingsError:
         halted = "unknown"
     last_status = None if view.last_run is None else view.runs.get(view.last_run)

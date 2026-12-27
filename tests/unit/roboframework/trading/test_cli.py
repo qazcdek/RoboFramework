@@ -326,6 +326,22 @@ def test_stops_exit_one(world, capsys: pytest.CaptureFixture[str]) -> None:
     assert world["broker"].placed == []
 
 
+def test_unseen_halt_file_blocks_orders_but_is_shown_as_unknown(world, capsys: pytest.CaptureFixture[str]) -> None:
+    """정지 파일을 볼 수 없으면 회차는 주문을 막고, status는 켜졌다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#94-명령
+    """
+    world["run"]("adopt")
+    halt_file = world["risk"] / "HALT"
+    halt_file.symlink_to(halt_file)
+
+    assert world["run"]("run", "--targets", str(world["targets"])) == 1
+    assert world["broker"].placed == []
+    capsys.readouterr()
+    assert world["run"]("status") == 0
+    assert "emergency halt: unknown" in capsys.readouterr().out
+
+
 def test_dry_run_writes_nothing(world, capsys: pytest.CaptureFixture[str]) -> None:
     """시험 회차는 판정까지만 하고 주문·기록·결과 파일을 남기지 않는다.
 

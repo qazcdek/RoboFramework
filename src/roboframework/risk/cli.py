@@ -13,12 +13,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from roboframework.risk.gate import LOGGER_NAME
-from roboframework.risk.emergency import halt, is_halted, read_halt_note, resume
+from roboframework.risk.emergency import halt, halt_state, read_halt_note, resume
 from roboframework.risk.limits import SETTINGS_ENV, RiskSettings, RiskSettingsError, load_settings
 
 EXIT_OK = 0
 # @doc: knowledge/semantic/design/EngineRisk.md#52-명령
 EXIT_BAD_SETTINGS = 2
+
+_STATE_WORDS = {True: "yes", False: "no", None: "unknown"}
 
 _logger = logging.getLogger(LOGGER_NAME)
 
@@ -51,6 +53,8 @@ def main(
             return _resume(settings)
     except OSError as error:
         print(f"cannot change halt file {settings.halt_file}: {error}", file=sys.stderr)
+        if args.command == "halt":
+            print("the halt is not confirmed; orders may still go out", file=sys.stderr)
         return EXIT_BAD_SETTINGS
     return _status(settings)
 
@@ -85,9 +89,9 @@ def _resume(settings: RiskSettings) -> int:
 
 
 def _status(settings: RiskSettings) -> int:
-    halted = is_halted(settings.halt_file)
+    halted = halt_state(settings.halt_file)
     print(f"halt file: {settings.halt_file}")
-    print(f"halted: {'yes' if halted else 'no'}")
+    print(f"halted: {_STATE_WORDS[halted]}")
     if halted:
         print(f"halt note: {read_halt_note(settings.halt_file)}")
     if settings.account is not None:
@@ -96,4 +100,7 @@ def _status(settings: RiskSettings) -> int:
         value = getattr(settings.limits, item.name)
         if value is not None:
             print(f"{item.name}: {value}")
+    if halted is None:
+        print(f"cannot look at halt file {settings.halt_file}", file=sys.stderr)
+        return EXIT_BAD_SETTINGS
     return EXIT_OK
