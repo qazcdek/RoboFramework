@@ -159,6 +159,65 @@ def test_a_line_with_a_new_hash_does_not_pass(ledger: Path) -> None:
     assert "does not match" in _unknown(ledger)
 
 
+def test_a_number_must_be_written_as_a_whole_number(ledger: Path) -> None:
+    """번호가 2.0이나 true이면 값은 같아도 깨진 줄이다. 해시와 머리 파일을 다시 셈해도 그렇다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+    """
+    _enter(ledger, date(2027, 2, 1))
+    file, head = ledger / ll.LEDGER_FILE_NAME, ledger / ll.HEAD_FILE_NAME
+    good = [json.loads(line) for line in file.read_bytes().split(b"\n")[:-1]]
+    for change in ({}, {(0, "number"): True}, {(1, "number"): 2.0}, {(2, "planned"): 2.0}, {(1, "bundle"): {"cash": 1}}):
+        records, previous = [dict(record) for record in good], "0" * 64
+        for number, record in enumerate(records):
+            record.update({name: value for (line, name), value in change.items() if line == number})
+            del record["sha256"]
+            record["previous"] = previous
+            previous = record["sha256"] = hashlib.sha256(ll._canonical(record)).hexdigest()
+        file.write_bytes(b"".join(ll._canonical(record) + b"\n" for record in records))
+        head.write_bytes(ll._head(3, previous))
+        if change:
+            assert "is broken" in _unknown(ledger)
+        else:
+            assert ll.read_ledger(ledger).current is not None
+
+
+@pytest.mark.parametrize("room", [0, 100, "head"])
+def test_a_full_disk_is_a_ledger_error(ledger: Path, monkeypatch, room: int | str) -> None:
+    """디스크가 가득 차면 LiveLedgerError이고, 장부는 앞의 상태이거나 모름이며 맞추면 이어 적을 수 있다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
+    """
+    file = ledger / ll.LEDGER_FILE_NAME
+    before = file.read_bytes()
+
+    class Full(ll.FileIO):
+        def write(self, content: bytes) -> int:
+            left = len(content) if room == "head" else len(before) + int(room) - file.stat().st_size
+            if left <= 0:
+                raise OSError(28, "No space left on device")
+            return super().write(content[:left])
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ll, "FileIO", Full)
+        if room == "head":
+            patch.setattr(ll.os, "replace", full)
+        with pytest.raises(ll.LiveLedgerError, match="cannot be written: OSError"):
+            _plan(ledger, date(2027, 2, 1))
+    if room == 0:
+        assert file.read_bytes() == before and ll.read_ledger(ledger) == ll.LiveLedger()
+    else:
+        assert "needs a repair" in _unknown(ledger) and ll.repair_ledger(ledger)
+    pending = ll.read_ledger(ledger).pending
+    assert (pending is not None) == (room == "head")
+    if pending is None:
+        pending = _plan(ledger, date(2027, 2, 1))
+    ll.enter_change(ledger, pending.number, at=_evening(date(2027, 2, 1)))
+
+
 def test_the_head_file_must_be_the_last_line(ledger: Path) -> None:
     """머리 파일이 없거나, 옛것이거나, 고쳐졌거나, 링크면 모름이다. 장부가 없거나 링크여도, 폴더가 없어도 모름이다.
 
@@ -293,6 +352,7 @@ def test_lines_that_do_not_fit_are_refused(ledger: Path) -> None:
     early = datetime(2027, 2, 8, 19, 0, tzinfo=SEOUL)
     ll.enter_change(ledger, _plan(ledger, date(2027, 2, 10), TWO, at=early).number, at=early)
     refused("the last change", lambda: _plan(ledger, date(2027, 2, 9), at=early))
+    refused("already begun", lambda: _plan(ledger, date(2027, 2, 8), None, at=early))
     cash = _plan(ledger, date(2027, 2, 12), None)
     refused("finished forward", lambda: ll.cancel_change(ledger, cash.number, reason="x", at=_evening(date(2027, 2, 12))))
 
@@ -313,6 +373,11 @@ _TABLE = [
     ([(D(2027, 2, 1), ONE), (D(2027, 3, 3), None), (D(2027, 3, 30), TWO)], "2027-03", TWO),
     ([(D(2027, 2, 1), ONE), (D(2027, 2, 1), TWO)], "2027-02", TWO),
     ([(D(2027, 2, 1), None)], "2027-03", None),
+    # 앞날의 묶음이 쓰이기 앞에 물러남. 그 묶음은 하루도 들어 있지 않았다. 마지막은 물러난 뒤 다시 넣은 것이다.
+    ([(D(2027, 3, 10), ONE), (D(2027, 3, 5), None)], "2027-03", None),
+    ([(D(2027, 2, 1), ONE), (D(2027, 3, 10), TWO), (D(2027, 3, 5), None)], "2027-03", ONE),
+    ([(D(2027, 2, 1), ONE), (D(2027, 4, 9), TWO), (D(2027, 3, 31), None)], "2027-04", None),
+    ([(D(2027, 3, 10), ONE), (D(2027, 3, 5), None), (D(2027, 3, 8), TWO)], "2027-03", TWO),
 ]
 
 
@@ -322,8 +387,10 @@ def test_the_bundle_of_a_month(ledger: Path, changes: list, month: str, answer: 
 
     @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
     """
-    for first_day, bundle in changes:
-        _enter(ledger, first_day, bundle)
+    for number, (first_day, bundle) in enumerate(changes):
+        # 뒤의 것이 앞선 날부터면 둘 다 그 앞날 저녁에 적는다.
+        at = _evening(min(day for day, _ in changes[number:]))
+        ll.enter_change(ledger, _plan(ledger, first_day, bundle, at=at).number, at=at)
     assert ll.read_ledger(ledger).month_bundle(month, _Calendar()) == answer
     later = date(2027, 6, 1)
     plan = _plan(ledger, later)

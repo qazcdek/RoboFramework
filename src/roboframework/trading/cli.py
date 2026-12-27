@@ -177,7 +177,7 @@ def _require_own_journal(paths: AccountPaths, account: AccountMode, *, is_turnin
     """
     try:
         records = OrderJournal(paths.folder).records()
-    except (JournalError, RecursionError):
+    except JournalError:
         if account is AccountMode.PAPER or is_turning_off:
             return
         raise

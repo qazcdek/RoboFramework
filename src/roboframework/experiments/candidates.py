@@ -725,11 +725,15 @@ class _View(_Records):
             if now is None:
                 return None
             since = now.first_day
-            for change in reversed(ledger.entered):
-                one, other = change.bundle, now.bundle
+            while True:
+                # 바로 앞날에 쓰인 것: 그날까지 시작한 것 가운데 가장 늦게 적은 것이다. 하루도 쓰이지 않은 것은 여기에 나오지 않는다.
+                before = next((item for item in reversed(ledger.entered) if item.first_day < since), None)
+                if before is None:
+                    break
+                one, other = before.bundle, now.bundle
                 if not (one is other if one is None or other is None else same_bundle(one, other)):
                     break
-                since = change.first_day
+                since = before.first_day
             found: dict[str, Any] = {
                 "targets_day": None, "since": since.isoformat(), "prediction": None, "portfolios": [], "policy": None,
                 "unqualified": None,

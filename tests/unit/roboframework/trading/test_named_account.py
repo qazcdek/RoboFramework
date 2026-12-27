@@ -203,5 +203,21 @@ def test_a_broken_line_does_not_stop_the_paper_fills(make_world, snapshot: str) 
                 on = {"enabled": True, "changed_at": "2026-12-23T00:00:00+00:00", "changed_by": "command"}
                 world.paths.auto_trading_file.write_text(json.dumps(on), encoding="utf-8")
                 world.env["ROBOFRAMEWORK_TELEGRAM_DIR"] = "relative"
+            assert world.run("auto", "on") == 1  # 까닭을 말하고 켜지 않는다
             assert world.run("auto", "off") == 0
             assert json.loads(world.paths.auto_trading_file.read_text(encoding="utf-8"))["enabled"] is False
+
+
+@pytest.mark.parametrize("name", [None, "live"])
+def test_targets_nested_too_deeply_are_refused(make_world, tmp_path, name: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+    """읽다 멈추는 목표 파일은 까닭을 말하고 거절한다. 조회도 주문도 기록도 없다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    world = make_world("deep", name, AccountMode(name or "paper"))
+    assert world.run("adopt") == 0
+    reads, journal = world.broker.reads, world.journal()
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100_000, encoding="utf-8")
+    assert world.run("run", "--targets", str(path)) == 2 and "nested too deeply" in capsys.readouterr().err
+    assert world.broker.reads == reads and world.broker.placed == [] and world.journal() == journal

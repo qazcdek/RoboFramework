@@ -129,6 +129,8 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
         raise TargetsError(f"cannot read targets {path}: {type(error).__name__}") from None
     except json.JSONDecodeError:
         raise TargetsError(f"targets {path} is not JSON") from None
+    except RecursionError:
+        raise TargetsError(f"targets {path} is nested too deeply") from None
     if not isinstance(document, dict):
         raise TargetsError("targets must be a JSON object")
     found = (document.get("format"), document.get("format_version"))

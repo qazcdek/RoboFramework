@@ -15,8 +15,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from io import FileIO
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from roboframework.broker import AccountMode
@@ -172,7 +173,9 @@ class _Replay:
         kind = record["type"]
         if kind not in _FIELDS or set(record) != _COMMON | _FIELDS[kind]:
             raise ValueError("the line has wrong fields")
-        if record != self.sealed({name: record[name] for name in set(record) - {"number", "previous", "sha256"}}):
+        # 값으로 견주면 2.0과 true가 2와 1로 보인다.
+        body = {name: record[name] for name in set(record) - {"number", "previous", "sha256"}}
+        if _canonical(record) != _canonical(self.sealed(body)):
             raise ValueError("the line does not follow the one before it")
         if (kind == "opened") != (len(self.hashes) == 1):
             raise ValueError("only the first line opens the ledger")
@@ -197,7 +200,7 @@ class _Replay:
     def _plan(self, record: Mapping[str, Any], at: datetime) -> None:
         if self.pending is not None:
             raise ValueError(f"the change planned in line {self.pending.number} is not finished")
-        bundle = None if record["bundle"] == _CASH else Bundle.from_document(record["bundle"])
+        bundle = None if _canonical(record["bundle"]) == _canonical(_CASH) else Bundle.from_document(record["bundle"])
         month, reason, by = record["month"], record["reason"], record["by"]
         if bundle is None:
             _text(reason)
@@ -214,7 +217,8 @@ class _Replay:
         if not isinstance(record["pointer"], str) or not _HASH.fullmatch(record["pointer"]):
             raise ValueError("pointer must be a sha256")
         first_day = _first_day(record["from"], at)
-        if self.entered and first_day < self.entered[-1].first_day:
+        # 현금은 아직 쓰이지 않은 묶음보다 앞선 날부터도 넣는다. 물러나기가 막히지 않게 하고, 그 묶음은 쓰이지 않는다.
+        if bundle is not None and self.entered and first_day < self.entered[-1].first_day:
             raise ValueError("the first day is before the one of the last change")
         self.pending = LiveChange(
             number=record["number"],
@@ -248,7 +252,7 @@ class _Loaded:
     torn: int
 
 
-def _whole(folder: Path, stream: BinaryIO) -> _Replay:
+def _whole(folder: Path, stream: FileIO) -> _Replay:
     found = _load(folder, stream)
     if found.ahead or found.torn:
         raise LiveLedgerError(f"the last write to {LEDGER_FILE_NAME} was cut short and needs a repair")
@@ -257,7 +261,7 @@ def _whole(folder: Path, stream: BinaryIO) -> _Replay:
     return found.replay
 
 
-def _load(folder: Path, stream: BinaryIO) -> _Loaded:
+def _load(folder: Path, stream: FileIO) -> _Loaded:
     """장부와 머리 파일을 견준다. 쓰다 끊긴 모양까지는 받고, 그 밖의 어긋남은 깨진 것이다."""
     *lines, torn = stream.read().split(b"\n")
     replay = _Replay()
@@ -390,7 +394,7 @@ def _add(folder: Path, record: Mapping[str, Any], at: datetime) -> LiveLedger:
         return _append(folder, stream, _whole(folder, stream), record, at)
 
 
-def _append(folder: Path, stream: BinaryIO, replay: _Replay, record: Mapping[str, Any], at: datetime) -> LiveLedger:
+def _append(folder: Path, stream: FileIO, replay: _Replay, record: Mapping[str, Any], at: datetime) -> LiveLedger:
     """읽을 때와 같은 규칙으로 먼저 이어 보고, 맞을 때만 줄을 쓰고 머리 파일을 바꾼다."""
     try:
         line = _canonical(sealed := replay.sealed({**record, "at": require_aware(at, "at").isoformat()}))
@@ -398,8 +402,9 @@ def _append(folder: Path, stream: BinaryIO, replay: _Replay, record: Mapping[str
     except (ValueError, KeyError, TypeError) as error:
         raise LiveLedgerError(f"refused to write {record['type']}: {error}") from None
     try:
-        stream.write(line + b"\n")
-        stream.flush()
+        rest = line + b"\n"
+        while rest:
+            rest = rest[stream.write(rest) :]
         os.fsync(stream.fileno())
     except OSError as error:
         raise LiveLedgerError(f"{LEDGER_FILE_NAME} cannot be written: {type(error).__name__}") from None
@@ -429,10 +434,12 @@ def _write_head(folder: Path, number: int, sha256: str) -> None:
 
 
 @contextmanager
-def _locked(folder: Path, flags: int, lock: int) -> Iterator[BinaryIO]:
+def _locked(folder: Path, flags: int, lock: int) -> Iterator[FileIO]:
     """장부를 열어 잠근다. 링크는 따라가지 않는다. 읽는 쪽도 잠가 줄과 머리 파일 사이를 보지 않게 한다."""
     try:
-        stream = open(os.open(folder / LEDGER_FILE_NAME, flags | os.O_NOFOLLOW, 0o600), "rb" if lock == fcntl.LOCK_SH else "a+b")
+        descriptor = os.open(folder / LEDGER_FILE_NAME, flags | os.O_NOFOLLOW, 0o600)
+        # 버퍼를 두면 쓰지 못한 바이트를 닫을 때 다시 쓰다가 다른 예외가 난다.
+        stream = FileIO(descriptor, "rb" if lock == fcntl.LOCK_SH else "a+b")
     except OSError as error:
         raise LiveLedgerError(f"{LEDGER_FILE_NAME} cannot be opened: {type(error).__name__}") from None
     with stream:

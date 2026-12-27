@@ -140,7 +140,7 @@ src/roboframework/
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |
-| `roboframework.experiments` | 모델 실험 하나를 새 프로세스에서 돌리고 시도를 모두 남기는 실행기와 명령줄(`python -m roboframework.experiments`). 다른 모듈은 이 모듈을 가져오지 않는다. | [실험 실행기 설계](Experiments.md) |
+| `roboframework.experiments` | 모델 실험 하나를 새 프로세스에서 돌리고 시도를 모두 남기는 실행기와 명령줄(`python -m roboframework.experiments`). 다른 모듈은 파일의 머리에서 이 모듈을 가져오지 않는다. 기록을 읽거나 같은 셈을 써야 하는 `agents`, `services`, `trading.bundle_sources`(`bundle` 명령만), `api`의 자식 프로세스(`models_worker`)가 함수 안에서만 가져오고, 돌리는 일은 명령줄로 부른다. 그래서 매매 회차와 엔진 API의 프로세스에는 올라오지 않는다. | [실험 실행기 설계](Experiments.md) |
 | `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import fields, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import pytest
@@ -706,6 +707,58 @@ class TestLive:
             "unqualified": None,
         }  # fmt: skip
         assert "live" not in _why(found)
+
+    def _since(self, world: World, name: str, changes: list[tuple[LiveBundle | None, int, int]]) -> tuple[str, list]:
+        """(묶음, 적은 날, 첫날)을 차례로 넣은 장부의 since와 들어간 것들. 장부가 거절한 것은 건너뛴다. 날은 12월 1일부터의 수다."""
+        folder, start = world.root / name, datetime(2026, 12, 1, 9, tzinfo=UTC)
+        folder.mkdir()
+        live_ledger.open_ledger(folder, at=start)
+        for bundle, written, first_day in changes:
+            at = start + timedelta(days=written)
+            why = {"reason": "물러남", "by": "leave"} if bundle is None else {"month": "2026-11", "by": "command"}
+            try:
+                change = live_ledger.plan_change(
+                    folder, bundle=bundle, first_day=(start + timedelta(days=first_day)).date(), pointer="a" * 64, at=at, **why
+                )
+            except live_ledger.LiveLedgerError:
+                continue
+            live_ledger.enter_change(folder, change.number, at=at)
+        live = world.show(live_ledger=folder)["now"]["live"]
+        return live["since"], list(live_ledger.read_ledger(folder).entered)
+
+    def test_changes_that_were_never_used(self, world: World) -> None:
+        one, two = self._bundle(world, 33), self._bundle(world, 32)
+        # 앞날의 현금 뒤에 더 앞선 날의 현금.
+        assert self._since(world, "cash", [(one, 0, 1), (None, 2, 9), (None, 3, 4)])[0] == "2026-12-05"
+        # 넣었으나 같은 첫날로 되돌려 하루도 쓰이지 않은 묶음.
+        assert self._since(world, "back", [(one, 0, 1), (two, 4, 8), (one, 5, 8)])[0] == "2026-12-02"
+        # 하루라도 쓰였으면 다시 들어간 날부터다.
+        assert self._since(world, "used", [(one, 0, 1), (two, 4, 8), (one, 8, 9)])[0] == "2026-12-10"
+
+    def test_since_is_the_one_counted_day_by_day(self, world: World) -> None:
+        random = Random(7)
+        bundles = [self._bundle(world, 33), self._bundle(world, 32), None]
+        backward = unused = 0
+        for number in range(60):
+            written, changes = 0, []
+            for _ in range(random.randint(1, 7)):
+                changes.append((random.choice(bundles), written, written + random.randint(1, 5)))
+                written += random.randint(0, 3)
+            since, entered = self._since(world, f"random{number}", changes)
+            # 날마다 쓰인 묶음을 앞에서부터 적고, 끝에서부터 같은 것이 이어진 첫날을 찾는다.
+            days = [date(2026, 12, 1) + timedelta(days=ahead) for ahead in range(40)]
+            used: list[Any] = []
+            for day in days:
+                started = [item.bundle for item in entered if item.first_day <= day]
+                used.append(started[-1] if started else "nothing")
+            first = len(days) - 1
+            while used[first - 1] == entered[-1].bundle:
+                first -= 1
+            assert since == days[first].isoformat()
+            backward += any(one.first_day > other.first_day for one, other in itertools.pairwise(entered))
+            unused += any(item.bundle not in used for item in entered)
+        # 드문 두 모습이 정말 들었다.
+        assert backward and unused
 
     def test_an_unknown_ledger_is_not_nothing(self, world: World, ledger: Path) -> None:
         def why(folder: Path) -> str | None:

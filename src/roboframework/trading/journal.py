@@ -163,6 +163,8 @@ class OrderJournal:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 raise JournalError(f"journal line {number} is not JSON") from None
+            except RecursionError:
+                raise JournalError(f"journal line {number} is nested too deeply") from None
             if not isinstance(record, dict) or not isinstance(record.get("type"), str):
                 raise JournalError(f"journal line {number} has no type")
             records.append(record)

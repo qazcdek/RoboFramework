@@ -16,20 +16,7 @@
 
 
 
-### M7-T4 → backtest
 
-- 목표: 받아들인 후보 자료(`refs/lead/now1`)의 `now.live.since`를 두 드문 경우에도 맞게 낸다.
-- 범위: `src/roboframework/experiments/candidates.py`, 그 시험, Experiments.md 5.7.1
-- 완료 조건: (1) 장부의 `from` 차례가 거꾸로일 때(앞날의 현금 뒤에 더 앞선 날의 현금) `since`는 이어진 것들의 `first_day` 가운데 가장 이른 날이다. (2) A가 도는 중에 B를 넣고 같은 `from`으로 다시 A를 넣어 B가 하루도 쓰이지 않았으면 A의 `since`가 그대로다. (3) 장부를 주지 않으면 출력이 앞과 같다. (4) 임의의 장부로 날마다 쓰인 묶음을 따로 셈해 견주는 시험을 둔다.
-- 참고: EngineLive.md 6.1(`refs/lead/ledger2`)
-- 평가: 간단
-
-### M7-T4 → engine
-
-- 목표: 받아들인 실전 장부(`refs/lead/ledger1`)의 다듬기와 뒤 단계의 설계 몇 줄. 실전에 주문하거나 조회하는 구현은 만들지 않는다(S43).
-- 범위: `knowledge/semantic/design/Engine*.md`, `src/roboframework/trading/**`, 그 시험
-- 완료 조건: (1) **물러나기는 언제나 된다**: 들어간 묶음의 `from`이 앞날이어도 그보다 앞선 날부터의 현금을 적을 수 있거나, `from`을 늘 다음 거래일로만 받게 한다. 하나를 골라 6.1에 적고 달마다의 답이 맞는지 시험한다. (2) 디스크가 가득 차면 `LiveLedgerError`로 낸다. 장부는 앞의 상태이거나 모름이다. (3) 줄 번호가 `2.0`이나 `true`인 줄은 깨진 줄이다. (4) 깊은 JSON의 목표 파일과 깊은 기록에서의 `auto on`도 까닭을 남기고 거절한다. (5) EngineLive.md 8절의 7단계에 "실전을 켠 뒤 장부의 덧댐 구성을 빼고 띄우면 막는 검사"를, 10단계에 엔진 API가 `live_ledger`를 넘기는 일과 EngineApi.md 2.17.1의 `null`의 뜻(`unreadable`에 `live`가 없을 때만 실전 없음), 화면이 받을 `null` 칸(Experiments.md 5.7.1)을 적는다. API의 코드는 고치지 않는다(앱 담당에게 먼저 알려야 함). (6) Engine.md의 "다른 모듈은 `experiments`를 가져오지 않는다"를 사실대로 고친다. (7) 정하지 않은 모의는 앞과 바이트까지 같다.
-- 참고: EngineLive.md 6, 6.1, 8, Deploy.md 13.13.1
 
 
 ### M3-T10 → connectors

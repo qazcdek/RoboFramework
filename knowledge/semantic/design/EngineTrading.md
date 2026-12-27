@@ -84,7 +84,7 @@ src/roboframework/trading/
 
 ### 3.4 기록 읽기
 
-[OrderJournal.append](../../../src/roboframework/trading/journal.py#OrderJournal.append)`(kind, *, at, **values)`가 줄 하나를 쓰고, [OrderJournal.records](../../../src/roboframework/trading/journal.py#OrderJournal.records)`()`가 모든 줄을 읽는다. [OrderJournal.view](../../../src/roboframework/trading/journal.py#OrderJournal.view)`() -> `[JournalView](../../../src/roboframework/trading/journal.py#JournalView)는 기록 전체를 처음부터 읽어 다음을 낸다. 줄이 JSON이 아니거나, 모양이 틀리거나, 마지막 줄이 줄바꿈 없이 끊겼으면 [JournalError](../../../src/roboframework/trading/journal.py#JournalError)다. 회차는 이때 멈춘다.
+[OrderJournal.append](../../../src/roboframework/trading/journal.py#OrderJournal.append)`(kind, *, at, **values)`가 줄 하나를 쓰고, [OrderJournal.records](../../../src/roboframework/trading/journal.py#OrderJournal.records)`()`가 모든 줄을 읽는다. [OrderJournal.view](../../../src/roboframework/trading/journal.py#OrderJournal.view)`() -> `[JournalView](../../../src/roboframework/trading/journal.py#JournalView)는 기록 전체를 처음부터 읽어 다음을 낸다. 줄이 JSON이 아니거나, 읽을 수 없을 만큼 깊거나, 모양이 틀리거나, 마지막 줄이 줄바꿈 없이 끊겼으면 [JournalError](../../../src/roboframework/trading/journal.py#JournalError)다. 회차는 이때 멈춘다.
 
 - `adopted`: 계좌를 받아들인 적이 있는지. `adopted_mode`: 마지막으로 받아들인 계좌의 종류(`paper`·`live`, 없으면 `None`).
 - `runs`: 회차 ID마다 끝난 상태(`run_finished`의 `status`, 끝나지 않았으면 `None`).
@@ -390,7 +390,7 @@ src/roboframework/trading/
 - 현금은 파일에 한 종목처럼 이미 들어 있으므로 종목 비중과 현금의 합은 1이어야 한다. 1에서 [SUM_TOLERANCE](../../../src/roboframework/trading/targets.py#SUM_TOLERANCE)(`0.0001`, 백분율로 0.01%, E873·E879)보다 더 벗어나면 `TargetsError`다. 그 안의 차이(글로 쓴 수의 반올림)만 원화 현금에 더하거나 빼서 합을 정확히 1로 맞춘다. 그래서 현금이 0보다 작아지면 `TargetsError`다. 그 밖의 검사(0 이상 1 이하 등)는 `TargetWeights`가 한다.
 - `TargetWeights.as_of`는 `close_day`(결정하는 날)의 장 마감 15:30(서울)이다.
 - `TargetFile`은 `target: TargetWeights`, `attempt: int | None`(파일의 `attempt`, 정수가 아니면 `None`), `cash: Decimal`(파일에 적힌 현금 비중, 맞추기 전), `account: AccountMode | None`(파일의 `account`, 칸이 없으면 `None`), `sha256: str | None`(읽은 파일 전체의 SHA-256)이다. [load_targets](../../../src/roboframework/trading/targets.py#load_targets)`(path, market, *, day) -> TargetWeights`는 그 `target`만 돌려준다.
-- 파일을 읽을 수 없거나, JSON이 아니거나, 모양·값이 틀리면 `TargetsError`다. 명령은 2로 끝난다([9.5](#95-종료-코드)).
+- 파일을 읽을 수 없거나, JSON이 아니거나, 읽을 수 없을 만큼 깊거나, 모양·값이 틀리면 `TargetsError`다. 명령은 2로 끝난다([9.5](#95-종료-코드)).
 
 ### 9.4 명령
 
@@ -893,7 +893,7 @@ src/roboframework/trading/
 | --- | --- |
 | [trading/test_journal](../../../tests/unit/roboframework/trading/test_journal.py) | [3. 주문 기록](#3-주문-기록): 줄 쓰기·읽기와 바꾸기, 잠금, 망가진 줄·끊긴 마지막 줄, 아는 계좌·기준 평가액·하루 시작 평가액·하루 손실의 기준·오늘 주문 금액의 계산, 평가액이 깨진 줄, 경로 검사 |
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
-| [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py) | [실전 장부](EngineLive.md#61-장부의-코드): 줄마다 끊기, 자르기(끝의 `length`도), 한 바이트 바꾸기, 해시를 다시 셈한 바꾸기, 머리 파일이 없거나 옛것, 쓰다 끊긴 것과 맞추기, 달마다의 답의 표, 적지 않는 줄, 가리키는 파일의 견줌, 묶음의 한 달에 이어 굳힘, 실전 목표의 사본 고르기, 실전 쪽 정책의 폴더, 변수를 빠뜨림 |
+| [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py) | [실전 장부](EngineLive.md#61-장부의-코드): 줄마다 끊기, 자르기(끝의 `length`도), 한 바이트 바꾸기, 해시를 다시 셈한 바꾸기, 머리 파일이 없거나 옛것, 쓰다 끊긴 것과 맞추기, 가득 찬 디스크, 정수가 아닌 번호, 앞날의 묶음에서 물러나기, 달마다의 답의 표, 적지 않는 줄, 가리키는 파일의 견줌, 묶음의 한 달에 이어 굳힘, 실전 목표의 사본 고르기, 실전 쪽 정책의 폴더, 변수를 빠뜨림 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
