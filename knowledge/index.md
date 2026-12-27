@@ -28,6 +28,7 @@
 | --- | --- |
 | [작업 관리 규칙](procedural/TaskRule.md) | 작업 ID(M-T, I, H), 상태 표기(`[ ]`, `[~]`, `[x]`), 작업 흐름, 기록 형식 |
 | [로드맵](prospective/Roadmap.md) | 마일스톤별 할 일 목록과 상태 (한 줄씩) |
+| [다시 시작할 때 볼 것](prospective/ResumePlan.md) | **2027-01-02 이후 개발을 다시 시작할 때 가장 먼저 읽는다.** 멈춘 때의 상태와 할 차례. 다 하면 지운다. |
 | [진행 중](episodic/Ongoing.md) | 진행 중인 작업의 상세 내역 |
 | [완료](episodic/Done.md) | 끝난 작업의 상세 기록 |
 | [이슈](prospective/Issue.md) | 작업 중 발생한 문제, 계획과 별도의 사용자 요구사항 |
