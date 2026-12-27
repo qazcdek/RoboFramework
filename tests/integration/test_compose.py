@@ -6,6 +6,7 @@
 @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
 """
 
+import fcntl
 import json
 import os
 import shutil
@@ -13,13 +14,19 @@ import subprocess
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from roboframework.allocation import KisCostModel
+from roboframework.backtest import ResearchSettings
 from roboframework.services.collection_settings import CollectionJob, jobs_from_env
 from roboframework.services.targets import TargetsServiceSettings
+from roboframework.trading.bundle_month import Bundle
+from roboframework.trading.live_ledger import enter_change, open_ledger, plan_change
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
@@ -38,6 +45,7 @@ TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
 TRADING_RETRAIN_FILE = DEPLOY / "compose.trading.retrain.yaml"
 TRADING_BUNDLE_FILE = DEPLOY / "compose.trading.bundle.yaml"
+TRADING_LIVE_LEDGER_FILE = DEPLOY / "compose.trading.live-ledger.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
 SERVICES = ("training", "inference")
@@ -807,6 +815,134 @@ def test_bundle_overlay_gives_the_records_to_the_trading_service_read_only(tmp_p
     new = {name: value for name, value in given.items() if name not in before["trading"]["environment"]}
     # 두 구간 시험은 변수 없이 시도 기록의 옆 폴더로 찾는다.
     assert {value for value in new.values() if value != "on"} == set(added) - {"/research/policy_tests"}
+
+
+def _live_ledger_env(tmp_path: Path) -> dict[str, str]:
+    """매매, 굳히기, 실전 장부의 구성이 요구하는 폴더. 모두 지어낸 것이고 `.env`는 읽지 않는다."""
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram", "confirmation", "portfolio_confirmation", "holdout",
+                 "bundle_answers", "live_ledger", "live_targets"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    for name in ("allocations", "policy_tests", "live-account"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    settings = ResearchSettings(cost_model=KisCostModel.bankis(), initial_cash=Decimal(10_000_000), calibrated_architectures=())
+    (tmp_path / "research.json").write_text(settings.to_json())
+    return env | {
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(tmp_path / "research.json"),
+        "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(tmp_path / "live-account"),
+        "ROBOFRAMEWORK_COLLECTION_USER": _host_user(),
+        "TELEGRAM_CHAT_ID": "1",
+        "HOME": os.environ["HOME"],
+        "COMPOSE_DISABLE_ENV_FILE": "1",
+    }
+
+
+def test_live_ledger_overlay_mounts_three_folders_read_only(tmp_path: Path) -> None:
+    """13.13.1절: 기본 구성과 굳히기 구성에는 `.env`에 실전의 폴더가 있어도 넘어가지 않는다. 덧붙임 구성은 매매 컨테이너에만
+    실전의 폴더 셋을 읽기 전용으로 붙이고 그 변수 셋만 더한다. 폴더를 정하지 않으면 구성이 까닭과 함께 실패한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = _live_ledger_env(tmp_path)
+    live = {name: value for name, value in env.items() if name.startswith("ROBOFRAMEWORK_LIVE_")}
+    before = compose_config(TRADING_FILE, env, TRADING_BUNDLE_FILE)
+    assert before == compose_config(TRADING_FILE, env | dict.fromkeys(live, ""), TRADING_BUNDLE_FILE)
+    after = compose_config(TRADING_FILE, env, TRADING_BUNDLE_FILE, TRADING_LIVE_LEDGER_FILE)
+    old, new = before.pop("trading"), after.pop("trading")
+    assert after == before
+    folders = {"/live-ledger": "live_ledger", "/live-targets": "live_targets", "/live-policy": "live-account"}
+    assert _volumes(new) == _volumes(old) | {target: (str(tmp_path / name), True) for target, name in folders.items()}
+    assert new["environment"] == old["environment"] | {
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR": "/live-ledger",
+        "ROBOFRAMEWORK_LIVE_TARGETS_DIR": "/live-targets",
+        "ROBOFRAMEWORK_LIVE_POLICY_POINTER": "/live-policy",
+    }
+    files = ("-f", str(TRADING_FILE), "-f", str(TRADING_LIVE_LEDGER_FILE))
+    for name in live:
+        refused = run_docker("compose", *files, "config", env=env | {name: ""}, check=False)
+        assert refused.returncode != 0 and name in refused.stderr
+
+
+def test_the_trading_container_reads_the_live_ledger_read_only(tmp_path: Path) -> None:
+    """13.13.1절: 진짜 컨테이너가 읽기 전용으로 붙은 권한 600의 장부를 잠그고 읽는다. 호스트가 쓰려고 잠근 동안에는 잠그지
+    못하고, 쓰지 못하며, 주인이 다르면 실전 없음이 아니라 읽지 못한 것이다. 폴더가 없으면 뜨지 않고 그 자리를 말한다.
+
+    이미지는 만들지 않는다. 있는 시험용 이미지에 지금 코드를 읽기 전용으로 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    if run_docker("image", "inspect", TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"], check=False).returncode != 0:
+        pytest.skip("the collection image for tests is not built yet")
+    env = _live_ledger_env(tmp_path)
+    ledger = tmp_path / "live_ledger"
+    at = datetime.fromisoformat("2027-01-04T18:10:00+09:00")
+    open_ledger(ledger, at=at)
+    bundle = Bundle(experiment_id="made-up", rule="fixed", trial=1, choices=('{"made":"up"}',), setting="{}")
+    change = plan_change(ledger, bundle=bundle, first_day=date(2027, 1, 5), pointer="0" * 64, by="command", at=at, month="2026-12")
+    enter_change(ledger, change.number, at=at)
+    assert {path.stat().st_mode & 0o777 for path in ledger.iterdir()} == {0o600}
+
+    files = [item for path in (TRADING_FILE, TRADING_BUNDLE_FILE, TRADING_LIVE_LEDGER_FILE) for item in ("-f", str(path))]
+    project = _project_name()
+    code = Path(__file__).resolve().parents[2] / "src"
+    check = """
+import fcntl, json, os
+from pathlib import Path
+from roboframework.services.market_days import MarketCalendar
+from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.bundle_sources import month_sources
+def tried(action):
+    try:
+        return action()
+    except Exception as error:
+        return type(error).__name__ + ": " + str(error)
+def lock():
+    with open("/live-ledger/bundles.jsonl", "rb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    return "locked"
+def write(folder):
+    return tried(lambda: (Path(folder) / "probe").write_text("x"))
+found = {"lock": tried(lock)}
+if found["lock"] == "locked" or "Permission" in found["lock"]:
+    live = month_sources(AccountPaths(Path("/trading")), MarketCalendar(Path("/market_holidays.json")), os.environ).live
+    found["months"] = [tried(lambda: (item := live(month)) and item.experiment_id) for month in ("2026-12", "2027-01")]
+    found["written"] = [write(folder) for folder in ("/live-ledger", "/live-targets", "/live-policy")]
+    found["append"] = tried(lambda: open("/live-ledger/bundles.jsonl", "ab").close())
+print(json.dumps(found))
+"""
+
+    def ran(*command: str, options: tuple[str, ...] = (), changed: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return run_docker(
+            "compose", *files, "-p", project, "run", "--rm", "--no-deps", "--pull", "never", "--no-TTY", *options,
+            "-v", f"{code}:/code:ro", "-e", "PYTHONPATH=/code", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "--entrypoint", "python", "trading", *command, env=env | (changed or {}), check=False)
+
+    def seen(*options: str) -> dict[str, Any]:
+        done = ran("-c", check, options=options)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    content = {path.name: path.read_bytes() for path in ledger.iterdir()}
+    try:
+        found = seen()
+        assert found["lock"] == "locked" and found["months"] == [None, "made-up"]
+        assert all("Read-only file system" in text for text in [*found["written"], found["append"]])
+        with open(ledger / "bundles.jsonl", "rb") as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            assert seen()["lock"].startswith("BlockingIOError")
+        other = seen("--user", "10001:10001")
+        assert all(text.startswith("LiveLedgerError: bundles.jsonl cannot be opened") for text in other["months"])
+        status = ran("-m", "roboframework.trading", "bundle", "status", "--month", "2026-12")
+        assert status.returncode == 0 and json.loads(status.stdout)["month"] == "2026-12", status.stderr
+        for name in ("LEDGER_DIR", "TARGETS_DIR", "POLICY_POINTER"):
+            gone = tmp_path / "gone" / name
+            missing = ran("-c", "pass", changed={f"ROBOFRAMEWORK_LIVE_{name}": str(gone)})
+            assert missing.returncode != 0 and str(gone) in missing.stderr and not gone.exists()
+    finally:
+        run_docker("compose", *files, "-p", project, "down", "--remove-orphans", "--timeout", "10", env=env, check=False)
+    assert {path.name: path.read_bytes() for path in ledger.iterdir()} == content
 
 
 def test_retrain_overlay_lets_the_bot_write_only_the_requests(tmp_path: Path) -> None:

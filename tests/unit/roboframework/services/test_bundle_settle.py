@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -565,6 +566,21 @@ def test_the_overlay_turns_it_on_for_the_trading_container_only() -> None:
     text = files["compose.trading.bundle.yaml"]
     assert [line for line in text.splitlines() if line.startswith("  ") and not line.startswith("   ")] == ["  trading:"]
     assert text.count("type: bind") == text.count("read_only: true") == text.count("create_host_path: false") == 8
+
+
+def test_the_live_ledger_overlay_is_the_only_one_with_live_folders() -> None:
+    """실전의 폴더를 넘기는 구성은 덧붙임 구성 하나뿐이고, 매매 컨테이너에 셋만 읽기 전용으로 붙인다. 허가와 계좌와 키는 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13131-실전-장부-붙이기켤-때만
+    """
+    deploy = Path(__file__).parents[4] / "deploy"
+    files = {path.name: path.read_text(encoding="utf-8") for path in deploy.glob("*.yaml")}
+    assert [name for name, text in files.items() if "ROBOFRAMEWORK_LIVE_" in text] == ["compose.trading.live-ledger.yaml"]
+    text = files["compose.trading.live-ledger.yaml"]
+    assert [line for line in text.splitlines() if line.startswith("  ") and not line.startswith("   ")] == ["  trading:"]
+    assert text.count("type: bind") == text.count("read_only: true") == text.count("create_host_path: false") == 3
+    assert set(re.findall(r"ROBOFRAMEWORK_[A-Z_]+", text)) == {
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR", "ROBOFRAMEWORK_LIVE_TARGETS_DIR", "ROBOFRAMEWORK_LIVE_POLICY_POINTER"}
 
 
 def _made(folder: Path) -> Path:

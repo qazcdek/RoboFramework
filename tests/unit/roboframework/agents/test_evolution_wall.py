@@ -664,7 +664,8 @@ def _reaches_bundle_month(code: str, module: str) -> list[str]:
                      for one in ast.walk(value) if isinstance(one, ast.Constant) and isinstance(one.value, str)
                      for part in one.value.split(".")]
         # 서비스 패키지도 막는다. 매매 서비스가 매매 패키지를 부른다.
-        if any(re.search(r"roboframework[./](trading|services)\b|^\.+(trading|services)\b|bundle_month|BUNDLE_ANSWERS", name)
+        if any(re.search(r"roboframework[./](trading|services)\b|^\.+(trading|services)\b|bundle_month|BUNDLE_ANSWERS|live_ledger|bundles\.jsonl"
+                         r"|LIVE_(LEDGER|TARGETS|POLICY|TRADING)", name)
                for name in names):
             found.append(f"{module}:{getattr(node, 'lineno', 0)}")
     return found
@@ -678,6 +679,7 @@ def _reaches_bundle_month(code: str, module: str) -> list[str]:
     "from roboframework.services import trading", "from ..services import trading as t", "from ..services.trading import main",
     "import roboframework\nx = getattr(roboframework, 'trading')", "import roboframework\nx = roboframework.trading",
     "import os\nfolder = os.environ['ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR']", "from x import BUNDLE_ANSWERS_DIR",
+    "import os\nfolder = os.environ['ROBOFRAMEWORK_LIVE_LEDGER_DIR']", "path = folder / 'bundles.jsonl'",
 ])
 def test_the_wall_check_sees_every_way_to_the_bundle_month(code: str) -> None:
     """벽을 보는 검사가 묶음의 한 달로 가는 길마다 걸리는지 본다.
@@ -689,7 +691,7 @@ def test_the_wall_check_sees_every_way_to_the_bundle_month(code: str) -> None:
 
 def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
     """에이전트 패키지에는 묶음의 한 달을 세는 모듈, 명령, 파일로 가는 줄이 없고 계좌 폴더의 자리는 받지 않는다. 그 기록(닫힌
-    묶음, 체결을 본 달, 날마다의 상태와 목표의 사본, 매매 기록)과 다시 학습의 폴더가 있으나 없으나 보내는 글과 검사의 답이 바이트까지 같다.
+    묶음, 체결을 본 달, 날마다의 상태와 목표의 사본, 매매 기록), 다시 학습의 폴더, 실전 장부와 실전의 목표와 정책이 있으나 없으나 보내는 글과 검사의 답이 바이트까지 같다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
     """
@@ -701,8 +703,8 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
         code = file.read_text(encoding="utf-8")
         found = [code.splitlines()[int(item.split(":")[1]) - 1].strip() for item in _reaches_bundle_month(code, module)]
-        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 세고 실제 수익(참고)을 읽는다.
-        allowed = {"env.py": 1, "retrain_judge.py": 4}.get(file.name, 0)
+        # 답의 폴더와 실전의 네 변수는 금지한 변수의 목록에 한 번씩만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 세고 실제 수익(참고)을 읽는다.
+        allowed = {"env.py": 5, "retrain_judge.py": 4}.get(file.name, 0)
         assert len(found) == allowed, (module, found)
         if file.name == "retrain_judge.py":
             assert found == ["from roboframework.trading.accounts import AccountPaths",
@@ -727,6 +729,10 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
             "work/2027-01/state.json": {"format": "roboframework.retrain-month", "m": SENTINEL},
             "live/current.json": {"format": "roboframework.policy-pointer", "m": SENTINEL},
             "notices.jsonl": {"key": "judged:2026-12", "code": SENTINEL},
+            "live-ledger/bundles.jsonl": {"type": "planned", "from": "2027-01-04", "bundle": bundle},
+            "live-ledger/bundles.head.json": {"number": 2, "sha256": SENTINEL},
+            "live-account/current.json": {"format": "roboframework.policy-pointer", "account": "live", "m": SENTINEL},
+            "live-targets/2027-01-04.json": {"day": "2027-01-04", "account": "live", "experiment_id": world.tops[0], "m": SENTINEL},
             "answers/2026-12/0123456789abcdef.json": {"format": "roboframework.bundle-returns", "m": SENTINEL},
             "service/days/2027-01-04.json": {"day": "2027-01-04", "approval": "approved", "m": SENTINEL},
             "service/targets/2027-01-04.json": {"day": "2027-01-04", "experiment_id": world.tops[0], "m": SENTINEL},

@@ -33,7 +33,7 @@
 ### 2.2 주문은 아니지만 모의만 받는 것
 
 - 다시 학습의 가리키는 파일은 `account`가 `paper`가 아니면 읽지 않는다(`agents/retrain_pointer.py`, `experiments/policy_pointer.py`).
-- 묶음의 한 달은 모의 계좌의 기록만 센다. `live`는 늘 "실전 없음"이고 `live_targets`는 이어져 있지 않다(`trading/bundle_month.py`, `trading/bundle_sources.py`).
+- 묶음의 한 달은 모의 계좌의 기록만 센다. 실전 장부의 폴더를 정하지 않은 지금은 `live`가 늘 "실전 없음"이다(`trading/bundle_month.py`, `trading/bundle_sources.py`. 장부를 읽는 코드는 [6.1](#61-장부의-코드)).
 - 후보를 한눈에 보는 자료의 `now.live`는 늘 `null`이다(`experiments/candidates.py`).
 - 투자 이력 올리기는 실전 계좌를 거절한다(`trading/history.py`). **실전을 켠 뒤에도 그대로 둔다.**
 - 텔레그램에는 실전을 켜는 명령이 없고, 다시 학습의 "실전에 넣기" 버튼도 없다.
@@ -222,6 +222,7 @@
 
 - 이름은 `KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`다. `KIS_LIVE_ORDER_`로 시작하면 비밀로 보게 `import-env`의 규칙도 고친다.
 - **환경 변수에서는 읽지 않는다.** 지금의 `get_secret`은 저장 파일에 없으면 환경 변수를 읽는다. 이 셋은 저장 파일에서만 읽고, `KIS_LIVE_ORDER_`로 시작하는 환경 변수가 하나라도 있으면 읽기를 거절한다([키 보관 설계 5](EngineSecrets.md#5-키를-읽는-한-곳)).
+- **셋은 한 번의 파일 읽기로 함께 얻는다(5단계에서 만든다).** 쓰는 쪽은 파일을 한 번에 바꾸지만([replace_all](EngineSecrets.md#4-저장소)), `get_secret`을 세 번 부르면 부를 때마다 파일을 새로 읽으므로 그 사이에 바뀐 파일에서 옛것과 새것이 섞일 수 있다. 하나라도 없으면 셋 다 없는 것이다.
 - 실전 매매용 저장 파일에만 든다. 수집, 실시간, 모의 매매, 봇, 피드백에는 넣지 않는다. 넣거나 바꾸는 것은 명령으로만 한다. 엔진 API는 이 이름들을 모르는 이름(404 `unknown_key`)으로 거절한다. 키 화면에 "들어 있음"을 보이는 것은 응답이 바뀌므로 10단계에서 화면과 함께 정한다.
 - **시세 키와 주문 키는 서로 다른 계좌의 것이기를 권한다**(9절의 1). 실전의 호출 한도는 계좌마다 1초에 18건이고 웹소켓은 앱키마다 하나라([호출 유량 안내](../../../reference/api/kis/호출유량안내.md)), 같은 계좌면 장중 수집과 주문이 한도를 나눠 쓴다. 시세 키는 컨테이너 여럿에 들어 있어 새기도 더 쉽다.
 - 에이전트의 금지 목록에 실전의 변수를 더한다: 계좌 폴더 `ROBOFRAMEWORK_LIVE_TRADING_DIR`, 허가 폴더 `ROBOFRAMEWORK_LIVE_PERMIT_DIR`, 실전 장부 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`, 실전 목표의 사본 `ROBOFRAMEWORK_LIVE_TARGETS_DIR`, 실전의 가리키는 파일 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`. 실전의 폴더를 다른 프로세스에 줄 때 이 이름을 쓴다(실전 컨테이너 자신의 계좌 폴더는 모의와 같은 `ROBOFRAMEWORK_TRADING_DIR`이고 이미 금지되어 있다). 키는 지금의 허락 목록이 이미 막는다.
@@ -274,13 +275,13 @@
 | `type` | 뜻 | 칸 |
 | --- | --- | --- |
 | `opened` | 장부를 열었다. 실전은 아직 없다 | `at` |
-| `planned` | 이 묶음을 넣으려 한다 | `at`, `from`(쓰일 첫 거래일), 묶음(1층 실험, 포트폴리오와 값, 3층의 규칙과 설정. **현금도 묶음이다**: `{"cash": true}`), 가리키는 파일의 해시, 근거가 된 달(현금이면 까닭), 누가(`command`, `button`, `rollback`, `leave`) |
+| `planned` | 이 묶음을 넣으려 한다 | `at`, `from`(쓰일 첫 거래일), 묶음(1층 실험, 포트폴리오와 값, 3층의 규칙과 설정. **현금도 묶음이다**: `{"cash": true}`), 가리키는 파일의 해시(그 파일의 `planned` 칸은 빼고 셈함), 근거가 된 달(현금이면 까닭), 누가(`command`, `button`, `rollback`, `leave`) |
 | `entered` | 가리키는 파일을 바꿨다 | `at`, 앞 `planned`의 번호 |
 | `cancelled` | 바꾸지 못해 그만두었다 | `at`, 앞 `planned`의 번호, 까닭 |
 | `length` | 1층이 시험한 길이로 돌아갔다(4.3). 묶음은 그대로다 | `at`, `from`, 1층 실험, 어느 계좌에서 드러났는지, 까닭 |
 
 - 모든 줄에 차례 번호, 앞줄의 해시, 자기 해시를 둔다. 가운데가 바뀌거나 빠지면 깨진 것이다. 끝이 잘린 것은 앞뒤가 이어져 보이므로 둘로 잡는다.
-  - 가리키는 파일에 장부의 마지막 `planned`의 해시를 적어 두고 회차마다 견준다(4.2의 3).
+  - 가리키는 파일의 `planned` 칸에 그것을 넣은 `planned` 줄의 해시를 적어 두고, 회차마다 장부의 마지막으로 끝맺은(`entered`) `planned`와 견준다(4.2의 3). 그만둔 `planned`는 파일을 바꾸지 않았으므로 견주지 않는다. 두 해시가 서로를 품어 셈할 수 없게 되지 않도록 `planned` 줄에 적는 파일의 해시는 이 칸을 빼고 셈한다.
   - 그 뒤의 줄(`entered`, `length`)이 잘린 것은 가리키는 파일로 알 수 없다. 장부 옆의 `bundles.head.json`에 마지막 줄의 번호와 해시를 적는다. 줄을 먼저 쓰고 이 파일을 바꾼다. 장부가 이 파일보다 짧거나 해시가 다르면 **깨짐**이다. 장부가 꼭 한 줄 앞서 있으면 쓰다 끊긴 것이라 모름이고 `live repair`가 맞춘다. 이 파일이 없어도 모름이다.
   - 두 파일을 함께 옛것으로 되돌린 것은 `planned`가 달라진 때만 드러난다. 백업에서 되살릴 때는 가리키는 파일과 셋을 함께 다룬다.
 - **차례는 `planned` → 가리키는 파일 바꾸기 → `entered`다.** 사이에 죽으면 `planned`만 남고 그날부터는 모름이라 주문하지 않는다. `live repair`가 가리키는 파일의 해시를 보고 `entered`나 `cancelled`로 끝맺는다. 현금으로 물러나던 것은 앞으로만 끝맺는다(7.2).
@@ -306,7 +307,36 @@
 - 실전의 정책 폴더는 지금 것, 바로 앞 것과 함께 **아직 굳히지 않은 달에 쓰인 것**을 남긴다. 지우면 그달의 견줌을 다시 할 수 없다.
 - 굳히는 매매(모의) 컨테이너에는 실전 장부, 실전 목표의 사본, 실전의 정책 폴더 셋만 읽기 전용으로 붙인다. 실전 계좌 폴더를 통째로 붙이지 않는다.
 
-에이전트에는 장부와 그것이 있는지를 보이지 않는다. 진화의 두 세계 시험의 셋째([7.5](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽))를 이때 더한다.
+에이전트에는 장부와 그것이 있는지를 보이지 않는다. 진화의 두 세계 시험의 셋째([7.5](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽))가 이것을 본다.
+
+### 6.1 장부의 코드
+
+[roboframework.trading.live_ledger](../../../src/roboframework/trading/live_ledger.py)가 장부를 쓰고 읽는다. 주문도, 조회도, 가리키는 파일을 바꾸는 일도 하지 않는다. 쓰는 함수를 부르는 명령(`live open`, `enter`, `repair` 등)은 9단계에서 만든다.
+
+| 함수 | 하는 일 |
+| --- | --- |
+| [read_ledger](../../../src/roboframework/trading/live_ledger.py#read_ledger)`(folder)` | [LiveLedger](../../../src/roboframework/trading/live_ledger.py#LiveLedger)를 낸다. 장부가 없음, 깨짐, 쓰다 끊김, 머리 파일이 없음·안 맞음은 모두 [LiveLedgerError](../../../src/roboframework/trading/live_ledger.py#LiveLedgerError)이고 이것이 "모름"이다 |
+| [open_ledger](../../../src/roboframework/trading/live_ledger.py#open_ledger)`(folder, at=)` | `opened` 한 줄로 연다. 폴더는 만들지 않고, 줄이 있으면 거절한다 |
+| [plan_change](../../../src/roboframework/trading/live_ledger.py#plan_change)`(folder, bundle=, first_day=, pointer=, by=, at=, month=, reason=)` | `planned`. `bundle`이 `None`이면 현금이다. 돌려준 [LiveChange](../../../src/roboframework/trading/live_ledger.py#LiveChange)의 `sha256`을 가리키는 파일의 `planned` 칸에 적는다 |
+| [enter_change](../../../src/roboframework/trading/live_ledger.py#enter_change)`(folder, number, at=)`, [cancel_change](../../../src/roboframework/trading/live_ledger.py#cancel_change)`(folder, number, reason=, at=)` | `entered`, `cancelled` |
+| [record_length](../../../src/roboframework/trading/live_ledger.py#record_length)`(folder, experiment_id=, first_day=, account=, reason=, at=)` | `length`. 마지막 `length` 줄([TestedLength](../../../src/roboframework/trading/live_ledger.py#TestedLength))이 이미 그 1층이면 적지 않고 `False` |
+| [repair_ledger](../../../src/roboframework/trading/live_ledger.py#repair_ledger)`(folder)` | 쓰다 끊긴 것만 맞춘다. 깨진 장부와 끝맺지 않은 `planned`는 건드리지 않는다 |
+| [pointer_digest](../../../src/roboframework/trading/live_ledger.py#pointer_digest)`(document)`, [LiveChange.is_pointer](../../../src/roboframework/trading/live_ledger.py#LiveChange.is_pointer)`(document)` | 가리키는 파일의 해시와, 그 파일이 이 줄이 넣으려던 것인지. 회차의 견줌(5단계)과 `live repair`(9단계)가 함께 쓴다 |
+
+- **파일.** [LEDGER_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#LEDGER_FILE_NAME)(`bundles.jsonl`), [HEAD_FILE_NAME](../../../src/roboframework/trading/live_ledger.py#HEAD_FILE_NAME)(`bundles.head.json`). 권한은 600이고 링크는 따라가지 않는다. 읽는 쪽도 장부를 잠그므로, 쓰는 가운데의 줄과 머리 파일 사이를 보지 않는다.
+- **줄의 칸.** 표의 칸에 `number`(1부터), `previous`(앞줄의 `sha256`, 첫 줄은 0이 64개), `sha256`(그 칸을 뺀 줄의 해시)를 더한다. `planned`의 근거는 `month`(묶음)와 `reason`(현금) 가운데 하나만 있고 나머지는 `null`이다. `length`의 계좌는 `account`(`paper`, `live`)다. 이 코드가 쓰는 모양과 한 바이트라도 다르면 깨진 줄이다.
+- **쓸 때와 읽을 때의 규칙이 같다.** 맞지 않는 줄은 쓰지 않고 거절하고, 그런 줄이 있는 장부는 깨진 것이다.
+  - `opened`는 첫 줄 하나뿐이다. `at`은 앞줄보다 앞설 수 없다.
+  - 끝맺지 않은 `planned`가 있으면 새 `planned`를 적지 않는다. `length`는 적는다.
+  - `from`은 적는 날의 뒤다. 07:00 앞에 적은 것만 그날일 수 있다. 앞서 들어간 것의 `from`보다 앞설 수도 없다. 그래서 끝난 달의 답이 뒤에 적은 줄로 바뀌지 않는다.
+  - 묶음은 포트폴리오와 3층의 설정을 모두 알아야 한다. `leave`는 현금만 넣고, 현금으로 가던 `planned`는 그만두지 못한다.
+- **쓰다 끊긴 것.** 머리 파일은 장부를 열 때 0번으로 먼저 만들므로, 어느 줄에서 죽어도 "꼭 한 줄 앞섬"이나 "끝에 줄이 되지 못한 조각"이다. 둘 다 모름이고 `repair_ledger`가 맞춘다. 앞의 것은 머리 파일이 따라오게 하고, 조각은 줄이 된 적이 없으므로 버린다. 장부의 끝이 잘린 것은 온전한 줄이 머리 파일보다 적어 조각과 갈린다.
+- **지금의 것.** [LiveLedger.current](../../../src/roboframework/trading/live_ledger.py#LiveLedger.current)는 마지막으로 들어간 것이다. 현금도 들고, 하나도 없으면 `None`이다. 끝맺지 않은 `planned`가 있으면 오류다.
+- **달마다의 답.** [LiveLedger.month_bundle](../../../src/roboframework/trading/live_ledger.py#LiveLedger.month_bundle)`(month, calendar)`이 위의 표를 따른다. 끝맺지 않은 `planned`가 있는 동안에는 앞의 달도 모두 모름이다. 거래일을 모르면 달력의 예외가 그대로 난다. 현금뿐이거나 아무것도 넣기 앞의 달은 달력을 묻지 않고 "없음"이다.
+
+**묶음의 한 달에 잇기.** [month_sources](../../../src/roboframework/trading/bundle_sources.py#month_sources)가 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`(장부의 폴더), `ROBOFRAMEWORK_LIVE_TARGETS_DIR`(실전 목표의 사본의 폴더), `ROBOFRAMEWORK_LIVE_POLICY_POINTER`(실전의 `live-account/` 폴더)를 읽는다. 자세한 것은 [주문 구성 요소 9.12](EngineTrading.md#912-묶음의-한-달)에 있다. 장부의 폴더를 정하지 않으면 지금처럼 "실전 없음"이다. 나머지 둘만 정했으면 장부를 빠뜨린 것이므로 명령이 2로 끝난다.
+
+시험은 [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py)다. 보는 것은 [주문 구성 요소 11](EngineTrading.md#11-테스트)의 표에 있다.
 
 ## 7. 멈추기, 되돌리기, 이상이 났을 때
 
@@ -394,7 +424,7 @@
 | 단계 | 할 일 | 역할 | 실전 키 없이 하는 시험 |
 | --- | --- | --- | --- |
 | 1 | 계좌의 이름: 목표 파일과 결과 파일의 `account`, 주문 명령과 회차의 "정한 계좌", 승인의 이름. **시세용 `KisSession`이 자기 표에 있는 조회 코드만 보내게 하고, "실전 주문 코드는 한 모듈에만" 시험을 넣는다**(그 모듈이 아직 없으니 지금은 어디에도 없어야 함) | backtest(목표 명령), engine(주문 명령), infra(서비스), connectors(시세 연결, 시험) | 이름을 정하지 않은 모의는 지금과 같다. `live`인 목표는 모의가, 이름 없는 목표는 실전이 거절한다. 표에 없는 코드나 `POST`는 요청이 0건 |
-| 2 | 실전 장부, `live`와 `live_targets` 잇기, `now.live` 채우기 | engine(장부, 달), backtest(후보 자료), infra(폴더 붙이기) | 장부를 줄마다 끊고, 자르고(끝의 `length`도), 바꿔 모름이 되는지. 6절의 표의 줄마다 하나 |
+| 2 | 실전 장부, `live`와 `live_targets` 잇기, `now.live` 채우기 | engine(장부, 달), backtest(후보 자료), infra(폴더 붙이기) | 장부를 줄마다 끊고, 자르고(끝의 `length`도), 바꿔 모름이 되는지. 6절의 표의 줄마다 하나. 두 세계 시험의 셋째 |
 | 3 | 한도와 주문 명령의 검사: 실전의 꼭 적기, `max_account_value`, 4.4의 표, 실전 스위치의 꺼짐, `--adjust`와 `--name` 거절 | engine | 빠진 한도는 모두 거부. 서비스 없이 명령을 바로 불러 승인 없음(`ask`, 바뀐 지 세 거래일 안의 `run`), 승인 없이 되는 `sell`, 다른 해시, 같은 날 두 번(이름을 바꿔도), 휴장일, 늦은 시각을 하나씩. 스위치 파일이 없으면 주문 0건. 모의는 바이트까지 같음 |
 | 4 | 실전 키의 이름, 저장 파일에서만 읽기, 에이전트의 금지 목록 | engine(읽기, 목록), infra(나눈 파일) | 지어낸 키로. 환경 변수에 있으면 거절. 값이 글과 기록에 없음 |
 | **결정 가** | **사용자가 S43을 새 결정으로 대체한다**(3.3). 묻는 것은 조회와, 상수로 막아 둔 주문 코드를 만드는 것까지다. 주문은 아니다. 답을 사실·결정 목록에 적기 전에는 5로 가지 않는다 | 사용자, 리드 | 시험이 아니라 결정이다 |
@@ -402,7 +432,7 @@
 | 6 | 텔레그램: 계좌마다의 폴더, 글머리, 버튼, 함께 멈추기, 실전의 피드백 끄기 | connectors(글, 버튼), infra(봇, 매매 서비스) | 같은 날 두 계좌에 물어 답을 엇갈리게 누름. 한쪽 정지 파일을 쓸 수 없을 때. 피드백을 켠 채로는 실전 서비스가 뜨지 않음 |
 | 7 | 실전의 가리키는 파일(규칙, 현금), 실전 목표의 차례와 시간, 1층의 `length` 줄을 두 목표가 함께 읽기, 장부를 못 읽는 아침의 모의 목표, 실전 구성 | backtest(명령), infra(서비스, 구성) | 지어낸 시세로 두 목표를 차례로 만듦. 실제 자료로 시간과 메모리를 잼(주문 없음) |
 | 8 | 주문과 취소를 하는 실전 구현. 상수는 거짓 | connectors | 모의 구현의 시험을 거래 코드의 표만 바꿔 그대로 돌림. 상수가 거짓이면 요청이 0건 |
-| 9 | 스스로 잠그기, `live enter`·`rollback`·`leave`·`clear`·`repair`, 다시 학습의 (나)와 "실전에 넣기" 버튼 | engine, infra(버튼) | 바꾸기의 사이마다 끊고 다시 침(7.2의 표). 자격을 잃은 묶음에서 물러나 모두 팔림. 두 세계 시험의 셋째 |
+| 9 | 스스로 잠그기, `live enter`·`rollback`·`leave`·`clear`·`repair`, 다시 학습의 (나)와 "실전에 넣기" 버튼 | engine, infra(버튼) | 바꾸기의 사이마다 끊고 다시 침(7.2의 표). 자격을 잃은 묶음에서 물러나 모두 팔림 |
 | 10 | 엔진 API와 화면의 계좌 고르기, 장중 감시의 계좌 이름 | engine(API), infra(감시), 앱 담당(화면) | 실전에서 켜는 요청을 모두 거절 |
 | 11 | **연습**: 실전 모양의 가짜 증권사(다른 프로세스)로 5.2의 차례를 처음부터 끝까지, 3.1의 표의 잘못과 7.3의 고장을 하나씩 | 모두, 평가자 | 이 단계가 곧 시험이다. 시계와 증권사만 지어낸 것이고 나머지는 띄울 이미지와 구성 그대로 |
 | 12(결정 나) | 상수를 참으로. **연습의 결과를 본 사용자가 따로 동의한 뒤에만.** 결정 가의 답으로 대신하지 않는다 | 사용자, connectors, 리드 | 키와 허가가 없을 때 요청이 0건 |

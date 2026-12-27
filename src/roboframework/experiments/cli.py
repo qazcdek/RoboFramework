@@ -633,6 +633,8 @@ ROLL_START_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_START"
 MODELS_DIR_VARIABLE = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ACCOUNT_VARIABLE = "ROBOFRAMEWORK_ACCOUNT"
+# @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+LIVE_LEDGER_VARIABLE = "ROBOFRAMEWORK_LIVE_LEDGER_DIR"
 
 
 def _diagnose(
@@ -930,6 +932,7 @@ def _candidate_sources(options: argparse.Namespace) -> CandidateSources:
         portfolio_confirmations=options.portfolio_confirmation_dir,
         locked_tests=options.holdout_dir,
         allocation_trial=_environment(ALLOCATION_TRIAL_VARIABLE, int),
+        live_ledger=_environment(LIVE_LEDGER_VARIABLE, Path),
     )
 
 

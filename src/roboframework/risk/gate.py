@@ -94,6 +94,17 @@ class RiskGate:
         except RiskSettingsError:
             return None
 
+    def settings_problem(self) -> str | None:
+        """설정을 읽을 수 없거나 이 계좌의 것이 아니면 그 까닭. 멀쩡하면 None이다.
+
+        @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
+        """
+        try:
+            load_settings(self._settings_path, self._account)
+        except (RiskSettingsError, RecursionError) as error:
+            return str(error)
+        return None
+
     def is_halted(self) -> bool:
         """긴급 정지가 켜져 있거나 설정이 망가졌으면 참.
 

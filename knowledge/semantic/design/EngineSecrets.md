@@ -85,7 +85,8 @@ UTF-8 JSON 하나다. 권한 600으로, 같은 폴더의 임시 파일에 쓰고
 - [SecretStore.get](../../../src/roboframework/secrets/store.py#SecretStore.get)`(name: str) -> str | None`: 값을 풀어 돌려준다. 이름이 없으면 `None`이다. 열쇠가 없거나 틀리면(`key_id`가 다르거나 복호화 실패) 이름을 담은 `SecretKeyError`다.
 - [SecretStore.set](../../../src/roboframework/secrets/store.py#SecretStore.set)`(name: str, value: str) -> None`: 값을 넣거나 바꾼다. 저장 파일과 열쇠가 모두 없으면 열쇠를 새로 만든다(`create_key`). 저장 파일이 있는데 열쇠가 없으면 새로 만들지 않고 `SecretKeyError`다. 새 열쇠로는 있는 값을 풀 수 없기 때문이다. 열쇠가 저장 파일의 `key_id`와 다르면 `SecretKeyError`다.
 - [SecretStore.delete](../../../src/roboframework/secrets/store.py#SecretStore.delete)`(name: str) -> bool`: 지우고 참을, 없었으면 거짓을 돌려준다. 열쇠를 읽지 않는다.
-- **쓰기 잠금**: `set`과 `delete`는 읽고 고쳐 쓰는 동안 저장 파일 옆의 잠금 파일 `<저장 파일>.lock`(권한 600)에 배타적 `flock`을 건다. 명령줄(`python -m roboframework.secrets`)과 엔진 API가 겹쳐 써도 앞서 쓴 이름이 사라지지 않는다. 잠금을 30초 안에 얻지 못하면 `SecretStoreError`다. 읽기(`names`, `get`)는 잠그지 않는다(이름 바꾸기로 저장하므로 반쯤 쓴 파일을 읽지 않는다).
+- [SecretStore.replace_all](../../../src/roboframework/secrets/store.py#SecretStore.replace_all)`(values: Mapping[str, str]) -> None`: 든 것을 모두 `values`로 바꾼다. 비었으면 모두 지운다. 파일을 한 번만 바꾸므로 끊겨도 옛것과 새것이 섞이지 않는다. 짝이 맞아야 하는 키를 서비스마다의 파일로 나눌 때 쓴다([배포 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)).
+- **쓰기 잠금**: `set`, `replace_all`, `delete`는 읽고 고쳐 쓰는 동안 저장 파일 옆의 잠금 파일 `<저장 파일>.lock`(권한 600)에 배타적 `flock`을 건다. 명령줄(`python -m roboframework.secrets`)과 엔진 API가 겹쳐 써도 앞서 쓴 이름이 사라지지 않는다. 잠금을 30초 안에 얻지 못하면 `SecretStoreError`다. 읽기(`names`, `get`)는 잠그지 않는다(이름 바꾸기로 저장하므로 반쯤 쓴 파일을 읽지 않는다).
 - 오류의 바탕 클래스는 [SecretError](../../../src/roboframework/secrets/store.py#SecretError)다. `SecretKeyError`, `SecretStoreError`, `SecretEnvironmentError`, [SecretNotFoundError](../../../src/roboframework/secrets/store.py#SecretNotFoundError)가 이것을 상속한다. 다른 라이브러리의 예외를 감쌀 때 원래 예외를 잇지 않는다(`from None`). 원래 예외의 메시지에 파일 내용이 섞일 수 있기 때문이다.
 
 ## 5. 키를 읽는 한 곳

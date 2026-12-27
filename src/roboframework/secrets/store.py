@@ -251,8 +251,28 @@ class SecretStore:
         with self._write_lock():
             self._set_locked(name, value)
 
+    def replace_all(self, values: Mapping[str, str]) -> None:
+        """든 것을 모두 values로 바꾼다. 파일을 한 번만 바꾸므로 끊겨도 옛것과 새것이 섞이지 않는다. 비었으면 모두 지운다.
+
+        @doc: knowledge/semantic/design/Deploy.md#412-서비스마다-나눈-키-저장소
+        @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
+        """
+        for name, value in values.items():
+            require_name(name)
+            _require_value(value)
+        with self._write_lock():
+            document = self._read()
+            if document is not None:
+                document["entries"] = {}
+            for name, value in values.items():
+                document = self._with_entry(document, name, value)
+            if document is not None:
+                self._write(document)
+
     def _set_locked(self, name: str, value: str) -> None:
-        document = self._read()
+        self._write(self._with_entry(self._read(), name, value))
+
+    def _with_entry(self, document: dict | None, name: str, value: str) -> dict:
         if document is None:
             if not self._paths.key_file.exists():
                 create_key(self._paths.key_file)
@@ -263,7 +283,7 @@ class SecretStore:
         nonce = os.urandom(_NONCE_BYTES)
         ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), name.encode("ascii"))
         document["entries"][name] = {"nonce": _b64(nonce), "ciphertext": _b64(ciphertext)}
-        self._write(document)
+        return document
 
     def delete(self, name: str) -> bool:
         """지우고 참을, 없었으면 거짓을 돌려준다. 열쇠를 읽지 않는다.

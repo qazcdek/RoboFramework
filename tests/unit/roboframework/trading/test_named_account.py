@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -178,7 +179,8 @@ def test_other_folders_are_not_written(make_world, first: str, then: str | None)
 
 @pytest.mark.parametrize("snapshot", ["kept", "gone"])
 def test_a_broken_line_does_not_stop_the_paper_fills(make_world, snapshot: str) -> None:
-    """모양이 틀린 줄이 있어도 모의의 체결 적기, 입출금, 끄기는 앞처럼 된다. 실전은 종류를 모르면 거절한다.
+    """모양이 틀린 줄이 있어도 모의의 체결 적기, 입출금, 끄기는 앞처럼 된다. 실전은 종류를 모르면 거절하지만
+    끄기는 두 계좌 모두 언제나 듣는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
@@ -191,7 +193,15 @@ def test_a_broken_line_does_not_stop_the_paper_fills(make_world, snapshot: str) 
             if snapshot == "gone":
                 journal.append("adopted", at=NOW, baseline_equity="1", note="")
         assert world.run("fills") == code
-        assert world.run("transfer", "--amount", "5") == code and world.run("auto", "off") == code
-    paper = make_world("folder-None")
-    paper.paths.journal_file.write_text("{broken", encoding="utf-8")
-    assert paper.run("auto", "off") == 0
+        assert world.run("transfer", "--amount", "5") == code and world.run("auto", "off") == 0
+    for name in (None, "live"):
+        world = make_world(f"folder-{name}", name)
+        for text in ("{broken", "[" * 100_000 + "\n", '{"type": "run_st'):
+            world.paths.journal_file.write_text(text, encoding="utf-8")
+            world.paths.auto_trading_file.unlink(missing_ok=True)
+            if name == "live":
+                on = {"enabled": True, "changed_at": "2026-12-23T00:00:00+00:00", "changed_by": "command"}
+                world.paths.auto_trading_file.write_text(json.dumps(on), encoding="utf-8")
+                world.env["ROBOFRAMEWORK_TELEGRAM_DIR"] = "relative"
+            assert world.run("auto", "off") == 0
+            assert json.loads(world.paths.auto_trading_file.read_text(encoding="utf-8"))["enabled"] is False

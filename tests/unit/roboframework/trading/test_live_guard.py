@@ -165,6 +165,31 @@ def test_a_wrong_request_or_answer_is_no_approval(live, request_change: dict, an
     live.refused()
 
 
+def test_an_answer_nested_too_deeply_is_refused(live) -> None:
+    """읽다 멈추는 답 파일도 까닭을 남기고 거절한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    live.level(PermitLevel.ASK)
+    live.approve()
+    (answer,) = (Path(live.env["ROBOFRAMEWORK_TELEGRAM_DIR"]) / "answers").glob("*.json")
+    answer.write_text("[" * 100_000, encoding="utf-8")
+    assert "nested too deeply" in live.refused()
+
+
+def test_the_run_of_the_day_is_spent_by_the_switch_but_not_by_a_refusal(live) -> None:
+    """꺼진 스위치로 끝난 회차는 그날의 한 번이다. 다시 켜도 그날은 돌지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
+    """
+    switch = live.paths.auto_trading_file.read_text(encoding="utf-8")
+    live.paths.auto_trading_file.unlink()
+    assert live.run("run", "--targets", live.day) == 4
+    live.paths.auto_trading_file.write_text(switch, encoding="utf-8")
+    assert live.run("run", "--targets", live.day) == 0
+    assert live.last()["status"] == "already_ran" and live.broker.placed == []
+
+
 def test_other_targets_need_another_answer(live, targets) -> None:
     """승인한 뒤 목표가 바뀌면 그 승인은 듣지 않는다. 답의 폴더가 없어도 승인이 아니다.
 
@@ -232,7 +257,7 @@ def test_only_on_known_trading_days(live) -> None:
     @doc: knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것
     """
     holidays = Path(live.env["ROBOFRAMEWORK_MARKET_HOLIDAYS"])
-    for text in ('{"2026": ["2026-12-24"]}', '{"2025": []}', "{", None):
+    for text in ('{"2026": ["2026-12-24"]}', '{"2025": []}', "{", "[" * 100_000, None):
         if text is None:
             del live.env["ROBOFRAMEWORK_MARKET_HOLIDAYS"]
         else:
@@ -308,16 +333,24 @@ def test_a_new_live_folder_cannot_be_turned_on(tmp_path: Path) -> None:
     assert not read_auto_switch(paths, AccountMode.LIVE).enabled and read_auto_switch(paths).enabled
 
 
-def test_a_missing_limit_rejects_every_order(live) -> None:
-    """한도가 하나라도 빠졌거나 모의의 파일이면 주문이 나가지 않는다.
+def test_wrong_limits_are_refused_before_the_broker(live) -> None:
+    """한도가 하나라도 빠졌거나, 모의의 파일이거나, 읽을 수 없으면 조회하기 앞에 거절한다. 고치면 그날 다시 돌 수 있다.
 
     @doc: knowledge/semantic/design/EngineRisk.md#34-계좌의-이름과-실전의-한도
     """
     risk = Path(live.env["ROBOFRAMEWORK_RISK_SETTINGS"])
-    risk.write_text(risk.read_text(encoding="utf-8").replace("max_account_value = 12000000\n", ""), encoding="utf-8")
-    assert live.run("run", "--targets", live.day) == 1
-    assert live.last()["status"] == "halted" and live.broker.placed == []
-    assert {tuple(item["reasons"]) for item in live.last()["decisions"]} == {("bad_settings",)}
+    good = risk.read_text(encoding="utf-8")
+    for text, why in (
+        (good.replace("max_account_value = 12000000\n", ""), "max_account_value"),
+        (good.replace('account = "live"\n', ""), "no account"),
+        (good.replace('"live"', '"paper"'), "paper, not live"),
+        ("=", "broken"),
+    ):
+        risk.write_text(text, encoding="utf-8")
+        live.refused("--dry-run")
+        assert why in live.refused() and live.last()["status"] == "live_refused"
+    risk.write_text(good, encoding="utf-8")
+    assert live.run("run", "--targets", live.day) == 0 and len(live.broker.placed) == 2
 
 
 @pytest.mark.parametrize(("permit", "limit"), [(9_999_999, 12_000_000), (12_000_000, 9_999_999)])

@@ -15,21 +15,21 @@
 
 
 
-### M7-T4 → infra
 
-- 목표: 실전 주문용 키를 새것으로 바꾸다 끊겨도 새것과 옛것이 한 파일에 섞이지 않게 한다.
-- 범위: `src/roboframework/services/secret_split.py`, 그 시험, Deploy.md 4.1.2. 저장소에 여럿을 한 번에 쓰는 길이 필요하면 `src/roboframework/secrets/store.py`에 작은 메서드 하나를 더해도 된다(engine은 지금 이 파일을 고치지 않는다).
-- 완료 조건: (1) 셋을 한 번의 파일 바꾸기로 쓴다. 어느 자리에서 끊겨도 옛 셋이거나 새 셋이거나 없음이다. (2) 다른 나눈 파일의 내용과 출력은 앞과 같다. (3) 지어낸 값으로만 시험한다.
-- 참고: Deploy.md 4.1.2, EngineLive.md 4.5
+### M7-T4 → backtest
+
+- 목표: 받아들인 후보 자료(`refs/lead/now1`)의 `now.live.since`를 두 드문 경우에도 맞게 낸다.
+- 범위: `src/roboframework/experiments/candidates.py`, 그 시험, Experiments.md 5.7.1
+- 완료 조건: (1) 장부의 `from` 차례가 거꾸로일 때(앞날의 현금 뒤에 더 앞선 날의 현금) `since`는 이어진 것들의 `first_day` 가운데 가장 이른 날이다. (2) A가 도는 중에 B를 넣고 같은 `from`으로 다시 A를 넣어 B가 하루도 쓰이지 않았으면 A의 `since`가 그대로다. (3) 장부를 주지 않으면 출력이 앞과 같다. (4) 임의의 장부로 날마다 쓰인 묶음을 따로 셈해 견주는 시험을 둔다.
+- 참고: EngineLive.md 6.1(`refs/lead/ledger2`)
 - 평가: 간단
 
 ### M7-T4 → engine
 
-- 목표: 실전 절차의 설계 한 줄을 고치고, 4단계(실전 키의 읽기)와 2단계(실전 장부)를 만든다. **실전에 주문하거나 조회하는 구현은 만들지 않는다**(S43).
-- 범위: `knowledge/semantic/design/Engine*.md`, `src/roboframework/trading/**`, `src/roboframework/secrets/**`, `src/roboframework/api/keys.py`, `src/roboframework/agents/env.py`, 그 시험
-- 완료 조건: (1) 설계: 자동 투자 스위치를 5.2의 차례 4(시험 회차 세 날) **앞에** 켠다고 고친다. 4.4와 코드는 그대로 둔다. (2) 4단계: `KIS_LIVE_ORDER_`로 시작하는 이름을 비밀로 알아본다(`import-env`). 이 셋은 저장 파일에서만 읽고, 같은 이름의 환경 변수가 있으면 거절한다. 지금 있는 이름의 읽기는 바꾸지 않는다. 엔진 API의 키 화면은 넣거나 바꾸는 길을 주지 않는다. API의 응답이 바뀌면 만들기 앞에 리드에게 알린다. 에이전트의 금지 목록에 실전의 변수를 더한다. (3) 2단계: EngineLive.md 6의 장부(`planned`, `entered`, `left`, `length`, 머리 파일)를 쓰고 읽는 코드. 줄마다 끊고, 자르고, 바꾸면 모름이 된다. `bundle_month`의 `live`와 `month_sources(live_targets=)`를 잇는다. 실전 장부의 폴더를 정하지 않으면 지금처럼 "실전 없음"이고 굳힌 달의 줄과 모의의 답이 바이트까지 같다. (4) 허가를 읽는 코드, `account.json`, 증권사의 오늘 주문 견주기는 5단계이므로 만들지 않는다. 4와 2를 갈라 보고한다.
-- 고칠 점: 3단계는 받아들였다(`refs/lead/guard1`). 다듬기 넷을 2단계와 갈라 고친다. (가) 실전의 한도 파일이 틀리면 증권사를 두 번 조회하고 `halted`로 끝나 그날을 잃는다. 시작 앞에 읽어 8.2와 EngineLive.md 4.2의 1대로 부르기 앞에 거절한다. 스위치와 긴급 정지는 그날의 한 번을 쓴다고 8.2에 적는다. (나) 실전에서 기록이 깨져도 `auto off`는 언제나 듣는다. (다) 답과 휴장일 파일의 깊은 JSON(`RecursionError`)도 까닭을 남기고 거절한다. (라) 휴장일 파일에서 지난해를 지우면 새해 첫 며칠 `run` 허가가 거절된다고 8.2에 적는다.
-- 참고: EngineLive.md 4.5, 6, 8, EngineTrading.md 8.2, 9.12, EngineSecrets.md, EngineEvolution.md 7.4
+- 목표: 받아들인 실전 장부(`refs/lead/ledger1`)의 다듬기와 뒤 단계의 설계 몇 줄. 실전에 주문하거나 조회하는 구현은 만들지 않는다(S43).
+- 범위: `knowledge/semantic/design/Engine*.md`, `src/roboframework/trading/**`, 그 시험
+- 완료 조건: (1) **물러나기는 언제나 된다**: 들어간 묶음의 `from`이 앞날이어도 그보다 앞선 날부터의 현금을 적을 수 있거나, `from`을 늘 다음 거래일로만 받게 한다. 하나를 골라 6.1에 적고 달마다의 답이 맞는지 시험한다. (2) 디스크가 가득 차면 `LiveLedgerError`로 낸다. 장부는 앞의 상태이거나 모름이다. (3) 줄 번호가 `2.0`이나 `true`인 줄은 깨진 줄이다. (4) 깊은 JSON의 목표 파일과 깊은 기록에서의 `auto on`도 까닭을 남기고 거절한다. (5) EngineLive.md 8절의 7단계에 "실전을 켠 뒤 장부의 덧댐 구성을 빼고 띄우면 막는 검사"를, 10단계에 엔진 API가 `live_ledger`를 넘기는 일과 EngineApi.md 2.17.1의 `null`의 뜻(`unreadable`에 `live`가 없을 때만 실전 없음), 화면이 받을 `null` 칸(Experiments.md 5.7.1)을 적는다. API의 코드는 고치지 않는다(앱 담당에게 먼저 알려야 함). (6) Engine.md의 "다른 모듈은 `experiments`를 가져오지 않는다"를 사실대로 고친다. (7) 정하지 않은 모의는 앞과 바이트까지 같다.
+- 참고: EngineLive.md 6, 6.1, 8, Deploy.md 13.13.1
 
 
 ### M3-T10 → connectors

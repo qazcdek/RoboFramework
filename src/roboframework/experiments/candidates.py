@@ -172,6 +172,8 @@ class Eligibility:
 class CandidateSources:
     """읽는 곳: 기록과 목표와 정책 시험의 폴더, 연구 설정 파일, 세 장부의 폴더, 설정한 운용 시도 번호. 모르면 None.
 
+    live_ledger는 실전 장부의 폴더이고, None이면 실전이 없는 것이다.
+
     @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
     """
 
@@ -184,6 +186,7 @@ class CandidateSources:
     portfolio_confirmations: str | os.PathLike[str] | None = None
     locked_tests: str | os.PathLike[str] | None = None
     allocation_trial: int | None = None
+    live_ledger: str | os.PathLike[str] | None = None
 
 
 def read_bundle(document: Mapping[str, Any]) -> Bundle:
@@ -643,7 +646,7 @@ class _View(_Records):
         found = {
             "created_at": self.now.isoformat(),
             "quarter": self.quarter,
-            "now": {"paper": self._paper(), "live": None},
+            "now": {"paper": self._paper(), "live": self._live()},
             "next": [item for item in (self._next1(), self._next2(), self._next3()) if item is not None],
             "layers": {"prediction": self.predictions, "portfolio": self.portfolios, "policy": self.policies},
             "slots": self._slots(),
@@ -707,6 +710,66 @@ class _View(_Records):
                 for item in self.without_future(_korean_date(self.now)).shortfalls(self._bundle_now(file))
             ],
         }  # fmt: skip
+
+    def _live(self) -> dict[str, Any] | None:
+        """실전 장부의 지금 묶음. 장부를 주지 않았거나 아직 넣은 것이 없으면 None, 모르면 None이고 unreadable에 live가 있다."""
+        if self.sources.live_ledger is None:
+            return None
+        # trading도 이 패키지를 함수 안에서 가져온다. 장부를 준 때만 가져와 서로 물리지 않게 한다.
+        from roboframework.trading.bundle_month import same_bundle
+        from roboframework.trading.live_ledger import LEDGER_FILE_NAME, read_ledger
+
+        def load(path: Path) -> dict[str, Any] | None:
+            ledger = read_ledger(path.parent)
+            now = ledger.current
+            if now is None:
+                return None
+            since = now.first_day
+            for change in reversed(ledger.entered):
+                one, other = change.bundle, now.bundle
+                if not (one is other if one is None or other is None else same_bundle(one, other)):
+                    break
+                since = change.first_day
+            found: dict[str, Any] = {
+                "targets_day": None, "since": since.isoformat(), "prediction": None, "portfolios": [], "policy": None,
+                "unqualified": None,
+            }  # fmt: skip
+            if now.bundle is not None:
+                bundle = now.bundle.to_document()
+                for item in bundle["choices"]:
+                    _require_id(item["strategy"])
+                length = ledger.tested_length
+                is_reverted = (
+                    length is not None
+                    and length.experiment_id == bundle["experiment_id"]
+                    and length.first_day <= _korean_date(self.now)
+                )
+                found |= {
+                    "prediction": {
+                        "number": self._only_attempt(bundle["experiment_id"]),
+                        "experiment_id": bundle["experiment_id"],
+                        "is_full_history": False if is_reverted else None,
+                    },
+                    "portfolios": [
+                        {"name": None, "strategy": strategy, "status": None}
+                        for strategy in sorted(item["strategy"] for item in bundle["choices"])
+                    ],
+                    "policy": {"trial": bundle["trial"], "rule": bundle["rule"]},
+                }
+            _require_sendable(found)
+            return found
+
+        return self._file("live", Path(self.sources.live_ledger) / LEDGER_FILE_NAME, load)
+
+    def _only_attempt(self, experiment_id: str) -> int | None:
+        """그 실험의 성공한 시도가 하나뿐이면 그 번호. 장부는 시도의 번호를 적지 않는다."""
+        attempts = [] if self.journal is None else [self.journal.read(number) for number in self.journal.numbers]
+        found = [
+            item.number
+            for item in attempts
+            if isinstance(item, Attempt) and item.experiment_id == experiment_id and item.status is AttemptStatus.SUCCEEDED
+        ]
+        return found[0] if len(found) == 1 else None
 
     @staticmethod
     def _since(files: Sequence[Path], bundle: object) -> str | None:

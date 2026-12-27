@@ -31,6 +31,7 @@
 | [deploy/compose.trading.full-history.yaml](../../../deploy/compose.trading.full-history.yaml) | 목표 컨테이너가 합격한 1층을 모든 날로 다시 배우게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.7.4절 |
 | [deploy/compose.trading.policy-pointer.yaml](../../../deploy/compose.trading.policy-pointer.yaml) | 목표 컨테이너가 가리키는 파일의 1층과 다시 배운 정책으로 목표를 만들게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.7.5절 |
 | [deploy/compose.trading.bundle.yaml](../../../deploy/compose.trading.bundle.yaml) | 매매 서비스가 지난달의 묶음을 저절로 굳히고 알리게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.13절 |
+| [deploy/compose.trading.live-ledger.yaml](../../../deploy/compose.trading.live-ledger.yaml) | 지난달의 묶음을 굳히는 매매(모의) 컨테이너가 실전 장부를 읽게 하는 덧붙임 구성. 처음은 주지 않음. 13.13.1절 |
 | [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) | 매매와 봇에 서비스마다 나눈 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 13.6절 |
 | [deploy/compose.realtime.yaml](../../../deploy/compose.realtime.yaml) | 실시간 호가 서비스의 Compose 구성. 15.6절 |
 | [deploy/compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) | 실시간 호가 서비스에 실시간용 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 15.6절 |
@@ -207,7 +208,7 @@ uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/r
 - `--to`가 기존 저장소와 같은 파일이면, 열쇠나 저장소를 쓸 수 없으면 `2`로 끝난다. 출력에는 이름과 경로만 있다.
 - **실전 주문용 키**(M7-T4의 4단계, [실전 절차 설계 4.5](EngineLive.md#45-키))는 이름이 `secrets-trading-live.json`([LIVE_STORE_NAME](../../../src/roboframework/services/secret_split.py#LIVE_STORE_NAME))인 파일에만 나눈다. 명령을 잘못 쳐 수집이나 모의 매매의 컨테이너에 실전 키가 들어가는 길을 막기 위해서다.
   - `KIS_LIVE_ORDER_`로 시작하는 이름을 다른 파일로 나누려 하거나, 실전 파일에 셋이 아닌 이름을 적으면(모자라도, 다른 키가 섞여도) 아무것도 쓰지 않고 `2`로 끝난다. 링크로 이어진 파일도 거절한다.
-  - 셋 가운데 하나라도 기존 저장소에 없으면 파일을 만들지 않는다. 이미 있던 파일이면 든 셋을 모두 지운다. 짝이 맞지 않는 키로 도는 일이 없게 하기 위해서다. 같은 이름의 환경 변수는 보지 않는다.
+  - 셋 가운데 하나라도 기존 저장소에 없으면 파일을 만들지 않는다. 이미 있던 파일이면 든 셋을 모두 지운다. 짝이 맞지 않는 키로 도는 일이 없게 하기 위해서다. 셋을 쓰거나 지울 때는 [SecretStore.replace_all](../../../src/roboframework/secrets/store.py#SecretStore.replace_all)로 파일을 한 번만 바꾼다. 그래서 새 키로 바꾸다 끊겨도 파일에는 옛 셋이나 새 셋만 있거나 아무것도 없다. 같은 이름의 환경 변수는 보지 않는다.
   - 명령은 `split-secrets --to "$HOME/.local/share/roboframework/secrets-trading-live.json" KIS_LIVE_ORDER_APP_KEY KIS_LIVE_ORDER_APP_SECRET KIS_LIVE_ORDER_ACCOUNT_NO`다. **지금은 돌리지 않는다.** 실전 키를 넣는 때는 [켜는 차례](EngineLive.md#5-켜는-차례)가 정한다.
   - 기존 저장소에 실전 키를 넣은 뒤에는 기존 저장소를 컨테이너에 붙이지 않는다. 아래의 "되돌리기"가 그렇게 하므로 그 뒤로는 쓰지 않는다.
 - 기존 저장소는 바꾸지 않는다. 엔진을 컨테이너 없이 돌릴 때 계속 쓴다. 키를 바꾸면 기존 저장소를 고친 뒤 이 명령을 다시 돌리고 컨테이너를 다시 띄운다.
@@ -400,6 +401,8 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절·13.7.4절: 모든 날로 배우는 덧붙임 구성은 목표 컨테이너에만 두 장부를 읽기 전용으로 붙이고, 주지 않으면 그대로임. 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
 | [test_policy_pointer_overlay_mounts_only_the_live_folder](../../../tests/integration/test_compose.py#test_policy_pointer_overlay_mounts_only_the_live_folder) | 필요 없음 | 13.7.5절: 덧붙임 구성은 목표 컨테이너에만 `live` 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 `/policy`로 바꿈. `.env`에 폴더를 적고 이 구성, 운용 시도 구성, 또는 둘 다를 빼먹으면 목표 서비스의 시작 검사가 까닭과 함께 거절함 |
 | [test_bundle_overlay_gives_the_records_to_the_trading_service_read_only](../../../tests/integration/test_compose.py#test_bundle_overlay_gives_the_records_to_the_trading_service_read_only) | 필요 없음 | 13.13 기본 구성에는 `.env`에 값이 있어도 켜지지 않고, 덧붙임 구성은 매매 컨테이너에만 여덟을 읽기 전용으로 붙이며 다른 컨테이너는 그대로다 |
+| [test_live_ledger_overlay_mounts_three_folders_read_only](../../../tests/integration/test_compose.py#test_live_ledger_overlay_mounts_three_folders_read_only) | 필요 없음 | 13.13.1 기본 구성과 굳히기 구성에는 `.env`에 실전의 폴더가 있어도 넘어가지 않고, 덧붙임 구성은 매매 컨테이너에만 셋을 읽기 전용으로 붙이고 변수 셋만 더하며, 변수가 비면 그 이름을 말하고 실패한다 |
+| [test_the_trading_container_reads_the_live_ledger_read_only](../../../tests/integration/test_compose.py#test_the_trading_container_reads_the_live_ledger_read_only) | 필요 없음 | 13.13.1 진짜 매매 컨테이너가 지어낸 장부(권한 600)를 읽기 전용으로 붙인 채 잠그고 읽는다. 호스트가 쓰려고 잠근 동안에는 잠그지 못하고, 어느 폴더에도 쓰지 못하며, 주인이 다르면 읽지 못한 것이 되고, 폴더가 없으면 그 자리를 말하고 뜨지 않는다. 이미지를 만들지 않고 있는 시험용 이미지에 지금 코드를 붙인다. 이미지가 없으면 건너뛴다 |
 | [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only) | 필요 없음 | 14.7.1 기본 구성의 봇에는 `.env`에 값이 있어도 에이전트 폴더와 켜는 값이 없고, 덧붙임 구성이 봇에만 에이전트 폴더를 읽기 전용으로, 그 안의 `control/`만 쓰기로 붙이고(없는 폴더를 Docker가 만들지 않음) 켜는 값을 넘기며, 목표·매매 컨테이너와 봇의 다른 붙임과 변수는 그대로임. 확인 장부의 덧붙임 구성은 봇에만 그 폴더를 읽기 전용으로 붙이고 다른 것은 그대로임 |
 | [test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key](../../../tests/integration/test_compose.py#test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key) | 13.12(F7) 피드백 컨테이너는 덧붙임 구성을 줄 때만 있고, `context`·`inbox`는 읽기 전용, `interpreted`와 LLM 폴더만 쓰기, 키는 피드백용 저장 파일뿐이며, 텔레그램 폴더 전체·계좌·위험 관리·목표·데이터 폴더와 증권사·텔레그램 변수가 없다. 다른 세 서비스는 덧붙여도 그대로 |
 | [test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys](../../../tests/integration/test_compose.py#test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys) | 13.12(F7) 시험용 이미지의 진짜 컨테이너 안에서 `/feedback`에 세 폴더만 보이고 보낼 함·답 파일·계좌·위험 관리·목표 폴더가 없으며, `context`·`inbox`에는 쓸 수 없고 `interpreted`에만 쓰고, 환경에 `KIS_`·`TELEGRAM_` 변수가 없다(셸에 가짜 토큰과 키를 두어도). LLM은 부르지 않는다 |
@@ -1876,6 +1879,39 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 10번째에도 굳히지 못함 | 그만 본다는 것, 모르는 조건(또는 보이지 않는 기록)의 이름, 손으로 부를 명령 |
 
 그 밖에 아직 굳힐 수 없는 저녁은 로그에만 남긴다. 굳힌 글을 보낼 함에 두지 못하면 10번 안에서 다음 저녁에 다시 부른다. 굳힌 달을 다시 굳혀도 한 줄이다.
+
+#### 13.13.1 실전 장부 붙이기(켤 때만)
+
+굳히는 명령이 그달의 실전 묶음을 알려면 실전 장부([실전 절차 설계 6](EngineLive.md#6-실전-장부))를 읽어야 한다. 덧붙임 구성 [deploy/compose.trading.live-ledger.yaml](../../../deploy/compose.trading.live-ledger.yaml)이 매매(모의) 컨테이너에 그 폴더를 붙인다. 붙여도 주문하거나 실전 계좌를 켜는 길은 생기지 않는다. **지금은 켜지 않는다.** 켜는 것은 사람이다.
+
+| `.env`의 변수(호스트의 자리) | 붙는 자리 | 폴더 |
+| --- | --- | --- |
+| `ROBOFRAMEWORK_LIVE_LEDGER_DIR` | `/live-ledger` | 실전 장부(`bundles.jsonl`, `bundles.head.json`) |
+| `ROBOFRAMEWORK_LIVE_TARGETS_DIR` | `/live-targets` | 실전 목표의 사본. `<실전 계좌 폴더>/service/targets`이고 **계좌 폴더 자체를 적지 않는다** |
+| `ROBOFRAMEWORK_LIVE_POLICY_POINTER` | `/live-policy` | 실전의 가리키는 파일과 정책(`policies/<이름>`)이 든 폴더. 다시 학습 폴더의 `live-account` |
+
+- **셋만, 읽기 전용으로** 붙인다. 실전 계좌 폴더의 나머지(주문 기록), 허가 폴더, 실전 주문용 키(4.1.2)는 붙이지 않는다. 목표와 봇 컨테이너는 그대로다.
+- **셋이 모두 있어야 뜬다.** 변수가 비면 그 이름을, 폴더가 없으면 그 자리를 말하고 매매 컨테이너가 뜨지 않는다. Docker가 빈 폴더를 만들지 않는다. 아직 실전 목표나 정책이 없으면 사람이 빈 폴더를 만든다.
+- 장부의 권한은 600이라 주인이 `ROBOFRAMEWORK_COLLECTION_USER`와 같아야 읽힌다. 읽는 쪽도 장부를 잠그는데, 읽기 전용으로 붙여도 되고 호스트에서 쓰는 명령과 서로 기다린다.
+- 읽지 못함, 열지 않은 장부, 깨진 장부는 "실전 없음"이 아니라 모름이다. 실전 묶음을 알아야 하는 달은 굳지 않고 기다린다.
+- **덧대지 않으면 실전 없음이다.** `.env`에 변수만 적어도 기본 구성은 넘기지 않는다. 실전을 켜기 앞에는 그것이 맞다. **실전을 켠 뒤에 이 구성을 빼먹고 띄우면 아무 말 없이 진 달이 진 것이 아니게 굳고, 굳힌 줄은 고칠 수 없다.** 그래서 한 번 준 뒤로는 매매 구성을 띄울 때마다 함께 준다. 이미지도 같다. 이 변수를 모르는 옛 이미지는 덧대도 "실전 없음"으로 센다.
+
+**켜는 차례**(사람이 한다. 실전 계좌를 켜기 앞에 마친다. [켜는 차례](EngineLive.md#5-켜는-차례)).
+
+1. 매매 이미지를 장부를 읽는 코드로 만든다(13.7.3의 3처럼).
+2. **장부를 먼저 연다.** 호스트에서 `live open`으로 `opened` 한 줄을 적는다(이 명령은 EngineLive.md 8절의 9단계에서 만든다. 그 앞에는 켜지 않는다). 열지 않고 덧대면 모두 모름이라 실전 묶음을 알아야 하는 달이 굳지 않는다. 틀리게 굳지는 않는다.
+3. 폴더 셋이 있고 주인이 맞는지 보고 `.env`에 변수 셋을 적는다.
+4. 지금 매매 구성을 띄운 덧붙임 구성(굳히기 구성을 포함해)을 모두 주고 `-f deploy/compose.trading.live-ledger.yaml`을 더해, 서비스를 다시 띄우지 않고 13.13의 `bundle status`를 한 번 부른다. 이어 장부를 바로 읽어 본다. `LiveLedger(entered=(), pending=None, tested_length=None)`가 나와야 한다.
+
+   ```sh
+   docker compose --env-file .env -f deploy/compose.trading.yaml <덧붙임 구성들> \
+     -f deploy/compose.trading.live-ledger.yaml run --rm --no-deps --entrypoint python trading \
+     -c 'import os, pathlib; from roboframework.trading.live_ledger import read_ledger; print(read_ledger(pathlib.Path(os.environ["ROBOFRAMEWORK_LIVE_LEDGER_DIR"])))'
+   ```
+
+5. 맞으면 같은 구성으로 `up --no-build --detach --wait trading`을 부른다.
+
+되돌리기는 실전에 묶음을 넣기 앞에만 한다. 이 구성을 빼고 다시 띄우면 앞과 같다. 넣은 뒤에는 빼지 않는다. 굳히기를 멈추려면 굳히기 구성(13.13)과 함께 뺀다.
 
 ## 14. 텔레그램 봇 서비스
 

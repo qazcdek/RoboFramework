@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from roboframework.broker import AccountMode
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.bundle_month import (
+    Bundle,
     MonthComparison,
     MonthQuestion,
     MonthSources,
@@ -25,6 +27,7 @@ from roboframework.trading.bundle_month import (
     read_bundle,
     same_bundle,
 )
+from roboframework.trading.live_ledger import read_ledger
 
 _JOURNAL = "ROBOFRAMEWORK_JOURNAL_DIR"
 _ALLOCATIONS = "ROBOFRAMEWORK_ALLOCATION_DIR"
@@ -41,6 +44,9 @@ _MODELS = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 _AGENTS = "ROBOFRAMEWORK_AGENTS_DIR"
 _HOLIDAYS = "ROBOFRAMEWORK_MARKET_HOLIDAYS"
 _POINTER = "ROBOFRAMEWORK_POLICY_POINTER"
+_LIVE_LEDGER = "ROBOFRAMEWORK_LIVE_LEDGER_DIR"
+_LIVE_TARGETS = "ROBOFRAMEWORK_LIVE_TARGETS_DIR"
+_LIVE_POINTER = "ROBOFRAMEWORK_LIVE_POLICY_POINTER"
 # 판정을 시작하는 때(EngineRetrain.md 5.3): 다음 달 첫 거래일 18:10. 이때까지 시작한 시도의 수를 셈에 쓴다.
 _JUDGED_AT = time(18, 10, tzinfo=ZoneInfo("Asia/Seoul"))
 
@@ -54,15 +60,21 @@ def month_sources(
 ) -> MonthSources:
     """실험 쪽을 이은 자료. 주지 않은 장부는 모름이고, 절대 경로가 아니면 변수의 이름을 담은 ValueError다.
 
-    live_targets는 달을 받아 그달 실전 묶음의 목표 파일을 준다(live와 함께 M7-T4가 잇는다). 순수익은 남은 답만 읽고 굴리지 않는다.
+    실전 장부의 폴더를 정하면 live와 그달 실전의 목표 파일을 거기서 읽는다. 정하지 않으면 실전이 없는 것이다. live_targets는 달을
+    받아 그 목표 파일을 주는 함수를 바꿔 끼울 때 쓴다. 순수익은 남은 답만 읽고 굴리지 않는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
     """
     from roboframework.experiments import candidates
 
     journal = _folder(environ, _JOURNAL)
     allocations = _folder(environ, _ALLOCATIONS)
     ledgers = {name: _folder(environ, variable) for name, variable in _LEDGERS.items()}
+    live_ledger, live_copies, live_pointer = (_folder(environ, name) for name in (_LIVE_LEDGER, _LIVE_TARGETS, _LIVE_POINTER))
+    if live_ledger is None and (live_copies is not None or live_pointer is not None):
+        # 장부만 빠뜨리면 "실전 없음"으로 세어 진 달이 틀리게 굳는다.
+        raise ValueError(f"{_LIVE_LEDGER} is not set although {_LIVE_TARGETS} or {_LIVE_POINTER} is")
 
     def choices(file: Mapping[str, Any]) -> Mapping[str, object] | None:
         found = candidates.read_bundle(file).portfolios
@@ -93,6 +105,10 @@ def month_sources(
         return {day: _qualification(found) for day, found in candidates.judge_bundles(sources, bundles).items()}
 
     found = MonthSources(paths=paths, calendar=calendar, choices=choices, setting=setting, qualify=qualify)
+    if live_ledger is not None:
+        found = replace(found, live=lambda month: read_ledger(live_ledger).month_bundle(month, calendar))
+        if live_targets is None:
+            live_targets = lambda month: _live_targets(live_copies, found, month)  # noqa: E731
     # 셋을 모두 주어야 견준다. 쓰지 않을 때는 다른 폴더의 변수가 틀려도 막지 않는다.
     is_used = all(environ.get(name, "").strip() for name in (_ANSWERS, _SETTINGS, _JOURNAL))
     place = _folder if is_used else _shown
@@ -108,6 +124,8 @@ def month_sources(
         agents=place(environ, _AGENTS),
         holidays=_shown(environ, _HOLIDAYS),
         live=place(environ, _POINTER),
+        live_pointer=live_pointer,
+        live_records=tuple(folder for folder in (live_ledger, live_copies, live_pointer) if folder is not None),
     )
     if is_used:
         # 틀린 설정(읽을 수 없는 연구 설정, 겹친 폴더)은 달을 세기 앞에 알린다.
@@ -135,7 +153,10 @@ class _Places:
     models: Path | None
     agents: Path | None
     holidays: Path | None
+    # 모의와 실전의 다시 배운 정책의 폴더, 답의 폴더가 겹치지 않아야 할 실전의 폴더들.
     live: Path | None
+    live_pointer: Path | None
+    live_records: tuple[Path, ...]
 
 
 class _Unknown(Exception):
@@ -215,7 +236,7 @@ def _return_sources(
         settings = ResearchSettings.from_json(places.settings.read_text(encoding="utf-8"))  # type: ignore[union-attr]
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{_SETTINGS} cannot be read: {error!r}") from None
-    apart = (paths.folder, places.targets, places.models, places.agents, *places.ledgers.values())
+    apart = (paths.folder, places.targets, places.models, places.agents, *places.ledgers.values(), *places.live_records)
     roll = {} if roll_start is None or retrain_days is None else {"roll_start": roll_start, "retrain_days": retrain_days}
     return ReturnSources(
         journal=_Closed(places.journal),  # type: ignore[arg-type]
@@ -260,7 +281,7 @@ def _compare(
     if not live.get("settings_id") == new.get("settings_id") == asked.settings.id:
         raise _Unknown("settings_differ", f"{_SETTINGS} is not the one that made the two targets files")
     with _doing("reading the policy names of the targets files"):
-        policies = (_policy_folder(places, live), _policy_folder(places, new))
+        policies = (_policy_folder(places.live_pointer, _LIVE_POINTER, live), _policy_folder(places.live, _POINTER, new))
     with _doing(f"counting the attempts in {places.journal}"):
         count = _trial_count(places.journal, question.judged_on)  # type: ignore[arg-type]
     if not count:
@@ -299,17 +320,42 @@ def _compare(
     )
 
 
-def _policy_folder(places: _Places, file: Mapping[str, Any]) -> Path | None:
-    """목표가 가리키는 파일의 정책(EngineRetrain.md 3.5)으로 만들어졌으면 그 정책의 폴더. 운용 시도의 정책이면 None."""
+def _live_targets(copies: Path | None, sources: MonthSources, month: str) -> Path | None:
+    """그달 실전 묶음과 같은 목표의 사본 가운데 가장 늦은 날의 것. 읽을 수 없거나, 같은지 모르거나, 실전 계좌의 것이 아닌 사본을
+    만나면 앞날의 것으로 대신하지 않고 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    if copies is None:
+        raise _Unknown("not_set", f"{_LIVE_TARGETS} is not set")
+    asked = sources.live(month)
+    for path in sorted(copies.glob(f"{month}-[0-9][0-9].json"), reverse=True):
+        with _doing(f"reading the live targets file {path}"):
+            file = json.loads(path.read_text(encoding="utf-8"))
+            if file.get("account") != AccountMode.LIVE.value or file["day"] != path.stem:
+                raise _Unknown("unknown", f"{path} is not the targets file of the live account on that day")
+            if file["experiment_id"] is None or file.get("allocation") is None:
+                continue  # 현금의 날
+            is_same = same_bundle(read_bundle(file, sources), asked) if isinstance(asked, Bundle) else None
+            if is_same is None:
+                raise _Unknown("unknown", f"the bundle of {path} is not known")
+        if is_same:
+            return path
+    return None
+
+
+def _policy_folder(pointer: Path | None, variable: str, file: Mapping[str, Any]) -> Path | None:
+    """목표가 가리키는 파일의 정책(EngineRetrain.md 3.5)으로 만들어졌으면 그 정책의 폴더. 운용 시도의 정책이면 None. pointer는 그
+    계좌의 가리키는 파일이 있는 폴더, variable은 그것을 정하는 변수다."""
     allocation = file.get("allocation") or {}
     if allocation.get("source") != "deployed":
         return None
     name = allocation["deployed"]["policy"]
-    if places.live is None:
-        raise _Unknown("not_set", f"{_POINTER} is not set, so the folder of the retrained policy is not known")
+    if pointer is None:
+        raise _Unknown("not_set", f"{variable} is not set, so the folder of the retrained policy is not known")
     if not isinstance(name, str) or not name or name != Path(name).name or name == "..":
         raise _Unknown("unknown", "the targets file does not name a policy folder")
-    folder = places.live / "policies" / name
+    folder = pointer / "policies" / name
     if not folder.is_dir():
         # 가리키는 파일의 폴더는 지금 것과 바로 앞 것만 남는다.
         raise _Unknown("policy_gone", f"{folder} is not there")

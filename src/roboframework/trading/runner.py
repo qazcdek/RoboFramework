@@ -313,6 +313,9 @@ class OrderRunner:
             if earlier is not None and not self._dry_run:
                 return RunResult(status=RunStatus.ALREADY_RAN, message=f"run {earlier} already started today")
             refusal = live.refusal(self._now())
+            if refusal is None:
+                # 조회한 뒤에 모든 주문이 거부되면 그날의 한 번만 쓴다. 한도는 부르기 앞에 본다.
+                refusal = self._gate.settings_problem()
             if refusal is not None:
                 return RunResult(status=RunStatus.LIVE_REFUSED, message=refusal)
         if view.unfinished:

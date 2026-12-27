@@ -5,8 +5,11 @@
 
 import itertools
 import json
+import os
 import shlex
 import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import fields, replace
 from datetime import UTC, date, datetime, timedelta
@@ -16,6 +19,7 @@ from typing import Any
 import pytest
 
 from roboframework.backtest import HoldoutAttempt, HoldoutLedger, HoldoutSplit, PerformanceMetrics, ResearchSettings
+from roboframework.broker import AccountMode
 from roboframework.models import PORTFOLIO_RULES_VERSION
 from roboframework.experiments import AllocationSetting, AllocationTrial, ExperimentJournal, PortfolioChoice, Proposal
 from roboframework.experiments.acceptance import CRITERIA, PORTFOLIO_CRITERIA
@@ -41,6 +45,8 @@ from roboframework.experiments.exploration_slot import AccountDays, AccountDaysB
 from roboframework.experiments.exploration_run import open_slot
 from roboframework.experiments.gate1 import GATE1_FILE
 from roboframework.experiments.policy_test import POLICY_MODEL_NAME, PolicyTestRequest
+from roboframework.trading import live_ledger
+from roboframework.trading.bundle_month import Bundle as LiveBundle
 
 NOW = datetime(2027, 1, 4, 3, tzinfo=UTC)
 # 확인과 잠근 시험의 기록에 넣는 크기. 어디에도 나오면 안 된다.
@@ -605,6 +611,164 @@ class TestPaper:
         assert [(item["layer"], item["reason"]) for item in paper["unqualified"]] == [
             ("prediction", "none"), ("portfolio", "none"), ("policy", "none"),
         ]  # fmt: skip
+
+
+class TestLive:
+    """실전 장부의 지금 묶음: 칸, 현금, 모름, 다른 보기에 드러나지 않음.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+
+    @pytest.fixture
+    def ledger(self, world: World) -> Path:
+        """`opened` 한 줄만 있는 장부의 폴더.
+
+        @doc: knowledge/semantic/design/Experiments.md#8-테스트
+        """
+        folder = world.root / "ledger"
+        folder.mkdir()
+        live_ledger.open_ledger(folder, at=NOW - timedelta(days=90))
+        return folder
+
+    @staticmethod
+    def _bundle(world: World, number: int = 33, trial: int = 1, names: tuple[str, ...] = tuple(_PORTFOLIOS)) -> LiveBundle:
+        choices = [_PORTFOLIOS[name].resolved() for name in names]
+        return LiveBundle.from_document({
+            "experiment_id": world.id(number), "rule": "equal_weight", "trial": trial, "choices": choices,
+            "setting": {"rule": "equal_weight"},
+        })  # fmt: skip
+
+    @staticmethod
+    def _enter(folder: Path, bundle: LiveBundle | None, first_day: date, *, is_finished: bool = True) -> None:
+        at = datetime.combine(first_day - timedelta(days=1), NOW.timetz())
+        why = {"reason": "물러남", "by": "leave"} if bundle is None else {"month": "2026-11", "by": "command"}
+        change = live_ledger.plan_change(folder, bundle=bundle, first_day=first_day, pointer="a" * 64, at=at, **why)
+        if is_finished:
+            live_ledger.enter_change(folder, change.number, at=at)
+
+    def test_the_bundle_of_the_ledger(self, world: World, ledger: Path) -> None:
+        world.targets("2027-01-04", 33, 1)
+        without = world.show()
+        # 열기만 한 장부는 아직 실전이 없는 것이다.
+        assert world.show(live_ledger=ledger) == without
+        self._enter(ledger, self._bundle(world, 32), date(2026, 12, 1))
+        self._enter(ledger, self._bundle(world), date(2026, 12, 10))
+        # 정책을 새로 배워 다시 넣은 것은 같은 묶음이다.
+        self._enter(ledger, self._bundle(world, trial=2), date(2026, 12, 20))
+        found = world.show(live_ledger=ledger)
+        live = {
+            "targets_day": None, "since": "2026-12-10",
+            "prediction": {"number": 33, "experiment_id": world.id(33), "is_full_history": None},
+            "portfolios": [
+                {"name": None, "strategy": strategy, "status": None}
+                for strategy in ("cost_aware_top_equal", "low_volatility", "market_wide")
+            ],
+            "policy": {"trial": 2, "rule": "equal_weight"}, "unqualified": None,
+        }  # fmt: skip
+        # 실전의 묶음은 다른 칸을 바꾸지 않는다. 칸의 이름은 모의와 같다.
+        assert found == without | {"now": without["now"] | {"live": live}}
+        assert live.keys() == without["now"]["paper"].keys()
+        # 포트폴리오만 달라도 다른 묶음이다. 첫날이 오늘보다 뒤여도 장부의 지금 묶음이다.
+        self._enter(ledger, self._bundle(world, names=("top",)), date(2027, 1, 5))
+        live = world.show(live_ledger=ledger)["now"]["live"]
+        assert (live["since"], len(live["portfolios"])) == ("2027-01-05", 1)
+
+    def test_the_length_and_the_number(self, world: World, ledger: Path) -> None:
+        self._enter(ledger, self._bundle(world), date(2026, 12, 10))
+
+        def prediction(now: datetime = NOW, **changes: object) -> dict:
+            return show_candidates(world.sources(live_ledger=ledger, **changes), now=now)["now"]["live"]["prediction"]
+
+        def back(number: int, first_day: date) -> None:
+            live_ledger.record_length(
+                ledger, experiment_id=world.id(number), first_day=first_day, account=AccountMode.PAPER, reason="견줌",
+                at=datetime.combine(first_day - timedelta(days=1), NOW.timetz()),
+            )  # fmt: skip
+
+        back(32, date(2026, 12, 11))
+        assert prediction()["is_full_history"] is None
+        back(33, date(2027, 1, 5))
+        assert prediction()["is_full_history"] is None
+        assert prediction(NOW + timedelta(days=1))["is_full_history"] is False
+        # 어느 시도인지 하나로 정해지지 않으면 짐작하지 않는다.
+        assert prediction(journal=world.root / "gone")["number"] is None
+        world.attempt(None, training_days=63)
+        assert world.id(34) == world.id(33)
+        assert prediction()["number"] is None
+
+    def test_cash(self, world: World, ledger: Path) -> None:
+        self._enter(ledger, self._bundle(world), date(2026, 12, 10))
+        for day in (20, 22):
+            self._enter(ledger, None, date(2026, 12, day))
+        found = world.show(live_ledger=ledger)
+        assert found["now"]["live"] == {
+            "targets_day": None, "since": "2026-12-20", "prediction": None, "portfolios": [], "policy": None,
+            "unqualified": None,
+        }  # fmt: skip
+        assert "live" not in _why(found)
+
+    def test_an_unknown_ledger_is_not_nothing(self, world: World, ledger: Path) -> None:
+        def why(folder: Path) -> str | None:
+            found = world.show(live_ledger=folder)
+            assert found["now"]["live"] is None
+            return _why(found).get("live")
+
+        self._enter(ledger, self._bundle(world), date(2026, 12, 10))
+        path = ledger / live_ledger.LEDGER_FILE_NAME
+        before = path.read_bytes()
+        assert why(world.root / "gone") == "missing"
+        path.write_bytes(before[:-1])
+        assert why(ledger) == "broken"
+        path.write_bytes(before)
+        self._enter(ledger, None, date(2026, 12, 20), is_finished=False)
+        assert why(ledger) == "broken"
+        path.unlink()
+        assert why(ledger) == "missing"
+
+    def test_a_strategy_without_a_name_is_broken(self, world: World, ledger: Path) -> None:
+        document = self._bundle(world).to_document() | {"choices": [{"strategy": None}]}
+        self._enter(ledger, LiveBundle.from_document(document), date(2026, 12, 10))
+        assert _why(world.show(live_ledger=ledger))["live"] == "broken"
+
+    def test_only_this_view_of_the_command_knows_it(
+        self, world: World, ledger: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._enter(ledger, self._bundle(world), date(2026, 12, 10))
+        world.targets("2027-01-04", 33, 1)
+        monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "1")
+        views = (("list",), ("list", "--allocations"), ("show", "33"), ("current",), ("candidates",))
+
+        def printed(value: str) -> list[str]:
+            monkeypatch.setenv("ROBOFRAMEWORK_LIVE_LEDGER_DIR", value)
+            found = []
+            for view in views:
+                assert main(["catalog", *view, "--journal-dir", str(world.root / "journal")]) == 0
+                found.append(capsys.readouterr().out)
+            return found
+
+        for value, live in ((str(ledger), "2026-12-10"), (str(world.root / "gone"), None)):
+            *others, candidates = printed(value)
+            *before, plain = printed("")
+            assert others == before
+            now = json.loads(candidates)["now"]["live"]
+            assert (now and now["since"]) == live
+            assert ("live" in _why(json.loads(candidates))) == (live is None)
+            assert json.loads(plain)["now"]["live"] is None and "live" not in _why(json.loads(plain))
+
+    def test_only_two_modules_name_the_ledger(self) -> None:
+        folder = Path(live_ledger.__file__).parents[1] / "experiments"
+        named = {path.name for path in folder.rglob("*.py") if "live_ledger" in path.read_text(encoding="utf-8").lower()}
+        assert named == {"candidates.py", "cli.py"}
+
+    def test_trading_is_not_loaded_without_the_ledger(self, world: World) -> None:
+        code = (
+            "import sys; from roboframework.experiments.cli import main;"
+            "main(['catalog', 'candidates', '--journal-dir', sys.argv[1]]);"
+            "assert not [name for name in sys.modules if name.startswith('roboframework.trading')]"
+        )
+        environment = {key: value for key, value in os.environ.items() if key != "ROBOFRAMEWORK_LIVE_LEDGER_DIR"}
+        command = [sys.executable, "-c", code, str(world.root / "journal")]
+        subprocess.run(command, env=environment, check=True, capture_output=True)
 
 
 class TestNext:

@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,47 @@ def test_missing_live_order_keys_make_no_store(
     assert main(command, environ=environ) == 0
     assert old.names() == ()
     assert "made-up" not in out + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("is_missing", [False, True])
+@pytest.mark.parametrize("has_old", [False, True])
+def test_live_order_keys_change_in_one_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_old: bool, is_missing: bool
+) -> None:
+    """실전 키는 파일을 한 번만 바꿔 쓰거나 지운다. 그 바꾸기의 바로 앞에서 끊기면 옛 셋(없었으면 없음)이 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#412-서비스마다-나눈-키-저장소
+    """
+    environ = _live_source(tmp_path, LIVE_ORDER_NAMES[:2] if is_missing else LIVE_ORDER_NAMES)
+    target = tmp_path / "data" / LIVE_STORE_NAME
+    live = _split(environ, target)
+    old = {name: f"made-up-old-{name}" for name in LIVE_ORDER_NAMES} if has_old else {}
+    for name, value in old.items():
+        live.set(name, value)
+    before = target.read_bytes() if has_old else None
+    command = ["split-secrets", "--to", str(target), *LIVE_ORDER_NAMES]
+    replace, calls = os.replace, []
+
+    def cut(source: str, to: Path) -> None:
+        calls.append(to)
+        raise KeyboardInterrupt
+
+    def counted(source: str, to: Path) -> None:
+        calls.append(to)
+        replace(source, to)
+
+    expected = [] if is_missing and not has_old else [target]
+    monkeypatch.setattr(os, "replace", cut)
+    if expected:
+        with pytest.raises(KeyboardInterrupt):
+            main(command, environ=environ)
+    assert (target.read_bytes() if target.exists() else None) == before
+    assert not list(target.parent.glob(".secrets-*"))
+    calls.clear()
+    monkeypatch.setattr(os, "replace", counted)
+    assert main(command, environ=environ) == 0
+    assert calls == expected
+    assert {name: live.get(name) for name in live.names()} == ({} if is_missing else LIVE_VALUES)
 
 
 def test_no_compose_file_uses_the_live_store() -> None:

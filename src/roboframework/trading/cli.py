@@ -120,13 +120,14 @@ def main(
         if account is AccountMode.LIVE:
             if args.command == "run" and (args.name is not None or args.adjust is not None):
                 raise _UsageError("--name and --adjust cannot be used with a live account")
-            live = LiveGuard.from_env(paths, live_inputs or LiveInputs(), env)
             if args.command in ("adopt", "run", "fills"):
+                live = LiveGuard.from_env(paths, live_inputs or LiveInputs(), env)
                 refusal = live.permit_refusal(now().astimezone(_SEOUL).date())
                 if refusal is not None:
                     raise _LiveRefused(refusal)
         if args.command == "transfer" or (args.command == "auto" and args.action != "status"):
-            _require_own_journal(paths, account)
+            is_turning_off = args.command == "auto" and args.action == "off"
+            _require_own_journal(paths, account, is_turning_off=is_turning_off)
         if args.command == "transfer":
             record_transfer(OrderJournal(paths.folder), _amount(args.amount, "--amount"), at=now(), note=args.note)
             print(f"recorded transfer {args.amount}")
@@ -169,18 +170,18 @@ def main(
         return EXIT_STOPPED
 
 
-def _require_own_journal(paths: AccountPaths, account: AccountMode) -> None:
-    """계좌 폴더에 쓰는 명령이 다른 계좌의 폴더에 쓰지 않게 한다.
+def _require_own_journal(paths: AccountPaths, account: AccountMode, *, is_turning_off: bool) -> None:
+    """계좌 폴더에 쓰는 명령이 다른 계좌의 폴더에 쓰지 않게 한다. 끄기는 기록을 읽지 못해도 두 계좌 모두 듣는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
     try:
         records = OrderJournal(paths.folder).records()
-    except JournalError:
-        if account is AccountMode.PAPER:
-            return  # 앞과 같이 둔다. 깨진 기록에서도 끄기는 들어야 한다.
+    except (JournalError, RecursionError):
+        if account is AccountMode.PAPER or is_turning_off:
+            return
         raise
-    wrong = other_account(records, account)
+    wrong = other_account(records, account, allow_unknown=is_turning_off)
     if wrong is not None:
         raise WrongAccountError(wrong)
 

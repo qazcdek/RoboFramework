@@ -191,6 +191,7 @@ halt_file = "HALT"
 - [RiskGate.from_env](../../../src/roboframework/risk/gate.py#RiskGate.from_env)`(environ: Mapping[str, str], account=AccountMode.PAPER) -> RiskGate`: `ROBOFRAMEWORK_RISK_SETTINGS`에서 경로를 읽는다. 없거나 비었으면 `RiskSettingsError`다. 주문 구성 요소는 이때 시작하지 않는다.
 - [RiskGate.review](../../../src/roboframework/risk/gate.py#RiskGate.review)`(state: AccountState, orders: Iterable[OrderRequest], *, account_cap: Decimal | None = None) -> tuple[RiskDecision, ...]`: `account_cap`(실전 허가의 금액)을 주면 `max_account_value`는 둘 가운데 작은 쪽이다. 판정할 때마다 설정을 새로 읽는다. 설정이 망가졌으면 모든 주문을 `BAD_SETTINGS`로 거부하고(`reject_all`), 아니면 긴급 정지 파일을 확인해 `review_orders`를 부른다. 판정을 [7. 기록](#7-기록)대로 로그에 남긴다.
 - [RiskGate.limits](../../../src/roboframework/risk/gate.py#RiskGate.limits)`() -> RiskLimits | None`: 지금 설정의 한도를 읽는다. 설정이 망가졌으면 `None`이다. 주문 구성 요소가 [한도를 넘는 매도를 나눌](EngineTrading.md#64-한도를-넘는-매도-나누기) 크기를 정하는 데만 쓴다. 통과 여부는 늘 `review`가 설정을 새로 읽어 정한다.
+- [RiskGate.settings_problem](../../../src/roboframework/risk/gate.py#RiskGate.settings_problem)`() -> str | None`: 설정을 읽을 수 없거나 그 계좌의 것이 아니면 까닭, 멀쩡하면 `None`이다. 실전 회차가 증권사를 부르기 앞에 본다([주문 구성 요소 8.2](EngineTrading.md#82-실전에서만-보는-것)).
 - [RiskGate.is_halted](../../../src/roboframework/risk/gate.py#RiskGate.is_halted)`() -> bool`: 긴급 정지가 켜져 있으면 참이다. 설정이 망가졌으면 참이다. 주문 구성 요소는 판정과 실제 주문 사이에 시간이 걸리면 주문을 내기 직전에 이것을 다시 확인한다.
 
 ## 7. 기록

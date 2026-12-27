@@ -200,10 +200,12 @@ def view_records(records: Iterable[dict[str, Any]]) -> JournalView:
     return builder.build()
 
 
-def other_account(records: Iterable[dict[str, Any]], account: AccountMode) -> str | None:
+def other_account(
+    records: Iterable[dict[str, Any]], account: AccountMode, *, allow_unknown: bool = False
+) -> str | None:
     """마지막 adopted 줄이 account의 것이 아니면 까닭. 다른 줄은 보지 않아 망가진 줄이 있어도 듣는다.
 
-    종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 까닭을 준다.
+    종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 까닭을 준다. allow_unknown이면 실전도 지나간다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
     """
@@ -215,7 +217,8 @@ def other_account(records: Iterable[dict[str, Any]], account: AccountMode) -> st
         return None
     snapshot = last.get("snapshot")
     mode = snapshot.get("mode") if isinstance(snapshot, dict) else None
-    if mode == account.value or (account is AccountMode.PAPER and mode != AccountMode.LIVE.value):
+    other = AccountMode.LIVE if account is AccountMode.PAPER else AccountMode.PAPER
+    if mode == account.value or ((account is AccountMode.PAPER or allow_unknown) and mode != other.value):
         return None
     return f"the journal belongs to {f'a {mode}' if mode else 'an unknown'} account, not {account.value}"
 

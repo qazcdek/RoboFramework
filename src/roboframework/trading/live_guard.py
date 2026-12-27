@@ -154,6 +154,8 @@ class LiveGuard:
             return self._approval_refusal(permit.level, day, targets_sha256, now)
         except MarketCalendarError as error:
             return f"the trading day is unknown: {error}"
+        except RecursionError:
+            return "the trading day is unknown: the holiday file is nested too deeply"
 
     def _approval_refusal(self, level: PermitLevel, day: date, digest: str | None, now: datetime) -> str | None:
         if level is PermitLevel.SELL:
@@ -173,7 +175,10 @@ class LiveGuard:
         named = (request["request_id"], request["account"], request["day"], request["targets_sha256"])
         if named != (request_id, AccountMode.LIVE.value, day.isoformat(), digest):
             return f"the approval request {request_id} is for other targets, day or account"
-        answer = None if self._telegram is None else self._telegram.read_answer(request_id)
+        try:
+            answer = None if self._telegram is None else self._telegram.read_answer(request_id)
+        except RecursionError:
+            return f"the answer to {request_id} is nested too deeply"
         if answer is None:
             return f"no answer to {request_id}"
         if answer.decision != "approved":

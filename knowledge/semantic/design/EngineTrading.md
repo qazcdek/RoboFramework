@@ -33,6 +33,7 @@ src/roboframework/trading/
 ├── auto_switch.py # 자동 투자 스위치(6.3)
 ├── bundle_month.py # 묶음의 한 달을 다시 세기(9.12)
 ├── bundle_sources.py # 묶음의 한 달에 실험 쪽의 답(자격, 순수익의 견줌)을 잇기(bundle 명령만 올림, 9.12)
+├── live_ledger.py # 실전 장부를 쓰고 읽기([실전 절차 6.1](EngineLive.md#61-장부의-코드))
 ├── cli.py         # adopt, transfer, run, status, sync, sign-in, sign-out, auto, bundle 명령
 ├── member.py      # 로그인·가입·로그아웃의 회원 확인(9.7.7)
 ├── session_keeper.py # 저절로 다시 로그인하기와 check-session(9.7.8)
@@ -301,7 +302,7 @@ src/roboframework/trading/
 
 - 회차는 `WRONG_ACCOUNT`이면 증권사를 부르지 않고 주문 기록에 아무 줄도 쓰지 않는다. 회차 ID가 없으므로 결과는 `last_result.json`에만 남는다. 그날의 한 번을 쓴 것이 아니라서 바른 목표로 다시 돌릴 수 있다. 종료 코드는 1이다. 시험 회차도 같고 파일을 쓰지 않는다.
 - 계좌 받아들이기(4.3)와 체결 적기(9.9)도 증권사와 기록의 종류를 같은 규칙으로 보고 `ValueError`(체결은 그 하위의 [WrongAccountError](../../../src/roboframework/trading/fills.py#WrongAccountError))로 거절한다. 종료 코드는 1이다.
-- 체결 적기, `transfer`, `auto on`·`off`([_require_own_journal](../../../src/roboframework/trading/cli.py#_require_own_journal))는 기록의 마지막 `adopted` 줄의 종류만 본다([other_account](../../../src/roboframework/trading/journal.py#other_account)). 다른 계좌의 폴더면 아무것도 쓰지 않고 1로 끝난다. 다른 줄이 망가졌어도 모의는 앞처럼 적고, 종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 거절한다.
+- 체결 적기, `transfer`, `auto on`·`off`([_require_own_journal](../../../src/roboframework/trading/cli.py#_require_own_journal))는 기록의 마지막 `adopted` 줄의 종류만 본다([other_account](../../../src/roboframework/trading/journal.py#other_account)). 다른 계좌의 폴더면 아무것도 쓰지 않고 1로 끝난다. 다른 줄이 망가졌어도 모의는 앞처럼 적고, 종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 거절한다. **`auto off`는 기록이 깨졌거나 종류를 읽을 수 없어도 실전에서도 듣는다.** 다른 계좌의 폴더임이 뚜렷할 때만 거절한다.
 - **실전 구현은 없다**(S43). 실전으로 정하면 허가([8.2](#82-실전에서만-보는-것))가 있어도 `adopt`, `run`, `fills`는 증권사 연결을 만드는 자리([_broker_factory](../../../src/roboframework/trading/cli.py#_broker_factory))에서 멈춘다(종료 코드 1, `there is no broker for a live account`). 모의 연결로 대신하지 않는다. 그래서 이름을 `live`로 바꿔도 주문과 조회는 0건이다.
 - 이름을 정한 때에만 [회차 결과 파일](#96-회차-결과-파일)에 `account`가, `status`의 출력에 `account:` 줄이 는다. 정하지 않으면 파일, 기록, 출력이 앞과 바이트까지 같다.
 - 모의의 주문 기록에는 `wrong_account`와 `live_refused`가 적히지 않는다. 그래서 투자 이력 표의 상태 목록([9.7.2](#972-표와-열의-대응))에 더하지 않는다.
@@ -322,7 +323,7 @@ src/roboframework/trading/
 | 하루 한 회차 | 주문 기록에 그날 시작한 회차가 이름과 상관없이 있으면 `ALREADY_RAN`이다. 실패한 회차도 그날의 한 번이다. 시작 앞의 거절은 회차 줄이 없으므로 들지 않는다 | 그 한 번에 들지 않음 |
 | 회차의 이름과 조정 | `--name`과 `--adjust`를 주면 아무것도 하지 않고 2로 끝난다. `run_once`도 `daily`가 아닌 이름과 `adjust`를 `ValueError`로 거절한다 | 같음 |
 | 자동 투자 스위치 | 파일이 없거나 깨졌으면 꺼짐이다([6.3](#63-자동-투자-스위치)) | 같음 |
-| 한도 | 이름과 모든 한도가 적혀 있어야 하고, 허가의 `max_account_value`와 한도 파일의 것 가운데 작은 쪽을 쓴다([위험 관리 3.4](EngineRisk.md#34-계좌의-이름과-실전의-한도)). 허가의 값은 [LiveGuard.account_cap](../../../src/roboframework/trading/live_guard.py#LiveGuard.account_cap)`()`이 준다 | 같음 |
+| 한도 | **증권사를 부르기 앞에** 파일을 읽는다. 읽을 수 없거나, 계좌의 이름이 다르거나, 이름이나 한도가 하나라도 빠졌으면 `LIVE_REFUSED`이고 그날의 한 번을 쓰지 않는다([실전 절차 설계 4.2](EngineLive.md#42-틀린-계좌로-주문하는-길을-막는-검사)의 1). 회차 가운데 틀려지면 모든 주문이 거부된다. 허가의 `max_account_value`와 한도 파일의 것 가운데 작은 쪽을 쓴다([위험 관리 3.4](EngineRisk.md#34-계좌의-이름과-실전의-한도)). 허가의 값은 [LiveGuard.account_cap](../../../src/roboframework/trading/live_guard.py#LiveGuard.account_cap)`()`이 준다 | 같음 |
 
 **승인의 요청과 답.** 요청의 이름은 `live-trade-<날짜>-<목표 파일의 SHA-256 앞 8자>`([live_request_id](../../../src/roboframework/trading/live_guard.py#live_request_id))다. 매매 서비스가 물을 때 계좌 폴더의 `service/requests/<이름>.json`([AccountPaths.live_request_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_request_file))에 요청을 적고, 봇이 실전 답 폴더(`ROBOFRAMEWORK_TELEGRAM_DIR`)의 `answers/<이름>.json`에 답을 적는다([컨테이너 배치 설계 14.3](Deploy.md#143-텔레그램-폴더)의 모양 그대로). 요청은 봇이 쓰지 못하는 계좌 폴더에 둔다.
 
@@ -333,11 +334,13 @@ src/roboframework/trading/
 ```
 
 - 요청의 이름, 계좌, 날, 해시 전체가 지금 것과 모두 같아야 한다. 해시는 목표로 읽은 바로 그 바이트의 것(`TargetFile.sha256`)이라, 읽은 뒤 파일이 바뀌어도 어긋나지 않는다.
+- **꺼진 스위치와 긴급 정지는 그날의 한 번을 쓴다.** 둘은 회차를 시작한 뒤에 보므로(6의 3과 9) `AUTO_OFF`나 `HALTED`로 끝난 날에 다시 켜거나 정지를 풀어도 그날은 `ALREADY_RAN`이고 다음 거래일부터다. 위의 표의 거절(허가, 거래일, 시간대, 승인, 한도)은 쓰지 않으므로 고친 뒤 시간대 안에서 다시 돌릴 수 있다.
+- **휴장일 파일에서 지난해를 지우지 않는다**([9.12](#912-묶음의-한-달)와 같음). `run` 허가는 묶음의 첫 거래일부터 센 거래일의 수를 보므로, 새해의 첫 며칠에는 지난해의 날까지 거슬러 센다. 지난해가 없으면 거래일을 몰라 그 며칠의 회차가 거절된다. 너무 깊어 읽을 수 없는 휴장일 파일과 답도 까닭을 남기고 거절한다.
 - 답은 `approved`이고 `expired`가 아니며, 답한 때가 `asked_at`과 같거나 뒤이고 `expires_at` 앞이고 지금보다 뒤가 아니어야 한다. 요청이나 답이 없거나 읽을 수 없으면 승인이 없는 것이다.
 
-**아직 없는 것은 모름이고 거절이다.** 허가를 읽는 코드(5단계)와 장부(2단계)가 없으므로 [LiveInputs](../../../src/roboframework/trading/live_guard.py#LiveInputs)의 `permit`(쓸 수 있는 허가)과 `bundle_since`(지금 묶음이나 정책의 첫 거래일)는 기본이 `None`을 준다. 명령줄에는 이것을 바꾸는 인자나 변수가 없다. 그래서 지금 실전으로 정한 `adopt`, `run`, `fills`는 `there is no live permit`으로 멈춘다(종료 코드 1, 증권사 연결을 만들지 않음, 결과 파일도 쓰지 않음). 이 셋은 [LiveGuard.permit_refusal](../../../src/roboframework/trading/live_guard.py#LiveGuard.permit_refusal)`(day)`을 먼저 본다. 허가가 있어도 실전 구현이 없어 다시 멈춘다([8.1](#81-정한-계좌)).
+**아직 없는 것은 모름이고 거절이다.** 허가를 읽는 코드가 없고(5단계) [실전 장부](EngineLive.md#61-장부의-코드)는 아직 이 자리에 잇지 않았으므로 [LiveInputs](../../../src/roboframework/trading/live_guard.py#LiveInputs)의 `permit`(쓸 수 있는 허가)과 `bundle_since`(지금 묶음이나 정책의 첫 거래일)는 기본이 `None`을 준다. 명령줄에는 이것을 바꾸는 인자나 변수가 없다. 그래서 지금 실전으로 정한 `adopt`, `run`, `fills`는 `there is no live permit`으로 멈춘다(종료 코드 1, 증권사 연결을 만들지 않음, 결과 파일도 쓰지 않음). 이 셋은 [LiveGuard.permit_refusal](../../../src/roboframework/trading/live_guard.py#LiveGuard.permit_refusal)`(day)`을 먼저 본다. 허가가 있어도 실전 구현이 없어 다시 멈춘다([8.1](#81-정한-계좌)).
 
-아직 보지 않는 것: 증권사의 오늘 주문 가운데 기록에 없는 것(5단계), 계좌의 확인값과 `account.json`(5단계), 목표의 묶음과 장부의 견줌(2단계), 스스로 잠그기(9단계). **허가를 읽는 코드를 넣는 단계는 앞의 셋을 함께 넣어야 한다.** 지금은 허가가 늘 없어 이 빈틈으로 주문이 나가지 않는다.
+아직 보지 않는 것: 증권사의 오늘 주문 가운데 기록에 없는 것(5단계), 계좌의 확인값과 `account.json`(5단계), 목표의 묶음과 장부의 견줌(장부를 읽는 코드는 있고, 허가를 읽는 단계에서 함께 잇는다), 스스로 잠그기(9단계). **허가를 읽는 코드를 넣는 단계는 앞의 셋을 함께 넣어야 한다.** 지금은 허가가 늘 없어 이 빈틈으로 주문이 나가지 않는다.
 
 ## 9. 명령
 
@@ -730,7 +733,7 @@ src/roboframework/trading/
 
 **묶음의 이름**([Bundle](../../../src/roboframework/trading/bundle_month.py#Bundle)). 1층의 `experiment_id`, 포트폴리오마다의 전략과 값(`choices`), 3층의 `rule`과 설정(`setting`)이다. 지문, 배운 길이, 포트폴리오의 이름표는 묶음을 가르지 않는다. 목표 파일에서 이름을 얻는 곳은 [read_bundle](../../../src/roboframework/trading/bundle_month.py#read_bundle) 하나다. [same_bundle](../../../src/roboframework/trading/bundle_month.py#same_bundle)`(one, other)`은 참·거짓·모름을 낸다. 포트폴리오를 모르면 모름이고, 3층의 설정은 둘 다 알면 설정으로 견준다(번호는 보지 않음). 하나라도 모르면 운용 시도의 번호가 같을 때만 같은 것이고 아니면 모름이다. 실험 쪽의 `Bundle.is_same`과 뜻이 다른 것은 하나, 배운 길이다. 시험한 길이로 돌아간 것은 묶음의 이름이 아니라 `one_bundle`이 가른다(닫힌 묶음이 길이만 바꿔 돌아오지 않게. 달은 똑같이 새로 센다). 새 칸이 없는 옛 파일에서는 모름과 뚜렷한 답이 갈리는 곳이 둘 있다. `rule_setting`만 없고 운용 시도의 번호가 같으면 여기서는 같은 묶음이고(그쪽은 모름), `choices`가 없는데 포트폴리오의 수가 다르면 여기서는 모름이다(그쪽은 다름). 두 칸은 함께 생겨 첫째는 실제 파일에 없고, 둘째는 어느 쪽이든 지켰음이 되지 않는다.
 
-**밖에서 받는 자리**([MonthSources](../../../src/roboframework/trading/bundle_month.py#MonthSources)). 주지 않으면 "모름"이고 부르다 실패해도 모름이라, 그런 달은 지켰음이 되지 않는다. 명령은 [month_sources](../../../src/roboframework/trading/bundle_sources.py#month_sources)로 앞의 셋을 실험 쪽([Experiments.md 5.7.2](Experiments.md#572-묶음의-자격을-날마다-보기)의 `read_bundle`, `judge_bundles`)에, `compare`를 두 묶음의 순수익 견줌([5.7.3](Experiments.md#573-두-묶음의-같은-날-순수익-견줌))에 잇는다(아래 "순수익의 견줌"). `live`는 아직 잇지 않았다. 실전 묶음이 없는 지금은 늘 "없음"이라 `compare`를 묻지 않는다.
+**밖에서 받는 자리**([MonthSources](../../../src/roboframework/trading/bundle_month.py#MonthSources)). 주지 않으면 "모름"이고 부르다 실패해도 모름이라, 그런 달은 지켰음이 되지 않는다. 명령은 [month_sources](../../../src/roboframework/trading/bundle_sources.py#month_sources)로 앞의 셋을 실험 쪽([Experiments.md 5.7.2](Experiments.md#572-묶음의-자격을-날마다-보기)의 `read_bundle`, `judge_bundles`)에, `compare`를 두 묶음의 순수익 견줌([5.7.3](Experiments.md#573-두-묶음의-같은-날-순수익-견줌))에 잇는다(아래 "순수익의 견줌"). `live`는 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`을 정했을 때만 [실전 장부](EngineLive.md#61-장부의-코드)에 잇는다. 정하지 않은 지금은 늘 "없음"이라 `compare`를 묻지 않는다.
 
 | 자리 | 답 | 만드는 쪽 |
 | --- | --- | --- |
@@ -738,13 +741,13 @@ src/roboframework/trading/
 | `setting` | 목표 파일에서 3층의 규칙이나 정책의 설정 | 목표 파일의 `allocation.rule_setting` |
 | `qualify` | 날마다의 목표 파일을 한꺼번에 받아 날마다의 [Qualification](../../../src/roboframework/trading/bundle_month.py#Qualification)(참·거짓·모름과 까닭). 1층이 바뀐 뒤 2층의 다시 보기가 끝났는지도 든다. 까닭은 `<층>:<이름>`이고, 모름이면 읽지 못한 쪽 `<층>:<source>`다 | 실험 쪽의 판정. 내용이 틀린 파일의 날만 모름이다 |
 | `compare` | [MonthQuestion](../../../src/roboframework/trading/bundle_month.py#MonthQuestion)(달, 실전 묶음, 새 묶음의 마지막으로 아는 날, 판정을 시작한 날)을 받아 [MonthComparison](../../../src/roboframework/trading/bundle_month.py#MonthComparison)(순수익이 실전 묶음보다 컸는가, 모르는 까닭, 두 순수익, 돌릴 명령) | 남은 답을 읽음. 굴리지 않는다 |
-| `live` | 달을 받아 **그달의** 실전 묶음. 없었으면 `None`이고 처음 들어가는 것이다. 모르면 예외를 낸다. 지난달을 지금의 실전 묶음으로 다시 세면 진 달이 달라질 수 있어 달마다 묻는다 | M7-T4([실전 장부](EngineLive.md#6-실전-장부)) |
+| `live` | 달을 받아 **그달의** 실전 묶음. 없었으면 `None`이고 처음 들어가는 것이다. 모르면 예외를 낸다. 지난달을 지금의 실전 묶음으로 다시 세면 진 달이 달라질 수 있어 달마다 묻는다 | [실전 장부](EngineLive.md#6-실전-장부). 물을 때마다 다시 읽는다 |
 
 **순수익의 견줌.** 두 계좌를 굴리는 데 실제 자료로 한 번에 129초, 메모리 3.5GB가 든다. 그래서 `bundle` 명령은 **굴리지 않고 남은 답만 읽는다.** 답이 없으면 모름(`no_answer`)이고, 사람이 돌릴 명령을 `comparison.command`에 말한다. 그 명령(`compare-returns`)이 답을 남기면 다음 `bundle status`가 읽는다.
 
 - **언제.** 판정을 시작하는 날(다음 달 첫 거래일)이 지난 뒤다. 그 앞에는 묻지 않는다(`not_over`). 지난달 마지막 날의 원주가가 그날에야 확정되기 때문이다.
 - **누구를.** 실전 묶음이 `first`, 새 묶음이 `second`다. 비기면 실전 묶음이다. 3층만 바뀐 달에는 조건 `net_return`의 답이고, 1층이나 2층이 바뀐 달에는 수치를 보이기만 한다. 실전 묶음이 없거나 그대로인 달에는 묻지 않는다.
-- **물음에 드는 값은 그달의 목표 파일에서 가져온다.** 1층의 시도 번호, 배운 길이, 포트폴리오, 3층의 설정, `roll_start`, `retrain_days`가 모두 새 묶음의 마지막으로 아는 날의 사본에 적힌 것이다. 아침의 목표와 다른 값을 설정으로 줄 수 없게 하기 위해서다. 연구 설정은 변수로 받고 두 목표 파일에 적힌 `settings_id`와 같아야 한다. 실전 묶음의 목표 파일은 [month_sources](../../../src/roboframework/trading/bundle_sources.py#month_sources)의 `live_targets`가 달을 받아 그 경로를 준다. **`live`와 함께 M7-T4가 잇는다.** 그 파일의 묶음이 `live`의 답과 같지 않으면 모름이다.
+- **물음에 드는 값은 그달의 목표 파일에서 가져온다.** 1층의 시도 번호, 배운 길이, 포트폴리오, 3층의 설정, `roll_start`, `retrain_days`가 모두 새 묶음의 마지막으로 아는 날의 사본에 적힌 것이다. 아침의 목표와 다른 값을 설정으로 줄 수 없게 하기 위해서다. 연구 설정은 변수로 받고 두 목표 파일에 적힌 `settings_id`와 같아야 한다. 실전 묶음의 목표 파일은 [month_sources](../../../src/roboframework/trading/bundle_sources.py#month_sources)의 `live_targets`가 달을 받아 그 경로를 준다. 정하지 않으면 [_live_targets](../../../src/roboframework/trading/bundle_sources.py#_live_targets)가 `ROBOFRAMEWORK_LIVE_TARGETS_DIR`의 그달 사본(`<날짜>.json`)을 늦은 날부터 보아 `live`의 답과 같은 묶음의 첫 파일을 낸다. 현금의 날과 다른 묶음의 날은 지나친다. 읽을 수 없거나, 묶음이 같은지 모르거나, `account`가 `live`가 아니거나, 이름과 적힌 날이 다른 사본을 만나면 앞날의 것으로 대신하지 않고 모름(`unknown`)이다. 읽은 파일의 묶음이 `live`의 답과 같지 않으면 모름이다.
 - **시도 수(`trial_count`)는 판정을 시작할 때의 값 하나다**([EngineRetrain.md 5.3](EngineRetrain.md#53-판정)). 다음 달 첫 거래일 18:10까지 시작한 시도의 수를 시도 기록에서 센다(제안을 적다가 멈춘 것은 뺌). 기록은 지우지 않으므로 언제 다시 세어도 같은 수라 따로 저장하지 않는다. 말해 주는 명령에 이 수를 넣고, 다른 수로 셈한 답은 받지 않는다(`trial_count_differs`). 그때는 사람이 그 답 파일을 다른 곳으로 옮기고 말해 준 명령을 돌린다. 수가 정해져 있으므로 다시 셈해도 고를 여지가 없다.
 - **거절은 모름이고 까닭은 `net_return`의 까닭에 든다.** 명령이 굴리다 거절한 것(`learned_days`, `not_final` 등)은 남지 않으므로 `bundle status`에는 `no_answer`로 보이고, 까닭은 그 명령의 출력(종료 4)에 있다.
 
@@ -753,14 +756,14 @@ src/roboframework/trading/
 | `no_answer` | 아직 셈하지 않음. `command`를 돌린다 |
 | `unknown_bundle`, `missing_data`, `failed` 등 | 실험 쪽의 거절([5.7.3](Experiments.md#573-두-묶음의-같은-날-순수익-견줌)의 표). 읽을 수 없는 답 파일은 `failed`다. 글은 `comparison.message`에 있다 |
 | `trial_count_differs` | 판정을 시작할 때와 다른 시도 수로 셈한 답 |
-| `not_set` | 답의 폴더, 연구 설정, 시도 기록 가운데 주지 않은 변수가 있음(이름은 `message`에). 다시 배운 정책의 묶음인데 `ROBOFRAMEWORK_POLICY_POINTER`가 없음 |
+| `not_set` | 답의 폴더, 연구 설정, 시도 기록 가운데 주지 않은 변수가 있음(이름은 `message`에). 다시 배운 정책의 묶음인데 새 묶음은 `ROBOFRAMEWORK_POLICY_POINTER`가, 실전 묶음은 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`가 없음. 실전 장부는 있는데 `ROBOFRAMEWORK_LIVE_TARGETS_DIR`이 없음 |
 | `policy_gone` | 다시 배운 정책의 폴더가 이미 지워졌음 |
 | `no_live_targets`, `live_targets_differ` | 실전 묶음의 목표 파일을 모르거나, 그 묶음이 `live`의 답과 같지 않음 |
 | `settings_differ`, `roll_differs` | 연구 설정이 목표 파일의 것과 다르거나, 두 목표 파일의 `roll_start`나 `retrain_days`가 다르거나 적혀 있지 않음 |
 | `unknown` | 그 밖의 실패(깨진 시도 기록 등). `message`에 하던 일, 파일, 예외의 종류가 있다 |
 
 - **수익 수치는 `bundle status`의 `comparison`에만 보인다**: `is_larger`, `first_return`(실전), `second_return`(새 묶음), `difference`, `luck_width`(우연의 폭), `days`(견준 날 수), `trial_count`, 그리고 `reason`, `message`, `command`. 묻지 않은 달은 `null`이다. 조건의 까닭, 굳힌 줄, 표시 파일에는 수치를 적지 않는다. 답의 폴더는 에이전트에게 넘기지 않는다. 그 변수가 있으면 에이전트의 실행기가 시작하지 않는다([EngineAgents.md 13.2](EngineAgents.md#132-폴더와-환경)).
-- **다시 배운 정책은 그 정책의 폴더로 견준다.** 목표 파일의 `allocation.source`가 `deployed`면([EngineRetrain.md 3.5](EngineRetrain.md#35-자리와-가리키는-파일)) `ROBOFRAMEWORK_POLICY_POINTER`(`live/` 폴더) 아래 `policies/<deployed.policy>`를 견줌(`first_policy`, `second_policy`)과 돌릴 명령(`--first-policy`, `--second-policy`)에 넘긴다. 운용 시도의 정책으로 대신 굴리지 않는다. 폴더 이름이 밖을 가리키면 `unknown`이다. 그 폴더에는 지금 것과 앞 것만 남으므로 오래된 달은 `policy_gone`일 수 있다. 읽기만 한다.
+- **다시 배운 정책은 그 정책의 폴더로 견준다.** 목표 파일의 `allocation.source`가 `deployed`면([EngineRetrain.md 3.5](EngineRetrain.md#35-자리와-가리키는-파일)) 새 묶음은 `ROBOFRAMEWORK_POLICY_POINTER`(모의의 `live/` 폴더), 실전 묶음은 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`(실전의 `live-account/` 폴더) 아래 `policies/<deployed.policy>`를 견줌(`first_policy`, `second_policy`)과 돌릴 명령(`--first-policy`, `--second-policy`)에 넘긴다. 운용 시도의 정책으로 대신 굴리지 않는다. 폴더 이름이 밖을 가리키면 `unknown`이다. 그 폴더에는 지금 것과 앞 것만 남으므로 오래된 달은 `policy_gone`일 수 있다. 읽기만 한다.
 
 **사용자에게 묻는 셋(R79)은 상수 셋이다.** 7.4의 표의 지금 값이고, 답이 다르면 그 표와 이 셋만 바꾼다.
 
@@ -846,8 +849,12 @@ src/roboframework/trading/
 | `ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR` | 순수익 견줌의 답. 시도 기록, 운용 시도 기록, 장부, 목표와 모델, 에이전트, 계좌의 폴더와 떨어져 있어야 한다 | 순수익이 모름(`not_set`) |
 | `ROBOFRAMEWORK_RESEARCH_SETTINGS` | 연구 설정 파일. 아침의 목표가 쓰는 것 | 같음 |
 | `ROBOFRAMEWORK_POLICY_POINTER` | 다시 배운 정책의 `live/` 폴더. 아침의 목표에 주는 것과 같다 | 다시 배운 정책의 묶음만 `not_set` |
+| `ROBOFRAMEWORK_LIVE_LEDGER_DIR` | [실전 장부](EngineLive.md#6-실전-장부)의 폴더 | 실전이 없는 것. 정했는데 장부를 읽을 수 없으면 `live`가 모름 |
+| `ROBOFRAMEWORK_LIVE_TARGETS_DIR` | 실전 매매가 주문에 쓴 목표의 사본(`<실전 계좌 폴더>/service/targets`) | 순수익이 모름(`not_set`) |
+| `ROBOFRAMEWORK_LIVE_POLICY_POINTER` | 다시 배운 정책의 실전 쪽 폴더 `live-account/` | 실전 묶음이 다시 배운 정책일 때만 `not_set` |
 | `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_TARGETS_MODELS_DIR` | 시세, 아침의 목표와 모델. 열지 않고 돌릴 명령에 적거나 답의 폴더와 떨어졌는지 볼 때만 쓴다 | 명령에 채울 자리(`<시세 폴더>`)로 남음. 목표는 시도 기록 옆의 `targets` |
 
+- 실전의 세 변수는 읽기만 하는 폴더다. 절대 경로가 아니거나, 장부 없이 나머지만 정했으면 2로 끝난다. 답의 폴더는 이 셋과도 겹치지 않아야 한다.
 - 시도 기록과 장부의 자리가 절대 경로가 아니면 2로 끝난다. 답의 폴더, 연구 설정, 시도 기록을 모두 주어 순수익을 견줄 때는 답, 연구 설정, 목표, 모델, 에이전트의 자리도 절대 경로여야 하고, 연구 설정 파일을 읽을 수 없거나 답의 폴더가 다른 폴더와 겹쳐도 2다. 하나라도 주지 않아 견주지 않을 때는 이 변수들이 명령을 막지 않는다. 시세와 휴장일의 자리는 말해 주는 명령에만 쓰므로 상대 경로면 지금 폴더에서 본 절대 경로로 적는다. 읽기만 한다.
 - [bundle_sources](../../../src/roboframework/trading/bundle_sources.py)와 `roboframework.experiments`는 `bundle` 명령이 부를 때만 올린다. 매매 회차와 매매 서비스는 올리지 않는다.
 - 지금의 모의 계좌(시도 33, 운용 시도 3)는 장부가 비어 있어도 자격 없음(`not_accepted`, `not_full_history`)이다.
@@ -886,6 +893,7 @@ src/roboframework/trading/
 | --- | --- |
 | [trading/test_journal](../../../tests/unit/roboframework/trading/test_journal.py) | [3. 주문 기록](#3-주문-기록): 줄 쓰기·읽기와 바꾸기, 잠금, 망가진 줄·끊긴 마지막 줄, 아는 계좌·기준 평가액·하루 시작 평가액·하루 손실의 기준·오늘 주문 금액의 계산, 평가액이 깨진 줄, 경로 검사 |
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
+| [trading/test_live_ledger](../../../tests/unit/roboframework/trading/test_live_ledger.py) | [실전 장부](EngineLive.md#61-장부의-코드): 줄마다 끊기, 자르기(끝의 `length`도), 한 바이트 바꾸기, 해시를 다시 셈한 바꾸기, 머리 파일이 없거나 옛것, 쓰다 끊긴 것과 맞추기, 달마다의 답의 표, 적지 않는 줄, 가리키는 파일의 견줌, 묶음의 한 달에 이어 굳힘, 실전 목표의 사본 고르기, 실전 쪽 정책의 폴더, 변수를 빠뜨림 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
 | [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
