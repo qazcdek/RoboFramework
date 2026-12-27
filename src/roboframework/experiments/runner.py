@@ -30,6 +30,7 @@ from roboframework.backtest import (
     combine_predictions,
     compare_predictions,
     compare_strategies,
+    find_alpha_period,
     make_portfolio_strategies,
     make_recipe,
     open_prediction_period,
@@ -181,6 +182,7 @@ class ExperimentRunner:
         allocations: ExperimentJournal | None = None,
         early_data: Mapping[str, object] | None = None,
         tool_columns_dir: str | os.PathLike[str] | None = None,
+        trading_days: Callable[[], Sequence[date]] | None = None,
     ) -> None:
         if early_data is not None and not isinstance(early_data, Mapping):
             raise TypeError(f"early_data must be a mapping, got {type(early_data).__name__}")
@@ -204,6 +206,7 @@ class ExperimentRunner:
         self._screenings = screenings
         self._require_indexes = require_indexes
         self._require_external = require_external
+        self._trading_days = trading_days
         self._journal = journal
         self._settings = settings
         self._load_data = load_data
@@ -317,7 +320,9 @@ class ExperimentRunner:
         # 부르는 쪽이 준 것은 그 뒤에 더한다.
         definitions = merge_references(self._screenings.reference_definitions(), given, request)
         # 풀에 적힌 열은 넣은 때의 파일이다. 같은 계산의 가장 새 파일로 바꾼다.
-        definitions = newest_columns(self._tool_columns_dir, request.alphas, definitions)
+        definitions = newest_columns(
+            self._tool_columns_dir, request.alphas, definitions, partial(self._screening_days, request, started_at)
+        )
         self._check_tool_columns(screening_features((), definitions))
         number = self._screenings.begin(
             request,
@@ -350,6 +355,17 @@ class ExperimentRunner:
     def _check_tool_columns(self, features: Sequence[PartChoice]) -> None:
         """통계량이 읽는 열의 파일이 없거나 내용이 다르면 시도로 세기 전에 ToolColumnError를 낸다."""
         read_tool_columns(self._tool_columns_dir, features)
+
+    def _screening_days(self, request: ScreeningRequest, started_at: datetime) -> Sequence[date]:
+        """검사 기간의 거래일. 날이 모자라 기간이 없으면 비어 있고, 그 까닭은 검사가 적는다."""
+        days = self._load_data().trading_days() if self._trading_days is None else self._trading_days()
+        try:
+            period = find_alpha_period(
+                days, as_of=_korean_day(started_at), alphas=request.alphas, target=request.target, settings=self._settings
+            )
+        except ValueError:
+            return ()
+        return [day for day in days if period.first_day <= day <= period.last_day]
 
     def _check_indexes(self, names: Sequence[str]) -> None:
         """실험이 쓰는 지수의 종가가 없으면 시도로 세기 전에 MissingIndexError를 낸다."""

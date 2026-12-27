@@ -20,6 +20,7 @@ from roboframework.backtest import (
     PastMarketData,
     StoredDailyMarketData,
     run_backtest,
+    stored_trading_days,
 )
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.storage import (
@@ -186,6 +187,7 @@ class TestValues:
         _store(tmp_path, {OTHER: FLAT[:2]}, days=days, rates={days[1]: "1.5"})
 
         assert StoredDailyMarketData(tmp_path, end=END).trading_days() == days[1:]
+        assert stored_trading_days(tmp_path, end=END) == tuple(days[1:])
         with pytest.raises(ValueError):
             StoredDailyMarketData(tmp_path, start=date(2020, 1, 1), end=END)
 
