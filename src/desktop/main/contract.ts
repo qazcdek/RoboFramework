@@ -472,7 +472,12 @@ export interface CurrentModels {
     why?: string | null;
     attempt?: AttemptItem | null;
   } | null;
-  allocation?: (Record<string, unknown> & { why?: string | null; attempt?: AttemptItem | null }) | null;
+  allocation?: (Record<string, unknown> & {
+    why?: string | null;
+    attempt?: AttemptItem | null;
+    source?: string | null;
+    deployed?: { month?: string | null; training_end?: string | null; changed_at?: string | null } | null;
+  }) | null;
   configured_allocation?: Num;
   allocation_mismatch?: boolean | null;
 }
