@@ -167,10 +167,30 @@ def test_a_met_month_enters_and_leaves(live, capsys) -> None:
     shown = "".join(capsys.readouterr())
     assert "현금으로 바꿨다" in shown and "sell)는 만들지 못했다" in shown and "5432" not in shown
     assert live.state() == (["opened", "planned", "entered", "planned", "entered"], "cash", True)
-    # 다시 쳐도 줄이 늘지 않는다. 물러난 달의 묶음은 같은 달로 다시 들어오지 않는다.
+    # 다시 쳐도 줄이 늘지 않는다. 물러난 것은 되돌리기로 다시 들어오지 않는다.
     assert live.leave(at=NOON) == 1 and len(live.state()[0]) == 5
     assert live.run("rollback") == 1
     assert live.run("repair") == 0 and "고칠 것이 없다" in capsys.readouterr().out
+
+
+def test_a_left_bundle_enters_again_by_the_same_month(live, capsys) -> None:
+    """물러난 뒤에는 다시 처음 묶음이라, 처음으로 센 같은 달을 근거로 다시 넣을 수 있다. 팔기만 하는 허가로는 안 되고 조건은 다시 본다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    assert live.enter() == 0 and live.leave() == 1 and live.state()[1:] == ("cash", True)
+    live.permit(PermitLevel.SELL)
+    capsys.readouterr()
+    assert live.enter(at=NEXT) == 1 and "live permit을 먼저" in capsys.readouterr().out
+    live.permit()
+    live.asked["qualify"] = _answer(False, "gone")
+    assert live.enter(at=NEXT) == 1 and "지금의 판으로" in capsys.readouterr().out
+    assert live.state()[1:] == ("cash", True)
+    live.asked["qualify"] = _answer(True)
+    assert live.enter(at=NEXT) == 0 and live.state()[1:] == (EXP1, True)
+    change = live_ledger.read_ledger(live.ledger).current
+    assert (change.month, change.first_day) == (MONTH, date(2027, 4, 7))
+    assert live.run("rollback", at=NEXT) == 1 and "앞이 현금이다" in capsys.readouterr().out
 
 
 def test_selling_starts_after_the_ledger_is_cash(live, monkeypatch, capsys) -> None:
@@ -387,6 +407,84 @@ def test_a_torn_line_is_repaired(live) -> None:
     assert file.read_bytes().startswith(whole) and live.state()[1] == "cash"
     file.write_bytes(file.read_bytes().replace(b"planned", b"plannex", 1))
     assert live.run("repair") == 1 and live.leave() == 1
+
+
+def test_a_mended_ledger_says_what_is_held(live, capsys) -> None:
+    """끊긴 줄을 버린 repair는 지금 든 것을 말하고, 묶음이면 물러나던 때의 할 일도 말한다. 버릴 것이 없으면 말하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    file = live.ledger / "bundles.jsonl"
+
+    def mended() -> tuple[int, str]:
+        with file.open("ab") as stream:
+            stream.write(b'{"at"')
+        capsys.readouterr()
+        return live.run("repair"), capsys.readouterr().out
+
+    code, shown = mended()
+    assert code == 0 and "든 묶음은 없다" in shown and "live leave" not in shown
+    _put(live, EXP1)
+    code, shown = mended()
+    assert code == 0 and "맞췄다" in shown and f"2027-04-07부터의 묶음(1층 {EXP1[:12]})" in shown
+    assert "물러나던 중이었으면 live leave를 다시 친다" in shown
+    assert live.run("repair") == 0 and "고칠 것이 없다" in (shown := capsys.readouterr().out) and "live leave" not in shown
+    pointer = live.pointer / "current.json"
+    content = pointer.read_bytes()
+    pointer.unlink()
+    code, shown = mended()
+    assert code == 1 and "부터의 묶음(" in shown and "장부의 지금 것이 아니다" in shown
+    pointer.symlink_to(live.holidays)
+    code, shown = mended()
+    assert code == 1 and "맞췄다" in shown and "열 수 없어" in shown
+    pointer.unlink()
+    pointer.write_bytes(content)
+    live.leave()
+    code, shown = mended()
+    assert code == 0 and "든 것은 현금이다" in shown and "live leave" not in shown
+
+
+@pytest.mark.parametrize("bad", ["link", "read", "write"])
+def test_leaving_names_the_pointer_to_fix(live, capsys, bad: str) -> None:
+    """가리키는 파일이 링크이거나 읽거나 쓸 수 없으면, 처음에도 다시 쳐도 그 파일을 먼저 고치라고 하고 /halt를 말한다. 고치면 물러난다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    if bad != "link" and os.geteuid() == 0:
+        pytest.skip("root reads and writes everything")
+    _put(live, EXP1)
+    file = live.pointer / "current.json"
+    content = file.read_bytes()
+    if bad == "link":
+        file.unlink()
+        file.symlink_to(live.holidays)
+    elif bad == "read":
+        file.chmod(0)
+    else:
+        live.pointer.chmod(0o500)
+    for _ in range(2):
+        capsys.readouterr()
+        code, shown = live.leave(), capsys.readouterr().out
+        assert code == 1 and live.state()[1] == "unknown"
+        assert f"({file})을 먼저 고치고" in shown and "live leave를 다시 친다" in shown and "/halt" in shown
+    live.pointer.chmod(0o700)
+    if bad == "link":
+        file.unlink()
+        file.write_bytes(content)
+    file.chmod(0o600)
+    assert live.leave() == 1 and live.state()[1:] == ("cash", True)
+
+
+def test_leaving_cut_by_the_morning_says_when(live) -> None:
+    """바꾸는 사이에 07:00이 되면 파일 탓이 아니므로 18:00 뒤에 다시 치라고 한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    _put(live, EXP1)
+    times = iter([datetime(2027, 4, 5, 21, 59, 59, tzinfo=UTC)] * 2)
+    place = dataclasses.replace(live_change.open_desk(live.env, lambda: NIGHT), clock=lambda: next(times, NOON))
+    with pytest.raises(live_change.NotChanged, match="18:00 뒤에 live leave를 다시 친다"):
+        live_change.leave(place, "그만")
 
 
 def test_leaving_by_day_waits_for_the_evening(live, capsys) -> None:

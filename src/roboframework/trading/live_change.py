@@ -64,6 +64,10 @@ class NotChanged(Exception):
     """
 
 
+class _CannotOpen(NotChanged):
+    """가리키는 파일이 있는데 열 수 없다."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LiveDesk:
     """바꿀 자리들과 시계. 시계는 부를 때마다 지금을 낸다.
@@ -166,14 +170,17 @@ def leave(desk: LiveDesk, reason: str) -> bool:
     """
     with _alone(desk):
         repair_ledger(desk.ledger)
-        ledger = _settled(desk)
-        if ledger.pending is None:
-            current = ledger.current
-            if current is None:
-                raise NotChanged("실전에 넣은 묶음이 없어 물러날 것이 없다")
-            if current.bundle is None and _is_placed(desk, current):
-                _forget_request(desk)
-                return True
+        try:
+            ledger = _settled(desk)
+            current = None if ledger.pending is not None else ledger.current
+            is_cash = current is not None and current.bundle is None and _is_placed(desk, current)
+        except _CannotOpen as error:
+            raise NotChanged(f"{error}. {_fix_pointer(desk)}") from None
+        if ledger.pending is None and current is None:
+            raise NotChanged("실전에 넣은 묶음이 없어 물러날 것이 없다")
+        if is_cash:
+            _forget_request(desk)
+            return True
         if _is_closed(desk.clock()):
             document = {**_REQUEST_FORMAT, "at": desk.clock().isoformat(), "reason": reason}
             write_own_file(desk.ledger, LEAVE_REQUEST_FILE, document, is_replacing=True)
@@ -212,16 +219,23 @@ def repair(desk: LiveDesk) -> str:
     """
     with _alone(desk):
         done = ["쓰다 끊긴 줄을 맞췄다"] if repair_ledger(desk.ledger) else []
+        is_mended = bool(done)
         pending = read_ledger(desk.ledger).pending
-        ledger = _settled(desk)
-        if ledger.pending is not None:
-            _go_to_cash(desk, ledger.pending.reason or "live repair")
-            return "; ".join([*done, "현금을 다시 넣어 물러나기를 끝맺었다"])
-        current = ledger.current
+        try:
+            ledger = _settled(desk)
+            if ledger.pending is not None:
+                _go_to_cash(desk, ledger.pending.reason or "live repair")
+                return "; ".join([*done, "현금을 다시 넣어 물러나기를 끝맺었다"])
+            current = ledger.current
+            is_placed = current is None or _is_placed(desk, current)
+        except NotChanged as error:
+            raise NotChanged("; ".join([*done, str(error)])) from None
         if pending is not None:
             is_entered = current is not None and current.number == pending.number
             done.append("끊긴 바꾸기를 끝맺었다(entered)" if is_entered else "바꾸지 못한 것을 그만두었다(cancelled)")
-        if current is not None and not _is_placed(desk, current):
+        if is_mended:
+            done.append(_held(current))
+        if not is_placed:
             raise NotChanged(
                 "; ".join([*done, "가리키는 파일이 장부의 지금 것이 아니다. 백업에서 셋을 함께 되살리거나 live leave를 친다"])
             )
@@ -263,10 +277,30 @@ def _change(
     return planned
 
 
+def _held(current: LiveChange | None) -> str:
+    """쓰다 끊긴 줄을 맞춘 뒤 지금 실전에 든 것. 버린 줄이 무엇이었는지는 모르므로 묶음이면 물러나던 때의 할 일도 말한다."""
+    if current is None:
+        return "지금 실전에 든 묶음은 없다"
+    if current.bundle is None:
+        return "지금 실전에 든 것은 현금이다"
+    return (
+        f"지금 실전에 든 것은 {current.first_day}부터의 묶음(1층 {current.bundle.experiment_id[:12]})이다. "
+        "물러나던 중이었으면 live leave를 다시 친다"
+    )
+
+
+def _fix_pointer(desk: LiveDesk) -> str:
+    return (
+        f"가리키는 파일({desk.pointer / _POINTER_FILE})을 먼저 고치고(링크인지, 읽고 쓸 수 있는지, 디스크가 찼는지 본다) "
+        "live leave를 다시 친다. 지금 멈추려면 텔레그램으로 /halt를 보낸다"
+    )
+
+
 def _give_up(desk: LiveDesk, planned: LiveChange, error: Exception) -> NoReturn:
     told = f"가리키는 파일을 바꾸지 못했다({type(error).__name__}: {error})"
     if planned.bundle is None:
-        raise NotChanged(f"{told}. 물러나기가 끝나지 않아 주문하지 않는다. live leave를 다시 친다") from error
+        after = "18:00 뒤에 live leave를 다시 친다" if _is_closed(desk.clock()) else _fix_pointer(desk)
+        raise NotChanged(f"{told}. 물러나기가 끝나지 않아 주문하지 않는다. {after}") from error
     if _is_placed(desk, planned):
         raise NotChanged(f"{told}. 새 파일이 남아 있어 끝맺지 않았다. live repair를 친다") from error
     cancel_change(desk.ledger, planned.number, reason=f"the pointer was not changed: {type(error).__name__}", at=desk.clock())
@@ -322,7 +356,7 @@ def _is_placed(desk: LiveDesk, change: LiveChange) -> bool:
     try:
         document = _read_pointer(path)
     except OSError as error:
-        raise NotChanged(f"가리키는 파일을 열 수 없어 끝맺지 못한다: {type(error).__name__}") from None
+        raise _CannotOpen(f"가리키는 파일을 열 수 없어 끝맺지 못한다: {type(error).__name__}") from None
     return document is not None and change.is_pointer(document)
 
 
