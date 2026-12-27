@@ -472,7 +472,7 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
 
 ### 5.5 한국투자증권 모의투자 계좌
 
-[KisPaperBroker](../../../src/roboframework/broker/kis.py#KisPaperBroker)는 한국투자증권 모의투자 계좌 하나에 연결하는 `BrokerClient`다. [roboframework.broker.kis](../../../src/roboframework/broker/kis.py)에 있다. 주문과 잔고 API는 모의투자 키와 계좌로만 부른다(S43). 그래서 실전 계좌로 가는 길을 두지 않고 `mode`는 늘 `PAPER`다. 토큰, 호출 간격, 응답 검사, 다시 부르기는 시세 쪽의 [KisSession](#612-http와-호출-간격)을 모의 환경으로 만들어 그대로 쓴다.
+[KisPaperBroker](../../../src/roboframework/broker/kis.py#KisPaperBroker)는 한국투자증권 모의투자 계좌 하나에 연결하는 `BrokerClient`다. [roboframework.broker.kis](../../../src/roboframework/broker/kis.py)에 있다. 주문과 잔고 API는 모의투자 키와 계좌로만 부른다(S79). 그래서 실전 계좌로 가는 길을 두지 않고 `mode`는 늘 `PAPER`다. 토큰, 호출 간격, 응답 검사, 다시 부르기는 시세 쪽의 [KisSession](#612-http와-호출-간격)을 모의 환경으로 만들어 그대로 쓴다.
 
 #### 5.5.1 만들기
 
@@ -1277,7 +1277,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | `TRADE` | `H0STCNT0`(국내주식 실시간체결가, KRX) | 종목 코드 6자리 | 된다 |
 | `INDEX` | `H0UPCNT0`(국내지수 실시간체결) | 업종 코드([KisIndexSeries](#6111-지수-일별-종가)의 `code`, KOSPI `0001`, KOSPI200 `2001`) | 모의투자 미지원 |
 
-- 주문과 체결통보(`H0STCNI0`, 모의 `H0STCNI9`)는 이 목록에 없으므로 실전 키로도 모의 키로도 등록할 길이 없다(S43). 체결통보는 AES256-CBC로 암호화되어 오고(첫 칸이 `1`), 열쇠와 IV는 등록 응답의 `body.output.key`, `body.output.iv`, 본문은 Base64라고 공식 문서와 [다른 사람의 글](https://algolab.co.kr/blog/kis-api-websocket-realtime-quote-2026)이 적었다. 이 모듈은 풀지 않는다. 암호화된 시세가 오면 경고 로그만 남기고 버린다.
+- 주문과 체결통보(`H0STCNI0`, 모의 `H0STCNI9`)는 이 목록에 없으므로 실전 키로도 모의 키로도 등록할 길이 없다(S79). 체결통보는 AES256-CBC로 암호화되어 오고(첫 칸이 `1`), 열쇠와 IV는 등록 응답의 `body.output.key`, `body.output.iv`, 본문은 Base64라고 공식 문서와 [다른 사람의 글](https://algolab.co.kr/blog/kis-api-websocket-realtime-quote-2026)이 적었다. 이 모듈은 풀지 않는다. 암호화된 시세가 오면 경고 로그만 남기고 버린다.
 - 모의 환경에서 `INDEX`를 등록하려 하면 연결 전에 `UnsupportedRequestError`다.
 
 #### 6.4.2 만들기
@@ -1998,8 +1998,8 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 | --- | --- | --- | --- |
 | `broker` | `text` | 영문 소문자·숫자·`_` 20자 이하, 기본 `kis` | 증권사 구현 |
 | `mode` | `text` | `paper`, `live` | 계좌 조회의 `mode`([주문 기록 3.2](EngineTrading.md#32-줄-형식)) |
-| `alias` | `text` | 1~40자, 숫자가 여섯 자리 넘게 이어지지 않음, 사용자 안에서 겹치지 않음 | 사용자가 정한 이름. 긴 숫자를 막는 것은 계좌번호 원문이 별칭으로 들어가지 않게 하기 위해서다(S43). 다섯 자리까지는 된다. |
-| `account_suffix` | `text` | 숫자 2~4자리 또는 비움 | 계좌번호의 끝 몇 자리. 계좌번호 원문은 넣지 않는다(S43). 실전 계좌는 비워 두기를 권한다. |
+| `alias` | `text` | 1~40자, 숫자가 여섯 자리 넘게 이어지지 않음, 사용자 안에서 겹치지 않음 | 사용자가 정한 이름. 긴 숫자를 막는 것은 계좌번호 원문이 별칭으로 들어가지 않게 하기 위해서다(S79). 다섯 자리까지는 된다. |
+| `account_suffix` | `text` | 숫자 2~4자리 또는 비움 | 계좌번호의 끝 몇 자리. 계좌번호 원문은 넣지 않는다(S79). 실전 계좌는 비워 두기를 권한다. |
 
 **`trading_runs`**: 하루 주문 한 회([6절](EngineTrading.md#6-하루-주문-한-회)). `(account_id, run_id)`가 겹치지 않는다.
 

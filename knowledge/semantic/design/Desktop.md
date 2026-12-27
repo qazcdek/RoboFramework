@@ -46,7 +46,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - **토큰은 주 프로세스만 안다.** 주 프로세스가 엔진의 토큰 파일을 읽어 요청 헤더에 넣고, 화면에는 응답의 자료만 넘긴다. 화면이 받는 값(4.2의 `DashboardResult`, `StopResult`)에는 토큰도 토큰 파일 경로도 없다. 화면은 엔진 주소를 모르고 HTTP를 직접 부르지 않는다(콘텐츠 보안 정책도 막는다).
 - 화면과 주 프로세스는 IPC 채널로만 말한다: `dashboard:load`(인자 없음)와 `safety:stop`(정지 까닭 글 하나), 회원 계정의 `auth:session`, `auth:sign-in`·`auth:sign-up`(이메일과 비밀번호), `auth:sign-out`, 키 관리의 `keys:list`, `keys:set`(이름과 값), `keys:delete`(이름), 모델 관리의 `models:current`, `models:list`(종류), `models:show`(종류와 번호), 시작 화면의 `engine:status`, `engine:start`, `engine:recheck`, `setup:check`(넷 다 인자 없음). 채널 이름은 [contract.ts](../../../src/desktop/main/contract.ts)의 `CHANNELS`, `AUTH_CHANNELS`, `KEY_CHANNELS`, `MODEL_CHANNELS`, `LAUNCH_CHANNELS`에 있다.
-- **비밀번호는 입력 칸과 그 요청에만 있다.** 화면은 보내기 전에 입력 칸을 비우고, 주 프로세스는 받은 비밀번호를 엔진 요청의 본문에 넣기만 한다. 로그, 오류 글, 결과, 화면 상태, 브라우저 저장소(`localStorage` 등)에 넣지 않는다(S43). 엔진이 돌려주는 이메일은 가린 것(`a***@example.com`)이다. **키 값도 같은 규칙이다.** 넣기·바꾸기의 입력 칸과 그 요청에만 있고, 엔진의 어떤 응답에도 값이 없다(일부, 가린 모양, 길이도 없다).
+- **비밀번호는 입력 칸과 그 요청에만 있다.** 화면은 보내기 전에 입력 칸을 비우고, 주 프로세스는 받은 비밀번호를 엔진 요청의 본문에 넣기만 한다. 로그, 오류 글, 결과, 화면 상태, 브라우저 저장소(`localStorage` 등)에 넣지 않는다(S79). 엔진이 돌려주는 이메일은 가린 것(`a***@example.com`)이다. **키 값도 같은 규칙이다.** 넣기·바꾸기의 입력 칸과 그 요청에만 있고, 엔진의 어떤 응답에도 값이 없다(일부, 가린 모양, 길이도 없다).
 
 - 화면은 격리한다. 창의 `webPreferences`는 `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`다. 화면 코드가 Node.js와 파일 시스템에 직접 닿지 못하게 하기 위해서다.
 - 화면은 빌드 결과 파일(`out/desktop/renderer/index.html`)을 `file://`로 읽는다. 그래서 화면 빌드의 `base`는 상대 경로 `./`다.
@@ -149,7 +149,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): `GET /v1/keys`, `PUT /v1/keys/{name}`(본문 `{"value"}`), `DELETE /v1/keys/{name}`(본문 없음)을 토큰과 함께 부른다. 이름은 URL 인코딩한다. 제한 시간은 읽기와 같은 5초이고 다시 보내지 않는다. `reaches`의 줄 가운데 모양이 틀린 것은 버린다.
 - IPC([registerKeyHandlers](../../../src/desktop/main/ipc.ts#registerKeyHandlers)`(ipcMain, source, appUrl)`): 세 채널을 등록한다. 앱의 화면 주소에서 온 요청만 받는다. 이름이 `KEY_NAMES`에 없으면 엔진을 부르지 않고 `unknown_key`, 값이 빈 글이 아닌 4,096자 이하의 글이 아니면 `bad_value`로 답한다(모양의 나머지 검사는 엔진이 한다). 예외는 잡아서 목록은 `bad_response` 실패로, 나머지는 `code: "bad_response"`로 바꾼다. 예외의 글은 넘기지 않는다(값이 섞일 수 있다).
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.keys`가 있으면 세 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
-- 실전 주문을 켜는 함수, 채널, 단추는 없다(엔진 API에도 없다, S43).
+- 실전 주문을 켜는 함수, 채널, 단추는 없다(엔진 API에도 없다, S79).
 
 ### 4.8 모델 관리
 

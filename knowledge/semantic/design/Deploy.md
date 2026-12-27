@@ -187,7 +187,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 | --- | --- | --- | --- |
 | 수집(`collection`) | `KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`, `DART_API_KEY`(공시 수집. 없으면 기본값으로 켠 공시만 꺼진다, 8.1절) | `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json` | [compose.collection.secrets.yaml](../../../deploy/compose.collection.secrets.yaml) |
 | 매매(`trading`) | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO`, `SUPABASE_PUBLISHABLE_KEY`(투자 이력 올리기, 13.8. 없으면 올리기만 실패한다), `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`(저절로 다시 로그인하기, 13.9. 없으면 로그인이 풀렸을 때 `check-session`이 `needs_password`를 내고 텔레그램으로 사람이 할 일을 알린다. 매매는 그대로다) | `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-trading.json` | [compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) |
-| 실시간 호가(`realtime`) | `KIS_APP_KEY`, `KIS_APP_SECRET`(실전 키, 시세만 받는다. S43), 모의 세션을 켜면 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `ROBOFRAMEWORK_REALTIME_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-realtime.json` | [compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) |
+| 실시간 호가(`realtime`) | `KIS_APP_KEY`, `KIS_APP_SECRET`(실전 키, 시세만 받는다. S79), 모의 세션을 켜면 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `ROBOFRAMEWORK_REALTIME_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-realtime.json` | [compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) |
 | 텔레그램 봇(`telegram`) | `TELEGRAM_BOT_TOKEN` | `ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-telegram.json` | 같음 |
 | 피드백(`feedback`, 켤 때만) | `GEMINI_API_KEY`(유료 LLM 키 하나. 증권사 키와 텔레그램 토큰은 넣지 않는다) | `ROBOFRAMEWORK_FEEDBACK_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-feedback.json` | [compose.trading.feedback.yaml](../../../deploy/compose.trading.feedback.yaml)(13.12) |
 | 목표(`targets`) | 없음(붙이지 않음) | | |
@@ -1116,7 +1116,7 @@ docker compose --env-file .env -f deploy/compose.homework.yaml exec homework pyt
 
 ## 13. 매매 서비스
 
-매매 서비스는 거래일마다 아침에 목표 서비스가 만든 그날의 목표를 받아, 처음 몇 거래일은 텔레그램으로 사람의 승인을 받은 뒤, 장이 열리면 한국투자증권 **모의투자** 계좌로 하루 한 회 주문한다(S43, S48, S49, S50). 목표를 만드는 일은 **목표 서비스**([13.7절](#137-목표-서비스))가 실험 명령(`python -m roboframework.experiments targets`, [실험 설계 5.6절](Experiments.md#56-그날의-목표-비중))으로, 주문은 매매 서비스가 주문 명령(`python -m roboframework.trading run`, [주문 구성 요소 설계 9절](EngineTrading.md#9-명령))으로 한다. 서비스는 언제 부를지와 알림만 맡고 명령을 **새 프로세스로 부르기만** 한다. 실험의 학습 라이브러리와 증권사 연결을 서비스 프로세스에 올리지 않고, 명령이 죽어도 서비스가 살아 있게 하기 위해서다. 실전 주문 경로는 없다. 주문 명령은 모의투자 연결만 쓴다.
+매매 서비스는 거래일마다 아침에 목표 서비스가 만든 그날의 목표를 받아, 처음 몇 거래일은 텔레그램으로 사람의 승인을 받은 뒤, 장이 열리면 한국투자증권 **모의투자** 계좌로 하루 한 회 주문한다(S79, S48, S49, S50). 목표를 만드는 일은 **목표 서비스**([13.7절](#137-목표-서비스))가 실험 명령(`python -m roboframework.experiments targets`, [실험 설계 5.6절](Experiments.md#56-그날의-목표-비중))으로, 주문은 매매 서비스가 주문 명령(`python -m roboframework.trading run`, [주문 구성 요소 설계 9절](EngineTrading.md#9-명령))으로 한다. 서비스는 언제 부를지와 알림만 맡고 명령을 **새 프로세스로 부르기만** 한다. 실험의 학습 라이브러리와 증권사 연결을 서비스 프로세스에 올리지 않고, 명령이 죽어도 서비스가 살아 있게 하기 위해서다. 실전 주문 경로는 없다. 주문 명령은 모의투자 연결만 쓴다.
 
 - **목표를 다른 컨테이너에서 만드는 까닭**(사용자 결정 E901, 반려 E902): 연구 설정과 실험 폴더를 읽어 모델을 돌리는 컨테이너에 위험 관리 폴더와 증권사 키를 두지 않기 위해서다. 목표 컨테이너는 시세·연구 설정·실험 폴더·시도 기록을 읽고 목표 폴더에만 쓰며, 매매 컨테이너는 주문에 필요한 것만 갖는다(13.6).
 - **두 서비스는 목표 폴더로만 이어진다.** 매매 서비스가 목표 컨테이너를 띄우려면 Docker 소켓을 붙여야 하는데, 그것은 호스트 전체를 다룰 수 있는 더 큰 권한이다. 그래서 목표 서비스가 07:30에 스스로 돌아 결과 파일을 쓰고, 매매 서비스는 그 파일을 기다린다.
@@ -1162,7 +1162,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - 키는 해(네 자리 문자열)다. 값의 `holidays`는 그해의 평일 휴장일(설날·추석, 공휴일, 대체 공휴일, 선거일, 근로자의 날, 연말 휴장일 등), `late_open`은 늦게 여는 날(새해 첫 개장일, 수능일 등)과 그날의 개장 시각(`HH:MM`, 09:00보다 늦고 15:30보다 이름)이다. 늦게 여는 날이 아니면 09:00에 연다. 값이 날짜 목록 하나이면 `holidays`만 있는 것으로 본다. 밑줄로 시작하는 키(`_note`, `_sources`)는 사람이 읽는 메모라 건너뛴다. 한국거래소가 알리는 날을 사람이 옮겨 적는다. 서버에서 받는 길은 아직 없다.
 - **저장소의 잠정 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json): 2026년의 남은 휴장일(12-25, 12-31)과 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 한국거래소의 공식 발표 전이라 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 [보도](https://biz.sbs.co.kr/amp/article/20000353397)를 따랐다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
-- **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S43)이다. 해마다 12월에 다음 해를 더한다.
+- **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S79)이다. 해마다 12월에 다음 해를 더한다.
 - 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽는다. 다만 컨테이너에는 파일 하나로 붙으므로(13.6), 편집기나 git이 새 파일로 바꿔치면 컨테이너는 옛 파일을 계속 볼 수 있다. 고친 뒤 `docker exec <매매 컨테이너> cat /market_holidays.json`으로 새 내용인지 보고, 옛것이면 장이 끝난 뒤 이 파일을 붙인 컨테이너(목표, 매매, 실시간 호가)를 `up --detach --force-recreate`로 다시 띄운다. 컨테이너 없이 돌면 다시 띄우지 않아도 된다.
 - **지난 해와 지난 날을 지우지 않는다.** 이 파일은 앞날의 주문만이 아니라 지난달을 다시 세는 데에도 쓴다.
   - 묶음의 한 달을 세는 명령([매매 연동 9.12](EngineTrading.md#912-묶음의-한-달))은 계좌를 처음 받아들인 해부터의 휴장일이 모두 있어야 한다.
@@ -1631,7 +1631,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - 정하지 않은 때도 모의로 보고 `live`의 것을 거절한다. 지금 배포에는 그런 파일이 없다.
 - 두 서비스 가운데 하나만 `paper`로 정해도 그날이 이어진다. 켜는 차례를 맞추지 않아도 된다.
 - **다른 계좌의 결과를 덮지 않는다.** 그날 결과 파일이 다른 계좌의 것이면 목표 서비스는 기다리는 것(`waiting`)이라도 다시 만들지 않고 둔다. 계좌마다 목표 폴더가 따로여야 하며, 띄울 때 오늘의 파일이 다른 계좌의 것이면 시작 로그에 경고한다.
-- **`live`로는 매매 서비스가 뜨지 않는다.** 실전 주문의 구현이 없기 때문이다(S43). `there is no broker for a live account yet`을 로그에 남기고 `2`로 끝난다. **텔레그램으로는 알리지 않는다.** 알림을 두는 고리가 뜨기 앞에 끝나기 때문이다. 컨테이너는 `restart: unless-stopped`라 다시 뜨고 끝나기를 되풀이한다. 아침에 승인 요청도 목록도 오지 않으면 `docker compose … ps`의 `Restarting`과 매매 컨테이너의 로그를 보고, 변수를 지우고 다시 띄운다. 목표 서비스는 `live`로도 뜨지만, 실전 목표를 만드는 길과 승인의 이름, 폴더, 버튼은 뒤의 단계에서 만든다.
+- **`live`로는 매매 서비스가 뜨지 않는다.** 실전 주문의 구현이 없기 때문이다(S79). `there is no broker for a live account yet`을 로그에 남기고 `2`로 끝난다. **텔레그램으로는 알리지 않는다.** 알림을 두는 고리가 뜨기 앞에 끝나기 때문이다. 컨테이너는 `restart: unless-stopped`라 다시 뜨고 끝나기를 되풀이한다. 아침에 승인 요청도 목록도 오지 않으면 `docker compose … ps`의 `Restarting`과 매매 컨테이너의 로그를 보고, 변수를 지우고 다시 띄운다. 목표 서비스는 `live`로도 뜨지만, 실전 목표를 만드는 길과 승인의 이름, 폴더, 버튼은 뒤의 단계에서 만든다.
 
 ### 13.8 투자 이력 올리기
 
@@ -2347,7 +2347,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 ## 15. 실시간 호가 서비스
 
-실시간 호가 서비스는 거래일마다 장중에 [실시간 호가·체결 수집기](Data.md#136-수집기)(`RealtimeQuoteCollector.collect_day`)를 한 번 돌려 호가·체결·지수를 데이터 폴더에 쌓는다(사용자 결정 E862, E896). 무엇을 어떻게 받아 저장하는지는 수집기가 정하고([시세 저장 설계 13절](Data.md#13-실시간-호가체결지수)), 서비스는 언제 부르는지, 넘길 종목, 다시 켜짐과 알림만 맡는다. 시세만 받고 주문하지 않는다(S43).
+실시간 호가 서비스는 거래일마다 장중에 [실시간 호가·체결 수집기](Data.md#136-수집기)(`RealtimeQuoteCollector.collect_day`)를 한 번 돌려 호가·체결·지수를 데이터 폴더에 쌓는다(사용자 결정 E862, E896). 무엇을 어떻게 받아 저장하는지는 수집기가 정하고([시세 저장 설계 13절](Data.md#13-실시간-호가체결지수)), 서비스는 언제 부르는지, 넘길 종목, 다시 켜짐과 알림만 맡는다. 시세만 받고 주문하지 않는다(S79).
 
 ```sh
 uv run --env-file .env python -m roboframework.services run realtime   # 컨테이너 없이 켠다
@@ -2407,7 +2407,7 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 
 ### 15.5 키
 
-- 실전 세션은 실전 키(`KIS_APP_KEY`, `KIS_APP_SECRET`)로 시세만 받는다(S43). 주문 경로는 없다. 모의 세션은 모의 키로 종목을 더 받는다.
+- 실전 세션은 실전 키(`KIS_APP_KEY`, `KIS_APP_SECRET`)로 시세만 받는다(S79). 주문 경로는 없다. 모의 세션은 모의 키로 종목을 더 받는다.
 - 컨테이너에는 이 네 이름만 든 실시간용 저장 파일을 붙인다(4.1.2, S51). 수집과 같은 실전 키를 쓰지만, 웹소켓 접속키는 세션마다 따로 받으므로 수집의 REST 호출과 겹쳐도 된다(Connectors.md 6.4). 모의 세션을 끄려면 `ROBOFRAMEWORK_REALTIME_SESSIONS=live`로 두고 모의 키를 넣지 않는다.
 
 ### 15.6 컨테이너
