@@ -17,6 +17,9 @@ from .errors import SandboxRefused, SandboxUnavailable
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
 SUPABASE_SESSION_ENV = "ROBOFRAMEWORK_SUPABASE_SESSION"
+# 에이전트 코드를 돌리는 이미지(deploy/sandbox.Dockerfile). 든 것이 바뀌면 판을 올린다.
+# @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+SANDBOX_IMAGE = "roboframework-sandbox:1"
 CONTAINER_MARKERS = (Path("/.dockerenv"), Path("/run/.containerenv"))
 RUNTIMES = ("runc", "runsc")
 DEFAULT_OUTPUTS = ("result.json", "*.safetensors", "*.npy")

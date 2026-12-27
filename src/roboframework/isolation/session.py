@@ -12,11 +12,9 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from types import TracebackType
 from typing import IO, Any
 
-from . import session_helper
 from .docker import (
     GRACE_SECONDS,
     CommandHost,
@@ -55,10 +53,14 @@ ANSWER_BYTES = 2 * 1024 * 1024
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _FUNCTION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TOO_LONG = object()
+# 샌드박스 이미지 안의 세션 도우미. @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+SESSION_HELPER = "/opt/sandbox/session_helper.py"
 
 
-def session_command(module: str, function: str, python: str = "python") -> tuple[str, ...]:
+def session_command(module: str, function: str, python: str = "python", helper: str = SESSION_HELPER) -> tuple[str, ...]:
     """세션 도우미를 부르는 명령(`SandboxSpec.command`로 준다). `/code`의 `module`에서 `function`을 부른다.
+
+    도우미는 샌드박스 이미지에 든 파일이다. `python`과 `helper`는 테스트가 호스트의 것으로 바꾼다.
 
     @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
     """
@@ -66,9 +68,8 @@ def session_command(module: str, function: str, python: str = "python") -> tuple
         raise SandboxRefused(f"bad module name {module!r}")
     if not isinstance(function, str) or not _FUNCTION.fullmatch(function):
         raise SandboxRefused(f"bad function name {function!r}")
-    source = Path(session_helper.__file__).read_text(encoding="utf-8")
     settings = json.dumps({"path": "/code", "module": module, "function": function})
-    return (python, "-I", "-c", source, settings)
+    return (python, "-I", helper, settings)
 
 
 class SandboxSession:

@@ -30,6 +30,7 @@ from .errors import (
 from .folders import OutputArchive, RunFolder, claim_work_root, unpack_outputs
 from .holder import OUTPUT_NAME, pack_outputs
 from .limits import (
+    SANDBOX_IMAGE,
     SandboxLimits,
     SandboxSpec,
     check_work_root,
@@ -44,6 +45,7 @@ from .session import ANSWER_BYTES, SandboxSession, open_session, session_command
 __all__ = [
     "ANSWER_BYTES",
     "OUTPUT_NAME",
+    "SANDBOX_IMAGE",
     "CommandHost",
     "CommandResult",
     "OutputArchive",

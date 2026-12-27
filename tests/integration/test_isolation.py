@@ -1,6 +1,6 @@
-"""격리 실행을 진짜 docker로 본다(7절 2~6단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
+"""격리 실행을 진짜 docker로 본다(7절 2~7단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
 
-이미 있는 이미지를 진입점만 바꿔 쓰고, 컨테이너 이름에 `iso-test`를 붙이며 자기 것만 지운다.
+만들어 둔 샌드박스 이미지를 쓰고(여기서 만들지 않는다), 컨테이너 이름에 `iso-test`를 붙이며 자기 것만 지운다.
 
 @doc: knowledge/semantic/design/Isolation.md#7-구현-단계와-시험
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.isolation import (
+    SANDBOX_IMAGE,
     SandboxCrashed,
     SandboxLimits,
     SandboxMemoryExceeded,
@@ -25,9 +26,11 @@ from roboframework.isolation import (
     open_session,
     run_once,
     session_command,
+    session_helper,
 )
+from roboframework.isolation.session import SESSION_HELPER
 
-IMAGE = os.environ.get("ROBOFRAMEWORK_SANDBOX_TEST_IMAGE", "roboframework-collection:local")
+IMAGE = os.environ.get("ROBOFRAMEWORK_SANDBOX_TEST_IMAGE", SANDBOX_IMAGE)
 PREFIX = "iso-test"
 
 PROBE = r'''
@@ -300,6 +303,55 @@ def test_lockdown_is_enforced(sandbox) -> None:
     assert seen["docker_sock"] is False and seen["uid"] == 65534 and seen["input"] == "hello"
     assert len(seen["processes"]) <= 2  # init과 python
     assert seen["home_visible"] is False
+
+
+INSIDE = r'''
+import importlib.metadata, importlib.util, json, os, shutil, sys
+import numpy
+found = {
+    "uid": [os.getuid(), os.getgid()],
+    "env": sorted(os.environ),
+    "packages": sorted(item.name for item in importlib.metadata.distributions()),
+    "modules": [name for name in ("roboframework", "roboframework_native", "torch", "pyarrow", "pip") if importlib.util.find_spec(name)],
+    "programs": [name for name in ("pip", "uv", "docker", "cargo") if shutil.which(name)],
+    "project": sorted(os.path.join(at, name) for top in ("/usr", "/opt", "/etc", "/home", "/root", "/srv", "/var")
+                      for at, folders, files in os.walk(top) for name in folders + files if "roboframework" in name.lower()),
+    "opt": sorted(os.path.join(at, name) for at, _, files in os.walk("/opt") for name in files),
+    "encoding": sys.getfilesystemencoding(),
+}
+values = numpy.random.default_rng(0).normal(size=(300, 300))
+found["solved"] = bool(numpy.allclose(numpy.linalg.solve(values, values @ numpy.ones(300)), 1.0))
+open("/out/result.json", "w").write(json.dumps(found))
+'''
+
+
+@pytest.mark.skipif(IMAGE != SANDBOX_IMAGE, reason="another image was given")
+def test_the_image_has_only_the_helper_and_numpy(tmp_path) -> None:
+    """이미지의 설정에는 PATH와 정리용 라벨뿐이고(키 이름의 `ENV`와 Compose 라벨이 없음), 안에는 numpy와 도우미 한 파일만 있다. 우리 패키지가 없고 65534로 돌며, 도우미는 지금 코드와 바이트까지 같다.
+
+    @doc: knowledge/semantic/design/Isolation.md#37-샌드박스-이미지
+    """
+    shown = subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True, text=True, check=True)
+    config = json.loads(shown.stdout)[0]["Config"]
+    assert [item.partition("=")[0] for item in config.get("Env") or []] in ([], ["PATH"])
+    assert config["Labels"] == {"org.roboframework.project": "roboframework"}
+    assert config["User"] == "65534:65534" and not config.get("Entrypoint") and not config.get("Volumes")
+    helper = subprocess.run(
+        ["docker", "run", "--rm", "--name", f"{PREFIX}-helper", "--network", "none", "--read-only", IMAGE, "cat", SESSION_HELPER],
+        capture_output=True, check=True, timeout=60)
+    assert helper.stdout == Path(session_helper.__file__).read_bytes(), "build the image again with a new version"
+    code = tmp_path / "agent"
+    code.mkdir()
+    (code / "main.py").write_text(INSIDE)
+    work = tmp_path / "home" / "sandbox"
+    spec = SandboxSpec(
+        image=IMAGE, command=("python", "main.py"), code_source=code, work_root=work, name_prefix=PREFIX,
+        limits=SandboxLimits(wall_seconds=60, answer_seconds=30, memory_mb=512, tmp_mb=16, output_mb=64, file_mb=32))
+    found = json.loads(run_once(spec, {}, environ={"HOME": str(tmp_path / "home")}).outputs["result.json"])
+    _check_nothing_left(work)
+    assert found.pop("env") == ["HOME", "HOSTNAME", "LC_CTYPE", "PATH"]
+    assert found == {"uid": [65534, 65534], "packages": ["numpy"], "modules": [], "programs": [], "project": [],
+                     "opt": [SESSION_HELPER], "encoding": "utf-8", "solved": True}
 
 
 def test_memory_limit_is_oom(sandbox) -> None:

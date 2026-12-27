@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from roboframework.isolation import session_helper
 from roboframework.isolation import (
     CommandResult,
     SandboxCrashed,
@@ -270,7 +271,7 @@ def test_session_has_no_volume_or_holder_and_cleans_up(tmp_path, host) -> None:
     session = _open(tmp_path, host)
     created = host.calls[0]
     assert not any("target=/out" in arg for arg in created) and "--network" in created
-    assert created[created.index("--entrypoint") + 1] == "python" and created[-4:-2] == ["-I", "-c"]
+    assert created[created.index("--entrypoint") + 1] == "python" and created[-3:-1] == ["-I", "/opt/sandbox/session_helper.py"]
     timer = host.calls[1]
     assert timer[timer.index("--unit") + 1] == f"sandbox-kill-{session.name}" and timer[-2:] == ["kill", SANDBOX_ID]
     assert "--on-active=631s" in timer
@@ -505,7 +506,7 @@ def test_session_command_refuses_bad_names() -> None:
     @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
     """
     command = session_command("pkg.agent", "predict")
-    assert command[:3] == ("python", "-I", "-c") and json.loads(command[4])["module"] == "pkg.agent"
+    assert command[:3] == ("python", "-I", "/opt/sandbox/session_helper.py") and json.loads(command[3])["module"] == "pkg.agent"
     for module, function in (("-x", "f"), ("a b", "f"), ("m", "f;g"), ("m", ""), ("../m", "f")):
         with pytest.raises(SandboxRefused):
             session_command(module, function)
@@ -529,10 +530,10 @@ def test_helper_keeps_agent_prints_out_of_the_answer_line(tmp_path) -> None:
     @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
     """
     (tmp_path / "agent.py").write_text(AGENT)
-    command = list(session_command("agent", "predict", python=sys.executable))
-    settings = json.loads(command[4])
+    command = list(session_command("agent", "predict", python=sys.executable, helper=session_helper.__file__))
+    settings = json.loads(command[3])
     settings["path"] = str(tmp_path)
-    command[4] = json.dumps(settings)
+    command[3] = json.dumps(settings)
     lines = b"".join(
         json.dumps({"v": 1, "id": index, "day": day}).encode() + b"\n"
         for index, day in ((1, "2027-01-04"), (2, "2027-01-05"))

@@ -18,6 +18,7 @@
 | 파일 | 내용 |
 | --- | --- |
 | [deploy/Dockerfile](../../../deploy/Dockerfile) | 수집 이미지와 GPU 이미지. 3절 |
+| [deploy/sandbox.Dockerfile](../../../deploy/sandbox.Dockerfile), [deploy/sandbox-requirements.txt](../../../deploy/sandbox-requirements.txt) | 에이전트 코드를 돌리는 격리 실행 이미지. 서비스가 쓰지 않는다. [격리 실행 설계 3.7](Isolation.md#37-샌드박스-이미지) |
 | [deploy/compose.yaml](../../../deploy/compose.yaml) | 학습·추론 서비스의 Compose 구성. 4절 |
 | [deploy/compose.collection.yaml](../../../deploy/compose.collection.yaml) | 수집 서비스의 Compose 구성. 4.1절 |
 | [deploy/compose.collection.secrets.yaml](../../../deploy/compose.collection.secrets.yaml) | 수집 서비스에 수집용 키 저장소를 붙이는 덧붙임 구성. 4.1.1절 |
@@ -62,7 +63,7 @@
 
 ## 3. 이미지
 
-이미지는 둘이고 한 Dockerfile의 다른 단계(`--target`)다. 모두 다단계 빌드로 만든다. 빌드 단계에서 uv로 가상 환경을 만들고, 실행 단계에는 그 가상 환경만 복사한다. 실행 이미지에 uv와 소스 트리가 남지 않게 하기 위해서다.
+서비스의 이미지는 둘이고 한 Dockerfile의 다른 단계(`--target`)다. 모두 다단계 빌드로 만든다. 빌드 단계에서 uv로 가상 환경을 만들고, 실행 단계에는 그 가상 환경만 복사한다. 실행 이미지에 uv와 소스 트리가 남지 않게 하기 위해서다.
 
 | 단계(`--target`) | 이미지 이름(Compose의 기본값) | 설치 묶음 | 쓰는 곳 | 크기(2026-12-20, x86_64) |
 | --- | --- | --- | --- | --- |
