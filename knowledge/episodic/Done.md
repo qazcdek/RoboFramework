@@ -3,6 +3,98 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I94 다시 배운 정책을 모델 화면에 바르게 보이기
+
+- 시작일: 2026-12-27
+- 완료일: 2026-12-27
+- 근거 문서: [데스크톱 모델 관리](../semantic/design/Desktop.md#57-모델-관리-화면), [가리키는 파일의 1층과 정책](../semantic/design/Experiments.md#564-가리키는-파일의-1층과-정책)
+- 참고 자료: 없음
+
+### 계획
+- 모델 화면에 다시 배운 정책의 예측 선택과 배운 시각 정보를 표시한다.
+- 계좌 상태를 만드는 연동 시험 자료에 현재 평가액을 더하고 Mac에서 재검사한다.
+
+### 진행 기록
+- 2026-12-27: PR #10과 #11이 병합된 최신 M3의 `e6a7bda`에서 시작했다.
+- 2026-12-27: 다시 배운 정책의 선택 이유, 배운 정보, 설정 충돌 문구를 모델 화면에 반영했다. 가짜 계좌 상태에 `equity`를 더한 뒤 이전에 실패하던 계좌 및 체결 비교 시험을 포함해 Mac 연동 시험 20개가 통과했다.
+- 2026-12-27: 완료 절차의 `facts` 절차: 없음
+- 2026-12-27: 완료 절차의 정본 병합: knowledge/semantic/design/Desktop.md
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- 모델 관리의 응답 타입·화면·시험과 [데스크톱 앱 설계](../semantic/design/Desktop.md), 계좌·체결 비교 연동 시험의 가짜 계좌 상태.
+
+### 결과
+- 다시 배운 정책의 까닭과 배운 달, 자료의 끝, 바꾼 때를 모델 화면이 바르게 보인다(PR #12). 연동 시험의 가짜 계좌 상태도 고쳤다.
+- 다시 볼 문서 절: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인 ↔ src/roboframework/services/engine_api.py#read_env_file: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#48-모델-관리 ↔ src/desktop/main/contract.ts#CurrentModels: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#57-모델-관리-화면 ↔ src/desktop/renderer/models.ts#CurrentView: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#57-모델-관리-화면 ↔ src/desktop/renderer/models.ts#currentView: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/errors.py#AgentFileError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/files.py#read_lines: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineLive.md#61-장부의-코드 ↔ src/roboframework/trading/bundle_sources.py#month_sources: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#4-저장소 ↔ src/roboframework/secrets/store.py#SecretStore: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#4-저장소 ↔ src/roboframework/secrets/store.py#SecretStore.get: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineSecrets.md#5-키를-읽는-한-곳 ↔ src/roboframework/secrets/access.py#get_secret: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기 ↔ src/roboframework/trading/runner.py#OrderRunner.adopt: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회 ↔ src/roboframework/trading/runner.py#OrderRunner: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#8-계좌-폴더 ↔ src/roboframework/trading/accounts.py#AccountPaths: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard.account_cap: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LiveGuard.refusal: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#82-실전에서만-보는-것 ↔ src/roboframework/trading/live_guard.py#LivePermit: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#9-명령 ↔ src/roboframework/trading/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_sources.py#month_sources: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 9개
+
+### 검증
+- npm test 581개와 npm run build 통과, check_docs, check_pointers, check_tasks 통과(병합한 상태)
+
+
+## I96 에이전트 성적표 화면의 비용을 `costs`로 그리기(앱 담당): 화면이 `arms[].spent_krw`를 읽어 기록 없음과 읽지 못함을 가르지 못한다. `costs[]`의 `state`(`none`, `broken`, `ok`)로 가르고, 칸이 없으면 옛 엔진으로 보아 지금처럼 보인다(EngineApi.md 2.26.1)
+
+- 시작일: 2026-12-27
+- 완료일: 2026-12-27
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 아직 없음
+
+### 진행 기록
+- 2026-12-27: 작업을 시작했다.
+- 2026-12-27: 완료 절차의 `facts` 절차: 없음
+- 2026-12-27: 완료 절차의 정본 병합: knowledge/semantic/design/Desktop.md
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/episodic/Board.md`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/EngineAgents.md`, `knowledge/semantic/design/Features.md`, `knowledge/semantic/design/Isolation.md`, `knowledge/semantic/design/Models.md`, `src/roboframework/agents/env.py`, `src/roboframework/agents/files.py`, `src/roboframework/agents/tool_check.py`, `src/roboframework/agents/tool_code.py`, `src/roboframework/agents/tool_files.py`, `src/roboframework/agents/tool_judge.py`, `src/roboframework/agents/tool_runner.py`, `src/roboframework/features/__init__.py`, `src/roboframework/features/selected.py`, `src/roboframework/features/tool_columns.py`, `src/roboframework/isolation/docker.py`, `src/roboframework/models/experiment.py`, `src/roboframework/models/experiment_model.py`, `src/roboframework/models/part_checks.py`, `src/roboframework/services/cli.py`, `src/roboframework/services/engine_api.py`, `src/roboframework/services/live_check.py`, `tests/unit/roboframework/agents/test_tool_check.py`, `tests/unit/roboframework/features/test_tool_columns.py`, `tests/unit/roboframework/isolation/test_run_once.py`, `tests/unit/roboframework/models/test_part_checks.py`, `tests/unit/roboframework/models/test_tool_columns_experiment.py`, `tests/unit/roboframework/services/test_live_check.py`
+
+### 결과
+- 성적표 화면이 판마다의 비용을 costs로 그려 기록 없음과 읽지 못함을 가른다(PR #11).
+- 다시 볼 문서 절: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인 ↔ src/roboframework/services/engine_api.py#read_env_file: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/errors.py#AgentFileError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기 ↔ src/roboframework/agents/files.py#read_lines: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Features.md#118-dailyseries의-새-열 ↔ src/roboframework/models/experiment.py#Experiment: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Features.md#82-종목군 ↔ src/roboframework/features/selected.py#compute_selected_features: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Features.md#84-자동-검사 ↔ tests/unit/roboframework/models/test_part_checks.py#TestPartSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리 ↔ tests/unit/roboframework/isolation/test_run_once.py#FakeHost: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Isolation.md#47-코드와-시험의-자리 ↔ tests/unit/roboframework/isolation/test_run_once.py#FakeProcess: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것 ↔ src/roboframework/models/experiment_model.py#train_experiment: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Models.md#112-실험-파일 ↔ src/roboframework/models/experiment.py#Experiment: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- npm test 578개 통과(병합한 상태)
+
+
+## I90 새 모델 후보 화면 만들기
+
+- 시작일: 2026-12-27
+- 완료일: 2026-12-27
+- 근거 문서: [엔진 API 2.17.1](../semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기), [데스크톱 모델 후보](../semantic/design/Desktop.md#571-모델-후보-화면)
+- 참고 자료: 없음
+
+### 계획
+- 모델 후보의 읽기 경로와 화면을 만들고, 응답의 미확인 상태와 엔진의 순서를 보존한다.
+- 문서 예 넷과 연결 끊김, Mac의 창 크기와 키보드를 검증한다.
+
+### 진행 기록
+- 2026-12-27: 최신 M3의 `ff93675`에서 I90을 시작했다.
+- 2026-12-27: 모델 후보 조회와 화면을 붙였다. 문서의 예 넷과 끊김·복구를 1200·560·420px Mac 예시 창에서 확인하고, Tab·Enter·Space로 메뉴와 상세를 조작했다.
+- 2026-12-27: 완료 절차의 `facts` 절차: 없음
+- 2026-12-27: 완료 절차의 정본 병합: knowledge/semantic/design/Desktop.md
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- 모델 후보의 IPC·API 읽기·예시 자료, 모델 후보 화면과 시험, [데스크톱 앱 설계](../semantic/design/Desktop.md).
+
+### 결과
+- 앱에 모델 후보 화면을 넣은 PR #10을 병합했다. 최신 코드와 합쳐 앱 시험 578개와 빌드가 통과했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#52-brokerclient ↔ src/roboframework/broker/client.py#BrokerClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#551-만들기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#551-만들기 ↔ src/roboframework/broker/kis.py#KisPaperBroker.from_env: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#552-모의만-부르기 ↔ src/roboframework/broker/kis.py#PAPER_CALLS: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#554-주문과-취소 ↔ src/roboframework/broker/kis.py#DuplicateOrderError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#612-http와-호출-간격 ↔ src/roboframework/marketdata/http.py#HttpRequest: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#612-http와-호출-간격 ↔ src/roboframework/marketdata/kis.py#KisSession: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인 ↔ src/roboframework/services/engine_api.py#read_env_file: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트 ↔ tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트 ↔ tests/integration/test_compose.py#test_experiments_container_reads_data_and_writes_only_the_journal: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트 ↔ tests/integration/test_compose.py#test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트 ↔ tests/integration/test_compose.py#test_gpu_check_fails_loudly_without_a_gpu: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트 ↔ tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#41-창과-앱-수명 ↔ src/desktop/main/app.ts#StartOptions: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#410-자동-투자 ↔ src/desktop/main/engine.ts#createEngineSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#411-docker-정리 ↔ src/desktop/main/engine.ts#createEngineSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#412-에이전트 ↔ src/desktop/main/engine.ts#createEngineSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#4121-성적표-읽기 ↔ src/desktop/main/agentScoreboard.ts#parseAgentScoreboard: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#414-체결-견줌 ↔ src/desktop/main/engine.ts#createEngineSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 37개
+
+### 검증
+- npm test 통과, npm run build 통과, check_docs와 check_pointers 통과(병합한 상태)
+
+
 ## I88 에이전트 성적표 화면 만들기
 
 - 시작일: 2026-12-27

@@ -25,6 +25,7 @@ from roboframework.features import (
     Target,
     UniverseRule,
     find_part,
+    required_tool_columns,
     risk_premium_name,
 )
 
@@ -278,6 +279,22 @@ class Experiment:
     def uses_external_data(self) -> bool:
         """시세 밖의 입력을 읽는 통계량을 골랐으면 참. 그때만 backtest가 그 열을 읽는다."""
         return bool(self.external_inputs)
+
+    @property
+    def tool_columns(self) -> tuple[str, ...]:
+        """통계량이 읽는, 격리에서 계산한 열 파일의 SHA-256. 이름순이고 없으면 빈 튜플이다.
+
+        @doc: knowledge/semantic/design/Features.md#132-읽는-부품과-설정-파일
+        """
+        return required_tool_columns(self.features)
+
+    @property
+    def uses_tool_columns(self) -> bool:
+        """격리에서 계산한 열을 읽는 통계량을 골랐으면 참. 매일의 목표와 확인은 이런 실험을 거절한다.
+
+        @doc: knowledge/semantic/design/Features.md#132-읽는-부품과-설정-파일
+        """
+        return bool(self.tool_columns)
 
     @property
     def _parts(self) -> list[Part]:

@@ -25,6 +25,7 @@ from .parts import (
 )
 from .sequence import FeatureValue, FloatSequence
 from .series import Calendar, DailySeries, align_all
+from .tool_columns import ToolColumn, find_tool_column, is_tool_column
 from .windows import risk_free_name
 
 
@@ -38,12 +39,15 @@ def compute_selected_features(
     horizon_days: int,
     rates: Mapping[date, Decimal] | None = None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """날마다 종목군을 고르고 고른 통계량을 계산한다. 하루의 키가 그날의 종목군이다.
 
     indexes는 지수 이름마다 날짜별 종가다. 고른 통계량이 밝힌 지수가 없으면 ValueError.
+    tool_columns는 격리에서 계산한 열을 파일의 SHA-256마다 담은 것이다. 쓰는 열이나 그 열의 날이 없으면 ToolColumnError.
 
     @doc: knowledge/semantic/design/Features.md#82-종목군
+    @doc: knowledge/semantic/design/Features.md#132-읽는-부품과-설정-파일
     """
     calendar = Calendar(trading_days)
     positions = {day: calendar.position(day) for day in days}
@@ -52,6 +56,56 @@ def compute_selected_features(
         day: {} if rates is None else {name: _risk_free(rates, day, horizon_days)}
         for day in positions
     }
+    selection = _Selection(universe, features, tool_columns)
+    selection.require_days(positions)
+    tracks = _stock_tracks(calendar, series)
+    market = MarketTrack(
+        [track for _, track in tracks], indexes=_aligned_indexes(calendar, features, indexes)
+    )
+    try:
+        return {
+            day: selection.compute_day(tracks, day, position, risk_free[day])
+            for day, position in positions.items()
+        }
+    finally:
+        market.release()
+
+
+def universe_candidates(
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    days: Iterable[date],
+    *,
+    universe: PartChoice,
+    limit: int,
+) -> dict[date, tuple[Instrument, ...]]:
+    """날마다 종목군 부품의 점수가 높은 차례의 종목. limit개까지이고, 후보가 적으면 모두다.
+
+    종목군은 여기서 통계량이 비는 종목을 건너뛴 것이다. 열 파일을 만들 때 물을 종목을 고르는 데 쓴다.
+
+    @doc: knowledge/semantic/design/Features.md#131-열-파일
+    """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    calendar = Calendar(trading_days)
+    tracks = _stock_tracks(calendar, series)
+    market = MarketTrack([track for _, track in tracks], indexes={})
+    selection = _Selection(universe, ())
+    try:
+        return {
+            day: tuple(
+                instrument
+                for _, instrument, _ in selection.candidates(tracks, calendar.position(day))[:limit]
+            )
+            for day in days
+        }
+    finally:
+        market.release()
+
+
+def _stock_tracks(
+    calendar: Calendar, series: Mapping[Instrument, DailySeries]
+) -> list[tuple[Instrument, StockTrack]]:
     tracks = [
         (instrument, StockTrack(aligned))
         for instrument, aligned in align_all(calendar, series).items()
@@ -59,42 +113,46 @@ def compute_selected_features(
     ]
     # 종목 코드로 먼저 줄을 세워 두면, 안정 정렬이라 점수가 같을 때 코드 순서가 남는다.
     tracks.sort(key=lambda item: item[0].symbol)
-    market = MarketTrack(
-        [track for _, track in tracks], indexes=_aligned_indexes(calendar, features, indexes)
-    )
-    selection = _Selection(universe, features)
-    try:
-        return {
-            day: selection.compute_day(tracks, position, risk_free[day])
-            for day, position in positions.items()
-        }
-    finally:
-        market.release()
+    return tracks
 
 
 class _Selection:
     """부품을 한 번만 찾아 두고 날마다 쓴다."""
 
-    def __init__(self, universe: PartChoice, features: Sequence[PartChoice]) -> None:
+    def __init__(
+        self,
+        universe: PartChoice,
+        features: Sequence[PartChoice],
+        tool_columns: Mapping[str, ToolColumn] | None = None,
+    ) -> None:
         self._rule = cast(UniverseRule, find_part(PartKind.UNIVERSE, universe.name))
         self._rule_params = universe.params
         self._stock = []
         self._shared = []
+        # 열 이름마다, 시세에서 계산하지 않고 값을 꺼내 올 열
+        self._stored: dict[str, ToolColumn] = {}
         for choice in features:
             feature = cast(Feature, find_part(PartKind.FEATURE, choice.name))
             # 학습 자료로 맞추는 통계량은 시세에서 계산하지 않고 모델이 계산한다.
             if isinstance(feature, FittedFeature):
                 continue
+            if is_tool_column(choice):
+                self._stored[feature.column(choice.params)] = find_tool_column(tool_columns, choice)
             item = (feature, choice.params, feature.column(choice.params), feature.window(choice.params))
             is_stock = isinstance(feature, StockFeature | SequenceFeature)
             (self._stock if is_stock else self._shared).append(item)
 
-    def compute_day(
-        self,
-        tracks: Sequence[tuple[Instrument, StockTrack]],
-        position: int,
-        risk_free: Mapping[str, float],
-    ) -> dict[Instrument, dict[str, FeatureValue]]:
+    def require_days(self, days: Iterable[date]) -> None:
+        """읽을 열에 없는 날이 있으면 계산을 시작하기 앞에 거절한다."""
+        days = tuple(days)
+        for stored in self._stored.values():
+            for day in days:
+                stored.require_day(day)
+
+    def candidates(
+        self, tracks: Sequence[tuple[Instrument, StockTrack]], position: int
+    ) -> list[tuple[float, Instrument, StockTrack]]:
+        """점수를 낼 수 있는 종목. 점수가 높은 것부터다."""
         window = self._rule.window(self._rule_params)
         candidates = []
         for instrument, track in tracks:
@@ -104,12 +162,22 @@ class _Selection:
             if score is not None:
                 candidates.append((_finite(score, self._rule.name), instrument, track))
         candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates
+
+    def compute_day(
+        self,
+        tracks: Sequence[tuple[Instrument, StockTrack]],
+        day: date,
+        position: int,
+        risk_free: Mapping[str, float],
+    ) -> dict[Instrument, dict[str, FeatureValue]]:
+        """그날의 종목군과 통계량."""
         size = self._rule.size(self._rule_params)
         rows: dict[Instrument, dict[str, FeatureValue]] = {}
         chosen: list[StockTrack] = []
         # 점수가 높은 순서로 내려가며 채우면, 통계량을 모든 종목에 계산하지 않아도 된다.
-        for _, instrument, track in candidates:
-            row = self._stock_row(track, position)
+        for _, instrument, track in self.candidates(tracks, position):
+            row = self._stock_row(instrument, track, day, position)
             if row is not None:
                 rows[instrument] = row
                 chosen.append(track)
@@ -126,11 +194,17 @@ class _Selection:
         }
         return {instrument: row | shared | risk_free for instrument, row in rows.items()}
 
-    def _stock_row(self, track: StockTrack, position: int) -> dict[str, FeatureValue] | None:
+    def _stock_row(
+        self, instrument: Instrument, track: StockTrack, day: date, position: int
+    ) -> dict[str, FeatureValue] | None:
         """종목마다의 통계량. 하나라도 계산할 수 없으면 None."""
         row: dict[str, FeatureValue] = {}
         for feature, params, column, window in self._stock:
-            value = feature.compute(StockHistory(track, position, window), params)
+            stored = self._stored.get(column)
+            if stored is None:
+                value = feature.compute(StockHistory(track, position, window), params)
+            else:
+                value = stored.value(day, instrument)
             if value is None:
                 return None
             if isinstance(feature, SequenceFeature):

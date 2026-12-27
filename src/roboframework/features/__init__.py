@@ -33,10 +33,20 @@ from .parts import (
 )
 from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .past import compute_features
-from .selected import compute_selected_features
+from .selected import compute_selected_features, universe_candidates
 from .sequence import FeatureValue, FloatSequence
 from .series import DailySeries
 from .table import Column, ColumnScope, ExampleDay, FeatureDay, TrainingExamples
+from .tool_columns import (
+    ToolColumn,
+    ToolColumnDay,
+    ToolColumnError,
+    ToolColumnInfo,
+    read_tool_column,
+    read_tool_columns,
+    required_tool_columns,
+    write_tool_column,
+)
 from .windows import (
     FEATURE_NAMES,
     FEATURE_WINDOW,
@@ -105,6 +115,10 @@ __all__ = [
     "StockHistory",
     "TablePart",
     "Target",
+    "ToolColumn",
+    "ToolColumnDay",
+    "ToolColumnError",
+    "ToolColumnInfo",
     "TrainingExamples",
     "UniverseFeature",
     "UniverseRule",
@@ -115,8 +129,13 @@ __all__ = [
     "find_part",
     "pair_values",
     "parse_formula",
+    "read_tool_column",
+    "read_tool_columns",
     "register_part",
+    "required_tool_columns",
     "risk_free_name",
     "risk_premium_name",
     "standard_ranks",
+    "universe_candidates",
+    "write_tool_column",
 ]

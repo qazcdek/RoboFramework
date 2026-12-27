@@ -18,7 +18,7 @@ import sys
 import time
 import tokenize
 import warnings
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import date, timedelta
@@ -87,7 +87,7 @@ _ALLOWED_MODULES: dict[str, frozenset[str]] = {
     "abc": frozenset({"ABC", "abstractmethod"}),
     "collections": frozenset({"ChainMap", "Counter", "OrderedDict", "defaultdict", "deque"}),
     "collections.abc": frozenset(collections.abc.__all__),
-    "dataclasses": frozenset({"KW_ONLY", "dataclass", "field"}),
+    "dataclasses": frozenset({"dataclass", "field"}),
     "enum": frozenset({"Enum", "IntEnum", "StrEnum", "auto", "unique"}),
     "itertools": _public_names(itertools),
     "json": frozenset({"JSONDecodeError", "dumps", "loads"}),
@@ -420,7 +420,7 @@ def _check_text(source: str, package: str) -> None:
     if not is_builtin:
         _check_size(len(data), nodes, names)
     modules: dict[str, str] = {}
-    dataclass_names: set[str] = set()
+    dataclass_names: dict[str, str] = {}
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -428,7 +428,7 @@ def _check_text(source: str, package: str) -> None:
         elif isinstance(node, ast.ImportFrom):
             _check_import_from(node, package)
             if node.module == "dataclasses":
-                dataclass_names |= {a.asname or a.name for a in node.names if a.name == "dataclass"}
+                dataclass_names |= {a.asname or a.name: a.name for a in node.names}
     _check_dataclasses(nodes, modules, dataclass_names)
     _check_type_calls(nodes)
     _check_self(nodes, names)
@@ -491,26 +491,78 @@ def _check_names(names: Sequence[tuple[ast.AST, str, str]]) -> None:
 
 
 def _check_dataclasses(
-    nodes: Sequence[ast.AST], modules: Mapping[str, str], names: Collection[str]
+    nodes: Sequence[ast.AST], modules: Mapping[str, str], names: Mapping[str, str]
 ) -> None:
-    """dataclass는 class 문에 바로 붙은 장식으로만 쓴다. 그 밖의 클래스에 부르면 칸의 이름을 코드로 돌린다."""
-    decorators = set()
+    """dataclass와 field를 정해진 자리에서만 쓴다. 다른 데서 쓰면 칸의 이름을 코드로 돌린다.
+
+    dataclass는 class 문에 바로 붙은 장식이고, field는 그 class 문 바로 안의 `이름: 타입 = field(…)`이다.
+    names는 dataclasses에서 가져온 이름마다의 본래 이름이다.
+    """
+
+    def name_of(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return names.get(node.id)
+        if isinstance(node, ast.Attribute) and _module_of(node.value, modules) == "dataclasses":
+            return node.attr
+        return None
+
+    decorators, fields = set(), set()
     for node in nodes:
-        if isinstance(node, ast.ClassDef) and node.decorator_list:
-            # 마지막 장식이 클래스에 바로 붙는다. 앞의 장식은 다른 장식이 준 것을 받는다.
-            last = node.decorator_list[-1]
-            decorators.add(id(last.func if isinstance(last, ast.Call) else last))
+        if not isinstance(node, ast.ClassDef) or not node.decorator_list:
+            continue
+        # 마지막 장식이 클래스에 바로 붙는다. 앞의 장식은 다른 장식이 준 것을 받는다.
+        last = node.decorator_list[-1]
+        decorator = last.func if isinstance(last, ast.Call) else last
+        decorators.add(id(decorator))
+        if name_of(decorator) != "dataclass":
+            # dataclass가 아니면 Field가 클래스에 그대로 남아 꺼낼 수 있다.
+            continue
+        made = set()
+        for item in node.body:
+            if (
+                isinstance(item, ast.AnnAssign)
+                and isinstance(item.target, ast.Name)
+                and isinstance(item.value, ast.Call)
+                and name_of(item.value.func) == "field"
+            ):
+                fields.add(id(item.value.func))
+                made.add(item.target.id)
+        # dataclass가 거두어 가기 앞의 class 문의 몸에서는 그 이름이 Field다.
+        read = made & _read_in_class_body(node) if made else set()
+        if read:
+            raise PartCheckError(
+                f"must not read the field {min(read)} in the class body", code="name_not_allowed"
+            )
     for node in nodes:
-        is_dataclass = (isinstance(node, ast.Name) and node.id in names) or (
-            isinstance(node, ast.Attribute)
-            and node.attr == "dataclass"
-            and _module_of(node.value, modules) == "dataclasses"
-        )
-        if is_dataclass and id(node) not in decorators:
+        name = name_of(node)
+        if name == "dataclass" and id(node) not in decorators:
             raise PartCheckError(
                 "must use dataclass only as the decorator right above a class",
                 code="name_not_allowed",
             )
+        if name == "field" and id(node) not in fields:
+            raise PartCheckError(
+                "must use field only as <name>: <type> = field(...) right inside a dataclass",
+                code="name_not_allowed",
+            )
+
+
+def _read_in_class_body(owner: ast.ClassDef) -> set[str]:
+    """class 문의 몸이 돌 때 읽는 이름. 함수의 몸은 나중에 돌고 클래스의 이름을 보지 못하므로 뺀다."""
+    read = set()
+    waiting: list[ast.AST] = list(owner.body)
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            read.add(node.id)
+        inside: list[ast.AST] = []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inside = list(node.body)
+        elif isinstance(node, ast.Lambda):
+            inside = [node.body]
+        skipped = {id(item) for item in inside}
+        waiting.extend(item for item in ast.iter_child_nodes(node) if id(item) not in skipped)
+    return read
 
 
 def _check_type_calls(nodes: Sequence[ast.AST]) -> None:

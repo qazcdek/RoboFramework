@@ -413,6 +413,7 @@ class TestPartSource:
             ("import typing\ntyping.get_type_hints(f)", "typing.get_type_hints"),
             ("from dataclasses import make_dataclass", "import make_dataclass"),
             ("from dataclasses import asdict", "import asdict"),
+            ("from dataclasses import KW_ONLY", "import KW_ONLY"),
             ("from types import FunctionType", "import FunctionType"),
             ("from .history import StockTrack", "must not import .history"),
             # 밑줄 이름을 글자나 다른 문법으로 닿는다.
@@ -672,6 +673,70 @@ class TestPartSource:
     @pytest.mark.parametrize("coding", ["utf-8", "utf8", "UTF-8", "U8"])
     def test_accepts_every_name_of_utf_8(self, coding: str) -> None:
         check_part_source(f"# coding: {coding}\r\nx = 1\r\n")
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            # 값으로 꺼내 이름을 바꿀 수 있는 자리
+            ("made = field()", "field only as"),
+            ("make = field", "field only as"),
+            ("make = d.field", "field only as"),
+            ("one: int = field()", "field only as"),
+            ("Gap.put(field(), 'x')", "field only as"),
+            ("class A:\n    one: int = field()", "field only as"),
+            ("@other\nclass A:\n    one: int = field()", "field only as"),
+            ("@dataclass\nclass A:\n    one = field()", "field only as"),
+            ("@dataclass\nclass A:\n    one: int = (field(),)", "field only as"),
+            ("@dataclass\nclass A:\n    one: int = field(default=field())", "field only as"),
+            ("@dataclass\nclass A:\n    one: int = (two := field())", "field only as"),
+            ("@dataclass\nclass A:\n    one: field() = 1", "field only as"),
+            ("@dataclass\nclass A:\n    if True:\n        one: int = field()", "field only as"),
+            (
+                "@dataclass\nclass A:\n    def make(self):\n        one: int = field()",
+                "field only as",
+            ),
+            # 제자리에서 만들고 dataclass가 거두어 가기 앞에 꺼내기
+            ("@dataclass\nclass A:\n    one: int = field()\n    kept = [one]", "the field one"),
+            (
+                "@dataclass\nclass A:\n    one: int = d.field()\n    def get(self, x=one): pass",
+                "the field one",
+            ),
+            (
+                "@dataclass\nclass A:\n    one: int = field()\n    get = lambda x=one: x",
+                "the field one",
+            ),
+            (
+                "@dataclass\nclass A:\n    one: int = field()\n"
+                "    class B:\n        kept = one",
+                "the field one",
+            ),
+        ],
+    )
+    def test_refuses_field_in_other_places(self, body: str, message: str) -> None:
+        start = "import dataclasses as d\nfrom dataclasses import dataclass, field\n"
+        with pytest.raises(PartCheckError, match=message) as caught:
+            check_part_source(start + body)
+        assert caught.value.code == "name_not_allowed"
+
+    def test_accepts_field_in_its_place(self) -> None:
+        check_part_source(
+            """import dataclasses as d
+from dataclasses import dataclass, field as made
+
+@dataclass(frozen=True, kw_only=True)
+class A:
+    one: float = made(default=0.0)
+    two: tuple[int, ...] = d.field(default_factory=tuple)
+
+    def scaled(self, one: float) -> float:
+        two = one * self.one
+        return two + sum(one for _ in self.two)
+
+@d.dataclass
+class B:
+    one: int = made()
+"""
+        )
 
     def test_accepts_plain_code(self) -> None:
         check_part_source(

@@ -22,6 +22,7 @@ src/roboframework/features/
 ├── sequence.py       # 여러 날의 흐름을 담는 값
 ├── pairs.py          # 순위 점수와 알파 쌍의 값(8.9)
 ├── market_view.py    # 장세 지표가 쓰는 시장 전체의 요약 값(10)
+├── tool_columns.py   # 격리 안에서 계산한 값을 담은 열 파일과 그것을 읽는 부품(13)
 ├── regime_parts.py   # 장세 지표와 종목 지표와 곱한 값(10)
 ├── past.py       # 종목군과 통계량(그날까지의 자료)
 └── future.py     # 예측 대상(그날 뒤의 자료)
@@ -308,8 +309,8 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
   - 파이썬의 내장 이름은 계산에 쓰는 것(`len`, `sum`, `sorted`, `range`, 예외 등)만 쓴다. `open`, `eval`, `getattr`, `hasattr`, `vars`, `print` 등은 목록에 없고, 같은 이름의 변수나 인자를 새로 만들어도 거절한다. 가려진 이름인지 진짜인지를 가리지 않기 위해서다. 두 밑줄로 시작하는 이름은 `__name__`, `__slots__`, `__all__`만 된다.
   - **위의 이름 규칙은 이름이 적히는 모든 자리에 건다.** 변수와 인자뿐 아니라 `case … as 이름`, `case {**이름}`, `except … as 이름`, `import … as 이름`, 함수·클래스·타입 인자의 이름, `global`과 `nonlocal`도 같다. 자리마다 따로 보면 하나가 빠지므로(`case {**__annotations__}`가 그랬다), 문법의 마디마다 이름이 든 칸을 표 하나에 적고 거기서 한꺼번에 모은다. **표에 없는 문법은 거절하고**, 표가 지금 파이썬의 문법과 다르면 시험이 실패한다.
   - 실행 중인 코드의 안쪽을 여는 속성(제너레이터의 `gi_frame`, 프레임의 `f_globals`, `tb_frame` 등)을 쓰지 않는다. 밑줄로 시작하지 않지만 내장 이름 모두에 닿는다.
-  - **속성을 바꾸거나 지우는 것은 `self.이름`만 된다.** 가져온 클래스나 모듈의 함수를 바꿔치기하는 길을 막는다. `self`와 `cls`는 class 문 바로 안의 함수의 첫 인자로만 만든다(대입, 반복, 람다와 보통 함수의 인자로는 못 만든다). **남는 길**: 메서드를 클래스에서 꺼내 `Gap.put(StockHistory, …)`로 부르면 `self`가 남의 것이 된다. 글만 보고는 가리지 못한다.
-  - **글을 이름으로 하는 클래스를 만들지 않는다.** `dataclass`는 칸의 이름을 이어 붙여 코드로 돌리므로, class 문에 바로 붙은(맨 아래의) 장식으로만 쓴다. `type`은 `type(x)`를 견주는 데만 쓴다(`type(x) is int`). 클래스의 클래스를 꺼내면 새 클래스를 만들 수 있기 때문이다. `metaclass=`와 `ABCMeta`, `TypedDict`는 쓰지 않는다.
+  - **속성을 바꾸거나 지우는 것은 `self.이름`만 된다.** 가져온 클래스나 모듈의 함수를 바꿔치기하는 길을 막는다. `self`와 `cls`는 class 문 바로 안의 함수의 첫 인자로만 만든다(대입, 반복, 람다와 보통 함수의 인자로는 못 만든다). **남는 길**: 메서드를 클래스에서 꺼내 `Gap.put(StockHistory, …)`로 부르면 `self`가 남의 것이 된다. 글만 보고는 가리지 못한다. 이 길은 값을 바꾸는 데서 그치지 않고 **코드를 돌리는 데까지 갈 수 있다.** 표준 라이브러리에는 제 속성에 적힌 글을 이어 붙여 코드로 돌리는 것이 있기 때문이다(`dataclass`가 `Field.name`을 그렇게 쓴다). 아는 길은 아래처럼 하나씩 막지만 다 막았다고 보지 않는다. 막는 것은 격리 실행이다.
+  - **글을 이름으로 하는 클래스를 만들지 않는다.** `dataclass`는 칸의 이름을 이어 붙여 코드로 돌리므로, class 문에 바로 붙은(맨 아래의) 장식으로만 쓴다. `field(…)`는 그런 class 문 바로 안의 `이름: 타입 = field(…)` 자리에서만 부르고, 그 이름을 class 문의 몸에서 다시 읽지 않는다(메서드 안의 같은 이름은 된다). `Field`를 손에 넣어 `name`을 바꾸면 하위 `dataclass`가 그 글을 코드로 돌리기 때문이다. 같은 까닭으로 `KW_ONLY`는 쓰지 않는다(그 칸에는 `Field`가 클래스에 남는다). `dataclass(kw_only=True)`를 쓴다. `type`은 `type(x)`를 견주는 데만 쓴다(`type(x) is int`). 클래스의 클래스를 꺼내면 새 클래스를 만들 수 있기 때문이다. `metaclass=`와 `ABCMeta`, `TypedDict`는 쓰지 않는다.
   - 두 밑줄 메서드는 정해 둔 것(`__init__`, `__post_init__`, `__call__`, `__len__`, `__iter__`, `__getitem__`, 견줌, `__repr__` 등)만 정의한다. 클래스를 만드는 일이나 남의 셈에 끼어드는 것(`__new__`, `__init_subclass__`, `__rsub__`, `__index__` 등)은 없다.
   - **외운 답의 표를 숨기지 못하게 크기를 묶는다.** 개수가 아니라 길이로 센다. 4,000자리 수 하나나 긴 바이트 하나도 표가 되기 때문이다. 부품 하나인 파일(`package`가 빈 것)에만 건다. 기본 제공 부품은 한 파일에 여럿이 있고 사람이 검토한다.
 
@@ -330,7 +331,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
     | `source_too_big` | 파일의 크기 |
     | `source_syntax` | 읽을 수 없는 글, UTF-8이 아니라고 적은 글, 홀로 선 `\r` |
     | `module_not_allowed` | 가져올 수 없는 모듈 |
-    | `name_not_allowed` | 모듈 안의 이름, 내장 이름, `format`과 실행 중인 코드의 속성, 모듈을 옮겨 담기, 남의 속성 바꾸기, `self`·`cls` 만들기, `type`과 `dataclass`의 다른 쓰임, 메타클래스, 정하지 않은 두 밑줄 메서드 |
+    | `name_not_allowed` | 모듈 안의 이름, 내장 이름, `format`과 실행 중인 코드의 속성, 모듈을 옮겨 담기, 남의 속성 바꾸기, `self`·`cls` 만들기, `type`, `dataclass`, `field`의 다른 쓰임, 메타클래스, 정하지 않은 두 밑줄 메서드 |
     | `private_attribute` | 밑줄 속성, 밑줄 인자, `match`의 클래스 꼴 |
     | `too_many_constants` | 수, 글, 이름, 묶음의 길이 한도 |
   - 시험은 [TestPartSource](../../../tests/unit/roboframework/models/test_part_checks.py#TestPartSource)다. 나쁜 소스는 문자열로만 넣고 실행하지 않는다.
@@ -1162,3 +1163,66 @@ DART의 다중회사 주요계정(분기·반기·사업보고서)으로 만들 
 | 테스트 | 확인하는 것 |
 | --- | --- |
 | [features/test_fundamental_fill](../../../tests/unit/roboframework/features/test_fundamental_fill.py) | [TestHandExample](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestHandExample): 손으로 셈한 열 개(4분기 빼기, TTM, 한 해 전, 앞 분기), 2015년의 전기 금액, 보고서가 없을 때. [TestFuture](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestFuture): 정한 시각 뒤의 판과 보고서를 바꾸거나 더해도 같은 값. [TestRules](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestRules): 정정으로 모르는 분기의 되돌림, 모르는 3분기가 4분기를 비움, 줄이 없는 판은 되돌리지 않음, 200일, 연결·별도, 통화, 석 달이 아닌 분기, 짧은 첫 1분기(`fiscal_start`로 셈), 짧은 첫 반기(늦은 쪽부터 셈), 모르는 `fiscal_start`, 전기의 `*_ok`가 거짓인 2015년 예외, 꼭 주는 두 표시, 누적의 견줌, 금융회사와 64992, 잘못된 모양. [TestPeriodLabel](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestPeriodLabel): 당기 글의 해가 한 해 앞으로 적힌 판에서 틀린 값이 0(그 분기를 모름으로 둔 것과 같은 값), 맞는 `listed_month`는 값을 바꾸지 않음, 같은 끝달의 분기 보고서 둘과 사업보고서 둘은 그 끝달만 모름(받은 차례와 상관없음, 다른 분기는 그대로), 나중에 접수된 겹친 보고서는 지난 날의 값과 적는 것을 바꾸지 않음, 정정판과, 사업보고서 하나와 분기 보고서 하나는 겹침이 아님, 잘못된 `listed_month` |
+
+## 13. 격리 안에서 계산한 값을 읽는 통계량
+
+에이전트가 쓴 통계량 부품은 호스트에서 돌리지 않는다. 격리 안에서 하루치씩 물어 받은 숫자를 **열 파일**로 쓰고([에이전트 설계 19.7](EngineAgents.md#197-합격한-부품으로-실제-계산하기)), 알파 검사와 실험은 그 파일의 숫자만 읽는다. 이 절은 파일의 모양과 읽는 부품을 정한다. 만들고 잇는 일은 engine, 두는 자리와 실험에 넘기는 일은 backtest의 몫이다. 코드는 [tool_columns](../../../src/roboframework/features/tool_columns.py)다.
+
+### 13.1 열 파일
+
+열 하나가 JSON 줄 파일 하나이고, 이름은 `<파일 전체의 SHA-256>.jsonl`이다. UTF-8이고 줄마다 `\n`으로 끝난다.
+
+| 줄 | 칸 |
+| --- | --- |
+| 첫 줄(머리) | `format`(`roboframework.tool-column`), `format_version`(1), `key`, 아래의 [ToolColumnInfo](../../../src/roboframework/features/tool_columns.py#ToolColumnInfo) |
+| 날마다 한 줄 | `date`, `fingerprint`(그날 안에 보낸 줄의 SHA-256), `values`(종목 코드 → 값) |
+| 끝줄 | `days`(날의 수). 이것이 없으면 덜 쓴 파일이다 |
+
+| `ToolColumnInfo`의 칸 | 뜻 | 열쇠에 드나 |
+| --- | --- | --- |
+| `tool` | 툴 ID(`part.py`의 SHA-256) | 듦 |
+| `params` | 툴의 설정값 | 듦 |
+| `calculation` | 계산 판([에이전트 설계 19.8](EngineAgents.md#198-툴의-파일과-상태))을 하나로 묶은 SHA-256 | 듦 |
+| `universe`, `universe_revision` | 물은 종목을 고른 종목군 부품과 설정값, 그 판 | 듦 |
+| `market` | 시장. 종목 코드는 이 시장의 주식이다 | 듦 |
+| `window` | 툴이 밝힌 창(거래일). 실험의 창에 그대로 든다 | 툴과 설정값이 정하므로 안 듦 |
+| `length`, `needs_scaling` | 흐름을 내는 툴이면 흐름의 길이와, 구조가 크기를 맞춰야 하는지. 숫자 하나를 내면 `null`, `false` | 위와 같음 |
+
+- **열쇠**(`key`)는 표의 "듦"인 칸을 이름순 JSON으로 적은 것의 SHA-256이다. 날을 이어도 열쇠는 그대로이고 파일의 SHA-256만 바뀐다. 날의 구간은 열쇠에 넣지 않는다.
+- **값**은 유한한 `float`이거나, 흐름이면 그 길이의 `float` 목록이거나, `null`이다. 정수와 참·거짓은 받지 않는다. 실수는 하나로 되돌릴 수 있게 적으므로 읽은 값이 쓴 값과 비트까지 같다(`-0.0`도).
+- **없음은 둘이고 뜻이 다르다.**
+
+| 파일의 모양 | 뜻 | 읽는 쪽 |
+| --- | --- | --- |
+| 종목이 있고 값이 `null` | 물었더니 부품이 계산할 수 없다고 답함 | 본래 부품이 `None`을 낸 것과 같다. 그 종목을 건너뛰고 다음 종목을 넣는다 |
+| 날이나 종목이 없음 | **묻지 않음** | [ToolColumnError](../../../src/roboframework/features/tool_columns.py#ToolColumnError). 건너뛰면 종목군이 조용히 달라진다 |
+
+- **어떤 종목을 물어야 하나.** 실험은 종목군 부품의 점수가 높은 종목부터 내려가며, 통계량이 하나라도 없는 종목을 건너뛰고 정한 수(200개)를 채운다([8.2](#82-종목군)). 그래서 200개만 물으면 하나라도 비는 날에 201번째가 없어 거절된다. 만드는 쪽은 [universe_candidates](../../../src/roboframework/features/selected.py#universe_candidates)`(trading_days, series, days, *, universe, limit) -> {날: 점수가 높은 차례의 종목}`으로 넉넉히 고른다(후보가 `limit`보다 적으면 모두). 얼마나 넉넉히 둘지는 만드는 쪽이 정한다.
+- **쓰기**: [write_tool_column](../../../src/roboframework/features/tool_columns.py#write_tool_column)`(folder, info, days, *, expected_days) -> 파일의 SHA-256`. `days`는 이른 날부터의 [ToolColumnDay](../../../src/roboframework/features/tool_columns.py#ToolColumnDay)이고, 날들이 `expected_days`와 꼭 같아야 한다. 하나라도 빠지거나 겹치면 쓰지 않는다. 같은 폴더의 임시 파일에 다 쓰고 디스크까지 내린 뒤 이름을 바꾼다. 읽는 함수는 임시 이름을 열지 않으므로 끊겨도 반쯤 쓴 파일이 읽히지 않는다. 내용이 이름이라 다른 열을 덮지 않는다.
+- **읽기**: [read_tool_column](../../../src/roboframework/features/tool_columns.py#read_tool_column)`(folder, sha256) -> `[ToolColumn](../../../src/roboframework/features/tool_columns.py#ToolColumn). 아래는 모두 `ToolColumnError`다: 파일이 없음, 심볼릭 링크나 보통 파일이 아닌 것, 내용의 해시가 이름과 다름, 읽을 수 없는 줄, 모르거나 빠진 칸과 겹친 칸, 모르는 판, 날의 차례가 틀리거나 겹침, 유한하지 않은 값, 길이가 다른 흐름, 끝줄이 없거나 수가 다름, 열쇠가 머리와 다름.
+- 한도: 한 줄 4MiB, 파일 1GiB. 메모리에 모두 올린다.
+- **읽는 쪽은 지문을 견주지 않는다.** 시세가 바로잡힌 뒤에도 옛 파일은 그대로 읽힌다. 지금 자료와 맞는지는 만드는 쪽이 실험 앞에 지문을 견줘 잇는 일(19.7의 "잇기")로 지킨다. 옛 실험이 읽은 값을 다시 볼 수 있어야 하므로 파일은 지우지 않는다.
+
+### 13.2 읽는 부품과 설정 파일
+
+| 부품 | 값 | `params` |
+| --- | --- | --- |
+| `tool_column`([ToolColumnFeature](../../../src/roboframework/features/tool_columns.py#ToolColumnFeature)) | 종목마다 숫자 하나 | `tool`, `key`, `sha256`, `window` |
+| `tool_path`([ToolPathFeature](../../../src/roboframework/features/tool_columns.py#ToolPathFeature)) | 종목마다 흐름 | 위의 넷과 `length`, `needs_scaling` |
+
+- 실험 파일의 `features`에 다른 통계량처럼 적는다. 파일의 해시가 설정값이라 **실험 ID에 저절로 든다.** 실험 파일의 형식은 바뀌지 않고, 있던 실험의 ID와 결과는 그대로다. 열의 자리(폴더)는 적지 않는다. 컴퓨터마다 달라 ID가 달라지기 때문이다.
+- `ToolColumnInfo.choice(sha256)`이 적을 `PartChoice`를 만든다. 읽을 때 머리와 설정값이 하나라도 다르면 거절한다.
+- 열 이름은 `tool_<툴 ID 앞 16자>_<열쇠 앞 8자>`다. 같은 툴이라도 설정값이 다르면 이름이 다르고, 날을 이은 새 파일은 이름이 같다.
+- 이 부품의 `compute`는 늘 `ToolColumnError`다. 종목 코드와 날짜를 모르는 `StockHistory`로는 파일의 자리를 찾을 수 없다. 값은 실행기([compute_selected_features](#82-종목군))가 `tool_columns={파일의 SHA-256: ToolColumn}`에서 꺼낸다. **넘기지 않은 곳은 모두 거절한다.** 그래서 이 길을 모르는 명령이 열을 쓰는 실험을 잘못 돌리지 못한다.
+- 묻는 날이 열에 하나라도 없으면 계산을 시작하기 앞에 거절한다.
+- [read_tool_columns](../../../src/roboframework/features/tool_columns.py#read_tool_columns)`(folder, features)`가 통계량들이 쓰는 열을 모두 읽어 위의 묶음을 준다. 쓰는 열이 없으면 폴더를 보지 않고 빈 묶음이다.
+- **쓰는지 묻기**: [required_tool_columns](../../../src/roboframework/features/tool_columns.py#required_tool_columns)`(features)`와 [Experiment.tool_columns](../../../src/roboframework/models/experiment.py#Experiment.tool_columns)가 쓰는 파일의 SHA-256을 이름순으로 준다. [Experiment.uses_tool_columns](../../../src/roboframework/models/experiment.py#Experiment.uses_tool_columns)가 참이면 매일의 목표와 확인 명령이 거절한다(19.7, 19.10의 6단계).
+- **종목군 전체에 하나인 통계량(`UniverseFeature`)은 아직 담지 않는다.** 그 값은 실험이 고른 200종목 모두로 계산하는데, 그 종목들은 같은 실험의 다른 통계량이 비는지에 따라 달라진다. 툴만 보고 미리 계산한 값은 실험마다의 종목과 어긋날 수 있다.
+- 툴이 읽는 바깥 입력과 지수는 격리에 보낼 때 이미 쓰였다. 그래서 읽는 부품은 `external_inputs`와 `indexes`를 밝히지 않는다. 실험이 그 자료를 다시 읽을 일이 없다.
+
+### 13.3 시험
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_tool_columns](../../../tests/unit/roboframework/features/test_tool_columns.py) | 쓰고 읽은 값이 비트까지 같음, 거절하는 파일, 끊긴 쓰기, 본래 부품과 같은 종목군과 값, 없는 날과 종목의 거절 |
+| [models/test_tool_columns_experiment](../../../tests/unit/roboframework/models/test_tool_columns_experiment.py) | 실험 ID, 학습과 예측이 본래 부품과 같음, 있던 실험의 ID가 그대로임, 넘기지 않으면 거절 |

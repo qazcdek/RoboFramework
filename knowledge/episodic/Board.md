@@ -32,6 +32,7 @@
 - 목표: 실전 준비의 5단계 가운데 infra의 몫. 두 계좌의 설정이 겹치지 않는지 보는 명령 `live-check`를 만든다.
 - 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md
 - 완료 조건: (1) `python -m roboframework.services live-check`(EngineLive.md 4절의 243행, 5.2의 1)가 두 계좌의 폴더, 저장 파일, 구성의 이름을 나란히 놓고, 겹치거나 한쪽이 다른 쪽 안에 있거나 링크로 이어졌거나 같은 파일(하드 링크)이면 실패한다. 빠진 것, 없는 폴더, 상대 경로, 권한이 느슨한 것도 말한다. (2) 모르는 것은 통과가 아니다. 통과, 문제, 모름의 종료 코드를 가른다. (3) 실전의 것을 아무것도 정하지 않은 지금은 "준비되지 않음"이고, 모의 설정은 읽기만 한다. (4) 키의 값, 계좌번호는 읽지도 찍지도 않는다. 저장 파일은 이름과 자리만 본다. (5) engine이 허가의 조건으로 부를 함수를 둔다(이름, 인자, 답을 보고에 적는다). engine이 뒤에 `NOT_BUILT`에서 뺀다. (6) 실전용 Compose 덧댐은 만들지 않는다(7단계). (7) 함께: 격리 도구가 `docker rm`을 시간 한도로 끊긴 때에는 다시 부르지 않고 정리에 맡긴다(지금은 멈춘 docker에서 거두기가 12분까지 는다).
+- 고칠 점: [`refs/lead/chk1`의 반려] (가) 꼭 있어야 하는 모의의 폴더 넷(계좌, 한도, 목표, 텔레그램)이 없으면 모름이다. (나) 실전의 가리키는 파일은 다시 학습 폴더 안에서 문서가 정한 `live-account`만 받는다(`live`, `work`는 거절. S77). (다) 환경 변수 파일에서 읽지 못한 줄이 있으면 값은 말하지 말고 모름이다(`이름: 값`, `이름 = 값`을 Compose는 읽는다). (라) 아는 이름이 셸에도 있고 파일의 값과 다르면 모름이다(Compose는 셸의 값을 먼저 쓴다). (마) 경로가 아닌 값을 찍지 않는다(`RISK_SETTINGS`, `RISK_SETTINGS_NAME`, `COMPOSE_PROJECT_NAME`). 다듬기: (바) 함께 쓰는 폴더 안에서 실전 계좌로 이어진 링크, 부모 폴더의 느슨한 권한, 파일 이름의 줄바꿈. (사) 멈춘 docker에서 첫 시간 넘김 뒤에는 나머지도 건너뛴다.
 - 참고: EngineLive.md 3~5, 8, Deploy.md 13, S79. 진짜 `.env`와 `private/`는 읽지 않는다. 지어낸 설정으로만 시험한다
 
 ### M5-T2 → engine
@@ -41,16 +42,24 @@
 - 완료 조건: EngineAgents.md 19.10의 3단계에 적은 것. 7단계에서 함께 정할 것: `resumes`를 쓰지 않는 에이전트는 밀렸을 때 `items()`를 부르지 않는다. 제안을 쓴 뒤 죽고 툴의 상태가 바뀌었을 때 무엇을 먼저 볼지 정한다. `paused`는 어느 에이전트의 결과에나 적는다.
 - 참고: EngineAgents.md 13.8, 19, S69, S73
 
+### M5-T2 → backtest
+
+- 목표: 5단계(EngineAgents.md 19.10) 가운데 backtest의 몫. 상자에서 계산한 값의 **열 파일**을 알파 검사와 실험이 받게 한다.
+- 범위: `src/roboframework/backtest/**`, `src/roboframework/experiments/**`, 그 시험, Backtest.md, Experiments.md
+- 완료 조건: (1) `read_tool_columns(folder, features)`로 읽어 `run_screening`, `validation.py`의 `train_experiment`, `predictions.py`의 `compute_experiment_features`에 `tool_columns=`로 넘긴다. 폴더의 자리는 backtest가 정하고 명령의 인자로 받는다. (2) 시도 기록에 열마다의 SHA-256을 남기고, 다시 볼 때 파일이 없거나 다르면 분명히 실패한다. (3) 매일의 목표, 확인, 잠근 시험, 모델 저장, 모든 날로 다시 배우기는 **시세를 읽기 앞에** `uses_tool_columns`로 거절한다(실제 매매와 확인은 에이전트의 코드를 쓰지 않는다. 19.7). 거절하지 않는 명령이 하나라도 남으면 시험이 실패하게 한다. (4) `_add_reference_columns`처럼 `ValueError`를 삼키는 자리가 열의 오류를 조용히 넘기지 않게 한다. (5) 지어낸 시세로 우리 기본 부품의 값을 열 파일로 쓰고, 그것을 읽은 알파 검사와 실험의 결과가 본래 부품과 같다(통계량은 비트까지, 예측은 상대 오차 1e-9 안). (6) 열을 쓰지 않는 있던 실험의 ID, 기록, 결과는 바이트까지 같다. (7) 알파 검사가 `tool_path`(흐름)를 받지 않는 것을 까닭과 함께 거절한다. (8) `ToolColumnError`는 `ValueError`라 `alpha_screening.py`(295, 320줄 근처)와 `feature_correlation.py`(112, 128줄 근처)가 받아 넘긴다. 열을 빠뜨리면 그 통계량만 조용히 빠지지 않고 명령이 멈추게 한다.
+- 참고: EngineAgents.md 19.5~19.10, Features.md 13, Models.md 11. models가 만든 것은 `refs/lead/col1`(작업 폴더에 있음, 평가 중)이다. 리드가 정한 것 둘: 종목군 전체에 값이 하나인 부품은 아직 받지 않는다. 열은 종목군 크기의 두 배까지의 후보 종목에 물어 만들고, 그래도 열에 없는 종목이 나오면 실험이 까닭과 함께 실패한다
+
 ### M5-T2 → models
 
-- 목표: 받아들인 설계(EngineAgents.md 19.10)의 5단계 가운데 models의 몫. 격리된 상자에서 계산한 값을 담는 **열 파일**의 모양과, 그것을 읽는 부품을 만든다.
-- 범위: `src/roboframework/models/**`, `src/roboframework/features/**`, 그 시험, Features.md, Models.md. **`refs/lead/src2`(소스 검사, 가짜 자료, `history.py`, `market_view.py`, `windows.py`)는 다시 평가 중이라 고치지 않는다.**
-- 완료 조건: (1) 열 파일을 쓰고 읽는 함수. 날마다 날짜, 지문, 값을 적는다(19.7과 그 앞뒤). 깨진 줄, 빠진 날, 겹친 날, 다른 해시, 모르는 판, 유한하지 않은 값, 링크는 거절한다. 쓰기는 끊겨도 반쯤 쓴 파일이 진짜로 읽히지 않는다. (2) 그것을 읽는 부품 모양과 설정 파일의 칸. 파일의 해시가 실험의 ID에 들어가고, 있던 설정의 ID와 결과는 바이트까지 같다. (3) 시험이 지어낸 시세로 우리 기본 부품의 값을 호스트에서 계산해 열 파일로 쓰고, 그것을 읽은 부품의 값이 본래 부품과 비트까지 같다. 없는 날은 "값 없음"이 아니라 거절이다(뜻이 다르다). (4) 매일의 목표와 확인 명령이 열 파일을 쓰는 설정을 거절하는 데 쓸 표시(예: 설정이 열 파일을 쓰는지 묻는 함수). (5) backtest가 알파 검사와 실험에 이을 때 필요한 것을 보고에 적는다. (6) 소스 검사는 받아들였다. 다듬기 하나를 함께 한다: `field(…)`를 class 문 바로 안의 `이름: 타입 = field(…)` 자리에서만 받고(메서드를 꺼내 `Field.name`을 바꾸면 하위 `dataclass`가 글을 코드로 돌린다), Features.md 8.4의 "남는 길"에 남의 속성을 바꾸는 길이 코드까지 돌릴 수 있음을 적는다.
-- 참고: EngineAgents.md 19.5~19.10, Features.md 8, Models.md 11. 격리도 docker도 쓰지 않는다
+- 목표: 소스 검사의 작은 구멍 하나를 막는다.
+- 범위: `src/roboframework/models/part_checks.py`, 그 시험, Features.md 8.4
+- 완료 조건: `field(…)`가 있는 줄의 타입 표시에 글이 들면 거절한다(`x: "dataclasses.KW_ONLY" = dataclasses.field(default=1)`이 지나 `Field`가 클래스에 남는다). 정상 꼴과 기본 부품의 판정은 그대로다.
+- 참고: Features.md 8.4
+- 평가: 간단
 
 ### M7-T4 → engine
 
-- 목표: 받아들인 실전 준비 5단계의 다듬기. **M5-T2의 3단계를 마친 뒤에 한다.**
+- 목표: 받아들인 실전 준비 5단계의 다듬기. 먼저 EngineAgents.md 19절에 리드가 정한 둘을 적는다: 종목군 전체에 값이 하나인 부품은 아직 받지 않는다(까닭의 이름을 하나 두고 검사에서 거절), 열은 종목군 크기의 두 배까지의 후보 종목에 묻고 그래도 모자라면 실험이 실패한다. 이 고침은 M5-T2의 것으로 따로 보고한다.
 - 범위: `src/roboframework/trading/**`, 그 시험, EngineLive.md
 - 완료 조건: (1) 실전 구현과 `allow_live`를 찾는 훑는 시험이 `def f(allow_live=True): make(allow_live=allow_live)`와 `allow_live: bool = True`도 잡는다. 일부러 피하는 꼴은 한계로 적는다. (2) 오늘 주문의 조회에서 `BrokerError`가 아닌 예외도 `BROKER_ERROR`로 묶어 결과 파일을 남긴다. (3) 손으로 쓴 허가 파일로 조회까지는 된다는 것과, 8단계가 `LIVE_ORDERS_RELEASED`를 보는 코드와 시험을 주문 구현과 함께 넣어야 한다는 것을 EngineLive.md 3.4에 적는다. (4) infra의 `live-check`를 받아들이면 `live_check_problem`을 허가의 조건에 잇고 `NOT_BUILT`에서 뺀다. 연습은 그대로 남는다.
 - 참고: EngineLive.md 3.4, 8, S79
