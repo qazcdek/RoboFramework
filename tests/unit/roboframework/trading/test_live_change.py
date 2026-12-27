@@ -488,7 +488,7 @@ def test_leaving_cut_by_the_morning_says_when(live) -> None:
 
 
 def test_leaving_by_day_waits_for_the_evening(live, capsys) -> None:
-    """07:00~18:00에는 요청만 남기고, 저녁의 살핌이 터미널 없이 현금으로 바꾼다. 요청이 있는 동안 다른 것을 넣지 않는다.
+    """07:00~18:00에는 요청만 남기고, 저녁에 실전 매매 서비스가 부르면 터미널 없이 현금으로 바꾼다. 요청이 있는 동안 다른 것을 넣지 않는다.
 
     @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
     """

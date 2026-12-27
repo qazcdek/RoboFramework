@@ -190,7 +190,7 @@ def _leave(args: argparse.Namespace, desk: "LiveDesk") -> int:
     if live_change.leave(desk, args.reason):
         print("장부와 가리키는 파일을 현금으로 바꿨다. 다음 거래일의 목표부터 현금이다.")
     else:
-        print("07:00~18:00이라 물러나기의 요청만 남겼다. 18:00 뒤의 살핌이 현금으로 바꾼다. 살핌이 없으면 그때 다시 친다.")
+        print("07:00~18:00이라 물러나기의 요청만 남겼다. 18:10 뒤에 실전 매매 서비스가 현금으로 바꾼다. 그 서비스가 꺼져 있으면 18:00 뒤에 다시 친다.")
         day = desk.clock().astimezone(_SEOUL).date()
         if not _has_run(desk.paths, day):
             print("오늘 아침의 주문이 아직이다. 막으려면 텔레그램으로 /halt를 먼저 보낸다.")

@@ -60,15 +60,22 @@ NOT_UP_TEXT = (
 )
 
 _GAP_TEXT = (
-    "앱의 긴급 정지가 닿지 않는다. 보통 몇 초이고, 새 판이 뜨지 않으면 1~2분이다. "
+    "앱의 긴급 정지가 닿지 않는다. 보통 몇 초이고, {side} 뜨지 않으면 1~2분이다. "
     "그 사이에 멈춰야 하면 텔레그램에서 /halt 를 보낸다."
 )
-RESTART_TEXT = f"지금부터 엔진 API를 새 판으로 다시 띄운다. {_GAP_TEXT}"
-BACK_TEXT = f"앞의 판으로 되돌리며 엔진 API를 다시 띄운다. {_GAP_TEXT}"
-STILL_RUNS_TEXT = (
-    "엔진 API는 지금 돌고 있고 앱의 긴급 정지도 된다. 끄지 않는다.\n"
+RESTART_TEXT = f"지금부터 엔진 API를 새 판으로 다시 띄운다. {_GAP_TEXT.format(side='새 판이')}"
+BACK_TEXT = f"앞의 판으로 되돌리며 엔진 API를 다시 띄운다. {_GAP_TEXT.format(side='앞의 판도')}"
+_THEN_RECOVER = (
     "- 까닭(디스크의 빈자리, systemd)을 고친 뒤 engine-api update --recover 를 한다. "
     "그 전에 서비스가 다시 뜨면 어느 판이 뜰지 모른다."
+)
+STILL_RUNS_TEXT = f"엔진 API는 지금 돌고 있고 앱의 긴급 정지도 된다. 끄지 않는다.\n{_THEN_RECOVER}"
+# 우리 쪽의 프로세스가 포트를 듣지만 지금의 토큰으로 답하지 않는 때. .env의 계좌 폴더를 바꾸면 이렇다.
+UNSURE_TEXT = (
+    "엔진 API는 지금 돌고 있지만 답을 확인하지 못했다. 앱의 긴급 정지가 되는지 모른다. 끄지 않는다.\n"
+    "- 지금 멈춰야 하면 텔레그램에서 /halt 를 보낸다.\n"
+    "- .env의 계좌 폴더를 바꿨으면 토큰 파일의 자리가 달라져서다. 다시 띄워야 새 값을 쓴다.\n"
+    f"{_THEN_RECOVER}"
 )
 
 
@@ -378,9 +385,9 @@ class EngineTool:
                 return
             if not self.places.record.exists():
                 raise ToolError(f"업데이트하지 못했다: {why}\n바꾼 것은 없다. 돌던 것은 그대로다.")
-            back = self._go_back(record, values, is_asked=is_asked)
-            if back is not None and self._still_runs(values):
-                raise ToolError(f"업데이트하지 못했고({why}) 제자리로 돌리지도 못했다({back}).\n{STILL_RUNS_TEXT}")
+            back, _ = self._go_back(record, values, is_asked=is_asked)
+            if back is not None and (running := self._still_runs(values)):
+                raise ToolError(f"업데이트하지 못했고({why}) 제자리로 돌리지도 못했다({back}).\n{running}")
             if back is not None:
                 raise ToolError(
                     f"업데이트하지 못했고({why}) 앞의 것도 뜨지 않는다({back}).\n{NOT_UP_TEXT}\n"
@@ -404,15 +411,15 @@ class EngineTool:
                     self._forget()
                     self._say(f"새 판({record['to']} 쪽)이 떠 있다. 업데이트를 마쳤다.")
                     return
-            why = self._go_back(record, values, is_asked=False)
+            why, is_tried = self._go_back(record, values, is_asked=False)
             if why is None:
                 self._forget()
                 self._say(f"앞의 판({record['from']} 쪽)으로 되돌렸고 떠 있다. 업데이트는 되지 않았다.")
                 return
-            if self._still_runs(values):
-                raise ToolError(f"끝맺지 못했다: {why}\n{STILL_RUNS_TEXT}")
-            if self.places.side() != record["from"] or not self._is_unit_back(record):
-                raise ToolError(f"되돌리지 못했다: {why}\n{NOT_UP_TEXT}")
+            if running := self._still_runs(values):
+                raise ToolError(f"끝맺지 못했다: {why}\n{running}")
+            if not is_tried or self.places.side() != record["from"] or not self._is_unit_back(record):
+                raise ToolError(f"되돌리지 못했다: {why}\n{NOT_UP_TEXT}\n- 까닭을 고친 뒤 engine-api update --recover 를 다시 한다.")
             # 여기서 기록을 남기면 update가 막혀 갇힌다(19.3).
             self._forget()
             with contextlib.suppress(ToolError):
@@ -615,13 +622,19 @@ class EngineTool:
         pids = [pid for pid in self._users(self.places.root / side) if self._is_from(pid, side)]
         return any(not self._not_answering(pid, values, None) for pid in pids)
 
-    def _still_runs(self, values: UnitValues) -> bool:
-        """실패한 뒤에도 어느 쪽이든 돌고 있고 조금 뒤에도 그런가. 돌고 있는 것을 끄라고 하지 않으려고 본다."""
-        for side in SIDES:
-            if self._runs(side, values):
-                self._sleep(STEADY_SECONDS)
-                return self._runs(side, values)
-        return False
+    def _still_runs(self, values: UnitValues) -> str | None:
+        """실패한 뒤에도 어느 쪽이든 돌고 있고 조금 뒤에도 그러면 할 말. 돌고 있는 것을 끄라고 하지 않으려고 본다."""
+
+        def listening() -> set[int]:
+            return {pid for side in SIDES for pid in self._users(self.places.root / side)
+                    if self._is_from(pid, side) and self._listens(pid, values.port)}  # fmt: skip
+
+        if not (first := listening()):
+            return None
+        self._sleep(STEADY_SECONDS)
+        if not first & listening():
+            return None
+        return STILL_RUNS_TEXT if any(self._runs(side, values) for side in SIDES) else UNSURE_TEXT
 
     def _is_from(self, pid: int, side: str) -> bool:
         words = self._command_line(pid)
@@ -663,14 +676,15 @@ class EngineTool:
 
     # ---- 되돌리기 ----
 
-    def _go_back(self, record: Mapping[str, Any], values: UnitValues, *, is_asked: bool) -> str | None:
-        """앞의 쪽과 앞의 단위로 되돌려 다시 띄운다. 떴으면 None, 아니면 까닭이다.
+    def _go_back(self, record: Mapping[str, Any], values: UnitValues, *, is_asked: bool) -> tuple[str | None, bool]:
+        """앞의 쪽과 앞의 단위로 되돌려 다시 띄운다. 떴으면 None, 아니면 까닭과, 띄워 보기까지 했는가다.
 
         `is_asked`는 다시 띄우라고 했는가다. 하지 않았고 앞의 것이 그대로 돌면 파일만 되돌리고 끄지 않는다.
         """
+        is_tried = False
         try:
             if not self.places.python(record["from"]).exists():
-                return "앞의 환경이 없다"
+                return "앞의 환경이 없다", True
             if not self._is_unit_back(record):
                 _write_private(self.places.unit, self.places.previous_unit.read_text(encoding="utf-8"))
                 sync_folder(self.places.unit.parent)
@@ -679,13 +693,14 @@ class EngineTool:
             if record["unit_changed"]:
                 self._systemctl("daemon-reload")
             if not is_asked and self._runs(record["from"], values):
-                return None
+                return None, True
             self._say(BACK_TEXT)
             main, token = self._main_pid(), self._token_stamp(values.env_file)
+            is_tried = True
             self._systemctl("restart", UNIT)
-            return self._wait_up(record["from"], values, before_pid=main, before_token=token)
+            return self._wait_up(record["from"], values, before_pid=main, before_token=token), True
         except (ToolError, OSError) as error:
-            return str(error)
+            return str(error), is_tried
 
     def _is_unit_back(self, record: Mapping[str, Any]) -> bool:
         previous = self.places.previous_unit

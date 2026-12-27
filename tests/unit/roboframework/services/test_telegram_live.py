@@ -31,8 +31,14 @@ from roboframework.services.telegram_folder import AnswerFileError, TelegramFold
 from roboframework.services.telegram_live import LiveDesk
 from roboframework.services.telegram_service import BotLoop
 from roboframework.services.trading import TradingDays, TradingLoop, TradingServiceSettings, TradingStateError
+from roboframework.services.trading_live import locked_notice
+from roboframework.trading import live_change
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.bundle_month import Bundle
+from roboframework.trading.journal import OrderJournal
 from roboframework.trading.live_guard import LiveGuard, LiveInputs, LivePermit, PermitLevel
+from roboframework.trading.live_ledger import enter_change, open_ledger, plan_change, read_ledger
+from roboframework.trading.live_permit import record_account
 from roboframework.trading.live_stop import LiveStop
 
 KST = Market.KR.timezone
@@ -1134,7 +1140,7 @@ def test_a_quiet_evening_still_says_it_is_locked(tmp_path: Path, monkeypatch: py
             trading.loop._clock = lambda: evening
             trading.loop._after_close(DAY)
         state = trading.loop._days.read(DAY).after_close or {}
-        assert (state["status"], state["fills"]) == ("pending" if name == "full" else "done", 0)
+        assert (state["status"], state["fills"], state["attempts"]) == ("done", 0, 1)
         trading.loop._clock = lambda: evening + timedelta(minutes=40)
         trading.loop._after_close(DAY)
         texts = [item["text"] for item in trading.outbox()]
@@ -1159,6 +1165,252 @@ def test_an_evening_that_was_missed_says_it_is_locked_once(tmp_path: Path) -> No
             trading.loop._after_close(DAY)
         texts = [item["text"] for item in trading.outbox()]
         assert len(texts) == is_locked and all("체결을 적지 못했다.\n실전이 잠겨 있어요." in text for text in texts)
+
+
+def _refuse(*args: object, **more: object) -> None:
+    raise OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("hour", [16, 23])
+@pytest.mark.parametrize("fills", [0, 1])
+def test_the_evening_notice_is_sent_exactly_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hour: int, fills: int) -> None:
+    """저녁의 글은 보낼 때까지 다시 하고, 보낸 뒤에는 다시 켜도 또 보내지 않는다. 22시 뒤의 글도, 체결을 끝내 적지 못한 글도 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    _lock(trading)
+    trading.code = fills
+    trading.now = OPEN.replace(hour=hour)
+    with monkeypatch.context() as patch:
+        patch.setattr(TelegramFolder, "post_text", _refuse)
+        for _ in range(5):
+            trading.at(trading.now + timedelta(minutes=31 if hour == 16 else 1))
+    assert trading.outbox() == []
+    for _ in range(3):
+        trading.at(trading.now + timedelta(minutes=1))
+        trading.restart()
+    (text,) = [item["text"] for item in trading.outbox() if "늦게 켜져" not in item["text"] and "목표가" not in item["text"]]
+    first = "체결을 적지 못했다" if hour == 23 else "마치지 못했다(4번" if fills else "체결은 적었다"
+    assert first in text and text.count("실전이 잠겨 있어요.") == 1
+
+
+@pytest.mark.parametrize("fills", [0, 1])
+def test_an_unwritable_state_does_not_repeat_the_evening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fills: int) -> None:
+    """상태 파일을 쓰지 못해도 같은 글을 되풀이하지 않고, 체결 적기도 tick마다 다시 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading, calls = Trading(tmp_path), []
+    _lock(trading)
+    real = trading.run
+    monkeypatch.setattr(trading.loop, "_run_module", lambda *args: calls.append(args[1][0]) or real(*args))
+    trading.code = fills
+    days = trading.loop._days
+    days.write(replace(days.read(DAY), targets={"status": "failed"}))
+    monkeypatch.setattr(TradingDays, "write", _refuse)
+    for minutes in range(0, 300, 5):
+        trading.at(OPEN.replace(hour=16) + timedelta(minutes=minutes))
+    assert calls == ["fills"] * (4 if fills else 1) and len(trading.outbox()) == 1
+
+
+def test_a_late_failed_try_is_told_once_after_its_last_wait(tmp_path: Path) -> None:
+    """22시 바로 앞에 실패한 체결 적기는 기다리는 동안 다른 글로 먼저 알리지 않고, 끝난 뒤 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    _lock(trading)
+    trading.code = 1
+    late, told = OPEN.replace(hour=21, minute=50), []
+    for minutes in (0, 11, 31, 32):
+        trading.loop._clock = lambda minutes=minutes: late + timedelta(minutes=minutes)
+        trading.loop._after_close(DAY)
+        told.append(len(trading.outbox()))
+    assert told == [0, 0, 1, 1] and "마치지 못했다(1번 시도)" in trading.outbox()[0]["text"]
+
+
+@pytest.mark.parametrize("why", ["auto off", "bad preview"])
+def test_a_locked_morning_that_cannot_show_the_list_still_says_it_is_locked(tmp_path: Path, why: str) -> None:
+    """자동 투자가 꺼져 있거나 미리 보기 파일을 읽지 못한 아침에도 잠긴 것을 말한다. 꺼짐을 어제 알렸어도 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    for is_locked in (True, False):
+        root = tmp_path / str(is_locked)
+        root.mkdir()
+        trading = Trading(root)
+        trading.targets("첫째")
+        days = TradingDays(trading.settings.trading_dir, "live")
+        days.write(replace(days.read(DAY - timedelta(days=3)), order={"status": "skipped", "detail": "auto_off"},
+                           notices=("auto_off_told",)))  # fmt: skip
+        if is_locked:
+            _lock(trading)
+        if why == "auto off":
+            trading.code = 4
+        else:
+            real = trading.run
+
+            def broken(*args: Any, real: Any = real) -> CommandResult:
+                done = real(*args)
+                Path(args[1][args[1].index("--preview-out") + 1]).write_text("[")
+                return done
+
+            trading.loop._run_module = broken  # type: ignore[assignment]
+        trading.at(NOW)
+        texts = [item["text"] for item in trading.outbox()]
+        assert len(texts) == (is_locked or why == "bad preview")
+        assert all(("실전이 잠겨 있어요." in text and "place_failed" in text) is is_locked for text in texts)
+
+
+def test_two_unfinished_things_are_told_in_plain_words(tmp_path: Path) -> None:
+    """끝나지 않은 일이 둘이어도, 그 뒤에 이상이 나 까닭이 바뀌어도 우리말로 말하고 주문이 나갔을 수 있다고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    stop = _lock(trading, is_running=True)
+    assert stop.arm(f"fills-{DAY}", OPEN + timedelta(hours=7))
+    text = locked_notice(stop.refusal() or "")
+    assert f"까닭: 01-04 09:00부터 {DAY}-daily, fills-{DAY} 이 끝나지 않은 채 남았어요. 그때 주문이 나갔을 수 있어요." in text
+    stop.lock(f"fills-{DAY}", "reconcile_stopped", "unknown order", OPEN + timedelta(hours=7))
+    text = locked_notice(stop.refusal() or "")
+    assert text.endswith(f"reconcile_stopped: unknown order\n끝나지 않은 채 남은 일: {DAY}-daily. 그때 주문이 나갔을 수 있어요.")
+    stop.clear("보았다", OPEN)
+    assert stop.arm(f"fills-{DAY}", OPEN) and stop.arm("fills-2027-01-05", OPEN)
+    assert "나갔을 수" not in locked_notice(stop.refusal() or "")
+
+
+@pytest.mark.parametrize("is_unfinished", [True, False])
+def test_the_day_after_a_dead_round_says_adopt_comes_first(tmp_path: Path, is_unfinished: bool) -> None:
+    """주문 기록에 끝나지 않은 회차가 있으면 아침과 저녁의 글이 `adopt`를 먼저 하라고 한다. 없으면 말하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    trading = Trading(tmp_path)
+    trading.targets("첫째")
+    lines = [{"type": "run_started", "run": "2027-01-01-daily", "day": "2027-01-01", "at": NOW.isoformat()}]
+    if not is_unfinished:
+        lines.append({"type": "run_finished", "run": "2027-01-01-daily", "status": "done", "at": NOW.isoformat()})
+    (trading.settings.trading_dir / "journal.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert OrderJournal(trading.settings.trading_dir).view().unfinished == (("2027-01-01-daily",) if is_unfinished else ())
+    _lock(trading)
+    trading.at(NOW)
+    trading.at(OPEN.replace(hour=16))
+    morning, evening = [item["text"] for item in trading.outbox()][-2:]
+    for text in (morning, evening):
+        assert ("`adopt`" in text) is is_unfinished and "live clear" in text
+    if is_unfinished:
+        assert morning.index("`adopt`") < morning.index("`live clear") and "먼저 해야 `live clear`가 돼요" in evening
+
+
+class Leaving:
+    """실전 장부에 묶음 하나가 든 폴더들과, 낮에 친 물러나기.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.trading = Trading(root)
+        self.ledger, self.pointer = root / "ledger", root / "pointer"
+        for folder in (self.ledger, self.pointer):
+            folder.mkdir(mode=0o700)
+        self.environ = {
+            "ROBOFRAMEWORK_ACCOUNT": "live", "ROBOFRAMEWORK_TRADING_DIR": str(self.trading.settings.trading_dir),
+            "ROBOFRAMEWORK_LIVE_LEDGER_DIR": str(self.ledger), "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(self.pointer),
+            "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(self.trading.settings.holidays_file),
+        }  # fmt: skip
+        record_account(AccountPaths(self.trading.settings.trading_dir).account_file, "0" * 64)
+        at = OPEN - timedelta(days=3)
+        open_ledger(self.ledger, at=at)
+        bundle = Bundle(experiment_id="e" * 8, rule="equal_weight", trial=1, choices=("{}",), setting="{}")
+        planned = plan_change(
+            self.ledger, bundle=bundle, first_day=DAY, pointer="1" * 64, by="command", at=at, month="2026-12"
+        )  # fmt: skip
+        enter_change(self.ledger, planned.number, at=at)
+        self.restart()
+
+    def restart(self) -> None:
+        trading = self.trading
+        trading.loop = TradingLoop(
+            trading.settings, trading.run, threading.Event(), clock=lambda: trading.now, background=lambda work: work(),
+            environ=self.environ,
+        )  # fmt: skip
+
+    def ask(self) -> None:
+        at = OPEN.replace(hour=12)
+        assert live_change.leave(live_change.open_desk(self.environ, lambda: at), "그만둔다") is False
+
+    @property
+    def request(self) -> Path:
+        return self.ledger / live_change.LEAVE_REQUEST_FILE
+
+    def texts(self) -> list[str]:
+        return [item["text"] for item in self.trading.outbox() if "물러나기" in item["text"]]
+
+
+@pytest.mark.parametrize("day", [DAY, DAY + timedelta(days=5)])
+def test_a_leave_asked_in_the_day_is_finished_in_the_evening(tmp_path: Path, day: date) -> None:
+    """낮의 요청을 18:10부터 끝맺고 한 번 알린다. 낮에는 건드리지 않고, 쉬는 날에도 한다. 요청이 없으면 말이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.trading.at(datetime.combine(day, OPEN.replace(hour=18, minute=10).timetz()))
+    assert live.texts() == [] and not (live.pointer / "current.json").exists()
+    live.ask()
+    for hour, minute in ((12, 1), (18, 9)):
+        live.trading.at(datetime.combine(day, OPEN.replace(hour=hour, minute=minute).timetz()))
+        assert live.request.exists() and live.texts() == []
+    for minute in (10, 11, 50):
+        live.trading.at(datetime.combine(day, OPEN.replace(hour=18, minute=minute).timetz()))
+    current = read_ledger(live.ledger).current
+    assert current is not None and current.bundle is None and (live.pointer / "current.json").exists()
+    assert not live.request.exists()
+    (text,) = live.texts()
+    assert text.startswith(LIVE_HEAD) and "끝맺었어요" in text
+
+
+def test_a_leave_that_fails_is_told_and_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """끝맺지 못하면 까닭과 할 일을 그 밤에 한 번 알리고 30분마다 다시 한다. 다 되었는데 알리지 못했으면 알리기만 다시 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.ask()
+    evening, tries = OPEN.replace(hour=18, minute=10), []
+    real = live_change.finish_leave
+    monkeypatch.setattr(live_change, "finish_leave", lambda *args: tries.append(1) or real(*args))
+    away = live.pointer.rename(tmp_path / "away")
+    for minutes in range(0, 60, 5):
+        live.trading.at(evening + timedelta(minutes=minutes))
+    (text,) = live.texts()
+    assert len(tries) == 2 and live.request.exists()
+    assert "아직 끝맺지 못했어요" in text and "까닭: LIVE_POLICY_POINTER는" in text and "/halt" in text
+    live.trading.at(evening + timedelta(hours=18))
+    live.trading.at(evening + timedelta(days=1))
+    assert len(live.texts()) == 2  # 다음 밤에는 다시 말한다
+    away.rename(live.pointer)
+    with monkeypatch.context() as patch:
+        patch.setattr(TelegramFolder, "post_text", _refuse)
+        live.trading.at(evening + timedelta(days=1, minutes=30))
+    assert not live.request.exists() and len(live.texts()) == 2
+    for minutes in (31, 32):
+        live.trading.at(evening + timedelta(days=1, minutes=minutes))
+    assert len(live.texts()) == 3 and "끝맺었어요" in live.texts()[-1]
+
+
+def test_a_paper_loop_never_looks_for_a_leave(tmp_path: Path) -> None:
+    """모의의 고리는 물러나기의 요청을 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    live = Leaving(tmp_path)
+    live.ask()
+    live.trading.settings = replace(live.trading.settings, account=None)
+    live.restart()
+    live.trading.at(OPEN.replace(hour=18, minute=10))
+    assert live.request.exists() and live.texts() == []
 
 
 def test_a_paper_answer_or_an_old_answer_is_not_a_live_approval(tmp_path: Path) -> None:
@@ -1230,6 +1482,7 @@ def _environ(root: Path, trading: Trading) -> dict[str, str]:
         "ROBOFRAMEWORK_TRADING_DIR": str(settings.trading_dir), "ROBOFRAMEWORK_TARGETS_DIR": str(settings.targets_dir),
         "ROBOFRAMEWORK_RISK_SETTINGS": str(settings.risk_settings), "ROBOFRAMEWORK_TELEGRAM_DIR": str(settings.telegram_dir),
         "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(settings.holidays_file), "ROBOFRAMEWORK_LIVE_HALT_DIR": str(root),
+        "ROBOFRAMEWORK_LIVE_LEDGER_DIR": str(root), "ROBOFRAMEWORK_LIVE_POLICY_POINTER": str(root),
     }  # fmt: skip
 
 
@@ -1251,6 +1504,11 @@ def test_live_does_not_start_and_says_every_reason(tmp_path: Path) -> None:
     assert "ROBOFRAMEWORK_SYNC_ALIAS" in why(ROBOFRAMEWORK_SYNC_ALIAS="a")
     assert "not HALT of" in why(ROBOFRAMEWORK_LIVE_HALT_DIR=str(tmp_path / "other"))
     assert "is not set" in why(ROBOFRAMEWORK_LIVE_HALT_DIR="")
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0o500)
+    for name in ("ROBOFRAMEWORK_LIVE_LEDGER_DIR", "ROBOFRAMEWORK_LIVE_POLICY_POINTER"):
+        for folder in ("", "relative", str(tmp_path / "nowhere"), str(closed)):
+            assert f"{name} is not a folder this service can write" in why(**{name: folder})
     trading.settings.risk_settings.write_text(f'halt_file = "{tmp_path.parent}/HALT"')
     assert "outside the folder" in why(ROBOFRAMEWORK_LIVE_HALT_DIR=str(tmp_path.parent))
     trading.settings.risk_settings.write_text("깨진 = [")

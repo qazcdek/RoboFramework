@@ -675,6 +675,7 @@ def test_the_gap_is_told_right_before_each_restart(machine: Machine, text: str) 
         tool.update(machine.repo)
     assert [machine.changes()[index] for index in at] == ["restart"]
     assert all(word in text for word in ("긴급 정지가 닿지 않는다", "몇 초", "1~2분", "/halt"))
+    assert ("앞의 판도 뜨지 않으면" in text) is (text == engine_service.BACK_TEXT) is not ("새 판이 뜨지 않으면" in text)
 
 
 @pytest.mark.parametrize("broken", ["systemd", "disk at the record", "disk at the unit", "disk at the link"])
@@ -739,6 +740,76 @@ def test_an_unfinished_way_back_does_not_call_a_running_engine_dead(machine: Mac
     assert "뜨지 않는다" not in str(error.value) and machine.running() == "b" and machine.record.exists()
     with pytest.raises(ToolError, match="지금 돌고 있고"):
         machine.tool().recover()
+
+
+def test_a_running_engine_that_does_not_answer_is_not_called_dead(machine: Machine) -> None:
+    """.env의 계좌 폴더를 바꿔 토큰의 자리가 달라져도, 우리 쪽이 포트를 듣고 있으면 돌지만 확인하지 못했다고 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    moved = machine.folder / "moved"
+    moved.mkdir()
+    machine.env_file.write_text(f"ROBOFRAMEWORK_TRADING_DIR={moved}\nKIS_APP_KEY={KEY}\n")
+    machine.unit_extra, pid = "PrivateTmp=no\n", machine.main
+    machine.fail["daemon-reload"] = CommandResult(1, "", "no bus")
+    for action in (machine.update, machine.tool().recover):
+        with pytest.raises(ToolError, match="답을 확인하지 못했다") as error:
+            action()
+        text = str(error.value)
+        assert "/halt" in text and "--recover" in text and "뜨지 않는다" not in text and "disable" not in text
+        assert machine.main == pid and machine.record.exists()
+    machine.on_sleep = lambda: machine.stop() if machine.main else None
+    with pytest.raises(ToolError, match="뜨지 않는다"):  # 보는 사이에 꺼졌다
+        machine.tool().recover()
+
+
+def test_a_port_someone_else_hears_is_not_our_engine(machine: Machine) -> None:
+    """우리 쪽의 프로세스가 있어도 포트를 남이 들으면 도는 것으로 치지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    machine.unit_extra = "PrivateTmp=no\n"
+    machine.fail["daemon-reload"] = CommandResult(1, "", "no bus")
+    machine.listen([("0100007F", 1)])  # 포트를 남이 들으면 우리 것이 도는 것이 아니다
+    with pytest.raises(ToolError, match="뜨지 않는다"):
+        machine.update()
+
+
+def test_a_restart_that_is_refused_ends_the_way_back(machine: Machine) -> None:
+    """앞의 판을 다시 띄우라고 했는데 그 명령이 실패하면 띄워 본 것이다. 기록을 지워 다음 업데이트를 막지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    machine.modes = {"a": "2", "b": "2"}
+    with pytest.raises(ToolError):
+        machine.update()
+    machine.fail["restart"] = CommandResult(1, "", "Failed to execute")
+    with pytest.raises(ToolError, match="되돌리기는 끝났고"):
+        machine.tool().recover()
+    assert not machine.record.exists()
+
+
+def test_a_dead_engine_and_a_deaf_systemd_keep_the_record(machine: Machine) -> None:
+    """엔진이 죽어 있고 daemon-reload도 실패한 --recover는 띄워 보지 못했으므로 기록을 남기고, 다시 하면 끝난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
+    """
+    machine.install()
+    machine.unit_extra = "PrivateTmp=no\n"
+    machine.fail["daemon-reload"] = CommandResult(1, "", "no bus")
+    with pytest.raises(ToolError):
+        machine.update()
+    machine.stop()
+    for _ in range(2):
+        with pytest.raises(ToolError, match="되돌리지 못했다") as error:
+            machine.tool().recover()
+        assert machine.record.exists() and "--recover" in str(error.value) and "/halt" in str(error.value)
+    machine.fail.clear()
+    machine.tool().recover()
+    assert machine.running() == "a" and not machine.record.exists()
 
 
 def test_a_way_back_after_an_asked_restart_starts_the_old_side_again(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1013,6 +1084,7 @@ def test_status_says_who_runs_and_never_reads_the_token(machine: Machine, monkey
 
     @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
     """
+    monkeypatch.setattr(engine_service.sys, "platform", "linux")
     assert machine.tool().status()["installed"] is False
     machine.install()
     machine.stop()
@@ -1046,6 +1118,7 @@ def test_the_command_line_passes_what_it_reads(
     @doc: knowledge/semantic/design/Deploy.md#193-명령-업데이트-로그-끄기
     """
     monkeypatch.chdir(machine.repo)
+    monkeypatch.setattr(engine_service.sys, "platform", "linux")
     monkeypatch.setattr(engine_service, "run_command", machine)
     assert cli.main(["engine-api", "status"], environ=machine.shell) == 0
     assert "깔려 있지 않다" in capsys.readouterr().out

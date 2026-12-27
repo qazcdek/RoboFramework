@@ -118,10 +118,15 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         from roboframework.agents.trade_round import TRADE_GATE_DIR_ENV, child_dirs
 
         gate = env.get(TRADE_GATE_DIR_ENV, "").strip()
-        return journal.agent_status(paths, load_settings(paths.settings_file), now=now,
-                                    spent=journal.agent_spent(now, env),
-                                    gate_dir=Path(gate) if gate and Path(gate).is_absolute() else None,
-                                    others=child_dirs(env))
+        settings = load_settings(paths.settings_file)
+        answer = journal.agent_status(paths, settings, now=now, spent=journal.agent_spent(now, env),
+                                      gate_dir=Path(gate) if gate and Path(gate).is_absolute() else None,
+                                      others=child_dirs(env))
+        if settings.code_tools:
+            from roboframework.agents.tool_view import tools_status
+
+            answer["tools"] = tools_status(paths, now)
+        return answer
     if args.command == "revive":
         from roboframework.agents.runner import revive_item
 
@@ -142,10 +147,25 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         since = None if args.since is None else _aware(args.since)
         return journal.list_cards(paths, status=args.status, since=since)
     if args.action == "show":
-        return _found(journal.card_journal(paths, args.card_id), f"no card {args.card_id}")
+        found = _found(journal.card_journal(paths, args.card_id), f"no card {args.card_id}")
+        if _uses_code_tools(paths):
+            from roboframework.agents.tool_view import card_tools
+
+            found["tools"] = card_tools(paths, args.card_id)
+        return found
     if args.action == "raw":
         return _found(journal.card_raw(paths, args.card_id), f"no card {args.card_id}")
     return actions.decide(paths, args.card_id, args.action, at=now, by="cli", note=args.note)
+
+
+def _uses_code_tools(paths: AgentPaths) -> bool:
+    # 카드의 일지는 설정 파일이 깨져도 보여야 한다.
+    from roboframework.agents.settings import load_settings
+
+    try:
+        return load_settings(paths.settings_file).code_tools
+    except AgentRefused:
+        return False
 
 
 def _found(value: Any, message: str) -> Any:

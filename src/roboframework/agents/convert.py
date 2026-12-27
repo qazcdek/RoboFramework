@@ -3,7 +3,7 @@
 LLM(무료)은 카드의 글을 경계 글 안의 자료로 읽고 시험할 식 하나와 예측 기간, 방향을 낸다. 답은 스키마로만 받고
 코드의 식 검사(`check_formula`)를 지나야 쓴다. 걸리면 고정한 글로 한 번만 다시 묻고, 그래도 걸리면 카드의 식을 쓴다.
 검사(`screen`)를 거친 뒤 검사가 쓸 만하다고 본 것(강한 알파, 약한 알파 풀, 탐색)만 바탕 실험에 더해 실험(`run`)을
-제안한다. 코드가 필요한 카드는 집지 않는다(8단계 뒤). 카드의 글은 지시 자리에 넣지 않는다(5절).
+제안한다. 코드가 필요한 카드는 설정 `[enable] code_tools`를 켰을 때만 convert_code가 다룬다. 카드의 글은 지시 자리에 넣지 않는다(5절).
 
     python -m roboframework.agents.convert
 
@@ -20,9 +20,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from roboframework.agents.backlog import convert_paused, takeable_cards
+from roboframework.agents.backlog import convert_paused, needs_code, takeable_cards
 from roboframework.agents.cards import Card, CardStatus, CardStore
 from roboframework.agents.collect import (
     DIRECTIONS,
@@ -60,6 +60,9 @@ from roboframework.agents.runner import (
 from roboframework.agents.settings import AgentSettings, free_options
 from roboframework.agents.sources import clean_text
 from roboframework.llm.client import LLMClient, Message, Role
+
+if TYPE_CHECKING:
+    from roboframework.agents.convert_code import CodeCards
 
 # 변환이 LLM을 부르는 이름(6절, 무료): 식 만들기와 고치기.
 # @doc: knowledge/semantic/design/EngineAgents.md#162-llm에게-보내는-글과-받는-스키마
@@ -414,7 +417,7 @@ def follow_up(paths: AgentPaths, now: dt.datetime) -> dict[str, Any]:
 
 class ConvertTask:
     """실행기가 부르는 변환(AgentTask). 할 일은 앞 실행이 집고 끝내지 못한 카드(`taken`)와 집을 수 있는 식 카드
-    (takeable_cards), 오래 기다린 차례다. 카드 하나에 LLM 한 번(걸리면 고치기 한 번)이다.
+    (takeable_cards), 오래 기다린 차례다. 카드 하나에 LLM 한 번(걸리면 고치기 한 번)이다. code를 주면(코드 툴을 켬) 코드 카드도 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#161-고르는-차례
     """
@@ -426,7 +429,7 @@ class ConvertTask:
     schema_sha256 = SCHEMA_SHA256
 
     def __init__(self, client: LLMClient, settings: AgentSettings, screening_dir: Path | None = None, *,
-                 repair_client: LLMClient | None = None) -> None:
+                 repair_client: LLMClient | None = None, code: "CodeCards | None" = None) -> None:
         for one in (client, repair_client or client):
             if not tier_allowed(settings.reading_tier, one.tier):
                 raise AgentRefused(f"reading_tier {settings.reading_tier} does not allow a {one.tier} client")
@@ -435,20 +438,34 @@ class ConvertTask:
         self._settings = settings
         self._screening_dir = screening_dir
         self._screened: set[str] = set()
+        self._code = code
+        if code is not None:
+            from roboframework.agents.convert_code import CODE_PROMPT_SHA256, CODE_SCHEMA_SHA256
+
+            self.prompt_sha256 = _joined(PROMPT_SHA256, CODE_PROMPT_SHA256)
+            self.schema_sha256 = _joined(SCHEMA_SHA256, CODE_SCHEMA_SHA256)
 
     def backlog(self, context: RunContext, *, paused: bool) -> bool:
         """검사를 기다리는 툴이 밀렸으면 새 카드를 집지 않고 집은 카드만 잇는다(60/30, 3.4.2)."""
-        return convert_paused(waiting_tools(context.paths, context.clock()), context.settings, paused=paused)
+        waiting = waiting_tools(context.paths, context.clock())
+        if self._code is not None:
+            waiting += self._code.waiting(context.paths)
+        return convert_paused(waiting, context.settings, paused=paused)
 
     def items(self, context: RunContext) -> Sequence[WorkItem]:
-        """할 일: taken으로 남은 카드, 그다음 집을 수 있는 식 카드(오래 기다린 차례, 같으면 ID 차례)."""
+        """할 일: taken으로 남은 식 카드, 그다음 집을 수 있는 식 카드(오래 기다린 차례, 같으면 ID 차례). 코드 카드의 것은
+        LLM이 들지 않으면 맨 앞, 들면 맨 뒤다(하루 몫을 식이 먼저 씀)."""
         scan = CardStore(context.paths).scan()
         self._screened = set() if self._screening_dir is None else set(known_from_screenings(self._screening_dir).keys)
-        left = [card for card in scan.cards if scan.status_of(card) is CardStatus.TAKEN]
+        left = [card for card in scan.cards if scan.status_of(card) is CardStatus.TAKEN and not needs_code(card)]
         ready = sorted(takeable_cards(scan), key=lambda card: (card.since, card.card_id))
         # 할 일 ID에 카드의 지문을 붙인다: 사람이 다시 연 카드(내용이 바뀜)를 끝난 할 일로 거르지 않게.
-        return [WorkItem(f"{card.card_id}:{_fingerprint(card)[:12]}", _fingerprint(card), _source(card), resumes)
-                for cards, resumes in ((left, True), (ready, False)) for card in cards]
+        formulas = [WorkItem(f"{card.card_id}:{_fingerprint(card)[:12]}", _fingerprint(card), _source(card), resumes)
+                    for cards, resumes in ((left, True), (ready, False)) for card in cards]
+        if self._code is None:
+            return formulas
+        quiet, asking = self._code.items(context, scan)
+        return [*quiet, *formulas, *asking]
 
     def handle(self, work: WorkItem, context: RunContext) -> ItemResult:
         """카드 하나: 집고(이미 집었으면 이어서), 같은 툴의 제안이 있으면 그것으로 끝내고, LLM에 묻고 검사하고,
@@ -458,6 +475,8 @@ class ConvertTask:
         card = store.read(work.item_id.split(":")[0])
         if card is None:
             raise ItemFailure(FailureKind.INPUT, "card is gone")
+        if self._code is not None and needs_code(card):
+            return self._code.handle(card, context)
         if card.status is CardStatus.READY:
             if not store.take(card.card_id, at=now, by="convert",
                               approval_needed=self._settings.approval_needed(_first_run(context), now)):
@@ -540,14 +559,17 @@ class ConvertTask:
 
 def convert_once(client: LLMClient, spend: SpendSource, paths: AgentPaths, settings: AgentSettings, *,
                  screening_dir: Path | None = None, now: Callable[[], dt.datetime] | None = None,
-                 repair_client: LLMClient | None = None) -> tuple[dict[str, Any], RunResult]:
+                 repair_client: LLMClient | None = None,
+                 code: "CodeCards | None" = None) -> tuple[dict[str, Any], RunResult]:
     """변환 한 번: 뒷일(follow_up), 그다음 실행기로 카드를 바꾼다. repair_client가 없으면 고치기도 client로 부른다.
+    code는 설정 `code_tools`를 켰을 때만 쓴다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
     """
     clock = now or (lambda: dt.datetime.now(dt.UTC))
     done = follow_up(paths, clock())
-    task = ConvertTask(client, settings, screening_dir, repair_client=repair_client)
+    task = ConvertTask(client, settings, screening_dir, repair_client=repair_client,
+                       code=code if settings.code_tools else None)
     return done, AgentRunner(paths, settings, spend, clock=clock).run(task)
 
 
@@ -571,8 +593,14 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         tier = "paid" if settings.reading_tier == "paid" else "free"
         client = create_llm(CONVERT_CALLER, tier=tier, **free_options(tier))
         repair = create_llm(REPAIR_CALLER, tier=tier, **free_options(tier))
+        code = None
+        if settings.code_tools:
+            from roboframework.agents.convert_code import CODE_CALLER, CODE_REPAIR_CALLER, CodeCards
+
+            code = CodeCards(create_llm(CODE_CALLER, tier=tier, **free_options(tier)),
+                             create_llm(CODE_REPAIR_CALLER, tier=tier, **free_options(tier)), settings)
         screening = env.get("ROBOFRAMEWORK_SCREENING_DIR", "").strip()
-        done, run = convert_once(client, open_spend_source(), paths, settings, repair_client=repair,
+        done, run = convert_once(client, open_spend_source(), paths, settings, repair_client=repair, code=code,
                                  screening_dir=Path(screening) if screening else None)
     except (AgentRefused, AgentFileError, LLMError, OSError, ValueError) as error:
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
@@ -580,6 +608,10 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     print(json.dumps({"follow_up": done, "run": run.run, "reason": str(run.reason), "counts": dict(run.counts)},
                      ensure_ascii=False))
     return 0
+
+
+def _joined(first: str, second: str) -> str:
+    return hashlib.sha256(f"{first}\n{second}".encode()).hexdigest()
 
 
 def _write_tool(paths: AgentPaths, tool_id: str, card: Card, conversion: Conversion, now: dt.datetime,

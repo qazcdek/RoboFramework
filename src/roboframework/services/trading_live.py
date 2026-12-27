@@ -4,9 +4,11 @@
 """
 
 import json
+import logging
+import os
 import re
-from collections.abc import Mapping
-from datetime import date, datetime
+from collections.abc import Callable, Mapping
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,17 +19,21 @@ from roboframework.notify.live import LIVE_HEAD, LiveOrder, _one_line, live_appr
 from roboframework.risk.limits import DEFAULT_HALT_FILE_NAME, RiskSettingsError, load_settings
 from roboframework.services.halt_place import is_outside
 from roboframework.services.order_preview import OrderPreview
+from roboframework.services.runner import LOGGER_NAME
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.journal import JournalError, OrderJournal
 from roboframework.trading.live_guard import ASK_DAYS_AFTER_CHANGE, live_request_id
 
 if TYPE_CHECKING:
     from roboframework.services.trading import TradingServiceSettings
 
 __all__ = [
-    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "approval_text", "clean_line", "live_not_approved",
+    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "LeaveWatch", "approval_text", "clean_line", "live_not_approved",
     "live_problems", "live_request_id", "lock_refusal", "locked_listing", "locked_notice", "locked_preview_text",
     "locked_text", "service_problems", "trouble_text", "write_request",
 ]  # fmt: skip
+
+_LOG = logging.getLogger(LOGGER_NAME)
 
 LIVE_HALT_DIR_ENV = "ROBOFRAMEWORK_LIVE_HALT_DIR"
 AUTO_OFF_LIVE_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 실전은 컴퓨터의 명령으로만 켠다."
@@ -35,19 +41,30 @@ AUTO_OFF_LIVE_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 실
 # 스스로 잠긴 뒤의 회차가 `live_refused`로 끝날 때 메시지의 앞(trading/live_stop.py의 글).
 LOCKED_MESSAGE = "live trading is locked"
 _UNTIL_CLEAR = "까닭을 본 뒤 `live clear`를 하기 전에는 다음 날에도 주문하지 않아요."
+# 끝나지 않은 회차가 주문 기록에 있으면 `live clear`가 거절된다(trading/live_commands.py).
+_ADOPT_FIRST = " 끝나지 않은 회차가 남아 있어 `adopt`(계좌를 다시 받아들이기)를 먼저 해야 `live clear`가 돼요."
 # 엔진이 이상을 만났지만 잠그지 못했을 때 까닭에 붙이는 말(trading/cli.py).
 _NOT_LOCKED = "NOT locked"
 # 앞의 회차가 시작만 남기고 죽은 뒤 다시 불러 `already_ran`으로 끝났을 때의 글. 결과가 남지 않아 무엇을 냈는지 모른다.
 ALREADY_RAN_TEXT = "오늘의 회차가 앞서 시작돼 다시 주문하지 않았어요. 앞의 회차에서 주문이 나갔을 수 있어요."
 _CAUSE_LIMIT = 300
 _LOCKED_SINCE = re.compile(r"live trading is locked since (\S+): (.*)", re.DOTALL)
-_LOCKED_UNFINISHED = re.compile(r"live trading is locked: (\S+) started at (\S+) and did not finish")
+_LOCKED_UNFINISHED = re.compile(r"live trading is locked: (.+) started at (\S+) and did not finish")
+# 끝나지 않은 일이 있는데 이상이 나 까닭이 바뀐 때 엔진이 그 앞에 적는 이름들.
+_UNFINISHED_BEFORE = re.compile(r"\(unfinished: ([^)]*)\) ")
+
+# 낮에 친 물러나기를 끝맺는 때(EngineLive.md 7.2). 엔진은 07:00~18:00에 묶음을 바꾸지 않는다.
+LEAVE_FROM, LEAVE_UNTIL = time(18, 10), time(7, 0)
+LEAVE_RETRY = timedelta(minutes=30)
 
 
-def locked_text(stopped: object, message: object, *, is_locked: bool = True) -> str | None:
+def locked_text(
+    stopped: object, message: object, *, is_locked: bool = True, trading_dir: Path | None = None
+) -> str | None:
     """실전이 이번에 스스로 잠갔거나(stopped) 이미 잠겨 거절했을(message) 때의 글. 둘 다 아니면 None이다.
 
     까닭은 계좌번호와 키 꼴을 가린 뒤 자른다. `is_locked`가 거짓이거나 까닭이 잠그지 못했다고 하면 잠겼다고 하지 않는다.
+    계좌 폴더를 주면 `live clear` 앞에 `adopt`가 필요한지도 본다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
@@ -57,10 +74,10 @@ def locked_text(stopped: object, message: object, *, is_locked: bool = True) -> 
                 "실전에 이상이 있었는데 스스로 잠그지 못했어요. 지금 /halt를 보내 주문을 막고 까닭을 보세요.\n"
                 f"까닭: {_cause(stopped)}"
             )
-        return f"실전이 스스로 잠겼어요. {_UNTIL_CLEAR}\n까닭: {_cause(stopped)}"
+        return f"실전이 스스로 잠겼어요. {_until_clear(trading_dir)}\n까닭: {_cause(stopped)}"
     if not isinstance(message, str) or not message.startswith(LOCKED_MESSAGE):
         return None
-    return f"실전이 스스로 잠긴 채라 주문하지 않았어요. {_UNTIL_CLEAR}\n까닭: {_locked_cause(message)}"
+    return f"실전이 스스로 잠긴 채라 주문하지 않았어요. {_until_clear(trading_dir)}\n까닭: {_locked_cause(message)}"
 
 
 def trouble_text(trading_dir: Path) -> str:
@@ -72,7 +89,7 @@ def trouble_text(trading_dir: Path) -> str:
     refusal = lock_refusal(trading_dir)
     if refusal is None:
         return f"{look} 실전은 잠기지 않았어요. 다음 거래일의 회차가 주문하기 앞에 기록과 증권사를 다시 견줘요."
-    return f"실전이 잠겨 있어요. {look} {_UNTIL_CLEAR}\n까닭: {_locked_cause(refusal)}"
+    return f"실전이 잠겨 있어요. {look} {_until_clear(trading_dir)}\n까닭: {_locked_cause(refusal)}"
 
 
 def lock_refusal(trading_dir: Path) -> str | None:
@@ -85,12 +102,12 @@ def lock_refusal(trading_dir: Path) -> str | None:
     return LiveStop(AccountPaths(trading_dir)).refusal()
 
 
-def locked_notice(refusal: str) -> str:
+def locked_notice(refusal: str, trading_dir: Path | None = None) -> str:
     """잠겨 있다는 것과 까닭. 다른 글의 뒤나 저녁의 알림에 붙인다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
-    return f"실전이 잠겨 있어요. {_UNTIL_CLEAR}\n까닭: {_locked_cause(refusal)}"
+    return f"실전이 잠겨 있어요. {_until_clear(trading_dir)}\n까닭: {_locked_cause(refusal)}"
 
 
 def locked_listing(text: str) -> str:
@@ -102,15 +119,16 @@ def locked_listing(text: str) -> str:
     return f"{head}\n실전이 잠겨 있어 이 주문은 나가지 않아요. 잠기지 않았다면 냈을 주문이에요.{line}{rest}"
 
 
-def locked_preview_text(day: date, refusal: str) -> str:
+def locked_preview_text(day: date, refusal: str, trading_dir: Path | None = None) -> str:
     """잠긴 날 아침에 승인 글 대신 보내는 글. 승인 단추가 없으므로 할 일을 여기서 말한다.
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
+    adopt = "`adopt`로 계좌를 다시 받아들인 뒤 " if _has_unfinished_run(trading_dir) else ""
     return (
         f"{LIVE_HEAD} {day} 실전이 잠겨 있어 오늘은 주문하지 않아요. 승인도 묻지 않아요.\n"
         f"까닭: {_locked_cause(refusal)}\n"
-        "푸는 법: 증권사 앱과 기록에서 까닭을 확인하고, 컴퓨터의 터미널에서 `live clear --reason <까닭>`을 하세요. "
+        f"푸는 법: 증권사 앱과 기록에서 까닭을 확인하고, 컴퓨터의 터미널에서 {adopt}`live clear --reason <까닭>`을 하세요. "
         "오늘 풀면 다음 거래일부터 다시 물어요."
     )
 
@@ -125,11 +143,38 @@ def clean_line(text: str) -> str:
 
 def _locked_cause(message: str) -> str:
     if found := _LOCKED_UNFINISHED.fullmatch(message):
-        risk = "" if found[1].startswith("fills-") else " 그때 주문이 나갔을 수 있어요."
-        return f"{_when(found[2])}에 시작한 {_cause(found[1])} 이 끝나지 않은 채 남았어요.{risk}"
+        names, risk = _runs(found[1])
+        since = "부터" if "," in names else "에 시작한"
+        return f"{_when(found[2])}{since} {names} 이 끝나지 않은 채 남았어요.{risk}"
     if found := _LOCKED_SINCE.fullmatch(message):
-        return f"{_when(found[1])}에 잠김, {_cause(found[2])}"
+        cause = found[2]
+        if left := _UNFINISHED_BEFORE.search(cause):
+            names, risk = _runs(left[1])
+            cause = cause[: left.start()] + cause[left.end() :]
+            return f"{_when(found[1])}에 잠김, {_cause(cause)}\n끝나지 않은 채 남은 일: {names}.{risk}"
+        return f"{_when(found[1])}에 잠김, {_cause(cause)}"
     return _cause(message.removeprefix(LOCKED_MESSAGE).removeprefix(": "))
+
+
+def _runs(names: str) -> tuple[str, str]:
+    """빈칸으로 이은 일들의 이름과, 그 가운데 주문하는 회차가 있으면 붙일 말."""
+    found = names.split()
+    is_only_fills = all(name.startswith("fills-") for name in found)
+    return _cause(", ".join(found)), "" if is_only_fills else " 그때 주문이 나갔을 수 있어요."
+
+
+def _until_clear(trading_dir: Path | None) -> str:
+    return _UNTIL_CLEAR + (_ADOPT_FIRST if _has_unfinished_run(trading_dir) else "")
+
+
+def _has_unfinished_run(trading_dir: Path | None) -> bool:
+    """주문 기록에 끝나지 않은 회차가 있는가. 읽을 수 없으면 모르므로 말하지 않는다."""
+    if trading_dir is None:
+        return False
+    try:
+        return bool(OrderJournal(trading_dir).view().unfinished)
+    except (JournalError, OSError, ValueError):
+        return False
 
 
 def _cause(text: str) -> str:
@@ -163,7 +208,7 @@ def live_problems(settings: "TradingServiceSettings", environ: Mapping[str, str]
 
     @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
     """
-    problems = service_problems(settings)
+    problems = [*service_problems(settings), *_leave_problems(environ)]
     halts = environ.get(LIVE_HALT_DIR_ENV, "").strip()
     if not halts:
         return [*problems, f"{LIVE_HALT_DIR_ENV} is not set, so /halt of the bot may not stop this account"]
@@ -176,6 +221,79 @@ def live_problems(settings: "TradingServiceSettings", environ: Mapping[str, str]
     if is_outside(settings.risk_settings):
         problems.append("the halt file is outside the folder of the risk settings")
     return problems
+
+
+def _leave_problems(environ: Mapping[str, str]) -> list[str]:
+    from roboframework.trading.live_access import LEDGER_DIR_ENV, POINTER_DIR_ENV
+
+    folders = {name: environ.get(name, "").strip() for name in (LEDGER_DIR_ENV, POINTER_DIR_ENV)}
+    return [
+        f"{name} is not a folder this service can write, so a leave asked during the day cannot be finished"
+        for name, folder in folders.items()
+        if not (os.path.isabs(folder) and os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK))
+    ]
+
+
+class LeaveWatch:
+    """낮에 친 `live leave`의 요청을 저녁에 끝맺는다. 증권사를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+
+    def __init__(self, environ: Mapping[str, str], clock: Callable[[], datetime], post: Callable[[str], bool]) -> None:
+        self._environ, self._clock, self._post = environ, clock, post
+        self._next: datetime | None = None
+        self._unsent: str | None = None
+        self._told: set[str] = set()
+
+    def tick(self) -> None:
+        """저녁과 밤이면 요청을 보고 끝맺는다. 하지 못하면 알리고 30분 뒤 다시 한다. 같은 까닭은 그 밤에 한 번만 알린다."""
+        if self._unsent is not None and self._post(self._unsent):
+            self._unsent = None
+        now = self._clock()
+        if LEAVE_UNTIL <= now.astimezone(Market.KR.timezone).time() < LEAVE_FROM:
+            self._next = None
+            self._told.clear()
+            return
+        if self._next is not None and now < self._next:
+            return
+        from roboframework.trading.live_change import LEAVE_REQUEST_FILE, NotChanged, finish_leave, ledger_folder
+
+        try:
+            folder = ledger_folder(self._environ)
+        except NotChanged as error:
+            # 요청이 있는지 모른다. 이 폴더가 없으면 서비스가 뜨지 않으므로(live_problems) 도중에 사라진 때다.
+            self._next = now + LEAVE_RETRY
+            _LOG.error("cannot look for a leave request: %s", error)
+            return
+        if not os.path.lexists(folder / LEAVE_REQUEST_FILE):
+            return
+        try:
+            is_done = finish_leave(self._environ, self._clock)
+        except Exception as error:  # noqa: BLE001 - 무엇이 틀렸든 알리고 다음에 다시 한다
+            self._next = now + LEAVE_RETRY
+            _LOG.error("cannot finish the leave: %s", type(error).__name__)
+            why = str(error) if isinstance(error, NotChanged) else f"{type(error).__name__}: {error}"
+            # 환경 변수의 이름은 길어서 키로 보고 가린다. 앞머리를 떼어 어느 것인지 남긴다.
+            self._tell_failure(clean_line(why.replace("ROBOFRAMEWORK_", "")))
+            return
+        text = (
+            "[매매] 낮에 친 물러나기(`live leave`)를 끝맺었어요. 실전의 묶음은 이제 현금이라 새로 사지 않아요.\n"
+            "가진 것은 허가에 따라 팔아요. `sell`이면 다음 거래일부터 묻지 않고, `ask`나 `run`이면 승인한 날에 팔고, "
+            "쓸 수 있는 허가가 없으면 팔지 않아요. 컴퓨터에서 `live leave`를 다시 치면 허가부터 이어서 해요."
+        )
+        if is_done and not self._post(text):
+            self._unsent = text
+
+    def _tell_failure(self, why: str) -> None:
+        text = (
+            "[매매] 낮에 친 물러나기(`live leave`)를 아직 끝맺지 못했어요. 07:00까지 30분마다 다시 해요.\n"
+            f"까닭: {why}\n"
+            "그때까지 되지 않으면 다음 거래일에 앞의 묶음으로 승인을 물을 수 있어요. "
+            "컴퓨터의 터미널에서 `live leave`를 다시 치거나 /halt를 보내세요."
+        )
+        if why not in self._told and self._post(text):
+            self._told.add(why)
 
 
 def approval_text(

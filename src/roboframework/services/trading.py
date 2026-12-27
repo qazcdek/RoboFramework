@@ -184,6 +184,8 @@ LIVE_REFUSED = "live_refused"
 ALREADY_RAN = "already_ran"
 # 실전이 스스로 잠긴 날의 확인 단계를 끝낸 까닭(13.15).
 LIVE_LOCKED = "live trading is locked"
+# 실전의 저녁 글을 보낸 날(상태 파일의 notices, 13.15).
+EVENING_TOLD = "evening_told"
 # @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
 LIVE_REFUSED_TEXT = "실전에서만 보는 검사(허가, 승인, 거래일, 시각 따위)에 걸려 더는 주문하지 않고 멈췄다"
 # 체결 적기가 틀린 계좌라고 멈춘 때의 표준 오류 마지막 줄의 앞(trading/fills.py, trading/journal.py의 글)과 알림의 글.
@@ -572,6 +574,7 @@ class TradingLoop:
         *,
         clock: Callable[[], datetime] | None = None,
         background: Callable[[Callable[[], None]], None] | None = None,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
         if settings.account == LIVE:
             from roboframework.services.trading_live import service_problems
@@ -590,6 +593,13 @@ class TradingLoop:
         self._told: set[tuple[date, str]] = set()
         # 그만두기로 했는데 알리지 못했거나 상태 파일에 적지 못한 날. 같은 일을 tick마다 되풀이하지 않는다(13.5.3).
         self._ended: dict[date, _Ended] = {}
+        # 실전에서만 쓴다(13.15). 상태 파일에 적지 못한 장 마감 뒤의 진행과, 낮에 친 물러나기를 끝맺는 것.
+        self._steps: dict[date, dict[str, Any]] = {}
+        self._leaving = None
+        if settings.account == LIVE:
+            from roboframework.services.trading_live import LeaveWatch
+
+            self._leaving = LeaveWatch(os.environ if environ is None else environ, self._now, self._post)
         # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
         self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
         # 회원 로그인 확인(13.9). 올리기가 켜졌을 때만 한다. 아침 확인은 따로 된 스레드에서 한다.
@@ -636,6 +646,11 @@ class TradingLoop:
         # 끄기를 스위치에 쓰지 못했거나 요청을 가져오지 못한 tick에는 확인 요청과 주문을 부르지 않는다(13.10).
         self._blocked = self._auto_request()
         self._morning_session_check(local)
+        if self._leaving is not None:
+            try:
+                self._leaving.tick()
+            except Exception:  # noqa: BLE001 - 물러나기의 실패가 매매 고리를 멈추면 안 된다(13.15).
+                _LOG.exception("the leave watch failed")
         if local.time() < TARGETS_TIME:
             return
         try:
@@ -856,7 +871,7 @@ class TradingLoop:
         # 사본이 없거나 받은 뒤 바뀌었으면 미리 보기를 부르지 않는다(13.3).
         refusal = self._copy_problem(state)
         if refusal is not None:
-            self._post(f"[매매] {day} 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: {refusal}")
+            self._post(self._with_lock(f"[매매] {day} 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: {refusal}"))
             state = replace(state, confirmation={"status": "failed", "detail": refusal})
             self._days.write(state)
             return state
@@ -903,7 +918,7 @@ class TradingLoop:
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
             detail = str(error) if isinstance(error, PreviewError) else f"메시지를 만들 수 없음: {error!r}"
-            self._post(f"[매매] {day} 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: {detail}")
+            self._post(self._with_lock(f"[매매] {day} 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: {detail}"))
             state = replace(state, confirmation={"status": "failed", "detail": detail})
             self._days.write(state)
             return state
@@ -950,7 +965,7 @@ class TradingLoop:
         for text in listing:
             self._post(locked_listing(text))
         ended = replace(state, confirmation={"status": "failed", "detail": LIVE_LOCKED})
-        return self._end_day(ended, locked_preview_text(state.day, refusal))
+        return self._end_day(ended, locked_preview_text(state.day, refusal, self._settings.trading_dir))
 
     def _send_list(self, state: TradingDayState) -> tuple[TradingDayState, bool]:
         """아침 목록을 만들어 버튼 없이 보낸다(13.5.2). 만들지 못해도 그날을 멈추지 않고 주문 단계로 간다.
@@ -1082,7 +1097,14 @@ class TradingLoop:
             confirmation={"status": AUTO_OFF},
             order={"status": "skipped", "detail": AUTO_OFF, "at": self._now().isoformat()},
         )
-        state = self._tell_auto_off(state, list_day=list_day)
+        if self._is_live and self._lock_refusal() is not None:
+            # 꺼짐은 이레에 한 번 말하지만 잠긴 것은 날마다 말한다(13.15).
+            from roboframework.services.trading_live import AUTO_OFF_LIVE_TEXT
+
+            self._post(self._with_lock(f"[매매] {state.day} {AUTO_OFF_LIVE_TEXT}"))
+            state = replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
+        else:
+            state = self._tell_auto_off(state, list_day=list_day)
         self._days.write(state)
         return state
 
@@ -1450,6 +1472,58 @@ class TradingLoop:
         return "[자동 투자] 켰다."
 
     def _after_close(self, day: date) -> None:
+        """장 마감 뒤의 단계를 하고, 실전이면 저녁의 글을 한 번 보낸다."""
+        try:
+            self._run_after_close(day)
+        finally:
+            if self._is_live:
+                self._tell_evening(day)
+
+    def _tell_evening(self, day: date) -> None:
+        """실전의 저녁 글(13.15): 끝내 못 한 기록이나 잠긴 것을 그날 한 번 말한다. 보내지 못했으면 다음 tick에 다시 한다."""
+        if (day, EVENING_TOLD) in self._told:
+            return
+        try:
+            state = self._days.read(day)
+        except TradingStateError:
+            return
+        if EVENING_TOLD in state.notices:
+            return
+        step = self._steps.get(day) or state.after_close or {}
+        if step.get("status") == "failed":
+            text = self._failed_text(day, step)
+        else:
+            if step.get("status") == "done":
+                head = "오늘의 체결은 적었다."
+            elif not step.get("attempts") and self._local().time() >= AFTER_CLOSE_END:
+                head = "오늘의 체결을 적지 못했다."
+            else:
+                return
+            text = f"[매매] {day} {head}"
+            if (told := self._with_lock(text)) == text:
+                return
+            text = told
+        if not self._post(text):
+            return
+        self._told.add((day, EVENING_TOLD))
+        try:
+            self._days.write(replace(state, notices=(*state.notices, EVENING_TOLD)))
+        except OSError as error:
+            _LOG.error("cannot note the evening notice of %s: %s", day, type(error).__name__)
+
+    def _save_step(self, day: date, step: dict[str, Any]) -> None:
+        """장 마감 뒤의 진행을 적는다. 실전은 적지 못하면 기억해, tick마다 증권사를 다시 부르지 않는다."""
+        try:
+            self._days.write(replace(self._days.read(day), after_close=step))
+        except (OSError, TradingStateError) as error:
+            if not self._is_live:
+                raise
+            _LOG.error("cannot write the after-close step of %s: %s", day, type(error).__name__)
+            self._steps[day] = step
+        else:
+            self._steps.pop(day, None)
+
+    def _run_after_close(self, day: date) -> None:
         """장 마감 뒤 체결을 적고 투자 이력을 올린다. 실패하면 정한 간격으로 다시 하고 끝내 안 되면 한 번 알린다.
 
         @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
@@ -1458,7 +1532,7 @@ class TradingLoop:
             state = self._days.read(day)
         except TradingStateError:
             return  # 주문 단계가 이미 알렸다.
-        step = dict(state.after_close or {})
+        step = dict(self._steps.get(day) or state.after_close or {})
         if step.get("status") in ("done", "failed"):
             return
         attempts = int(step.get("attempts", 0))
@@ -1468,11 +1542,7 @@ class TradingLoop:
         if self._local().time() >= AFTER_CLOSE_END:
             if attempts:
                 self._after_close_failed(state, step, attempts)
-            elif self._is_live and (refusal := self._lock_refusal()) is not None:
-                from roboframework.services.trading_live import locked_notice
-
-                self._tell_once(day, "locked", f"[매매] {day} 오늘의 체결을 적지 못했다.\n{locked_notice(refusal)}")
-            # 한 번도 하지 못했으면 알리지 않는다. 다음 거래일의 올리기가 함께 올린다.
+            # 한 번도 하지 못했으면 알리지 않는다(잠긴 실전은 _tell_evening이 말한다). 다음 거래일의 올리기가 함께 올린다.
             return
         if (
             self._session is not None
@@ -1521,16 +1591,10 @@ class TradingLoop:
                 failures.append(f"올리기: {_command_failure(sync)}")
             elif sync.code != 0:
                 failures.append(f"올리기: {_command_failure(sync)}")
-        if not failures and self._is_live and (refusal := self._lock_refusal()) is not None:
-            from roboframework.services.trading_live import locked_notice
-
-            # 체결을 탈 없이 적었어도 잠긴 채면 말한다. 두지 못했으면 다음 시도에 다시 한다.
-            if not self._post(f"[매매] {day} 오늘의 체결은 적었다.\n{locked_notice(refusal)}"):
-                failures.append("잠긴 것을 알리지 못함")
         step |= {"attempts": attempts, "at": self._now().isoformat(), "detail": "\n".join(failures)}
         if not failures:
             step["status"] = "done"
-            self._days.write(replace(self._days.read(day), after_close=step))
+            self._save_step(day, step)
             _LOG.info("after-close step of %s is done", day)
             return
         _LOG.warning("after-close attempt %s of %s failed: %s", attempts, day, "; ".join(failures))
@@ -1538,13 +1602,19 @@ class TradingLoop:
         if final or attempts >= AFTER_CLOSE_ATTEMPTS:
             self._after_close_failed(state, step, attempts)
             return
-        self._days.write(replace(self._days.read(day), after_close=step))
+        self._save_step(day, step)
 
     def _after_close_failed(self, state: TradingDayState, step: dict[str, Any], attempts: int) -> None:
         """그날 장 마감 뒤 단계를 실패로 적고 한 번만 알린다."""
         day = state.day
         step = {**step, "status": "failed", "attempts": attempts}
-        self._days.write(replace(self._days.read(day), after_close=step))
+        self._save_step(day, step)
+        if self._is_live:
+            self._tell_evening(day)
+        else:
+            self._post(self._failed_text(day, step))
+
+    def _failed_text(self, day: date, step: Mapping[str, Any]) -> str:
         if step.get("login"):
             text = (
                 f"[매매] {day} 투자 이력을 올리지 못했다: 회원 로그인이 풀렸다. "
@@ -1563,8 +1633,8 @@ class TradingLoop:
                 from roboframework.services.trading_live import trouble_text
 
                 after = trouble_text(self._settings.trading_dir)
-            text = f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({attempts}번 시도). {after}\n{detail}"
-        self._post(text)
+            text = f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({step['attempts']}번 시도). {after}\n{detail}"
+        return text
 
     def _copy_problem(self, state: TradingDayState) -> str | None:
         """미리 보기 전에 사본을 본다. 없으면 옛 상태 파일, 해시가 다르면 바뀜이다. 괜찮으면 None이다."""
@@ -1615,7 +1685,7 @@ class TradingLoop:
         refusal = self._lock_refusal() if self._is_live else None
         locked = _locked_text(
             record.get("status"), record.get("stopped"), record.get("message"),
-            is_locked=not self._is_live or refusal is not None,
+            is_locked=not self._is_live or refusal is not None, trading_dir=self._settings.trading_dir,
         )  # fmt: skip
         if self._is_live and locked is None and record.get("status") == ALREADY_RAN:
             from roboframework.services.trading_live import ALREADY_RAN_TEXT, trouble_text
@@ -1705,7 +1775,7 @@ class TradingLoop:
             return text
         from roboframework.services.trading_live import locked_notice
 
-        return f"{text}\n{locked_notice(refusal)}"
+        return f"{text}\n{locked_notice(refusal, self._settings.trading_dir)}"
 
     def _clean(self, line: str) -> str:
         """실전이면 오류 줄의 계좌번호와 키 꼴을 가리고 자른다. 모의의 줄은 그대로다."""
@@ -1905,13 +1975,15 @@ def _quantity(items: Sequence[Mapping[str, Any]]) -> str:
         return "?"
 
 
-def _locked_text(status: object, stopped: object, message: object, *, is_locked: bool = True) -> str | None:
+def _locked_text(
+    status: object, stopped: object, message: object, *, is_locked: bool = True, trading_dir: Path | None = None
+) -> str | None:
     """실전이 스스로 잠근 것의 글(13.15). 모의의 결과에는 없는 것이라 실전의 모듈도 가져오지 않는다."""
     if stopped is None and status != LIVE_REFUSED:
         return None
     from roboframework.services.trading_live import locked_text
 
-    return locked_text(stopped, message, is_locked=is_locked)
+    return locked_text(stopped, message, is_locked=is_locked, trading_dir=trading_dir)
 
 
 def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:

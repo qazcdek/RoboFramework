@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 from roboframework.agents.cards import CardStatus, CardStore, Choice
 from roboframework.agents.errors import AgentFileError
-from roboframework.agents.files import append_line, read_json, read_lines, trim_unfinished_line
+from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.proposals import Proposal, ProposalRefused
 from roboframework.agents.schedule import ESTIMATE_SECONDS
@@ -25,9 +25,10 @@ from roboframework.agents.tool_check import EXIT_UNAVAILABLE
 from roboframework.agents.tool_code import ToolVersions, cpu_name, make_versions, read_runner_code
 from roboframework.agents.tool_column import BROKEN_COLUMN, column_header
 from roboframework.agents.tool_files import (
-    CODE_TOOL_FORMAT,
     CheckResult,
+    ListedTool,
     ToolStatus,
+    list_code_tools,
     load_code_tool,
     read_records,
     recheck_requested,
@@ -65,7 +66,6 @@ _COLUMN_PARTS = ("tool_column", "tool_path")
 # 검사에는 끝날 어림 앞에 컨테이너를 거두는 시간이 더 든다.
 _CHECK_GRACE = dt.timedelta(minutes=5)
 _KST = dt.timezone(dt.timedelta(hours=9))
-_MAX_TOOL_BYTES = 1024 * 1024
 _NOT_REGISTERED = "tool_not_registered"
 
 
@@ -86,14 +86,6 @@ class ToolColumnFailed(RuntimeError):
 
     @doc: knowledge/semantic/design/EngineAgents.md#197-합격한-부품으로-실제-계산하기
     """
-
-
-@dataclass(frozen=True)
-class _Tool:
-    tool_id: str
-    created_at: str
-    card_ids: tuple[str, ...]
-    repair_of: str | None
 
 
 def find_tool_parts(value: object) -> list[Mapping[str, Any]]:
@@ -430,9 +422,9 @@ class ToolNight:
     def _note_unavailable(self, reason: str) -> None:
         self.report["unavailable"] = reason[:200]
 
-    def _waiting(self, group: str) -> list[_Tool]:
+    def _waiting(self, group: str) -> list[ListedTool]:
         """검사할 툴. group은 집은 카드의 지금 툴(new), 사람이 부탁한 것(asked), 옛 합격(old) 가운데 하나다."""
-        tools = _read_tools(self.paths)
+        tools = list_code_tools(self.paths)
         if not tools:
             return []
         scan = CardStore(self.paths).scan()
@@ -469,30 +461,6 @@ class ToolNight:
         # 옛 합격을 다시 검사하다 시간이 넘은 것도 다음 밤에 잇는다.
         verdicts = [record["result"] for record in records if record["result"] != CheckResult.OVER_TIME]
         return "old" if verdicts[-1:] == [CheckResult.PASSED] else None
-
-
-def _read_tools(paths: AgentPaths) -> list[_Tool]:
-    """코드 툴을 만든 차례로 읽는다. 읽을 수 없는 것과 다른 종류의 툴은 건너뛴다."""
-    try:
-        names = os.listdir(paths.tools_dir)
-    except FileNotFoundError:
-        return []
-    found = []
-    for name in names:
-        try:
-            record = read_json(paths.tools_dir / name / "tool.json", _MAX_TOOL_BYTES)
-        except AgentFileError:
-            continue
-        if not isinstance(record, dict) or (record.get("format"), record.get("kind"), record.get("tool_id")) != (
-                CODE_TOOL_FORMAT, "code", name):
-            continue
-        cards = record.get("card_ids")
-        repair_of = record.get("repair_of")
-        found.append(_Tool(
-            name, str(record.get("created_at", "")),
-            tuple(card for card in cards if isinstance(card, str)) if isinstance(cards, list) else (),
-            repair_of if isinstance(repair_of, str) else None))
-    return sorted(found, key=lambda tool: (tool.created_at, tool.tool_id))
 
 
 def _is_tool_part(value: object) -> bool:

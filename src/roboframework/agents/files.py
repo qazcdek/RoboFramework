@@ -40,7 +40,15 @@ def write_json(path: Path, content: Mapping[str, Any]) -> None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
     """
-    temporary = _write_temporary(path, content)
+    write_bytes(path, _json_bytes(content))
+
+
+def write_bytes(path: Path, raw: bytes) -> None:
+    """바이트를 write_json과 같은 방법으로 쓴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
+    """
+    temporary = _write_temporary(path, raw)
     try:
         os.replace(temporary, path)
     except BaseException:
@@ -56,7 +64,7 @@ def create_json(path: Path, content: Mapping[str, Any]) -> bool:
 
     @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
     """
-    temporary = _write_temporary(path, content)
+    temporary = _write_temporary(path, _json_bytes(content))
     try:
         os.link(temporary, path)
     except FileExistsError:
@@ -216,15 +224,18 @@ def parse_json(raw: bytes, label: str) -> Any:
         raise AgentFileError(f"{label} is not JSON: {type(error).__name__}") from None
 
 
-def _write_temporary(path: Path, content: Mapping[str, Any]) -> Path:
+def _json_bytes(content: Mapping[str, Any]) -> bytes:
+    return (json.dumps(content, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _write_temporary(path: Path, raw: bytes) -> Path:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=_TEMP_PREFIX, suffix=_TEMP_SUFFIX)
     temporary = Path(name)
     try:
         os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(content, stream, ensure_ascii=False, allow_nan=False, sort_keys=True)
-            stream.write("\n")
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
     except BaseException:
