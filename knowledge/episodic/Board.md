@@ -36,18 +36,32 @@
 
 ### M5-T2 → engine
 
-- 목표: EngineAgents.md 10절의 8단계의 **설계만** 한다. 에이전트가 쓴 부품을 격리 안에서 검사하고 결과를 JSON으로 받는 길이다. 코드는 설계가 받아들여진 뒤 만든다.
-- 범위: `knowledge/semantic/design/EngineAgents.md`
-- 완료 조건: (1) 어긋남을 푼다: 이미지에는 우리 패키지가 없는데 `check_part`(`models/part_checks.py`)는 우리 패키지의 코드다. 격리 안에서 무엇이 돌고 무엇을 밖에서 판정하는지, 엔진 코드를 넣는다면 어느 파일만 읽기 전용으로 넣는지, 에이전트의 코드가 검사하는 코드를 바꾸거나 결과를 지어낼 수 있는지(같은 프로세스면 가능함)와 막는 법을 적는다. **안에서 나온 "통과"를 믿지 않는다.** (2) 미래를 보는 부품, 금지 모듈, 멈추지 않는 부품, 거짓 결과를 내는 부품, 날마다 다른 답을 내는 부품마다 어디서 걸리는지. (3) 넘기는 자료: 검사에 드는 것만. 홀드아웃과 확인 구간, 계좌의 자료가 들어가지 않는 까닭. (4) 툴 파일(`tools/<툴 ID>/`)의 상태와 다시 검사하는 때(이미지나 검사의 판이 바뀜). 합격한 부품을 실제 계산에 쓸 때도 격리 안에서만 도는지와 그 시간 값의 어림. (5) 실패의 종류와 다시 할지. (6) 구현 단계와 시험, 역할. (7) 사용자가 정할 것이 있으면 쉬운 말로.
-- 고칠 점: 앞의 막음 둘은 풀렸다(`refs/lead/part2`). 19.8의 새 툴 차례를 13.8의 실행기 규칙과 맞춘다. [막음 1] 고친 뒤의 저녁에 할 일 ID(카드 ID와 내용의 지문)가 앞 저녁과 같아 걸러지고 카드가 `taken`에 머문다. 할 일 ID에 지금 툴의 ID와 상태를 넣는 등 다시 고르는 법을 적고, 시험은 진짜 `AgentRunner`로 저녁을 세 번 돌린다. [막음 2] 고친 코드가 앞의 것이나 다른 카드의 툴과 같으면 `failed`로 닫는다. 답이 스키마에 맞지 않은 때도 적는다. [막음 3] 밀렸을 때도 `taken`은 잇고, 밀림에는 `needs_check`만 센다. 판이 바뀐 옛 툴과 거절한 카드의 툴을 세는지도 적는다. [다듬기] 10분 한도에 처음 닿은 기록의 결과 값과 `needs_check`의 뜻; `unstable`을 적는 자리; 밤의 툴 검사와 제안의 차례; 질문 2의 (나)는 S73을 바꾸는 것. [models의 소스 검사에서, 평가 중인 `refs/lead/src1`] 19.1의 "네 가지가 모두 지났다"와 19.4의 한도 값을 Features.md 8.4와 맞추고, LLM에게 줄 안내에 엄해진 작성 규칙(`self._x`, `print`, `hasattr`를 못 씀)을 적는다.
-- 참고: EngineAgents.md 2, 5, 10, Isolation.md 3~5, Features.md 8, Models.md 11.4, R74, S64, S69. infra가 이미지를 함께 만드는 중이다
+- 목표: 받아들인 설계(EngineAgents.md 19절)의 3단계(`tool_runner.py`, 바깥의 판정, `tool_check`). **아직 시작하지 않는다.** 소스 검사와 격리 도구를 받아들이고 M7-T4의 5단계가 끝난 뒤 리드가 알린다.
+- 범위: `src/roboframework/agents/**`, 그 시험, `knowledge/semantic/design/EngineAgents.md`
+- 완료 조건: EngineAgents.md 19.10의 3단계에 적은 것. 7단계에서 함께 정할 것: `resumes`를 쓰지 않는 에이전트는 밀렸을 때 `items()`를 부르지 않는다. 제안을 쓴 뒤 죽고 툴의 상태가 바뀌었을 때 무엇을 먼저 볼지 정한다. `paused`는 어느 에이전트의 결과에나 적는다.
+- 참고: EngineAgents.md 13.8, 19, S69, S73
 
 ### M5-T2 → models
 
 - 목표: EngineAgents.md 19.10의 1단계의 남은 일. 씨앗을 받아 같은 가짜 자료를 만드는 공개 함수. 소스 검사(`refs/lead/src1`)는 평가 중이다.
 - 범위: `src/roboframework/models/**`, `src/roboframework/features/**`, 그 시험, Features.md, Models.md
 - 완료 조건: (1) 씨앗이 같으면 바이트까지 같은 자료, 다르면 다른 자료. 19.3이 일곱 번의 물음에 쓰는 모양(종목 수, 날 수, 짧은 자료, 종목을 더한 자료)을 인자로 받는다. (2) 지금의 `check_part`도 같은 함수를 쓰고 기본 부품의 판정이 앞과 같다. (3) 실제 시세처럼 보이게: 결측, 거래 없는 날, 새로 상장한 종목이 든다. 날짜와 진짜 종목 코드는 들지 않는다. (4) 소스 검사의 거절에 까닭 코드를 붙인다(19.4와 19.6의 이름). 글은 그대로 둔다.
+- 고칠 점: [소스 검사(`refs/lead/src1`)의 반려] (가) `check_part_source("x" + ".a"*1000)`이 `RecursionError`로 죽는다. 어떤 글에도 `PartCheckError`로만 끝난다. (나) `"\r# coding: utf-7\rx = 1"`이 지나간다. `\r`이 든 글을 거절하거나 줄바꿈을 맞춘 뒤 본다. (다) `dataclass(type("X", (object,), {"__annotations__": {"<글>": int}}))`가 글을 코드로 돌린다. `type`은 `type(x)` 꼴로만 받는다. (라) `self`나 `cls`라는 이름으로 남의 클래스의 속성을 바꾸는 길(`put(StockHistory, …)`, `cls = StockHistory`)을 막거나 남은 길로 적는다. (마) 이름의 길이를 바이트로 센다. (바) `StockHistory`의 `days_ago`는 진짜 `int`만 받는다(`int`를 상속해 `__rsub__`를 바꾼 값으로 앞날을 보는 길). (사) `from __future__ import annotations`는 받는다. (아) 까닭 코드는 LLM에게 이름마다 정한 글을 보내는 데 쓰인다(EngineAgents.md 19.8.1).
 - 참고: EngineAgents.md 19.3, 19.4, 19.5, 19.10(`refs/lead/part2`, 평가 중), Features.md 8.4
+
+### M7-T4 → engine
+
+- 목표: 실전 준비의 5단계 가운데 engine의 몫. 사용자가 허가한 기간의 조회와 잠근 주문 코드 만들기를 허락했다(S79). **실제 주문은 허락하지 않았다.**
+- 범위: `src/roboframework/trading/**`, `src/roboframework/secrets/**`, `src/roboframework/risk/**`, 그 시험, `knowledge/semantic/design/Engine*.md`
+- 완료 조건: (1) 허가 파일(EngineLive.md 3.2)의 읽기와 검사: 칸마다 틀림, 기간, 단계, `release`, 확인값(HMAC), 링크, 권한. 없거나 모르면 거절이다. `live_guard`가 회차의 시작과 주문마다 새로 읽는다. (2) `open_broker` 하나만 실전 구현을 만들고, 계좌 이름이 `live`이고 허가가 있을 때만 `allow_live`를 준다. 다른 곳에서 실전 모듈을 가져오거나 `allow_live=True`를 주면 실패하는 시험을 둔다. 키 셋은 한 번의 파일 읽기로 얻는다. (3) `account.json`과 첫 받아들이기(5.1의 7): 비어 있지 않으면 거절, 그 뒤의 받아들이기는 종목마다 사람의 확인. (4) 증권사의 오늘 주문(connectors가 만드는 함수)을 4.4의 "하루 한 번"에 잇는다. 기록에 없는 주문이 한 건이라도 있거나 모르면 멈춘다. (5) 목표의 묶음을 장부와 견준다(4.2). (6) `live permit`, `live revoke`: 터미널에서만. **조건을 볼 수 없는 것(뒤 단계의 것)이 하나라도 있으면 만들지 않는다.** 지금은 연습(11단계)이 없으므로 어떤 허가도 만들어지지 않는 것이 맞다. (7) `LIVE_ORDERS_RELEASED`(거짓)와 `LIVE_RELEASE`를 둔다. 주문 구현은 없다. (8) 정하지 않은 모의와 `paper`는 앞과 바이트까지 같다.
+- 참고: EngineLive.md 3~5, 7, 8, EngineTrading.md 8.2, S79. connectors가 `broker/kis_live.py`를 함께 만드는 중이다(blackboard `### M7-T4 → connectors`). 그 전에는 가짜 `BrokerClient`로 시험한다. 진짜 증권사, `.env`, `private/`, 진짜 저장 파일은 쓰지 않는다. 크면 (1)·(2)·(7)과 나머지로 갈라 보고한다
+
+### M7-T4 → connectors
+
+- 목표: 실전 준비의 5단계 가운데 증권사 쪽. 한국투자증권 실전 계좌를 **조회만** 하는 구현을 만든다. 사용자가 허락했다(S79). 실제 주문은 허락하지 않았다.
+- 범위: `src/roboframework/broker/**`, `src/roboframework/marketdata/**`(세션을 나눠 쓸 때만), 그 시험, Connectors.md 5절
+- 완료 조건: (1) 새 모듈 하나(예: `broker/kis_live.py`)에만 실전 계좌의 주소와 거래 코드가 있다. 조회 넷(잔고, 매수 가능 금액, 미체결, 그날의 체결)과 받은 응답의 해석은 모의 구현과 코드를 나눠 쓴다. 허락한 조회 코드 말고는 HTTP를 보내기 앞에 거절한다(`marketdata/kis.py`의 `MARKET_QUERIES`와 같은 방식의 표). (2) **주문과 취소는 이 단계에 구현이 없다.** 부르면 아무것도 보내지 않고 실패한다. 실전 주문 코드(`TTTC0011U`, `TTTC0012U`, `TTTC0013U` 따위)는 저장소의 코드 어디에도 없음을 있는 시험이 그대로 본다(잠근 주문 코드는 8단계). (3) `allow_live`가 거짓이면 조회도 하지 않는다. `mode`는 늘 `LIVE`다. (4) **그날의 주문을 모두 읽는 함수**: 체결, 미체결, 취소, 거부, 증권사 앱에서 낸 것까지. 여러 쪽이면 끝까지 읽고, 다 읽지 못했거나 모르는 꼴이 있으면 "모름"(예외)이다. 0건과 모름을 가른다. 모의 구현에도 같은 함수를 둔다. (5) 키는 부르는 쪽이 넘긴다(이름 `KIS_LIVE_ORDER_APP_KEY`, `KIS_LIVE_ORDER_APP_SECRET`, `KIS_LIVE_ORDER_ACCOUNT_NO`). 계좌번호와 키가 글, 로그, 예외, `repr`에 나오지 않는다. 토큰은 저장하지 않거나 모의와 시세의 토큰과 섞이지 않는 자리에 둔다. (6) 시험이 도는 동안 진짜 HTTP로 증권사 주소를 부르면 그 자리에서 실패하는 막기를 시험 틀에 둔다. (7) 모의와 시세 연결이 보내는 요청은 앞과 바이트까지 같다. (8) 확인하지 못한 응답의 꼴은 추정이라고 Connectors.md에 적고, 실제로 처음 볼 때 확인할 것을 목록으로 둔다.
+- 참고: `reference/api/kis/API목록.csv`, Connectors.md 5절, S79. **진짜 증권사 서버는 어떤 키로도 부르지 않는다.** 가짜 HTTP로만 시험한다. 이 모듈을 부르는 자리(`open_broker`, 허가)는 engine이 뒤에 만든다
 
 ### M5-T4 → infra
 

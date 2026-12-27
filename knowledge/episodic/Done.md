@@ -3,6 +3,37 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I88 에이전트 성적표 화면 만들기
+
+- 시작일: 2026-12-27
+- 완료일: 2026-12-27
+- 근거 문서: [엔진 API 성적표](../semantic/design/EngineApi.md#2261-성적표), [데스크톱 성적표](../semantic/design/Desktop.md#5111-에이전트-성적표)
+- 참고 자료: 없음
+
+### 계획
+- 읽기 전용 성적표를 전략 카드 화면에 넣고 I87 연결 처리에 잇는다.
+- 문서의 예 넷과 연결 끊김, Mac의 좁은 창과 키보드를 확인한다.
+
+### 진행 기록
+- 2026-12-27: 최신 `m3-accounts-safety`의 `f094dd5`에서 I88을 시작했다.
+- 2026-12-27: 전략 카드 화면에 성적표를 붙이고 I87의 연결 복구를 사용했다. 문서 예 네 가지와 끊김·복구를 Mac Electron 창 너비 1200·560·420px에서 열었고, 가로 넘침과 Tab·Enter·Space로 여닫는 조작을 확인했다.
+- 2026-12-27: 완료 절차의 `facts` 절차: 없음
+- 2026-12-27: 완료 절차의 정본 병합: knowledge/semantic/design/Desktop.md
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/desktop/main/`의 성적표 읽기와 예시 자료, `src/desktop/renderer/`의 성적표, `tests/unit/desktop/`의 시험, [데스크톱 앱 설계](../semantic/design/Desktop.md).
+
+### 결과
+- 앱의 전략 카드 화면에 에이전트 성적표를 넣은 PR #9를 병합했다. 최신 브랜치에 합쳐 앱 시험 560개와 빌드가 통과했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#urllib_http: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#551-만들기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#611-만들기 ↔ src/roboframework/marketdata/http.py#urllib_http: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#612-http와-호출-간격 ↔ src/roboframework/marketdata/http.py#urllib_http: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#612-http와-호출-간격 ↔ src/roboframework/marketdata/kis.py#KisSession: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#613-접근-토큰 ↔ src/roboframework/marketdata/kis.py#KisSession: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#131-설정 ↔ src/roboframework/services/trading.py#TradingServiceSettings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1311-피드백-반영f6-켤-때만 ↔ src/roboframework/services/trading_feedback.py#TradingFeedback: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#13111-아침 ↔ src/roboframework/services/trading_feedback.py#TradingFeedback.write_context: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#13112-tick마다 ↔ src/roboframework/services/trading_feedback.py#TradingFeedback.tick: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#134-상태-파일 ↔ src/roboframework/services/trading.py#TradingDayState: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#137-목표-서비스 ↔ src/roboframework/services/targets.py#TargetsServiceSettings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기 ↔ src/roboframework/services/targets.py#TargetsLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#143-텔레그램-폴더 ↔ src/roboframework/services/telegram_folder.py#TelegramFolder: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#146-글-받기피드백-f5-켤-때만 ↔ src/roboframework/services/telegram_feedback.py#FeedbackDesk: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#147-에이전트-창구켤-때만 ↔ src/roboframework/services/telegram_agents.py#AgentsDesk: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길 ↔ src/roboframework/services/telegram_agents.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1472-받기 ↔ src/roboframework/services/telegram_agents.py#AgentsDesk.work_once: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1473-보내기 ↔ src/roboframework/services/telegram_agents.py#AgentsDesk.send_one: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 208개
+
+### 검증
+- npm test 560개 통과, npm run build 통과, check_docs와 check_pointers 통과(병합한 상태)
+
+
 ## I95 하루 손실 한도(3%)가 걸리지 않음: 하루 한 번 도는 회차가 하루 시작 평가액을 그 자리에서 세고 바로 견줘 손실이 늘 0이다(`trading/runner.py`의 `_account_state`). 누적 손실 한도(15%)는 걸린다. 앞 거래일의 평가액에서 잰다(EngineLive.md 7.4)
 
 - 시작일: 2026-12-27
