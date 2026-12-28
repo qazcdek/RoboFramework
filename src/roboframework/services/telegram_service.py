@@ -92,12 +92,16 @@ HELP_TEXT = (
     "기존 /fills도 같은 모의 체결 조회입니다.\n\n"
     "계좌 상태·제어\n"
     "/status · 주문 기록과 위험 관리 상태\n"
-    "/halt [까닭] · 긴급 정지 켜기\n"
+    "/paper_halt [까닭] · 모의 계좌 긴급 정지\n"
+    "/paper_resume · 모의 계좌 긴급 정지 풀기\n"
+    "/halt [까닭] · 연결된 모든 계좌 긴급 정지\n"
     "/resume · 긴급 정지 풀기\n"
     "/auto · 자동 투자 상태\n"
     "/auto off [까닭], /auto on · 자동 투자 끄기와 켜기\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
+_HALT_COMMANDS = ("halt", "paper_halt")
+_RESUME_COMMANDS = ("resume", "paper_resume")
 _PORTFOLIO_PAGE_SIZE = 20
 _PORTFOLIO_SYMBOL = re.compile(r"[0-9A-Z]{6}")
 _PORTFOLIO_QUANTITY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
@@ -437,7 +441,7 @@ class BotLoop:
     def _feedback_step(self) -> float:
         """글 받기를 켰을 때의 한 바퀴(14.6.2).
 
-        받기 위치를 남기지 않고 받고 버튼 응답을 미룬다. `/halt`를 먼저 실행하고, 그 밖은 온 차례대로 버튼마다 답 파일
+        받기 위치를 남기지 않고 받고 버튼 응답을 미룬다. 긴급 정지 명령을 먼저 실행하고, 그 밖은 온 차례대로 버튼마다 답 파일
         (또는 `-k`와 그 표시)을 쓴 뒤 `resolve`하고, 글마다 `held` → `inbox`를 쓴다. 그 뒤에 받기 위치를 남기고 답을 보낸다.
         """
         from roboframework.notify.telegram import ChatMessage, Command, ConfirmationAnswer, TelegramError
@@ -457,13 +461,22 @@ class BotLoop:
             return self._poll_failed(error)
         reconnected = self._polled()
         self._desk.polled()
-        halts = [event for event in events if isinstance(event, Command) and str(event.name) == "halt"]
-        replies = [self._act(event) for event in halts]
+        halts = [
+            (index, event) for index, event in enumerate(events)
+            if isinstance(event, Command) and event.name in _HALT_COMMANDS
+        ]
+        replies = [self._act(event) for _, event in halts]
+        last_halt = halts[-1][0] if halts else -1
         texts = []
-        # 그 밖은 온 차례대로 한다. 버튼 앞에 온 글은 그 버튼보다 먼저 남는다(처리 중인지가 맞게, S70).
-        for event in events:
-            if any(event is halt for halt in halts):
-                continue
+        # 정지를 앞당겨도 같은 묶음에서 더 옛날의 해제가 그 정지를 풀지 않게 한다.
+        # 그 밖은 온 차례대로 한다. 버튼 앞에 온 글은 그 버튼보다 먼저 남는다(S70).
+        for index, event in enumerate(events):
+            if isinstance(event, Command):
+                if event.name in _HALT_COMMANDS:
+                    continue
+                if index < last_halt and event.name in _RESUME_COMMANDS:
+                    replies.append("뒤에 받은 긴급 정지가 있어 앞선 정지 해제는 건너뛰었어요.")
+                    continue
             if isinstance(event, ChatMessage):
                 texts.append((event, self._desk.handle_text(event)))
             elif isinstance(event, ConfirmationAnswer):
@@ -1022,17 +1035,22 @@ class BotLoop:
 
                 text += f"\n\n[이력 올리기]\n{status_line(self._trading_dir)}"
             return text if self._live is None else f"{text}\n\n{self._live.halt_line()}"
-        if name == "halt":
+        paper_only = name in ("paper_halt", "paper_resume")
+        if paper_only and (self._account or "").strip() not in ("", "paper"):
+            return "[모의매매] 모의 전용 명령은 모의 계좌에서만 사용할 수 있어요."
+        if name in _HALT_COMMANDS:
             reason = "telegram: " + (" ".join(args) or "no reason")
-            if self._live is not None:
+            if self._live is not None and not paper_only:
                 return self._halt_both(self._live, reason)
-            result = self._run_module(
-                "roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True
-            )
-            text = f"[긴급 정지]\n{_shown(result)}"
+            command = ["--paper-only", "halt"] if paper_only else ["halt"]
+            result = self._run_module("roboframework.risk", [*command, "--reason", reason], COMMAND_TIMEOUT, True)
+            head = "[모의매매] 긴급 정지" if paper_only else "[긴급 정지]"
+            text = f"{head}\n{_shown(result)}"
             return self._halt_answer(text, halted=True) if result.code == 0 else text
-        if name == "resume":
-            if self._live is not None:
+        if name in _RESUME_COMMANDS:
+            if paper_only and args:
+                return "[모의매매] 모의 긴급 정지를 풀려면 인자 없이 /paper_resume을 보내세요."
+            if self._live is not None and not paper_only:
                 if (refusal := _resume_refusal(args)) is not None:
                     return refusal
                 if self._live.shares_halt_file():
@@ -1040,8 +1058,10 @@ class BotLoop:
 
                     return RESUME_SHARED_REFUSED
             untold = self._untold_halt()
-            result = self._run_module("roboframework.risk", ["resume"], COMMAND_TIMEOUT, True)
-            text = f"[긴급 정지 끄기]\n{_shown(result)}"
+            command = ["--paper-only", "resume"] if paper_only else ["resume"]
+            result = self._run_module("roboframework.risk", command, COMMAND_TIMEOUT, True)
+            head = "[모의매매] 긴급 정지 해제" if paper_only else "[긴급 정지 끄기]"
+            text = f"{head}\n{_shown(result)}"
             if result.code != 0:
                 return text
             return self._halt_answer(text if untold is None else f"{text}\n{untold}", halted=False)

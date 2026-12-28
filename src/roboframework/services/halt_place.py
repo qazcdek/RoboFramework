@@ -8,6 +8,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from roboframework.risk.emergency import is_same_file as is_same_file
 from roboframework.risk.limits import SETTINGS_ENV, RiskSettingsError, load_settings
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import TelegramFolder
@@ -44,28 +45,6 @@ def is_outside(settings_path: Path) -> bool:
         return False
     folder = Path(os.path.realpath(Path(settings_path).absolute().parent))
     return folder not in Path(os.path.realpath(halt_file)).parents
-
-
-def is_same_file(left: Path | None, right: Path | None) -> bool:
-    """두 정지 파일이 같은 것인가. 아직 없는 파일도, 같은 폴더를 다른 이름으로 붙인 것도 가린다.
-
-    @doc: knowledge/semantic/design/Deploy.md#1410-정지-파일의-자리
-    """
-    if left is None or right is None:
-        return False
-    first, second = Path(os.path.realpath(left)), Path(os.path.realpath(right))
-    if first == second:
-        return True
-    pairs = [(first, second)]
-    if first.name == second.name:
-        pairs.append((first.parent, second.parent))
-    for one, other in pairs:
-        try:
-            if os.path.samefile(one, other):
-                return True
-        except OSError:
-            continue
-    return False
 
 
 def warn_if_outside(environ: Mapping[str, str], folder: TelegramFolder) -> None:

@@ -3,6 +3,38 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I107 텔레그램에서 모의 계좌만 긴급 정지하거나 풀기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령), [위험 관리 명령](../semantic/design/EngineRisk.md#52-명령)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 모의 전용 명령을 추가하고 기존 전체 긴급 정지를 보존한다. 가짜 텔레그램과 모의·실전 정지 파일을 사용해 계좌 분리와 잘못된 구성의 거절을 확인한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 모의 전용 명령에서 실전 한도 오배선, 외부 정지 경로, 같은 정지 파일을 거절하도록 했다. 같은 수신 묶음에서는 뒤에 온 긴급 정지가 앞선 해제로 풀리지 않는 것을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 명령의 범위와 분리 조건은 정본 설계에 적었다. 별도 사실은 추가하지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 14.4·14.6.2·14.10, Connectors.md 8.3, EngineRisk.md 5.2를 갱신했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `src/roboframework/services/telegram_live.py`, `src/roboframework/services/halt_place.py`, `src/roboframework/risk/cli.py`, `src/roboframework/risk/emergency.py`
+- `tests/unit/roboframework/services/test_telegram_live.py`, `tests/unit/roboframework/services/test_telegram_feedback.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`, `knowledge/semantic/design/EngineRisk.md`
+
+### 결과
+- 모의 계좌만 정지·해제하는 텔레그램 명령을 추가하고, 기존 전체 정지와 계좌 분리 안전장치를 보존했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1410-정지-파일의-자리 ↔ src/roboframework/services/halt_place.py#halt_file_of: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1467-시험 ↔ tests/unit/roboframework/services/test_telegram_feedback.py#test_halt_runs_before_buttons: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만 ↔ tests/unit/roboframework/services/test_telegram_live.py#World: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineRisk.md#52-명령 ↔ src/roboframework/risk/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- 가짜 모의·실전 계좌 및 정지·해제 순서 회귀를 포함해 관련 시험 639개 통과, 2개 건너뜀. Python 전체와 데스크톱 검증 명령 통과.
+
+
 ## I104 텔레그램에서 모의 계좌 보유 종목을 조회하기
 
 - 시작일: 2026-12-28

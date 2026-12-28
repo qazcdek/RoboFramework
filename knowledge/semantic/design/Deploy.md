@@ -388,7 +388,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_market_days](../../../tests/unit/roboframework/services/test_market_days.py) | 13.2 거래일(평일과 목록, 모르는 해, 틀린 파일, 없는 파일, 늦게 여는 날의 개장 시각과 틀린 개장, 저장소의 잠정 파일) |
 | [test_commands](../../../tests/unit/roboframework/services/test_commands.py) | 새 프로세스로 부르기(출력과 종료 코드, 시간 한도, 멈춤 신호는 끊을 수 있는 명령만, 표준 오류의 마지막 줄). 표준 라이브러리 모듈만 부른다. |
 | [test_telegram_service](../../../tests/unit/roboframework/services/test_telegram_service.py) | 14절 봇 서비스를 가짜 연결과 가짜 명령으로 돌림(보낼 함의 차례와 지우기, 보낼 수 없는 것은 failed/, 연결 실패의 기다림, 409, 답 파일은 처음 답만, 명령 넷과 도움말, 실패한 명령의 종료 코드, 폴더 잠금, 설정, `run trading`·`run telegram`의 `2`와 `3`) `/auto`: 상태는 읽기만 함, 끄기·켜기는 요청 파일만 둠, 틀린 까닭과 말, 도움말의 긴급 정지와의 차이, 다른 대화의 명령은 듣지 않음(진짜 연결과 가짜 HTTP), 요청 시각은 메시지의 보낸 시각, 처리되지 않은 끄기를 켜기가 덮지 않음. 13.5.2 아침 목록 보내기(버튼 없이 차례로, 다 보낸 뒤 보낸 표시, 만료 뒤엔 failed/, 끊기면 표시 없이 다시, 폴더 밖 이름 거부, 보낸 표시가 있으면 다시 켜도 또 보내지 않음). 14.5 명령이 아닌 글(1:1의 글과 사진에 안내, 그룹·전달·고친 글은 답 없음, 같은 글에 한 번, 10분에 3번까지, 답을 못 보내도 버튼과 명령은 그대로, 글이 로그와 파일에 없음). 14.2 기다리지 않는 보내기(한 묶음의 명령을 모두 실행한 뒤 답, 안내 답은 맨 뒤에 5초 한도로 한 번, 안내 답의 429는 `retry_after` 동안 보내기를 멈추고 명령의 답은 보낼 함에 둠, 보낼 함의 429는 `retry_after` 뒤에·시간 초과는 5초 뒤에 다시 보냄, 보낼 함의 시간 몫, 진짜 `TelegramBot`과 가짜 HTTP로 429·시간 초과·끊김에서 잠들지 않고 같은 바퀴의 `/halt`를 실행). 드문 통신 장애: 잇달아 3번 실패한 파일은 뒤로 돌리고 뒤의 파일이 감, 받기가 되는 동안의 보냈는지 모르는 실패 10번이면 한 시간마다로 늦추고 그날이 지나면 failed/, 끊김 32분·55분·3시간과 보내기만 503인 32분에도 승인 요청과 급락 알림이 감(진짜 연결, 늦은 알림에 만든 때), 다시 이어져도 늦춘 파일의 기다림은 그대로, 다시 이어진 고리에서는 기다림만 지우고 다음 고리에 보냄, 늦춘 알림은 둔 날의 끝과 둔 뒤 12시간 가운데 늦은 때에 failed/, 받지 않은 실패는 한도 없음, 다시 시도는 25초 한도, 429의 긴 `retry_after`도 5분 뒤 다시, 받기의 429는 `retry_after`만큼, 긴 글의 조각 사이에서 시간 몫, 보낼 함에 남은 승인 요청의 `expired` 버튼은 쓰지 않고 둘째 메시지의 승인이 남음(진짜 연결), 정말 만료된 답은 씀, 평가의 두 재현(429 한 번에 3600초, 답이 늘 12초)에서 승인 요청이 개장 전에 적힘, 버튼 알림이 걸려도 3초 한도로 `/halt`를 같은 바퀴에 실행(진짜 연결). |
-| [test_telegram_feedback](../../../tests/unit/roboframework/services/test_telegram_feedback.py) | 14.6 글 받기(켤 때만): 끈 때 받기의 인자·안내 답·답 파일이 앞과 같고 피드백 폴더를 만들지 않음, 켜는 설정의 값, 2.6의 차례마다의 답과 `held`·`inbox`(막는 길 포함, 목록 날의 차례 8은 버튼으로 답하라고 하지 않음, 답이 시각보다 먼저), `held` 뒤의 `closed`는 겹침, 사진은 받지 않고 `held`, 글이 로그에 없음, 처리 중 `trade`·`-r`의 승인은 `-k`로 다시 묻고(표시를 쓴 뒤 `RETRY`, 그 뒤 받기 위치) 거절과 `-k`의 승인은 바로 씀, `done` 뒤의 승인은 씀, 대체된 버튼, 읽지 못한 상태의 버튼, `/halt`가 버튼보다 먼저, `resolve`의 저장 실패는 받기 전에 다시, 답·`held`·`sent` 표시를 쓰지 못할 때(승인으로 적지 않음, 알리고 다시 씀), `-k`의 429, 보내기 직전에 답이 있으면 보내지 않음, 보낸 뒤 그날의 다른 버튼을 닫음, 보내지 못하면 앞 요청이 유효함, 켤 때 메우기와 켜지 않음(그날 한 번 알림), **죽을 수 있는 곳마다와 무작위 씨앗 40개에서 죽이고 다시 켜도** 처리 중의 승인이 승인으로 적히지 않고 사용자가 누른 `-k`로만 주문하며 목록 날의 글은 `held`가 남음, 진짜 `TelegramBot`과 가짜 HTTP로 아침 요청을 보내고 글과 곧 누른 승인을 한 묶음으로 받아 글을 남기고 `-k`로 다시 물은 뒤 그 승인을 씀, 진짜 연결로 새 버튼 메시지를 보내면 앞 요청의 버튼을 닫고 그 늦은 승인(`withdrawn`)은 쓰지 않음, 켤 때 디스크가 가득 차도 꺼지지 않고 `/halt`를 들으며 표시를 쓰지 못한 버튼은 `UNAVAILABLE`로 남기고 메운 뒤 앞 버튼을 닫음, 켤 때 메운 뒤 앞 버튼을 닫음, `close_confirmation`은 켠 봇만 닫고 끈 봇은 모르는 종류로 옮김 |
+| [test_telegram_feedback](../../../tests/unit/roboframework/services/test_telegram_feedback.py) | 14.6 글 받기(켤 때만): 끈 때 받기의 인자·안내 답·답 파일이 앞과 같고 피드백 폴더를 만들지 않음, 켜는 설정의 값, 2.6의 차례마다의 답과 `held`·`inbox`(막는 길 포함, 목록 날의 차례 8은 버튼으로 답하라고 하지 않음, 답이 시각보다 먼저), `held` 뒤의 `closed`는 겹침, 사진은 받지 않고 `held`, 글이 로그에 없음, 처리 중 `trade`·`-r`의 승인은 `-k`로 다시 묻고(표시를 쓴 뒤 `RETRY`, 그 뒤 받기 위치) 거절과 `-k`의 승인은 바로 씀, `done` 뒤의 승인은 씀, 대체된 버튼, 읽지 못한 상태의 버튼, `/halt`와 `/paper_halt`가 버튼보다 먼저, `resolve`의 저장 실패는 받기 전에 다시, 답·`held`·`sent` 표시를 쓰지 못할 때(승인으로 적지 않음, 알리고 다시 씀), `-k`의 429, 보내기 직전에 답이 있으면 보내지 않음, 보낸 뒤 그날의 다른 버튼을 닫음, 보내지 못하면 앞 요청이 유효함, 켤 때 메우기와 켜지 않음(그날 한 번 알림), **죽을 수 있는 곳마다와 무작위 씨앗 40개에서 죽이고 다시 켜도** 처리 중의 승인이 승인으로 적히지 않고 사용자가 누른 `-k`로만 주문하며 목록 날의 글은 `held`가 남음, 진짜 `TelegramBot`과 가짜 HTTP로 아침 요청을 보내고 글과 곧 누른 승인을 한 묶음으로 받아 글을 남기고 `-k`로 다시 물은 뒤 그 승인을 씀, 진짜 연결로 새 버튼 메시지를 보내면 앞 요청의 버튼을 닫고 그 늦은 승인(`withdrawn`)은 쓰지 않음, 켤 때 디스크가 가득 차도 꺼지지 않고 `/halt`를 들으며 표시를 쓰지 못한 버튼은 `UNAVAILABLE`로 남기고 메운 뒤 앞 버튼을 닫음, 켤 때 메운 뒤 앞 버튼을 닫음, `close_confirmation`은 켠 봇만 닫고 끈 봇은 모르는 종류로 옮김 |
 | [test_agent_failures](../../../tests/unit/roboframework/services/test_agent_failures.py) | 18.8 실패로 끝난 단위의 기록(갈래, 쉼과 멈춤은 적지 않음, 틀린 폴더와 링크, 깨진 기록, 진짜 자식에 보낸 신호)과 14.7.6의 알림(하루 한 통, 다시 켬, 보내지 못함, 틀린 답, 진짜 자식) |
 | [test_telegram_agents](../../../tests/unit/roboframework/services/test_telegram_agents.py) | 14.7 에이전트 창구(켤 때만). 다루는 것은 [14.7.5](#1475-시험)에 적었다 |
 | [test_trading_feedback](../../../tests/unit/roboframework/services/test_trading_feedback.py) | 13.11 피드백 반영(켤 때만). 다루는 것은 [13.11.5](#13115-시험)에 적었다 |
@@ -2316,14 +2316,17 @@ uv run --env-file .env python -m roboframework.services run telegram
 | --- | --- | --- |
 | `/status` | `python -m roboframework.trading status`와 `python -m roboframework.risk status` | 두 명령의 출력(표준 출력과 표준 오류) |
 | `/halt [까닭]` | `python -m roboframework.risk halt --reason "telegram: <까닭>"` | 명령의 출력 |
-| `/resume` | `python -m roboframework.risk resume` | 명령의 출력 |
+| `/resume` | `python -m roboframework.risk resume`. 실전 연결이 있으면 14.9에 따른다. | 명령의 출력 |
+| `/paper_halt [까닭]` | `python -m roboframework.risk --paper-only halt --reason "telegram: <까닭>"`로 모의만 긴급 정지한다. | 모의 긴급 정지 결과 |
+| `/paper_resume` | 인자 없이 `python -m roboframework.risk --paper-only resume`으로 모의 정지만 푼다. | 모의 긴급 정지 해제 결과 |
 | `/auto` | 계좌 폴더의 자동 투자 스위치를 읽는다(`read_auto_switch`, 읽기만) | `[자동 투자] 켜짐` 또는 `꺼짐 (<바꾼 곳>, <날짜 시각>, 까닭: …)`, 파일이 망가졌으면 꺼짐과 그 까닭. 아직 처리되지 않은 요청이 있으면 그것도 |
 | `/auto off [까닭]`, `/auto on` | 텔레그램 폴더에 요청(`auto_request.json`, 요청 시각은 메시지의 보낸 시각)을 둔다. 매매 서비스가 30초 안에 `set_auto_switch(…, by="telegram")`으로 바꾸고 결과를 알린다(13.10) | 끄기: `요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다. 주문이나 시험 회차가 도는 중이면 끝난 뒤에 바뀐다. 지금 막으려면 /halt를 쓴다.` 켜기: `요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다.` 처리되지 않은 끄기가 있으면 켜기를 넘기지 않고 `끄기 요청이 아직 처리되지 않아 켜기를 넘기지 않았다. 30초 뒤에 다시 보낸다.`를 답한다(늦게 닿은 켜기가 끄기를 덮지 않게). 까닭이 200자를 넘거나 제어 문자가 있으면 넘기지 않고 까닭을 답한다 |
 | `/paper_fills`, `/fills` | 두 이름 모두 인자 없이 허락된 대화에서 받은 날의 모의 체결 확인 요청을 모의 텔레그램 폴더에 둔다(13.8). | 바로 접수 또는 이미 처리 중이라고 답하고, 매매 서비스가 조회 결과나 조회하지 않은 까닭을 따로 알린다. 명령의 원본 출력은 알림에 넣지 않는다. |
 | `/paper_portfolio [쪽 번호]` | [앱의 계좌 화면](EngineApi.md#22-get-v1account)과 같은 로컬 주문 기록에서 마지막 모의 계좌 조회를 읽는다. | 조회 기준을 한국 시각으로 적고 종목 코드와 수량을 코드 순으로 한 쪽에 20종목까지 보인다. 번호를 빼면 첫 쪽이다. |
 | `/help`, `/start`, 모르는 명령 | 없음 | 모의투자 조회와 계좌 상태·제어로 나눈 명령 목록. 모의 조회는 `/paper_portfolio`와 `/paper_fills`를 먼저 안내하고, 기존 `/fills`가 같은 모의 체결 조회임을 덧붙인다. |
 
-- 도움말의 모의 보유 조회에는 마지막으로 저장된 종목과 조회 시각을 보여준다고 적는다. 계좌 상태·제어에는 기존 이름을 쓰며, 켠 기능의 전용 명령은 그 뒤에 이어 붙인다.
+- 도움말의 모의 보유 조회에는 마지막으로 저장된 종목과 조회 시각을 보여준다고 적는다. 계좌 상태·제어에는 모의 전용 긴급 정지·해제와 기존 전체 긴급 정지를 구별하고, 켠 기능의 전용 명령은 그 뒤에 이어 붙인다.
+- 모의 전용 긴급 정지와 해제는 봇이 모의로 설정되었을 때만 받는다. 위험 관리 명령은 같은 호출 안에서 모의 한도 파일인지, 정지 파일이 모의 한도 폴더 안인지, 실전 정지 파일과 분리됐는지를 확인한다([위험 관리 5.2](EngineRisk.md#52-명령)). 하나라도 확인할 수 없으면 두 명령 모두 거절한다. 기존 `/halt`와 `/resume`의 범위는 14.9를 따른다. 피드백을 켠 봇은 두 정지 명령을 같은 묶음의 버튼보다 먼저 실행하며, 더 뒤에 받은 정지가 있으면 그보다 앞선 정지 해제를 건너뛰었다고 답한다.
 
 - 실전의 폴더를 정했으면 `/halt`, `/resume`, `/auto`, `/status`가 두 계좌를 가른다(14.9). 정하지 않았으면 위 표 그대로다.
 - 새 프로세스로 부르는 명령은 30초가 한도다. 넘거나 실패하면 종료 코드와 출력을 답한다.
@@ -2370,7 +2373,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 
 켜면 받기는 `poll(10, save_offset=False, defer_answers=True, quick=True, send_timeout_seconds=3)`이다. 한 묶음에서:
 
-1. `/halt`를 가장 먼저 실행한다.
+1. `/halt`와 `/paper_halt`를 받은 순서대로 먼저 실행한다. 같은 묶음에서 뒤에 받은 정지가 앞선 정지 해제보다 우선한다.
 2. 그 밖(글, 버튼 응답, 명령)은 온 차례로 다룬다. 버튼마다 답 파일 쓰기(또는 `-k` 보내고 표시 쓰기) → `resolve`, 글마다 `held` → `inbox`(14.6.3)의 차례다. 버튼 앞에 온 글을 먼저 남기므로, 글을 보내고 곧 누른 승인은 처리 중의 승인으로 다시 묻는다(S70).
 3. `save_offset()`으로 받기 위치를 남긴다. 그다음에 명령의 답과 글의 답을 보낸다.
 - 그래서 어디서 죽어도 받기 위치를 남기기 전이면 같은 업데이트가 다시 오고, 남긴 뒤면 파일이 이미 있다. 같은 글이 다시 오면 같은 `inbox` 파일을 다시 쓰고 답을 한 번 더 할 수 있다(놓치지 않는 쪽).
@@ -2739,7 +2742,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - **폴더 밖이면 크게 알린다**([warn_if_outside](../../../src/roboframework/services/halt_place.py#warn_if_outside)). 봇과 매매 서비스가 켜질 때마다, 정지 파일이 한도 파일의 폴더 밖이면(다른 곳의 절대 경로, `..`, 밖으로 가는 링크. [is_outside](../../../src/roboframework/services/halt_place.py#is_outside)) 로그의 오류와 보낼 함의 글로 알린다. 글에 경로는 넣지 않는다. **모의는 그래도 뜬다.** 이미 도는 매매와 봇의 다른 일을 세우지 않기 위해서다. 실전은 뜨지 않는다(13.15).
 - 한도 파일을 읽을 수 없으면 여기서는 알리지 않는다. 그때는 모든 주문이 거부된다.
-- **두 계좌의 정지 파일을 견준다**([is_same_file](../../../src/roboframework/services/halt_place.py#is_same_file)). 폴더가 아니라 [halt_file_of](../../../src/roboframework/services/halt_place.py#halt_file_of)가 준 실제 파일끼리, 링크를 푼 자리로 본다. 아직 없는 파일도, 같은 폴더를 두 이름으로 붙인 것도 같은 것으로 본다. 같을 때의 봇의 일은 14.9의 표에 있다.
+- **두 계좌의 정지 파일을 견준다**([is_same_file](../../../src/roboframework/risk/emergency.py#is_same_file)). 폴더가 아니라 [halt_file_of](../../../src/roboframework/services/halt_place.py#halt_file_of)가 준 실제 파일끼리, 링크를 푼 자리로 본다. 아직 없는 파일도, 같은 폴더를 두 이름으로 붙인 것도 같은 것으로 본다. 같을 때의 봇의 일은 14.9의 표에 있다.
 - 켤 때 한 번만 보므로 도는 동안 고친 `halt_file`은 다시 켜야 알린다. 호스트와 컨테이너의 자리가 같은지는 17.5가 본다.
 - **시험**: [test_halt_place.py](../../../tests/unit/roboframework/services/test_halt_place.py)
 

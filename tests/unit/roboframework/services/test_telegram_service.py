@@ -248,6 +248,8 @@ def test_commands_call_only_status_halt_and_resume(setup) -> None:
     assert "/paper_fills" in paper and "기존 /fills" in paper
     assert controls.startswith("계좌 상태·제어\n")
     assert all(command in controls for command in ("/status", "/halt", "/resume", "/auto"))
+    assert "/paper_halt" in controls and "/paper_resume" in controls
+    assert "연결된 모든 계좌 긴급 정지" in controls
 
 
 def test_failed_command_shows_its_exit_code(setup) -> None:

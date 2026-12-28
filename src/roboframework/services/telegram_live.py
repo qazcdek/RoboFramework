@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING
 
 from roboframework.broker.client import AccountMode
 from roboframework.notify.live import LIVE_HEAD, PAPER_HEAD, account_of_request, auto_off_answer, halt_answer
-from roboframework.risk.emergency import halt
+from roboframework.risk.emergency import halt, is_same_file
 from roboframework.risk.limits import DEFAULT_HALT_FILE_NAME, SETTINGS_ENV
-from roboframework.services.halt_place import halt_file_of, is_same_file
+from roboframework.services.halt_place import halt_file_of
 from roboframework.services.live_start import write_watch
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (

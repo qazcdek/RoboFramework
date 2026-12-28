@@ -96,6 +96,7 @@ class World:
         self.loop = BotLoop(
             self.bot, self.paper, self.run, threading.Event(), clock=lambda: self.now, monotonic=lambda: self.seconds,
             feedback=desk, live=LiveDesk.from_env(self.environ, self.paper) if live else None,
+            account=self.environ.get("ROBOFRAMEWORK_ACCOUNT"),
         )  # fmt: skip
 
     def _http(self, request: Any) -> HttpResponse:
@@ -266,6 +267,80 @@ def test_halt_stops_both_accounts_and_resume_never_frees_live(tmp_path: Path) ->
     assert "긴급 정지: 켜짐" in world.say("/status")
     world.say("/resume 모의")
     assert not paper.exists() and live.read_bytes() == before
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_paper_halt_and_resume_leave_the_live_account_alone(tmp_path: Path, attached: bool) -> None:
+    """@doc: knowledge/semantic/design/Deploy.md#144-명령"""
+    world = World(tmp_path, live=attached)
+    if not attached:
+        world.environ.pop("ROBOFRAMEWORK_LIVE_HALT_DIR")
+        world.environ.pop("ROBOFRAMEWORK_LIVE_TELEGRAM_DIR")
+    paper, live = tmp_path / "risk" / "HALT", tmp_path / "live-halt" / "HALT"
+    live.write_text("live halt")
+    before = live.read_bytes()
+
+    assert "모의매매" in world.say("/paper_halt 점검")
+    assert "점검" in paper.read_text() and live.read_bytes() == before
+    assert "인자 없이" in world.say("/paper_resume 실전")
+    assert paper.exists() and live.read_bytes() == before
+    assert "모의매매" in world.say("/paper_resume")
+    assert not paper.exists() and live.read_bytes() == before
+
+    live.unlink()
+    assert "모의매매" in world.say("/paper_halt")
+    assert paper.exists() and not live.exists()
+
+
+def test_paper_commands_refuse_a_live_bot(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Deploy.md#144-명령"""
+    world = World(tmp_path)
+    world.environ["ROBOFRAMEWORK_ACCOUNT"] = "live"
+    world.start()
+    for command in ("/paper_halt", "/paper_resume"):
+        assert "모의 계좌에서만" in world.say(command)
+    assert world.commands == []
+
+
+@pytest.mark.parametrize("misconfigured", ["absolute", "live_link", "paper_link", "shared_folder", "live_settings", "other_live_file", "uncertain_live_folder"])
+def test_paper_commands_refuse_an_unseparated_halt(tmp_path: Path, misconfigured: str) -> None:
+    """@doc: knowledge/semantic/design/Deploy.md#144-명령"""
+    world = World(tmp_path)
+    paper, live = tmp_path / "risk" / "HALT", tmp_path / "live-halt" / "HALT"
+    settings = tmp_path / "risk" / "risk.toml"
+    if misconfigured == "live_link":
+        live.symlink_to(paper)
+    elif misconfigured == "paper_link":
+        paper.symlink_to(live)
+    elif misconfigured == "shared_folder":
+        (tmp_path / "risk" / "stop").symlink_to(live.parent)
+        settings.write_text('halt_file = "stop/HALT"')
+    elif misconfigured == "live_settings":
+        settings.write_text('account = "live"\nhalt_file = "halt/HALT"\n')
+    elif misconfigured == "other_live_file":
+        another = tmp_path / "live-risk" / "halt" / "HALT"
+        another.parent.mkdir(parents=True)
+        another.write_text("separate live halt")
+        settings.write_text(f'halt_file = "{another}"')
+    elif misconfigured == "uncertain_live_folder":
+        world.environ["ROBOFRAMEWORK_LIVE_HALT_DIR"] = str(tmp_path / "missing-live-halt")
+        world.start()
+    else:
+        settings.write_text(f'halt_file = "{live}"')
+
+    assert "모의매매" in world.say("/paper_halt")
+    assert not paper.exists() and not live.exists()
+    if misconfigured == "live_link":
+        paper.write_text("sentinel")
+    else:
+        live.write_text("sentinel")
+    before = live.read_bytes()
+    assert "모의매매" in world.say("/paper_resume")
+    assert live.read_bytes() == before
+    if misconfigured == "paper_link":
+        assert paper.is_symlink()
+    if misconfigured == "other_live_file":
+        assert another.read_text() == "separate live halt"
 
 
 @pytest.mark.parametrize("broken", ["live", "paper", "both"])
