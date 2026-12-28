@@ -100,6 +100,7 @@ class Answer:
     status: int = 200
     code: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    reply_record: dict[str, Any] = field(default_factory=dict)
 
 
 class App(ABC):
@@ -243,15 +244,25 @@ class Schedule:
         need(kind != "http_error" or fault.get("status", 500) >= 500, f"{name}: http_error is 5xx")
         return fault
 
-    def pick(self, call: Call | None) -> list[dict[str, Any]]:
-        """이번 요청에 낼 고장들. 몇째인지는 저마다 따로 세고, 답을 바꾸는 고장이 겹치면 앞의 것만 낸다."""
+    def pick(
+        self, call: Call | None, *, counted: set[str] | None = None, changes_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """이번 요청에 낼 고장들. 긴 폴링 중에는 아직 세지 않은 상태 변화만 다시 본다.
+
+        @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+        """
+        if counted is None:
+            counted = set()
         picked: list[dict[str, Any]] = []
         names = ("start",) if call is None else call.names
         for fault in self._faults:
             when, name = fault["when"], fault["name"]
             is_answer = fault["do"] in _ANSWER_FAULTS
+            if name in counted or (changes_only and is_answer):
+                continue
             if not self._matches(when, names, call) or (not is_answer and not self._app.can_change(fault)):
                 continue
+            counted.add(name)
             seen = self.state["seen"][name] = self.state["seen"].get(name, 0) + 1
             nth, times = when.get("nth", 1), when.get("times", 1)
             is_taken = is_answer and any(other["do"] in _ANSWER_FAULTS for other in picked)
@@ -435,23 +446,33 @@ class PracticeServer(ThreadingHTTPServer):
         return self.exit_code
 
     def exchange(self, request: Request) -> tuple[Answer, Mapping[str, Any] | None]:
-        """요청 하나를 셈한다. 돌려주는 것은 답과, 보낼 때 낼 고장이다."""
+        """요청 하나를 셈한다. 돌려주는 것은 답과, 보낼 때 낼 고장이다.
+
+        @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+        """
+        counted: set[str] = set()
         with self._lock:
             call = self.app.read(request)
             if request.headers.get("host", "").lower() != self.app.host:
                 call.unexpected = call.unexpected or "host"
-            faults = [] if call.unexpected else self._schedule.pick(call)
+            faults = [] if call.unexpected else self._schedule.pick(call, counted=counted)
             for fault in faults:
                 if fault["do"] in self.app.own_faults:
                     self.app.change(fault, call)
         fault = next((each for each in faults if each["do"] in _ANSWER_FAULTS), None)
-        deadline = time.monotonic() + (0 if fault or call.unexpected else self.app.wait_seconds(call))
+        wait_seconds = 0 if fault or call.unexpected else self.app.wait_seconds(call)
+        deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline and not self._stopping.wait(_POLL_SECONDS):
             with self._lock:
+                faults.extend(self._apply_poll_changes(call, counted))
                 if self.app.is_ready(call):
                     break
         with self._lock:
+            if wait_seconds > 0 and not self._stopping.is_set():
+                # 마지막 대기 뒤 시각이 바뀌어도 빈 응답을 먼저 보내지 않는다.
+                faults.extend(self._apply_poll_changes(call, counted))
             answer, applied = self._answer(call, fault)
+            reply_record = answer.reply_record if fault is None or fault["do"] == "late" else {}
             self._sequence += 1
             self.ledger.add(
                 {
@@ -459,6 +480,7 @@ class PracticeServer(ThreadingHTTPServer):
                     "seq": self._sequence,
                     "method": request.method,
                     **call.record,
+                    **reply_record,
                     "answer": {
                         "kind": fault["do"] if fault else answer.kind,
                         "status": answer.status,
@@ -478,6 +500,12 @@ class PracticeServer(ThreadingHTTPServer):
         if call.unexpected:
             self.stop(UNEXPECTED)
         return answer, fault
+
+    def _apply_poll_changes(self, call: Call, counted: set[str]) -> list[dict[str, Any]]:
+        changes = self._schedule.pick(call, counted=counted, changes_only=True)
+        for change in changes:
+            self.app.change(change, call)
+        return changes
 
     def _answer(self, call: Call, fault: Mapping[str, Any] | None) -> tuple[Answer, bool]:
         """답과, 요청이 상태에 들어갔는지."""

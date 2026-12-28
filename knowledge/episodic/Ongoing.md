@@ -642,6 +642,9 @@
 - 10단계의 엔진 API를 구현하고 앱 PR #16의 응답 규약에 맞춰 검증한다. 실전 계좌의 상태와 모의와 실전의 정지·끄기에는 가짜 자료를 쓴다.
 
 ### 진행 기록
+- 포인터 확인: knowledge/semantic/design/Connectors.md → tests/rehearsal/practice_http.py#PracticeServer.exchange: 폴링의 마지막 응답 직전까지 상태 변화를 확인하고, 실제 응답에 실은 버튼 누름만 요청 장부에 더한다.
+- 포인터 확인: knowledge/semantic/design/Connectors.md → tests/rehearsal/practice_http.py#Schedule.pick: 긴 폴링 중에 정해진 시각이 오면 상태 변화를 고르고, 같은 요청에서 이미 센 고장은 다시 세지 않는다.
+- 포인터 확인: knowledge/semantic/design/Connectors.md → tests/rehearsal/fake_telegram.py#FakeTelegram.answer: 응답에 넣은 업데이트의 식별자와 실제 버튼 누름을 짝지어 장부에 넘긴다.
 - 2026-12-27: 작업을 시작했다.
 - 2026-12-27: 설계 문서 knowledge/semantic/design/EngineLive.md를 받아들였다. 실전 계좌를 부르지 않는 1~4단계를 만들기 시작했다. 5단계 앞에 S43을 바꿀지 사용자에게 묻는다(R80).
 - 2026-12-27: 1~4단계(계좌 이름, 실전 장부, 주문 앞의 검사, 실전 키의 자리)를 받아들였다. 사용자가 허가한 기간의 조회와 잠근 주문 코드 만들기를 허락해(S79, E2746) 5단계를 시작했다.
