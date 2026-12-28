@@ -7,6 +7,7 @@
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -16,6 +17,8 @@ from typing import Any
 from roboframework.market import Market
 from roboframework.services.collection import CollectionInterrupted
 from roboframework.services.collection_flows import (
+    ALERT_AFTER,
+    ALERT_NOT_BEFORE,
     DailyFlows,
     FlowsState,
     moment_text,
@@ -37,12 +40,18 @@ _RESULT = "dart"
 _FILLED = "filled"
 _TRIES = "tries"
 _STALLED = "stalled"
+_REFUSAL = "refusal"
 # 예정 시각마다 시작하는 수의 한도. 도중에 죽은 것만 세어 되풀이되고, 끝난 것은 성패와 상관없이 다시 하지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 TRIES_PER_SLOT = 3
 # 거절된 요청이 남은 날은 실패로 세지 않는다. 그 탓에 다 본 날(`daily_through`)이 이보다 오래 그대로면 실패다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 STALL_LIMIT = timedelta(days=3)
+# 거절된 요청이 남은 채 마지막 성공이 이보다 오래 그대로면 알리고, 이어지면 이만큼마다 다시 알린다.
+# @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+REFUSAL_ALERT_DAYS = timedelta(days=7)
+# 거절된 요청의 이름(Data.md 20.7의 `refused_requests`)의 첫 낱말과 알림에 쓰는 단계의 이름.
+_REFUSED_STAGES = {"accounts": "주요계정", "xbrl": "XBRL 원본", "company": "기업개황", "disclosures": "정기공시 목록"}
 # 같은 키로 DART를 부르는 수집 단계들. 하나가 멈춰 쉬는 동안에는 다른 단계도 부르지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
 DART_STAGES = (
@@ -100,12 +109,15 @@ class DailyFinancials(DailyFlows):
         )
         self._collect = collect
         self._over = False
+        # 이번 실행이 거절된 요청만 남기고 끝났는지. 알림의 때와 글이 다르다.
+        self._is_refused_only = False
 
     def run(self, slot: datetime) -> None:
         """시작한 수를 먼저 적고 한 번 받는다. 자리를 내주거나 종료 신호로 끊긴 것은 따로 세어 시도에서 뺀다.
 
         @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
         """
+        self._is_refused_only = False
         tries = self._tries(slot)
         # 저장소를 보기 전에 센다. 보다가 죽어도, DART를 부르다가 죽어도 되풀이해 켜는 동안 한도를 넘지 않는다.
         self._over = tries["started"] - tries["yielded"] >= TRIES_PER_SLOT
@@ -135,6 +147,8 @@ class DailyFinancials(DailyFlows):
         self._put(replace(self.state, results={name: value for name, value in kept.items() if value is not None}))
 
     def _fetch(self) -> dict[str, Any]:
+        from roboframework.collector.failures import DART_ERROR_PAGE
+
         if self._over:
             return {"error": f"이 예정 시각에 {TRIES_PER_SLOT}번 시작했으나 도중에 죽어 끝내지 못함"}
         if read_flows_state(self._data_dir, self.file_name).results.get(_TRIES) != self.state.results.get(_TRIES):
@@ -154,13 +168,23 @@ class DailyFinancials(DailyFlows):
         report = self._collect()
         result = report.get("result")
         if isinstance(result, Mapping):
-            stalled = self._stalled() if result.get("refused") else None
-            results = {**self.state.results, _RESULT: dict(result), _STALLED: stalled}
+            is_refused = bool(result.get("refused"))
+            self._is_refused_only = is_refused and not result.get("out_of_budget")
+            stalled = None
+            if is_refused or (not result.get("finished") and _STALLED in self.state.results):
+                stalled = self._stalled()
+            # 다 받아야 거절이 끝난 것이다. 호출 한도로 멈춘 날은 거절된 것을 다시 묻지 못했을 수 있다.
+            refusal = None if result.get("finished") else self._refusal() if is_refused else self.state.results.get(_REFUSAL)
+            results = {**self.state.results, _RESULT: dict(result), _STALLED: stalled, _REFUSAL: refusal}
             found = {"results": {name: value for name, value in results.items() if value is not None}}
             problem = _unfinished(result, stalled, self._today())
             return found if problem is None else {**found, "error": problem}
         if report.get("stopped"):
-            return {"error": f"DART 멈춤 {report['stopped']}"}
+            found = {"error": f"DART 멈춤 {report['stopped']}"}
+            if DART_ERROR_PAGE in str(report["stopped"]):
+                # 잇따른 거절로 멈춘 날부터 센다. 다음 날에는 이미 거절된 것이라 멈추지 않고 거절만 남는다.
+                found["results"] = {**self.state.results, _STALLED: self._stalled(), _REFUSAL: self._refusal()}
+            return found
         return {"error": str(report.get("error") or "결과가 없음")}
 
     def _today(self) -> date:
@@ -177,13 +201,60 @@ class DailyFinancials(DailyFlows):
             return dict(kept)
         return found
 
+    def _refusal(self) -> dict[str, Any]:
+        """다 받은 뒤 처음 거절된 날과 그것을 알린 날. 처음이거나 모양이 틀리면 오늘부터다."""
+        kept = self.state.results.get(_REFUSAL)
+        if isinstance(kept, Mapping) and _day(kept.get("since")) is not None:
+            return dict(kept)
+        return {"since": self._today().isoformat()}
+
     def _succeed(self, state: FlowsState, now: datetime) -> FlowsState:
         refused = state.results[_RESULT].get("refused")
         if not refused:
             return super()._succeed(state, now)
-        # 거절은 수집기가 알리지 않는다. 다 받은 것은 아니므로 마지막 성공은 그대로 둔다.
+        # 거절은 수집기가 알리지 않는다. 다 받은 것은 아니므로 마지막 성공과 이어진 실패 수는 그대로 둔다.
         _LOG.warning("DART가 %s 요청 %s개를 거절했다. 다음 실행이 다시 묻는다.", self.label, refused)
-        return state
+        return self._alert(replace(state, failures=self.state.failures), now)
+
+    def _alert(self, state: FlowsState, now: datetime) -> FlowsState:
+        """거절만 남은 날은 마지막 성공이나 다 본 날이 오래 그대로일 때 알리고 이레마다 되풀이한다. 그 밖은 DailyFlows와 같다."""
+        if not self._is_refused_only:
+            return super()._alert(state, now)
+        local = now.astimezone(_MARKET.timezone)
+        today = local.date()
+        refusal = state.results[_REFUSAL]
+        last = None if state.last_success_at is None else state.last_success_at.astimezone(_MARKET.timezone).date()
+        is_late = today - (last or date.fromisoformat(refusal["since"])) > REFUSAL_ALERT_DAYS
+        # problem이 있으면 다 본 날이 멈춘 것이다. 앞의 알림에 없던 멈춤은 이레를 기다리지 않는다.
+        stalled_since = None
+        if state.problem is not None and state.failures >= ALERT_AFTER:
+            stalled_since = state.results[_STALLED]["since"]
+        is_new_stall = stalled_since is not None and refusal.get("stalled_since") != stalled_since
+        alerted = _day(refusal.get("alerted_on"))
+        is_recent = alerted is not None and alerted <= today < alerted + REFUSAL_ALERT_DAYS
+        if not is_new_stall and (is_recent or not (is_late or stalled_since)):
+            if (pending := refusal.get("pending")) is not None:
+                kept = {key: value for key, value in refusal.items() if key != "pending"}
+                notice = state.pending_alert
+                if isinstance(pending, dict) and pending.get("text") == notice:
+                    notice = None
+                return replace(state, pending_alert=notice, results={**state.results, _REFUSAL: kept})
+            return state
+        text = _refusal_text(self.label, state.results[_RESULT], refusal["since"], last, stalled_since)
+        pending = {"text": text, "stalled_since": stalled_since}
+        queued = replace(state, pending_alert=text,
+                         results={**state.results, _REFUSAL: {**refusal, "pending": pending}})
+        return queued if local.time() < ALERT_NOT_BEFORE else self._post_alert(queued, text, today)
+
+    def _post_alert(self, state: FlowsState, text: str, today: date) -> FlowsState:
+        told = super()._post_alert(state, text, today)
+        refusal = state.results.get(_REFUSAL)
+        pending = refusal.get("pending") if isinstance(refusal, dict) else None
+        if told is state or not isinstance(pending, dict) or pending.get("text") != text:
+            return told
+        marked = {**refusal, "alerted_on": today.isoformat(), "stalled_since": pending.get("stalled_since")}
+        del marked["pending"]
+        return replace(told, results={**told.results, _REFUSAL: marked})
 
     def _postpone(self, state: FlowsState, slot: datetime, now: datetime) -> FlowsState:
         # 거절된 요청은 곧바로 다시 보내도 같은 답이었고, 하루 한도는 그날 풀리지 않는다. 다시 켜도 그날은 하지 않게 파일에 적는다.
@@ -341,6 +412,19 @@ def _unfinished(result: Mapping[str, Any], stalled: Mapping[str, Any] | None, to
     if not result.get("finished") and not result.get("refused") and not reasons:
         reasons.append("까닭을 알 수 없이 끝나지 않음")
     return ", ".join(reasons) or None
+
+
+def _refusal_text(
+    label: str, result: Mapping[str, Any], since: str, last: date | None, stalled_since: str | None
+) -> str:
+    stages = Counter(
+        _REFUSED_STAGES.get(str(name).split(" ", 1)[0], "그 밖") for name in result.get("refused_requests") or ()
+    )
+    named = ", ".join(f"{stage} {count}" for stage, count in stages.items()) or "단계를 모름"
+    success = "마지막 성공은 없다" if last is None else f"마지막 성공은 {last}이다"
+    stall = "" if stalled_since is None else f" 그 탓에 {stalled_since}부터 새 보고서를 다 본 날이 나아가지 못한다."
+    return (f"[수집] {label}: DART가 요청 {result['refused']}개를 거절해 다 받지 못하고 있다({named}). "
+            f"{since}부터 이어졌고 {success}.{stall} 다음 실행이 다시 묻는다. 할 일은 설계 문서 Deploy.md 8.10에 있다.")
 
 
 def _day(text: object) -> date | None:

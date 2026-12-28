@@ -213,14 +213,11 @@ class DailyFlows:
         return self._post_alert(state, text, today)
 
     def _send_pending(self, now: datetime) -> None:
-        """미뤄 둔 알림을 07시가 지나면 보낸다. 그사이 마쳤으면 보내지 않는다."""
+        """미뤄 둔 알림을 07시가 지나면 보낸다. 그사이 마쳤으면 run이 이미 지웠다."""
         text = self.state.pending_alert
         if text is None:
             return
         local = now.astimezone(_KST)
-        if self.state.problem is None:
-            self._put(replace(self.state, pending_alert=None))
-            return
         if self.state.alerted_on == local.date():
             # 그날 이미 알렸다(07시 뒤의 실패가 먼저 알림). 두 번 보내지 않는다.
             self._put(replace(self.state, pending_alert=None))
