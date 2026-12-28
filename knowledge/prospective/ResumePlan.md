@@ -91,6 +91,7 @@
 | --- | --- |
 | 계좌별 엔진 API | `1c1e6e4b`. 가짜 계좌로 모의·실전 조회, 두 계좌의 긴급 정지와 자동 투자 끄기를 구현했다. 앱과 결합한 검증은 8절에 있다. |
 | 매매 알림과 검증 도구 | `ea749c96`의 현금 차이·실패 사유 안내, I101 `c737b7e8`의 ProjInit 0.16.0, I102 `72838134`의 연습 시계 시험 고침을 각각 올려 검사했다. |
+| ProjInit 1.0.0 I109 | 공식 갱신으로 스테이징 검사와 Node 24 워크플로가 반영됐다. 갱신 PR 진단은 기본 브랜치의 워크플로와 PR 자동 생성 권한을 확인한다. |
 | 모의 체결 갱신 I103 | `108985f8` [GitHub 검사 통과](https://github.com/qazcdek/RoboFramework/actions/runs/52205647023). 주문 완료 30분 뒤 자동 한 번과 텔레그램 `/fills`를 구현하고 12월 28일 모의 두 서비스에 배포했다. |
 | 모의 보유 종목 I104 | `85419fe8` [GitHub 검사 통과](https://github.com/qazcdek/RoboFramework/actions/runs/52231063961). 12월 28일 모의 텔레그램만 배포했다. `/paper_portfolio [쪽 번호]`는 마지막 저장 조회의 한국 시각, 보유 코드와 수량을 20종목씩 보여준다. `/paper_fills`는 모의 체결 갱신 명령이고 `/fills`도 같은 동작을 한다. `/status`, `/auto`, `/resume`, `/halt`는 기존 계좌 상태·제어 명령을 유지한다. |
 | 모의 전용 긴급 정지 I107 | `25753db8` [GitHub 검사 통과](https://github.com/qazcdek/RoboFramework/actions/runs/52287415839). 승인 E3213으로 `roboframework-collection:paper-halt-25753db8`를 모의 봇에만 배포했다. `/paper_halt`, `/paper_resume`은 모의 정지 파일만 다루며 공용 `/halt`는 유지한다. 매매·목표·장부는 보존했다. I108 실전 목업은 이 운영 이미지에 없다. |
