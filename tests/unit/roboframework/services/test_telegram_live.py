@@ -343,6 +343,25 @@ def test_paper_commands_refuse_an_unseparated_halt(tmp_path: Path, misconfigured
         assert another.read_text() == "separate live halt"
 
 
+@pytest.mark.parametrize("attached", [False, True])
+@pytest.mark.parametrize("halted", [False, True])
+def test_live_emergency_commands_only_return_a_mock_notice(tmp_path: Path, attached: bool, halted: bool) -> None:
+    """@doc: knowledge/semantic/design/Deploy.md#144-명령"""
+    world = World(tmp_path, live=attached)
+    paper, live = tmp_path / "risk" / "HALT", tmp_path / "live-halt" / "HALT"
+    if halted:
+        paper.write_text("paper sentinel")
+        live.write_text("live sentinel")
+    for command in ("/live_halt", "/live_resume"):
+        assert "준비 중" in world.say(command)
+    assert world.commands == []
+    if halted:
+        assert paper.read_text() == "paper sentinel" and live.read_text() == "live sentinel"
+    else:
+        assert not paper.exists() and not live.exists()
+    assert "/live_halt" not in world.say("/help") and "/live_resume" not in world.say("/help")
+
+
 @pytest.mark.parametrize("broken", ["live", "paper", "both"])
 def test_halt_makes_the_other_file_and_shows_the_commands(tmp_path: Path, broken: str) -> None:
     """한쪽 정지 파일을 만들지 못해도 다른 쪽은 만들고, 못 멈춘 쪽의 명령이 글에 그대로 나온다.

@@ -130,6 +130,8 @@ class CommandName(enum.StrEnum):
     RESUME = "resume"
     PAPER_HALT = "paper_halt"
     PAPER_RESUME = "paper_resume"
+    LIVE_HALT = "live_halt"
+    LIVE_RESUME = "live_resume"
     AUTO = "auto"
     FILLS = "fills"
     PAPER_PORTFOLIO = "paper_portfolio"
@@ -143,6 +145,8 @@ _COMMANDS = {
     "resume": CommandName.RESUME,
     "paper_halt": CommandName.PAPER_HALT,
     "paper_resume": CommandName.PAPER_RESUME,
+    "live_halt": CommandName.LIVE_HALT,
+    "live_resume": CommandName.LIVE_RESUME,
     "auto": CommandName.AUTO,
     "fills": CommandName.FILLS,
     "paper_fills": CommandName.FILLS,

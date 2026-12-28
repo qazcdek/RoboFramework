@@ -1035,6 +1035,8 @@ class BotLoop:
 
                 text += f"\n\n[이력 올리기]\n{status_line(self._trading_dir)}"
             return text if self._live is None else f"{text}\n\n{self._live.halt_line()}"
+        if name in ("live_halt", "live_resume"):
+            return "[실전매매] 이 명령은 준비 중입니다. 계좌 상태는 그대로입니다."
         paper_only = name in ("paper_halt", "paper_resume")
         if paper_only and (self._account or "").strip() not in ("", "paper"):
             return "[모의매매] 모의 전용 명령은 모의 계좌에서만 사용할 수 있어요."

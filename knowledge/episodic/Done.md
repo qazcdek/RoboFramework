@@ -3,6 +3,37 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I108 실전 텔레그램 정지와 해제를 목업으로 표시하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 실전 전용 이름에 준비 중이라는 목업 답만 둔다. 가짜 텔레그램과 임시 계좌로 두 상태가 보존되는지 확인하고 실제 동작은 구현하지 않는다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 가짜 계좌에서 두 명령이 준비 중이라고 답할 뿐이며 실전·모의 정지 파일을 건드리지 않는 것을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 목업의 범위를 정본 설계에 적었다. 별도 사실은 추가하지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 14.4와 Connectors.md 8.3에 목업과 기능의 경계를 적었다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `tests/unit/roboframework/services/test_telegram_live.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 실전 전용 정지·해제의 안내 목업만 마련했다. 어떤 계좌의 상태도 바꾸지 않으며 실제 동작 구현은 이후로 남겼다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다
+
+### 검증
+- 가짜 텔레그램과 임시 모의·실전 정지 파일을 사용한 관련 시험 392개 통과.
+
+
 ## I107 텔레그램에서 모의 계좌만 긴급 정지하거나 풀기
 
 - 시작일: 2026-12-28
