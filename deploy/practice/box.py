@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ from roboframework.services.live_start import WATCH_FILE
 from roboframework.services.telegram_folder import TelegramFolder
 from roboframework.storage import RawDailyBarStore
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.live_commands import read_image_release
 from roboframework.trading.live_guard import LivePermitError
 from roboframework.trading.practice import (
     KEY_FILE, MARK_FILE, PAPER_FOLDER, PERMIT_FOLDER, PRACTICE_ACCOUNT, PRACTICE_APP_KEY, RUNS_FOLDER, STORE_FILE, PracticeRefused,
@@ -54,14 +56,20 @@ CLOCK_TODO = (
     "Debian의 libfaketime 0.9.10+2024-06-05+gba9ed5b2-0.6(amd64)을 `dpkg-deb -x`로 풀어 "
     f"{CLOCK_LIBRARY}을 뿌리에 복사한다(Deploy.md 13.16)"
 )
-# 모의의 아침 회차가 도는 때. 이때는 띄우지도 줄을 돌리지도 않는다.
-QUIET = (clock_time(7, 0), clock_time(9, 10))
+# 모의의 아침 회차가 도는 때와 그 앞의 5분. 이때는 띄우지도 줄을 돌리지도 않고, 돌던 상자는 지운다.
+# @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+QUIET = (clock_time(6, 55), clock_time(9, 10))
 SEOUL = ZoneInfo("Asia/Seoul")
 BOT_TOKEN = "PRACTICE-bot-token"
 APP_SECRET = "PRACTICE-app-secret"
 CHAT = 1_000_000_001
 CASH = 3_000_000
 SERVICES = ("fake-kis", "fake-telegram", "telegram", "targets", "trading")
+# 한 번 부르고 끝내는 것: 확인용과, 지어낸 모의의 계좌를 보는 매매.
+HELPERS = ("probe", "paper")
+_PROFILES = [part for name in HELPERS for part in ("--profile", name)]
+# 모의 증권사의 이름은 부른 컨테이너 자신을 가리킨다. 아무도 받지 않아 바로 끊긴다.
+PAPER_NAME = "openapivts.koreainvestment.com"
 NAMES = {"fake-kis": "openapi.koreainvestment.com", "fake-telegram": "api.telegram.org"}
 # 모든 컨테이너에 이 값 그대로 있어야 한다.
 PRACTICE_ENV = {
@@ -101,6 +109,13 @@ _WAIT_SECONDS = 90.0
 
 class BoxRefused(Exception):
     """상자를 띄우지 않거나 줄을 돌리지 않는 까닭. 키의 값은 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+
+
+class BoxTooLate(BoxRefused):
+    """모의의 아침이 되었다. 도는 상자를 지우고 끝낸다.
 
     @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
     """
@@ -157,7 +172,7 @@ def config_problems(config: Mapping[str, Any], root: Path) -> list[str]:
     if set(networks) != {"default"} or (networks["default"] or {}).get("internal") is not True or networks["default"].get("external"):
         problems.append("나가는 길이 없는 네트워크 하나만 써야 한다")
     services = config.get("services") or {}
-    if set(services) - {"probe"} != set(SERVICES):
+    if set(services) - set(HELPERS) != set(SERVICES):
         problems.append(f"서비스가 정한 것과 다르다: {', '.join(sorted(services))}")
     for name, service in services.items():
         refused = ("network_mode", "ports", "devices", "gpus", "privileged", "cap_add", "extra_hosts", "links", "external_links",
@@ -170,7 +185,7 @@ def config_problems(config: Mapping[str, Any], root: Path) -> list[str]:
         if set(attached) != {"default"}:
             problems.append(f"{name}이 다른 네트워크에 붙는다")
         aliases = (attached.get("default") or {}).get("aliases") or []
-        if aliases != ([NAMES[name]] if name in NAMES else []):
+        if aliases != ([NAMES[name]] if name in NAMES else [PAPER_NAME] if name == "paper" else []):
             problems.append(f"{name}의 네트워크 이름이 정한 것과 다르다")
         given = service.get("environment") or {}
         problems += [f"{name}의 {key}가 연습의 것이 아니다" for key, value in PRACTICE_ENV.items() if given.get(key) != value]
@@ -253,14 +268,19 @@ class Box:
         self.shift_file = self.inner / "shared" / "clock" / "shift"
 
     # 도커를 부르는 곳은 여기 하나다. 셸의 값(DOCKER_HOST, COMPOSE_PROJECT_NAME 등)을 물려주지 않는다.
+    def _call(self, command: Sequence[str], **more: Any) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.inner), "COMPOSE_DISABLE_ENV_FILE": "1"}
+        env |= more.pop("env", {})
+        return subprocess.run(command, env=env, **more)
+
     def docker(self, *args: str, check: bool = True, timeout: float = 180) -> subprocess.CompletedProcess[str]:
         """docker 명령 하나. 실패하면 BoxRefused다."""
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.inner), "COMPOSE_DISABLE_ENV_FILE": "1"}
+        env: dict[str, str] = {}
         settings = self.inner / "box.env.json"
         if args[0] == "compose" and settings.exists():
-            env |= json.loads(settings.read_text(encoding="utf-8"))
-        done = subprocess.run(["docker", *args], capture_output=True, text=True, env=env, timeout=timeout, check=False,
-                              stdin=subprocess.DEVNULL)  # fmt: skip
+            env = json.loads(settings.read_text(encoding="utf-8"))
+        done = self._call(["docker", *args], capture_output=True, text=True, env=env, timeout=timeout, check=False,
+                          stdin=subprocess.DEVNULL)  # fmt: skip
         if check and done.returncode != 0:
             raise BoxRefused(f"docker {args[0]}이 실패했다: {done.stderr.strip()[-800:]}")
         return done
@@ -298,6 +318,17 @@ class Box:
         """도는 컨테이너 안에서 명령 하나를 돌리고 끝나기를 기다린다. 종료 코드는 부르는 쪽이 본다."""
         return self.docker("exec", self.container(service), *command, check=False, timeout=timeout)
 
+    def once(self, service: str, *command: str, options: Sequence[str] = (), overlay: Path | None = None,
+             seconds: int = 60) -> subprocess.CompletedProcess[str]:  # fmt: skip
+        """서비스 하나의 컨테이너를 새로 띄워 명령 하나를 돌리고 지운다. seconds 안에 끝나지 않으면 끊고 종료 코드가 124다."""
+        box = self if overlay is None else Box(self.root, overlay=overlay)
+        config = json.loads(box.compose(*_PROFILES, "config", "--format", "json").stdout)
+        if problems := config_problems(config, self.root):
+            raise BoxRefused("; ".join(problems))
+        return box.compose("run", "--rm", "--no-deps", "--no-TTY", "--use-aliases", "--pull", "never", *options,
+                           "--entrypoint", "timeout",
+                           service, "--kill-after", "5", str(seconds), *command, check=False, timeout=seconds + 60)  # fmt: skip
+
     @contextlib.contextmanager
     def hold(self) -> Iterator[None]:
         """한 뿌리에서 한 번에 명령 하나만 돈다. 죽으면 저절로 풀린다."""
@@ -333,7 +364,16 @@ class Box:
             raise BoxRefused("이미지의 ID를 읽을 수 없다")
         return Images(collection=found[0], gpu=found[1])
 
-    def prepare(self, run: str, images: Images, *, at: datetime, faults: Mapping[str, Sequence[Mapping[str, Any]]]) -> bool:
+    def release(self, image: str) -> tuple[str, int]:
+        """이미지의 ID와 그 안의 주문 코드 번호. 읽는 docker에도 셸의 값을 주지 않는다."""
+        return read_image_release(image, call=self._call)
+
+    def running_image(self, service: str = "trading") -> str:
+        """지금 도는 컨테이너의 이미지 ID."""
+        return self.docker("inspect", "--format", "{{.Image}}", self.container(service)).stdout.strip()
+
+    def prepare(self, run: str, images: Images, *, at: datetime, faults: Mapping[str, Sequence[Mapping[str, Any]]],
+                kis: Mapping[str, Any] | None = None) -> bool:  # fmt: skip
         """뿌리 안에 띄울 것을 모두 만든다. 새 바퀴면 참이고, 앞 바퀴의 토큰과 봇의 자리를 지운다."""
         if not _RUN_NAME.fullmatch(run):
             raise BoxRefused("바퀴의 이름에는 영문, 숫자, `-`, `_`만 쓴다")
@@ -351,7 +391,7 @@ class Box:
             # 새 서버는 앞 바퀴의 토큰을 준 적이 없고 글의 번호도 처음부터 센다(Connectors.md 5.7).
             self.account.token_file.unlink(missing_ok=True)
             TelegramFolder(self.inner / "bot" / "telegram").state_file.unlink(missing_ok=True)
-            self._write_configs(at, faults)
+            self._write_configs(at, faults, kis or {})
         self._write_defaults()
         self._write_certificates(at)
         shutil.copyfile(library, self.inner / "shared" / "faketime.so")
@@ -384,7 +424,7 @@ class Box:
         if not store.exists():
             SecretStore(SecretPaths(key_file=self.root / KEY_FILE, store_file=store)).set("TELEGRAM_BOT_TOKEN", BOT_TOKEN)
 
-    def _write_configs(self, at: datetime, faults: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
+    def _write_configs(self, at: datetime, faults: Mapping[str, Sequence[Mapping[str, Any]]], more: Mapping[str, Any]) -> None:
         number, _, product = PRACTICE_ACCOUNT.partition("-")
         bars = RawDailyBarStore(self.root / "data").read_bars(
             Market.KR, at.date() - timedelta(days=14), at.date() + timedelta(days=200)
@@ -396,7 +436,7 @@ class Box:
         kis = {
             "app_key": PRACTICE_APP_KEY, "app_secret": APP_SECRET, "account_number": number, "product_code": product,
             "order_codes": _setup().order_codes(), "cash": CASH, "prices": prices, "faults": list(faults.get("kis", ())),
-        }  # fmt: skip
+        } | dict(more)  # fmt: skip
         telegram = {"bot_token": BOT_TOKEN, "chat_id": CHAT, "faults": list(faults.get("telegram", ()))}
         for name, config in (("kis", kis), ("telegram", telegram)):
             _write(self.inner / name / "config.json", json.dumps(config, ensure_ascii=False))
@@ -438,7 +478,8 @@ class Box:
 
     def start(
         self, run: str, collection: str, gpu: str, *, at: datetime, environ: Mapping[str, str],
-        faults: Mapping[str, Sequence[Mapping[str, Any]]] | None = None, now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        faults: Mapping[str, Sequence[Mapping[str, Any]]] | None = None, kis: Mapping[str, Any] | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> bool:  # fmt: skip
         """막을 보고 모두 띄운다. 새 바퀴면 참이다. 도중에 하나라도 아니면 띄운 것을 모두 지우고 BoxRefused다."""
         self.check(environ, now=now())
@@ -447,10 +488,11 @@ class Box:
                 raise BoxRefused("이 뿌리의 연습이 이미 떠 있거나 도중에 끝났다. 먼저 stop으로 지운다")
             images = self.images(collection, gpu)
             try:
-                is_new = self.prepare(run, images, at=at, faults=faults or {})
-                config = json.loads(self.compose("--profile", "probe", "config", "--format", "json").stdout)
+                is_new = self.prepare(run, images, at=at, faults=faults or {}, kis=kis)
+                config = json.loads(self.compose(*_PROFILES, "config", "--format", "json").stdout)
                 if problems := config_problems(config, self.root):
                     raise BoxRefused("; ".join(problems))
+                self._keep_watch()
                 self._up(images)
             except BaseException:
                 self.stop()
@@ -470,9 +512,7 @@ class Box:
             raise BoxRefused("; ".join(problems) or "만들어진 컨테이너의 수가 다르다")
         self.compose("start", "fake-kis", "fake-telegram")
         for name in NAMES:
-            self.wait(
-                lambda name=name: '"ready": true' in self.compose("logs", "--no-color", name).stdout, f"가짜 {name}가 준비되지 않았다"
-            )
+            self._wait_server(name)
         self._probe(network)
         self.compose("start", "telegram")
         self.wait((self.telegram / WATCH_FILE).exists, "봇이 실전의 폴더를 보고 있다고 적지 않았다")
@@ -483,6 +523,21 @@ class Box:
             raise BoxRefused(
                 f"서비스가 뜨지 않았다: {self.compose('logs', '--no-color', '--tail', '5', *rest).stdout.strip()[-1500:]}"
             )
+
+    def _wait_server(self, name: str) -> None:
+        """가짜 서버가 준비되었다고 적을 때까지. 스스로 끝났거나 늦으면 그 로그의 끝을 까닭으로 옮긴다."""
+        said = ""
+
+        def is_settled() -> bool:
+            nonlocal said
+            said = self.compose("logs", "--no-color", "--no-log-prefix", "--tail", "15", name).stdout.strip()
+            return '"ready": true' in said or not self.compose("ps", "--quiet", name).stdout.strip()
+
+        problem = f"가짜 {name}가 준비되지 않았다"
+        with contextlib.suppress(BoxRefused):
+            self.wait(is_settled, problem)
+        if '"ready": true' not in said:
+            raise BoxRefused(f"{problem}: {said[-1500:] or '로그가 비었다'}")
 
     def _probe(self, network: str) -> None:
         addresses = []
@@ -499,9 +554,49 @@ class Box:
         if problems or done.returncode != 0:
             raise BoxRefused("; ".join(problems) or "확인용 컨테이너가 실패했다")
 
-    def stop(self) -> None:
-        """이 상자의 컨테이너, 네트워크, 볼륨을 모두 지운다. 구성이나 뿌리가 상했어도 이름표로 찾아 지운다. 뿌리의 파일은 남긴다."""
+    def _keep_watch(self) -> None:
+        """지키는 프로세스 하나를 따로 띄운다. 부른 명령이 끝나거나 죽어도 남아, 06:55가 되면 상자를 지운다."""
+        env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ} | {"PYTHONDONTWRITEBYTECODE": "1"}
+        self._watch_file.unlink(missing_ok=True)
+        with open(self.inner / "watch.log", "ab") as log:
+            subprocess.Popen([sys.executable, str(HERE / "box.py"), "watch", "--root", str(self.root)], env=env, cwd=ROOT,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)  # fmt: skip
+        self.wait(self._watch_file.exists, "상자를 지키는 프로세스가 뜨지 않았다", 30)
+
+    @property
+    def _watch_file(self) -> Path:
+        return self.inner / "watch.pid"
+
+    def watch(self, *, now: Callable[[], datetime] = lambda: datetime.now(UTC), pause: float = 5) -> None:
+        """모의의 아침이 되면 상자를 지우고 끝낸다. `stop`이 자기의 번호를 지우면 그냥 끝낸다."""
+        _write(self._watch_file, str(os.getpid()))
+        while self._watch_file.exists() and self._watch_file.read_text(encoding="utf-8") == str(os.getpid()):
+            if (problem := quiet_problem(now())) is not None:
+                print(f"{now().astimezone(SEOUL):%H:%M:%S} {problem}. 상자를 지운다", flush=True)
+                self.stop()
+                return
+            time.sleep(pause)
+
+    def _end_watch(self) -> None:
+        """지키는 프로세스에게 끝내라고 한다. 자기 자신이면 표시만 지운다."""
+        try:
+            pid = int(self._watch_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        self._watch_file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            # 번호가 다른 프로그램의 것이 되었을 수 있어, 이 뿌리를 지키는 명령일 때만 끝낸다.
+            if pid != os.getpid() and b"watch" in command and str(self.root).encode() in command:
+                os.kill(pid, signal.SIGTERM)
+
+    def stop(self) -> bool:
+        """이 상자의 컨테이너, 네트워크, 볼륨을 모두 지운다. 지운 것이 있으면 참이다. 구성이나 뿌리가 상했어도 이름표로 찾아 지운다.
+        뿌리의 파일은 남긴다."""
+        self._end_watch()
+        is_found = False
         if found := self.ids():
+            is_found = True
             paused = [
                 item
                 for item in found
@@ -512,19 +607,28 @@ class Box:
             self.docker("stop", "--timeout", "10", *found, check=False)
             self.docker("rm", "--force", "--volumes", *found, check=False)
         if found := self.ids("network"):
+            is_found = True
             self.docker("network", "rm", *found, check=False)
         if found := self.ids("volume"):
+            is_found = True
             self.docker("volume", "rm", *found, check=False)
         if left := [item for kind in ("container", "network", "volume") for item in self.ids(kind)]:
             raise BoxRefused(f"지우지 못한 것이 있다: {', '.join(left)}. 다시 stop을 부른다")
+        return is_found
 
     def wait(self, what: Callable[[], object], problem: str, seconds: float = _WAIT_SECONDS) -> None:
         """참이 될 때까지 기다린다. 시간이 지나면 BoxRefused다."""
         end = time.monotonic() + seconds
         while not what():
+            self._mind_the_morning()
             if time.monotonic() >= end:
                 raise BoxRefused(problem)
             time.sleep(0.3)
+
+    def _mind_the_morning(self) -> None:
+        """기다리거나 시계를 옮기는 사이에 모의의 아침이 되었으면 BoxTooLate다."""
+        if (problem := quiet_problem(datetime.now(UTC))) is not None:
+            raise BoxTooLate(problem)
 
     # ---- 시계 ----
 
@@ -555,6 +659,7 @@ class Box:
         end = time.monotonic() + seconds
         held = [self.container("trading"), self.container("targets")]
         while True:
+            self._mind_the_morning()
             try:
                 self.docker("pause", *held)
                 if not self.busy():
@@ -602,7 +707,8 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
     parser = argparse.ArgumentParser(prog="box.py", description="the practice box of the live account, with a made up broker")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (("start", "check every barrier and start the box"), ("rows", "run the rows of the round in their order"),
-                       ("clock", "move the clock of the box forward"), ("stop", "remove everything of the box")):  # fmt: skip
+                       ("clock", "move the clock of the box forward"), ("stop", "remove everything of the box"),
+                       ("watch", "remove the box when the morning of the paper account comes (started by start)")):  # fmt: skip
         command = commands.add_parser(name, help=text)
         command.add_argument("--root", type=Path, required=True, help="the folder made by `practice box`")
         if name in ("start", "rows"):
@@ -618,8 +724,11 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
     try:
         box = Box(args.root)
         if args.command == "stop":
-            box.stop()
-            print("연습의 상자를 지웠다. 뿌리의 파일은 남아 있다.")
+            is_found = box.stop()
+            print("연습의 상자를 지웠다. 뿌리의 파일은 남아 있다." if is_found else
+                  "이 뿌리의 상자는 없었다. 지운 것이 없다. 뿌리의 자리가 맞는지 본다.")  # fmt: skip
+        elif args.command == "watch":
+            box.watch()
         elif args.command == "start":
             wanted = args.rows.split(",") if args.rows else None
             rows.start(box, args.run, args.image, args.gpu_image, at=args.at, environ=env, wanted=wanted)
@@ -631,6 +740,10 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
         else:
             with box.hold():
                 return rows.run(box, args.run, args.image, environ=env)
+    except BoxTooLate as error:
+        box.stop()
+        print(f"멈춤: {error}. 돌던 상자는 지웠다", file=sys.stderr)
+        return 1
     except (BoxRefused, LivePermitError, PracticeRefused, ValueError) as error:
         print(f"멈춤: {error}", file=sys.stderr)
         return 1

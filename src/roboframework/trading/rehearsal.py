@@ -14,10 +14,12 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from roboframework.broker.kis_account import BALANCE_PATH, BUYABLE_PATH, ORDERS_PATH
 from roboframework.broker.kis_orders import CANCEL_PATH, ORDER_PATH
 from roboframework.market import require_aware
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
@@ -45,6 +47,13 @@ _REQUEST_FIELDS = {"number", "at", "method", "path", "code", "order", "answer", 
 _ORDER_FIELDS = {"symbol", "side", "quantity", "price"}
 _STARTED = {"type", "format", "format_version", "run", "round", "image", "release", "at"}
 _ROW = {"type", "row", "requests_before", "last_request", "status", "lock", "checks"}
+# 고장이나 거절을 건 때와 푼 때의 장부의 마지막 번호. 그 줄들(is_quiet_in_fault)에만 적는다.
+_FAULT = {"fault_from", "fault_until"}
+_NUMBERS = {"requests_before", "last_request", *_FAULT}
+# 아침의 승인 조회가 있는 때(서울). 주문 명령은 개장 뒤에 돈다.
+_MORNING = (time(7), time(9))
+_MORNING_CALLS = {("POST", _TOKEN_PATH), ("GET", BALANCE_PATH), ("GET", BUYABLE_PATH), ("GET", ORDERS_PATH)}
+_SEOUL = ZoneInfo("Asia/Seoul")
 _RUN_FORMAT = {"format": "roboframework.rehearsal-run", "format_version": 1}
 _RECORD_FORMAT = {"format": "roboframework.rehearsal", "format_version": 1}
 _RECORD = {*_RECORD_FORMAT, "at", "run", "round", "image", "release", "rows", "requests_sha256"}
@@ -74,6 +83,16 @@ class Request:
     answer: str
     side: str | None
     is_ours: bool
+    at: datetime
+
+    @property
+    def is_morning_look(self) -> bool:
+        """아침에 승인에 필요한 조회나 토큰 발급이 성공했는지."""
+        return (
+            self.answer == "ok"
+            and (self.method, self.path) in _MORNING_CALLS
+            and _MORNING[0] <= self.at.astimezone(_SEOUL).time() < _MORNING[1]
+        )
 
     @property
     def is_sending(self) -> bool:
@@ -128,6 +147,11 @@ def judge(folder: Path) -> Verdict:
         if item["requests_before"] != last:
             # 줄이 끝난 뒤에 온 요청을 다음 줄의 것으로 넘기지 않는다.
             raise RehearsalError(f"{OBSERVED_FILE}: requests came between {item['row']} and the row before it")
+        if "fault_from" in item:
+            if not expected[item["row"]].is_quiet_in_fault:
+                raise RehearsalError(f"{OBSERVED_FILE}: {item['row']} has no fault to mark")
+            if not last <= item["fault_from"] <= item["fault_until"] <= item["last_request"]:
+                raise RehearsalError(f"{OBSERVED_FILE}: {item['row']} has a wrong fault_from or fault_until")
         found = _compare(expected[item["row"]], item, requests[last : item["last_request"]])
         last = item["last_request"]
         if found:
@@ -147,8 +171,12 @@ def _compare(row: Row, seen: Mapping[str, Any], requests: Sequence[Request]) -> 
     found = []
     sent = [item for item in requests if item.is_sending]
     orders = [item for item in sent if item.path == ORDER_PATH]
-    if not _is_within(len(requests), row.requests):
-        found.append(f"requests: {len(requests)}, not {_range(row.requests)}")
+    counted = requests
+    if row.is_quiet_in_fault and "fault_from" in seen:
+        # 고장이 걸린 동안의 것은 아침이어도 세고, 그 밖은 아침의 조회만 뺀다.
+        counted = [item for item in requests if seen["fault_from"] < item.number <= seen["fault_until"] or not item.is_morning_look]
+    if not _is_within(len(counted), row.requests):
+        found.append(f"requests: {len(counted)}, not {_range(row.requests)}")
     if not _is_within(len(orders), row.orders):
         found.append(f"orders: {len(orders)}, not {_range(row.orders)}")
     if row.orders[1] == 0 and len(sent) > len(orders):
@@ -241,7 +269,7 @@ def _requests(content: bytes) -> list[Request]:
 def _request(line: Mapping[str, Any], number: int) -> Request:
     if set(line) != _REQUEST_FIELDS or type(line["number"]) is not int or line["number"] != number:
         raise ValueError("fields")
-    _moment(line["at"])
+    at = _moment(line["at"])
     texts = (line["method"], line["path"], line["answer"])
     if not all(isinstance(text, str) and text for text in texts) or "?" in line["path"] or line["answer"] not in ANSWERS:
         raise ValueError("texts")
@@ -258,7 +286,7 @@ def _request(line: Mapping[str, Any], number: int) -> Request:
         raise ValueError("order")
     return Request(
         number=number, method=line["method"], path=line["path"], answer=line["answer"], side=None if order is None else order["side"],
-        is_ours=line["same_key"] is not False and line["same_account"] is not False,
+        is_ours=line["same_key"] is not False and line["same_account"] is not False, at=at,
     )  # fmt: skip
 
 
@@ -275,9 +303,9 @@ def _observed(lines: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], Se
         _moment(lines[-1]["at"])
         rows = lines[1:-1]
         for line in rows:
-            if set(line) != _ROW or line["type"] != "row" or not isinstance(line["row"], str):
+            if set(line) not in (_ROW, _ROW | _FAULT) or line["type"] != "row" or not isinstance(line["row"], str):
                 raise ValueError("row")
-            if any(type(line[name]) is not int for name in ("requests_before", "last_request")):
+            if any(type(line[name]) is not int for name in _NUMBERS & set(line)):
                 raise ValueError("requests")
             if line["status"] is not None:
                 RunStatus(line["status"])

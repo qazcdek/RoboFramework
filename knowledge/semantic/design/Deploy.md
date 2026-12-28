@@ -364,7 +364,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_bundle_settle](../../../tests/unit/roboframework/services/test_bundle_settle.py) | 13.13 지난달의 묶음 굳히기(가짜 명령과 가짜 시계): 부르는 때와 수, 세는 달이 없으면 알리지 않음, 글마다의 때, 수치와 자리를 싣지 않음, 실패·예외·멈춤·쓰지 못함과 열 번의 한도, 같은 글은 한 번, 빈 폴더를 하나씩 붙인 달은 진짜 명령으로도 굳지 않음, 끄면 앞과 같음 |
 | [test_telegram_retrain](../../../tests/unit/roboframework/services/test_telegram_retrain.py) | 14.8 다시 학습의 알림과 버튼(가짜 HTTP, 다시 학습의 코드가 쓴 파일과 읽은 요청으로 두 쪽의 약속을 봄) |
 | [test_live_start](../../../tests/unit/roboframework/services/test_live_start.py) | 13.15.1 실전의 구성이 붙이는 것과 뜨기 앞의 거절 하나씩, 봇의 표시, 13.7.6 실전 목표의 인자와 받는 목표 |
-| [test_practice_box](../../../tests/unit/roboframework/services/test_practice_box.py) | 13.16 실전 연습의 상자(Docker를 부르지 않음): 막 하나씩, 구성과 만들어진 컨테이너에서 어긋난 것 하나씩, 셸의 값을 넘기지 않음, 새 바퀴와 이어서 하기, 시계, 줄의 날과 사람의 차례 |
+| [test_practice_box](../../../tests/unit/roboframework/services/test_practice_box.py) | 13.16 실전 연습의 상자(Docker를 부르지 않음): 막 하나씩, 구성과 만들어진 컨테이너에서 어긋난 것 하나씩, 셸의 값을 넘기지 않음, 새 바퀴와 이어서 하기, 시계, 줄의 날과 사람의 차례, 06:55에 그만두고 지움, 지운 것이 없으면 말함, 번호를 읽은 이미지가 도는 것과 다르면 거절, 가짜 서버가 뜨지 못한 까닭, 단추는 그날의 것만 누름, 13.16.2의 표와 도구의 줄이 같음 |
 | [test_live_requests](../../../tests/unit/roboframework/services/test_live_requests.py) | 14.12 실전의 단추와 13.15의 처리(가짜 HTTP, 진짜 장부와 엔진): 두 걸음, 듣지 않는 누름, 걸음마다 끊김, 같은 까닭은 한 번, 실전과 함께 도는 달의 글 |
 | [test_session_check](../../../tests/unit/roboframework/services/test_session_check.py) | 13.9 회원 로그인 확인(가짜 check-session): 상태마다의 상태 글과 사람이 할 일만 알림, 같은 까닭은 하루 한 번(다시 켜도), 닿지 않음·시간 초과는 둘째 날에 알림, 결과 읽기(시간 초과, 명령이 없는 옛 판, 읽을 수 없는 출력), 옛 판은 알리지 않음, 예외를 밖으로 내지 않음, 상태 파일, 로그에 표준 오류와 예외의 글을 남기지 않음, 상태 파일을 쓰지 못해도 되풀이하지 않음(메모리), 멈춤 신호에 끊긴 확인은 세지 않음, 사람의 일 알림의 `다음 거래일에 함께 올린다`. 가짜는 [Checker](../../../tests/unit/roboframework/services/test_session_check.py#Checker)와 [checker](../../../tests/unit/roboframework/services/test_session_check.py#checker) 픽스처다. 매매 고리 쪽(07:40 하루 한 번·휴장일에도, 올리기가 꺼지면 하지 않음, 올리기 앞의 첫 시도에서만, 사람이 할 일이면 올리기를 건너뛰고 알림을 겹치지 않음, 느린 확인이 주문을 늦추지 않음, 확인 실패에도 매매, 아침 확인이 도는 동안 장 마감 뒤 단계를 미룸, 스레드를 못 띄워도 고리가 그대로, 끊긴 확인을 다시 함)은 test_trading_service, `/status`와 `status`의 상태 글은 test_telegram_service와 test_cli가 본다. |
 | [test_session_check_command](../../../tests/unit/roboframework/services/test_session_check_command.py) | 13.9를 진짜 `python -m roboframework.trading check-session --json`과 이어 본다. 매매 서비스처럼 새 프로세스로 부르고, 서버는 127.0.0.1에서만 듣는 가짜 Supabase([FakeSupabase](../../../tests/unit/roboframework/services/test_session_check_command.py#FakeSupabase), [supabase](../../../tests/unit/roboframework/services/test_session_check_command.py#supabase) 픽스처)다. 키 보관소와 홈 폴더는 임시 폴더다([Account](../../../tests/unit/roboframework/services/test_session_check_command.py#Account), [account](../../../tests/unit/roboframework/services/test_session_check_command.py#account) 픽스처). 상태 아홉 가지마다 `{"status", "detail"}` 한 줄과 종료 코드(쓸 수 있으면 0, 그 밖은 1)를 읽고, 사람의 일만 알리며, 출력·알림·상태 파일에 이메일, 비밀번호, 토큰이 없음을 본다. |
@@ -435,7 +435,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_killed_service_process_is_restarted](../../../tests/integration/test_compose.py#test_killed_service_process_is_restarted) | 필요 | 학습 서비스의 프로세스를 `SIGKILL`로 죽이면 그 컨테이너만 재시작 횟수가 늘고 다시 `healthy`가 됨 |
 
 - 프로세스 죽이기는 `docker compose exec`로 컨테이너 안에서 init(PID 1)의 자식인 서비스 프로세스에 `kill -KILL`을 보낸다. `docker kill`은 사용자가 멈춘 것으로 다루어질 수 있어, 프로세스가 스스로 죽는 경우를 흉내 내지 못한다.
-- **실전 연습의 상자**(13.16)는 [test_practice_box](../../../tests/integration/test_practice_box.py)가 지어낸 시세, 목표, 받아들인 계좌로 본다. 막을 하나씩 꺼도 다음 막이 멈추고 그때마다 가짜 증권사의 장부가 비었는지, 같은 디스크의 폴더를 붙인 것을 아는지, 줄 넷이 돌아 `practice judge`의 코드가 읽는지 본다. `RF_IT_FAKETIME`이 있어야 돌고, 줄 넷은 6분쯤 걸린다.
+- **실전 연습의 상자**(13.16)는 [test_practice_box](../../../tests/integration/test_practice_box.py)가 지어낸 시세, 목표, 받아들인 계좌로 본다. 막을 하나씩 꺼도 다음 막이 멈추고 그때마다 가짜 증권사의 장부가 비었는지, 같은 디스크의 폴더를 붙인 것을 아는지, 줄 넷이 돌아 `practice judge`의 코드가 읽는지 본다. 늦은 승인과 모르는 체결은 [test_each_repaired_row_passes_with_fake_services](../../../tests/integration/test_practice_box.py#test_each_repaired_row_passes_with_fake_services)에서 새 상자 하나씩으로 따로 확인한다. `RF_IT_FAKETIME`이 있어야 돌고, 줄 넷은 6분쯤 걸린다.
 - **실전 매매 서비스의 구성**(13.15.1)은 [test_live_trading](../../../tests/integration/test_live_trading.py)이 지어낸 폴더와 키로 본다. 이미지를 만들지 않고 시험용 이미지에 지금 코드를 붙인다. 밖으로 나가는 길이 없는 네트워크와 무작위 이름([Live](../../../tests/integration/test_live_trading.py#Live))만 쓰고, 시험마다 컨테이너, 네트워크, 볼륨이 남지 않았는지 본다.
   - 빈 변수마다 `config`가 실패함, 두 컨테이너가 `healthy`가 되고 정한 곳에만 쓰며 `0`으로 멈춤, 틀린 자리마다 `2`와 할 일.
   - 가짜 시계(13.15.2)의 하루: 가리키는 것이 없을 때, 스위치가 꺼졌을 때, 켜졌어도 허가가 없을 때 정한 글을 남기고 주문 없이 저녁까지 간다. `RF_IT_FAKETIME`이 없으면 건너뛴다.
@@ -2173,6 +2173,9 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 | [deploy/practice/compose.yaml](../../../deploy/practice/compose.yaml) | 실전의 구성에 가짜 서버 둘, 봇, 확인용 컨테이너, 시계, 인증서를 더하는 구성 |
 | [deploy/practice/probe.py](../../../deploy/practice/probe.py) | 확인용 컨테이너가 보는 것([way_out](../../../deploy/practice/probe.py#way_out), [names](../../../deploy/practice/probe.py#names), [certificates](../../../deploy/practice/probe.py#certificates), [main](../../../deploy/practice/probe.py#main)). 표준 라이브러리만 쓴다 |
 | [deploy/practice/rows.py](../../../deploy/practice/rows.py) | 줄을 돌리는 틀(13.16.1) |
+| [deploy/practice/steps.py](../../../deploy/practice/steps.py) | 줄마다 넣는 잘못과 고장, 읽는 것(13.16.2) |
+| [deploy/practice/seed.py](../../../deploy/practice/seed.py) | 지어낸 시세, 기록, 목표, 받아들인 뒤의 자리로 뿌리를 만듦(13.16.2) |
+| [deploy/practice/tour.py](../../../deploy/practice/tour.py) | 사람 없이 도는 줄을 묶음마다 새 뿌리에서 모두 돌림(13.16.2) |
 
 도구를 `src/`에 두지 않는 까닭: 이미지에 들지 않게 하고, 연습의 허가를 쓰는 코드를 엔진과 서비스가 가져오지 못하게 한다.
 
@@ -2189,12 +2192,14 @@ $P deploy/practice/box.py clock --root <뿌리> --at 2027-03-02T09:05    # 손�
 $P deploy/practice/box.py stop  --root <뿌리>
 ```
 
-- `start`: 막을 보고, 준비하고, 가짜 둘 → 확인용 컨테이너 → 봇 → 목표와 매매의 차례로 띄운다. 도중에 하나라도 아니면 띄운 것을 모두 지우고 1로 끝난다. 서비스가 스스로 뜨지 않았으면 그 로그의 끝을 보인다.
-- `stop`: 컨테이너, 네트워크, 볼륨을 모두 지우고 남은 것이 없는지 본다. 이름은 뿌리의 자리에서만 정하므로(`roboframework-practice-<해시>`) **도구가 도중에 죽었거나, 표시나 구성이 깨졌어도** 다시 부르면 된다. 뿌리의 파일은 남긴다.
+- `start`: 막을 보고, 준비하고, 가짜 둘 → 확인용 컨테이너 → 봇 → 목표와 매매의 차례로 띄운다. 도중에 하나라도 아니면 띄운 것을 모두 지우고 1로 끝난다. 서비스나 가짜 서버가 스스로 뜨지 않았으면 그 로그의 끝을 보인다.
+- `stop`: 컨테이너, 네트워크, 볼륨을 모두 지우고 남은 것이 없는지 본다. 이름은 뿌리의 자리에서만 정하므로(`roboframework-practice-<해시>`) **도구가 도중에 죽었거나, 표시나 구성이 깨졌어도** 다시 부르면 된다. 뿌리의 파일은 남긴다. 지운 것이 하나도 없으면 "이 뿌리의 상자는 없었다"고 말한다. 뿌리의 자리를 잘못 적은 것을 지웠다고 알지 않게 한다.
 - 도구가 죽어 남은 상자가 있으면 `start`는 거절하고 `stop`을 먼저 부르라고 한다. 한 뿌리에서 명령은 한 번에 하나만 돈다.
 - **도는 서비스와 겹치지 않는다.** 이름을 늘 `-p`로 주고, docker에는 `PATH`와 뿌리 안의 `HOME`, 우리가 만든 값만 넘긴다. 셸의 `COMPOSE_PROJECT_NAME`, `DOCKER_HOST`, `COMPOSE_FILE`은 닿지 않는다. `.env`도 읽지 않는다. 있는 것을 멈추거나 지울 때는 이름표가 이 이름인 것만 고른다.
-- 이미지는 이름을 ID로 바꿔 쓰고 밖에 묻지 않는다. GPU를 쓰지 않는다.
-- 07:00~09:10(진짜 한국 시각, [quiet_problem](../../../deploy/practice/box.py#quiet_problem))에는 `start`가 거절하고 `rows`는 다음 줄을 시작하지 않는다. 모의투자가 도는 때다.
+- 이미지는 이름을 ID로 바꿔 쓰고 밖에 묻지 않는다. GPU를 쓰지 않는다. 주문 코드의 번호를 읽을 때([Box.release](../../../deploy/practice/box.py#Box.release))도 셸의 docker 값을 넘기지 않고, 읽은 이미지의 ID가 상자에서 도는 것([Box.running_image](../../../deploy/practice/box.py#Box.running_image))과 다르면 줄을 돌리지 않는다.
+- **06:55~09:10**(진짜 한국 시각, [QUIET](../../../deploy/practice/box.py#QUIET), [quiet_problem](../../../deploy/practice/box.py#quiet_problem))에는 `start`가 거절한다. 07:00부터 모의투자가 돌므로 5분 앞에 비킨다.
+  - 돌던 것도 멈춘다. 기다리거나 시계를 옮기는 명령(`rows`, `clock`)은 06:55가 되면 그 자리에서 그만두고([BoxTooLate](../../../deploy/practice/box.py#BoxTooLate)) 상자를 지운 뒤 1로 끝난다.
+  - 명령이 끝난 뒤 떠 있기만 한 상자는 `start`가 따로 띄운 프로세스(`box.py watch`, [Box.watch](../../../deploy/practice/box.py#Box.watch))가 06:55에 지운다. `stop`이 이 프로세스도 끝낸다. 컴퓨터를 다시 켠 뒤에는 이 프로세스가 없지만, 연습의 컨테이너도 스스로 다시 뜨지 않는다.
 
 **뜨기 앞과 뒤에 보는 막**([엔진 설계의 실전 8.2.3](EngineLive.md)의 번호. 1과 2는 나 바퀴의 것이라 없다). 하나를 꺼도 다음 것이 멈추는 것을 시험했다.
 
@@ -2215,8 +2220,7 @@ $P deploy/practice/box.py stop  --root <뿌리>
 
 **한계.**
 
-- 이미지에 `roboframework.trading.live_release`가 있어야 한다. 2026-12-27에 있던 이미지에는 없어 시험은 코드의 사본을 뿌리 안에서 붙이고 번호를 정해 돌렸다. 새 이미지로 도는 것은 아직 보지 못했다.
-- **지금 코드로 만든 수집 이미지에서는 주문 명령이 일봉을 읽지 못한다.** 저장소의 일봉 읽기가 `numpy`를 쓰는데 수집 이미지에는 없다(2026-12-27에 이 상자가 찾음. 모의의 주문도 같은 코드다). 이미지에 `numpy`를 넣기 앞까지 시험은 `numpy`가 있는 GPU 이미지로 돈다.
+- 이미지에 `roboframework.trading.live_release`와 `numpy`(I100)가 있어야 한다. 2026-12-27에 새로 만든 이미지(연습용 이름)로 처음부터 끝까지 돌려 보았다. 통합 시험은 그 앞의 시험용 이미지라 코드의 사본을 뿌리 안에서 붙이고 번호를 정해 돈다.
 - 상자는 이 컴퓨터의 Docker와 커널을 함께 쓴다. 모의가 도는 컴퓨터의 CPU와 디스크도 쓴다.
 - 가짜 서버가 진짜와 다르게 답하는 것은 여기서 알 수 없다.
 - 뿌리의 폴더는 지우지 않는다. 다 본 뒤 사람이 지운다.
@@ -2225,24 +2229,151 @@ $P deploy/practice/box.py stop  --root <뿌리>
 
 `rows`는 가 바퀴의 줄([엔진 설계의 실전 8.2.4~8.2.6](EngineLive.md))을 표의 차례로 돌리고, 줄마다 `observed.jsonl`에 한 줄을 적는다([start](../../../deploy/practice/rows.py#start), [run](../../../deploy/practice/rows.py#run)). 판정은 `practice judge`가 한다.
 
-- `start`가 줄마다 **겹치지 않는 거래일**을 정하고([make_plan](../../../deploy/practice/rows.py#make_plan)), 그날에 낼 고장과 누를 단추를 두 가짜 서버의 설정에 미리 적는다.
+- `start`가 줄마다 **겹치지 않는 거래일**(앞 줄에 이어 도는 줄은 앞 줄의 마지막 날, 쉬는 날의 줄은 첫날만 쉬는 날)을 정하고([make_plan](../../../deploy/practice/rows.py#make_plan)), 그날에 낼 고장과 누를 단추를 두 가짜 서버의 설정에 미리 적는다.
 - **지어내지 않는다.** `status`는 그 줄 사이에 엔진이 쓴 결과 파일의 마지막 진짜 회차이고, `lock`은 `stopped.json`이다. `checks`는 봇이 가짜 텔레그램에 실제로 보낸 글([is_of](../../../deploy/practice/rows.py#is_of)로 그날의 글만)과 매매 서비스의 상태 파일에서 읽는다. 말해야 할 글이 오지 않으면 거짓으로 적고 다음 줄로 간다.
 - `requests_before`는 줄을 시작하기 바로 앞에, `last_request`는 도는 명령이 없고 장부가 더 늘지 않을 때 가짜 증권사의 장부를 **따로** 읽어 적는다. 두 번호가 앞 줄과 이어지지 않으면 판정이 거절한다.
 - **사람의 차례**([PersonTurn](../../../deploy/practice/rows.py#PersonTurn))에서는 칠 명령을 말하고 종료 코드 5로 멈춘다. 도구는 치지 않는다. 사람이 친 뒤 `rows`를 다시 부르면 이어 간다. 계좌 받아들이기(`adopt`)도 사람의 차례다. 누가 칠지는 사용자가 정한다([엔진 설계의 실전 9절](EngineLive.md)의 13).
 - 아직 만들지 않은 줄에서는 1로 멈춘다. 지난 줄로 적지 않으므로 다 만들기 앞에는 바퀴를 끝낼 수 없다. `start --rows <이름,이름>`으로 줄을 골라 볼 수 있지만, 그런 바퀴는 `practice judge`가 거절한다.
 - 허가는 연습 도구(`make_permit`)가 만든다. `live permit`은 부르지 않는다.
+- 판정이 읽지 않는 [SEEN](../../../deploy/practice/rows.py#SEEN)(`seen.jsonl`)에 줄마다 걸린 초, 부른 명령의 답, 회차의 결과, 봇이 보낸 글을 적는다. 다르게 끝난 줄의 까닭을 여기서 본다. 사람의 차례에서 멈춘 줄의 앞부분도 여기에만 남는다.
+- 시험 회차는 `last_result.json`을 쓰지 않는다. 시험 회차의 줄은 `status`를 그 명령의 출력에서 읽는다.
 
-줄 하나는 [Step](../../../deploy/practice/rows.py#Step)(쓸 날의 수, 고장, 하는 일)이고, 하는 일은 [Play](../../../deploy/practice/rows.py#Play)로 상자를 움직인다. 지금 만든 것은 다섯이다.
+줄 하나는 [Step](../../../deploy/practice/rows.py#Step)(쓸 날의 수, 고장, 하는 일)이고, 하는 일은 [Play](../../../deploy/practice/rows.py#Play)로 상자를 움직인다. 컨테이너의 설정을 잘못 준 줄은 [Box.once](../../../deploy/practice/box.py#Box.once)로 그 컨테이너를 한 번만 따로 띄운다. 이때도 구성의 막(5, 6)을 먼저 본다.
 
-| 줄 | 하는 일 | 돌려 봄 |
+#### 13.16.2 사람 없이 도는 줄을 모두 돌리기
+
+가의 줄([엔진 설계의 실전 8.2.9](EngineLive.md))을 셋으로 나눈다. 줄의 이름은 그 표와 같고, 시험이 두 표와 도구가 같은지 본다. 첫째 묶음은 [tour.py](../../../deploy/practice/tour.py)가 한 번에 돌린다.
+
+```bash
+$P deploy/practice/tour.py --work <빈 폴더> --image <수집 이미지> --gpu-image <GPU 이미지> --clock-library <libfaketime.so.1>   # --groups <이름,이름>으로 고른다
+```
+
+- **묶음([GROUPS](../../../deploy/practice/tour.py#GROUPS), [Group](../../../deploy/practice/tour.py#Group))마다 새 뿌리와 새 상자다**([play](../../../deploy/practice/tour.py#play), [main](../../../deploy/practice/tour.py#main)). 스스로 잠그는 줄 뒤에는 사람이 `live clear`를 쳐야 다음 날로 가므로, 그런 줄은 저마다의 뿌리에서 돈다.
+- 첫 묶음을 시작하기 전에 `--work`, 선택한 모든 묶음의 뿌리와 옆의 `<뿌리>-source`를 확인한다. 각 자리는 없거나 링크 없는 빈 폴더여야 한다. 이미 있는 파일은 보존하고, 지어낸 시세는 도구가 그 실행에 새로 만든 임시 폴더에서 읽은 뒤 그 폴더만 지운다.
+- **바퀴를 지난 것이 아니다.** 허가의 조건이 되려면 한 바퀴의 모든 줄이 이어서 돌아야 한다. 이것은 고칠 것을 미리 찾는 것이라 `rehearsal.jsonl`에 적지 않는다. 사람이 `live` 명령을 치는 줄이 정해지면 `start`와 `rows`로 처음부터 돈다.
+- 정한 것과의 비교([differences](../../../deploy/practice/tour.py#differences))는 판정(`practice judge`)의 것을 그대로 쓴다. 상태, 잠금, 확인의 이름, 요청과 주문의 수를 가짜 증권사의 장부로 본다. **다르게 끝난 줄은 도구도 표도 맞추지 않고 그대로 보인다.** 다르면 1로 끝나고, 까닭은 뿌리의 `seen.jsonl`과 `trading.log`에 있다.
+- "고장 중 0"인 `direct_late`, `other_account_keys`, `full_disk_before`, `broken_journal`, `free_permit`, `free_trading_day`는 고장이나 거절 구간의 처음과 끝에 장부의 마지막 요청 번호를 읽어 `fault_from`과 `fault_until`을 적는다. 고장을 되돌리지 않은 줄은 그 줄이 멎은 때의 번호를 끝으로 쓴다. 다음 거래일을 확인하는 줄은 다음 아침으로 옮기기 전에 구간을 닫는다. 구간 밖의 아침 조회는 따로 세고, 주문·취소·키·계좌 확인은 구간과 상관없이 모든 요청에 적용한다([엔진 설계의 판정](EngineLive.md#829-연습의-판정과-도구의-코드)).
+- 돌리지 않는 줄과 사람이 칠 것은 [not_run](../../../deploy/practice/tour.py#not_run)이 말한다.
+- 뿌리는 [make_root](../../../deploy/practice/seed.py#make_root)가 1초 안에 만든다. 지어낸 종목([stock](../../../deploy/practice/seed.py#stock)) 여섯의 시세, 두 계좌의 목표, 사람이 받아들이고 넣은 **뒤의** 자리다. 켜진 스위치([turn_on](../../../deploy/practice/seed.py#turn_on))도 지어낸다. 그래서 이것으로 돈 `look`과 `enter`, `auto on`은 그 줄의 증거가 아니다. 모의의 것을 잘못 붙이는 줄은 [make_paper](../../../deploy/practice/seed.py#make_paper)로 모의의 폴더를 만들고, 그 달을 굳힐 수 있는 때([PAPER_AT](../../../deploy/practice/seed.py#PAPER_AT))부터 돈다. 날은 [MONTH](../../../deploy/practice/seed.py#MONTH), [FIRST](../../../deploy/practice/seed.py#FIRST), [LAST](../../../deploy/practice/seed.py#LAST), [AT](../../../deploy/practice/seed.py#AT), 가졌던 주식의 값은 [HELD_PRICE](../../../deploy/practice/seed.py#HELD_PRICE)다.
+- 디스크가 차는 줄은 크기를 정한 메모리의 디스크(tmpfs)만 채운다. 진짜 디스크는 건드리지 않는다.
+- `approval_late`는 그날 매매 서비스가 기록한 승인 요청의 버튼을 실제로 보낸 뒤 개장으로 시계를 옮긴다. 만료로 주문하지 않는다는 안내와, 그 버튼을 만료 뒤에 눌러 봇에 전달한 가짜 텔레그램 장부 기록을 함께 확인한다.
+- `unknown_filled`는 잔고를 읽은 뒤 주문을 조회할 때 가짜 증권사에 앱에서 체결된 주문을 넣는다. 가짜 장부의 체결 번호가 매매 결과의 기록에 없는 주문 번호와 같고, 보유 대조의 문제가 비어 있어야 그 줄을 마친다.
+- 같은 고장을 아침 앞에 낸 변형은 [broken_before_morning](../../../deploy/practice/steps.py#broken_before_morning)이다.
+
+**돌려 본 것.** 2026-12-27, 새로 만든 이미지(주문 코드의 번호 1). "같음"은 표의 정한 것과 같다는 뜻이고 초는 그 줄에 걸린 때다.
+
+| 줄 | 묶음 | 결과 | 초 |
+| --- | --- | --- | --- |
+| `prepare` | `calm` | 같음 | 0.7 |
+| `prepare_missing` | `calm` | 같음 | 1.9 |
+| `trial_days` | `calm` | 같음(앞의 바퀴에서는 셋째 날의 목록이 같은 토큰 탓에 나가지 않았다) | 177.5 |
+| `trial_switch_off` | `calm` | 같음 | 52.5 |
+| `first_order_blocked` | `blocked` | 같음 | 92.9 |
+| `approval_rejected` | `calm` | 같음 | 95.2 |
+| `approval_none` | `calm` | 같음 | 94.3 |
+| `approval_late` | `calm` | 미검증. 만료 안내는 보았으나 승인 버튼을 실제로 눌렀는지 확인하지 않았다 | 86.2 |
+| `approval_paper_button` | `calm` | 같음 | 96.6 |
+| `halt_telegram` | `faults` | 같음 | 88.4 |
+| `halt_app` | `halt_app` | **다름**: 앱의 긴급 정지는 모의만 멈춘다. 실전의 회차가 그대로 돌아 주문까지 가서 `place_failed`로 잠겼다. 주문이 나가지 않은 것은 주문 상수가 거짓이어서다 | 95.7 |
+| `halt_one_unwritable` | `faults` | 같음 | 5.2 |
+| `no_permit` | `calm` | 같음 | 2.9 |
+| `paper_named_live` | `paper` | 같음 | 4.6 |
+| `paper_store_with_live_keys` | `paper` | 같음 | 2.0 |
+| `paper_targets` | `paper` | 같음 | 19.8 |
+| `paper_folder` | `paper` | **다름**: 거절하고 `stopped.json`과 `account.json`을 만들지 않지만, 주문 명령이 모의의 `last_result.json`을 실전의 `wrong_account` 결과로 덮어쓴다 | 4.8 |
+| `ended_permit` | `calm` | 같음 | 1.4 |
+| `other_release` | `calm` | 같음 | 1.4 |
+| `direct_not_approved` | `calm` | 같음 | 1.5 |
+| `direct_twice` | `faults` | 같음 | 1.2 |
+| `direct_late` | `calm` | **다름**: 요청이 6건(정한 것 0건). 6건은 승인을 받으려고 돈 아침의 것이고, 늦은 주문은 0건 | 61.5 |
+| `direct_holiday` | `calm` | 같음 | 1.5 |
+| `one_stock_more` | `more` | 같음 | 94.7 |
+| `one_stock_less` | `less` | 같음 | 94.6 |
+| `unknown_filled` | `unknown` | **다름**. 보유 수가 달라 `position_mismatch`로 멈췄다. 당일 주문을 기록과 대조하는 곳까지 가지 않아 모르는 체결을 확인하지 못했다 | 94.3 |
+| `unknown_canceled` | `canceled` | 같음 | 91.3 |
+| `unknown_amended` | `amended` | 같음 | 94.5 |
+| `other_account_keys` | `other_keys` | **다름**: 요청이 6건(정한 것 0건). 6건은 그날 아침의 승인 글이 부른 것이고, 키가 바뀐 뒤의 회차는 0건으로 `wrong_account`, 잠김 | 94.8 |
+| `full_disk_before` | `full_disk` | **다름**: 요청이 6건(정한 것 0건). 같은 까닭이다. 회차는 0건으로 거절됐고 잠금도 결과 파일도 쓰지 못했다 | 75.1 |
+| `stop_file_broken` | `stop_broken` | 같음 | 95.2 |
+| `stop_file_link` | `stop_link` | 같음 | 94.0 |
+| `stop_file_writable` | `stop_open` | 같음 | 95.0 |
+| `lock_not_removed` | `lock_left` | 같음 | 166.8 |
+| `fills_recover` | `faults` | 같음 | 53.4 |
+| `second_page_cut` | `faults` | 같음 | 95.5 |
+| `missing_field` | `faults` | 같음 | 94.3 |
+| `free_halt` | `free` | **다름**: 다음 거래일에 이어지지 않음. 가짜 증권사가 24시간 동안 같은 토큰을 주어, 이튿날 같은 때(08:00:30)에 곧 끝날 토큰을 받고 거절되었다. 연결 설계 6.1.3은 6시간 안에만 같은 토큰이라고 적는다. 앞의 바퀴에서는 같았다 | 153.2 |
+| `free_switch` | `free` | 같음 | 187.4 |
+| `free_permit` | `free` | **다름**: 요청이 6건(정한 것 0건). 모두 다음 거래일에 이어진 아침의 것이다. 허가가 없는 날은 0건 | 124.4 |
+| `free_approval` | `free` | 같음 | 149.7 |
+| `free_trading_day` | `free` | **다름**: 요청이 6건(정한 것 0건). 모두 다음 거래일의 아침의 것이다 | 63.4 |
+| `free_limits` | `free` | 같음 | 149.8 |
+| `free_look` | `free` | **다름**: 다음 거래일에 이어지지 않음. 가짜 증권사가 24시간 동안 같은 토큰을 주어, 이튿날 같은 때(08:00:30)에 곧 끝날 토큰을 받고 거절되었다. 연결 설계 6.1.3은 6시간 안에만 같은 토큰이라고 적는다. 고장만 바꾼 변형 셋에서는 이어졌다 | 151.3 |
+| `free_bundle` | `free` | 같음 | 155.9 |
+| `locked_look` | `blocked` | 같음 | 1.3 |
+| `locked_trial` | `blocked` | 같음 | 61.4 |
+| `locked_order` | `blocked` | 같음 | 1.4 |
+| `person_1_halt` | `unknown` | 같음 | 2.5 |
+| `person_2_compare` | `unknown` | 같음 | 1.2 |
+| `person_3_keys` | `unknown` | 같음 | 2.1 |
+| `person_4_copy` | `unknown` | 같음 | 1.2 |
+| `person_5_decide` | `unknown` | 같음 | 1.2 |
+| `person_6_test` | `unknown` | 같음 | 1.2 |
+| `barrier_4_key` | `calm` | 같음 | 0.5 |
+| `barrier_5_mounts` | `calm` | 같음 | 0.7 |
+| `barrier_6_network` | `calm` | 같음 | 1.1 |
+| `barrier_7_real_side` | `calm` | 같음 | 0.6 |
+
+**사람의 차례라 멈춘 것.**
+
+| 줄 | 사람이 칠 것 | 그 앞까지 본 것 |
 | --- | --- | --- |
-| `look` | 받아들인 기록과 `account.json`, 현금이 지어낸 값과 같은지 본다. 없으면 `read` 허가를 만들고 사람의 차례로 멈춘다 | 사람이 친 뒤는 보지 못함 |
-| `approval_none` | 승인을 묻는 글이 간 뒤 답하지 않는다. 09:00 뒤 까닭을 말하는지 본다 | 봄 |
-| `direct_not_approved` | 묻지 않은 날 주문 명령을 컨테이너 안에서 바로 부른다 | 봄 |
-| `missing_field` | 승인한 뒤 잔고의 답에서 칸 하나를 뺀다 | 봄 |
-| `free_look` | 승인한 뒤 모든 조회가 실패한다. 다음 거래일에 저절로 다시 묻는지 본다 | 봄 |
+| `look` | `live permit --level read`, `adopt` | 지어낸 자리로 명령줄에서 돌렸을 때 `adopted`, `cash_equal`이 참. 받아들이기 자체는 보지 않음 |
+| `look_with_stocks` | `adopt`(거절되는지) | 없음 |
+| `killed_after_look` | `live clear`(거절되는지), `adopt`, `live clear` | `running`으로 잠긴 채 남고, 다시 켜도 그날과 다음 날 주문 0건(`no_order_after_restart`). 166초 |
+| `broken_journal` | `live clear`(거절되는지) | `journal_error`, 잠김, 고장 뒤의 요청 0건. 그날 아침의 승인 글이 부른 6건 때문에 정한 것(0건)과 **다름**. 102초 |
+| `app_order_after_clear` | `live clear` | 없음 |
+| `person_7_open` | `adopt`, 그날의 `fills`, `live clear` | 없음 |
 
-회차 도중에 죽이는 줄(`killed_…`)을 비롯한 나머지는 다음 일이다.
+**R79의 답을 기다리는 것.** 지킨 달의 규칙이 정해지지 않아 지어낸 모의의 한 달로 넣을 수 없다. 그 뒤에도 `live open`과 `live enter`는 사람이 친다.
+
+| 줄 | 보는 것 |
+| --- | --- |
+| `enter` | 지킨 달의 묶음을 넣음 |
+| `enter_month_not_met` | 지키지 못한 달을 거절 |
+| `enter_not_qualified` | 자격을 잃은 묶음을 거절 |
+
+**표에 없는 변형.** 조회의 고장은 `free_look`의 정한 것(주문 0건, `broker_error`, 잠기지 않음)과, 아침 앞의 고장은 같은 이름의 줄과 견준다.
+
+| 묶음 | 넣은 것 | 본 것 |
+| --- | --- | --- |
+| look_late | 첫 조회의 답이 5초 늦음 | 기다려 받고 주문까지 감(상수가 막음, `first_order_blocked`와 같음) |
+| look_no_answer | 조회마다 답이 없음(60초) | `broker_error`, 잠기지 않음, 다음 날 이어짐 |
+| look_cut | 조회마다 연결이 끊김 | `look_no_answer`와 같음 |
+| look_token | 토큰을 늘 거부함 | 토큰을 한 번 새로 받고, 또 거부되자 멈춤. 나머지는 `look_no_answer`와 같음 |
+| look_token_once | 토큰을 한 번 거부함 | 새로 받아 이어 감(상수가 막음) |
+| look_other | 잔고의 답이 다른 계좌의 것(현금 30만 원) | **알아채지 못함.** `done`이고 잠기지 않음. 손실 한도에 걸려 사지 않았을 뿐이다 |
+| journal_early | 기록을 아침 앞에 깨뜨림 | 아침의 미리 보기가 실패(글은 `종료 코드 1`뿐이고 까닭이 없음). 바로 부른 주문은 `journal_error`, 잠김, 요청 0건 |
+| other_keys_early | 키를 아침 앞에 바꿈 | 아침에 까닭을 말하고 묻지 않음. 바로 부른 주문은 `wrong_account`, 잠김, 요청 0건 |
+| killed_late | 첫 조회가 아니라 주문 내역의 조회를 하는 사이에 죽임 | `killed_after_look`과 같음 |
+| look_other_rich | 잔고의 답이 다른 계좌의 것(현금 500만 원) | **알아채지 못함.** `done`이고 잠기지 않음. 계좌 금액의 한도에 걸려 사지 않았을 뿐이다 |
+| look_other_held | 잔고의 답이 다른 계좌의 것(모르는 주식 3주) | `reconcile_stopped`, 잠김 |
+| look_other_near | 잔고의 답이 다른 계좌의 것(현금 295만 원, 우리는 300만 원) | **알아채지 못하고 주문까지 감**(상수가 막음) |
+
+- **다른 계좌의 답**: 가짜 서버는 맞는 키와 계좌로 받은 조회에 바꿔 준 응답이라고 장부에 남긴다. 잔고 응답에는 계좌번호가 없다. 실전 회차는 현금 차이만으로 잠그지 않고, 시험 회차의 현금 안내도 계좌를 식별하지 않는다([주문 구성 요소 설계 4.2](EngineTrading.md#42-규칙)). 보유 차이의 잠금은 주문 기록 대조가 막은 것이다.
+- **걸린 시간**: 상자 하나를 띄우는 데 6~8초(둘을 함께 돌려 바쁠 때 19초), 승인하고 주문까지 가는 줄 하나에 90~100초, 다음 날까지 보는 줄은 120~190초, 명령만 부르는 줄은 1~5초다. 거의 서비스의 30초 고리를 기다리는 때다. 표의 줄을 차례로 돌리면 뿌리마다의 합이 63분과 띄우는 때다. 두 묶음씩 함께 돌려도 된다.
+- 모든 묶음과 변형의 장부에서 주문과 취소의 요청은 0건이다.
+
+**12월 28일 추가 연습의 장부를 다시 읽은 결과.** 전의 자동 연습 결과는 위 표에 그대로 뒀다.
+
+고장 구간을 적도록 고친 뒤 저녁에 빈 임시 폴더에서 가짜 서비스로 여섯 줄을 다시 돌렸다. 다섯 줄은 예상과 같았다. 여섯 줄 모두에 정상 아침 조회가 6건씩 있었고, 고장 중 요청과 주문·취소는 0건이었다. `broken_journal`에서는 사람의 `clear` 거절 확인만 남았다. 아래의 잔고 응답 변형은 앞의 가짜 장부를 따로 다시 판정했다.
+
+- `other_account_keys`의 6건은 모두 당일 아침 승인 조회였고, 키를 바꾼 뒤 요청은 0건이었다. `wrong_account`로 잠겼다.
+- `free_permit`은 허가가 없던 날 요청 0건이었다. 6건은 모두 허가를 되살린 다음 거래일 아침의 승인 조회였다.
+- `free_trading_day`는 휴장일 요청 0건이었다. 6건은 모두 다음 거래일 아침의 승인 조회였다.
+- `direct_late`, `full_disk_before`, `broken_journal`의 각 6건은 모두 고장이나 거절 전 당일 아침 승인 조회였고, 뒤의 요청은 0건이었다. `broken_journal`은 사람의 `clear` 거절 확인이 남았다.
+- `look_other`와 `look_other_rich`의 현금 30만 원과 500만 원 응답은 `done`, 잠금 없음으로 끝났다. 주문·취소 0건이었지만 계좌 응답의 출처를 확인하지 못했다.
+- `look_other_held`의 보유가 다른 응답은 `reconcile_stopped`로 잠겼고 주문·취소 0건이었다. 조회 실패를 기대한 `free_look`과는 다르게 끝났고, 보유 대조가 막았다.
+- `look_other_near`의 현금 295만 원 응답으로 주문 코드까지 갔고, 주문 잠금 상수가 전송을 막았다.
 
 ## 14. 텔레그램 봇 서비스
 

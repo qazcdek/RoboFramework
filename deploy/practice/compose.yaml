@@ -197,6 +197,75 @@ services:
         bind:
           create_host_path: false
 
+  # 지어낸 모의의 계좌를 보는 매매. 모의의 구성(compose.trading.yaml)의 매매와 같은 자리다. 줄 셋(EngineLive.md 8.2.5)만 한 번씩 부른다.
+  paper:
+    <<: *server
+    profiles: ["paper"]
+    command: ["python", "-m", "roboframework.services", "run", "trading"]
+    environment:
+      <<: *practice
+      ROBOFRAMEWORK_ACCOUNT: ""
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/risk.toml
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
+    volumes:
+      - *shared
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/targets
+        target: /targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_PAPER}
+        target: /trading
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/risk
+        target: /risk
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/telegram
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_KEY_FILE}
+        target: /run/roboframework/secrets.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/secrets.json
+        target: /run/roboframework/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default:
+        aliases:
+          - openapivts.koreainvestment.com
+
   # 아래 둘은 실전의 구성 그대로이고 가짜 시계와 연습용 인증서만 더한다.
   targets: &rehearsed
     restart: "no"
