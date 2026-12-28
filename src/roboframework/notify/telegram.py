@@ -129,6 +129,7 @@ class CommandName(enum.StrEnum):
     HALT = "halt"
     RESUME = "resume"
     AUTO = "auto"
+    FILLS = "fills"
     HELP = "help"
     UNKNOWN = "unknown"
 
@@ -138,6 +139,7 @@ _COMMANDS = {
     "halt": CommandName.HALT,
     "resume": CommandName.RESUME,
     "auto": CommandName.AUTO,
+    "fills": CommandName.FILLS,
     "help": CommandName.HELP,
     "start": CommandName.HELP,
 }

@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from roboframework.market import require_aware
+from roboframework.market import Market, require_aware
 
 TELEGRAM_DIR_ENV = "ROBOFRAMEWORK_TELEGRAM_DIR"
 STATE_FILE_NAME = "bot_state.json"
@@ -23,6 +23,8 @@ LOCK_FILE_NAME = "bot.lock"
 # /auto off·on의 요청(14.3, 13.10). 봇이 쓰고 매매 서비스가 읽어 지운다.
 AUTO_REQUEST_NAME = "auto_request.json"
 _AUTO_TAKING = ".auto_request.taking"
+_FILLS_REQUEST = "fills_request.json"
+_FILLS_TAKING = ".fills_request.taking"
 _OUTBOX = "outbox"
 _ANSWERS = "answers"
 _FAILED = "failed"
@@ -332,6 +334,49 @@ class TelegramFolder:
         (self._folder / _AUTO_TAKING).unlink(missing_ok=True)
         sync_folder(self._folder)
 
+    def write_fills_request(self, requested_at: datetime) -> bool:
+        """모의의 요청을 둔다. 같은 날 기다리거나 처리 중인 요청이 있으면 거짓이다.
+
+        @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+        """
+        day = require_aware(requested_at, "requested_at").astimezone(Market.KR.timezone).date()
+        pending = self._folder / _FILLS_REQUEST
+        for path in (pending, self._folder / _FILLS_TAKING):
+            try:
+                previous = _fills_request(path)
+            except ValueError:
+                continue
+            if previous is not None and previous.astimezone(Market.KR.timezone).date() >= day:
+                return False
+        _write_private(pending, {"requested_at": requested_at.isoformat()})
+        return True
+
+    def take_fills_request(self) -> datetime | None:
+        """요청을 가져오고 마칠 때까지 남긴다. 읽을 수 없는 것은 보내지 않고 치운다.
+
+        @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+        """
+        taking = self._folder / _FILLS_TAKING
+        if not os.path.lexists(taking):
+            try:
+                os.replace(self._folder / _FILLS_REQUEST, taking)
+            except FileNotFoundError:
+                return None
+            sync_folder(self._folder)
+        try:
+            return _fills_request(taking)
+        except ValueError:
+            self.finish_fills_request()
+            raise
+
+    def finish_fills_request(self) -> None:
+        """처리한 체결 확인 요청을 지운다.
+
+        @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+        """
+        (self._folder / _FILLS_TAKING).unlink(missing_ok=True)
+        sync_folder(self._folder)
+
     def _answer_path(self, request_id: str) -> Path:
         _require_request_id(request_id)
         return self._folder / _ANSWERS / f"{request_id}.json"
@@ -368,6 +413,20 @@ def _auto_request(path: Path) -> AutoRequest | None:
     except (ValueError, KeyError, TypeError, RecursionError) as error:
         raise AutoRequestError(f"{path.name} is malformed: {type(error).__name__}") from None
     return AutoRequest(enabled=enabled, reason=reason, requested_at=at)
+
+
+def _fills_request(path: Path) -> datetime | None:
+    try:
+        if path.is_symlink():
+            raise ValueError("a fills request cannot be a symlink")
+        data = json.loads(read_small_text(path))
+        if not isinstance(data, dict) or set(data) != {"requested_at"}:
+            raise ValueError("wrong fields")
+        return require_aware(datetime.fromisoformat(data["requested_at"]), "requested_at").astimezone(Market.KR.timezone)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("cannot read the fills request") from None
 
 
 def read_small_text(path: Path) -> str:

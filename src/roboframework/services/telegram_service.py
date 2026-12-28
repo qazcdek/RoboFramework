@@ -88,6 +88,7 @@ HELP_TEXT = (
     "/halt [까닭] 긴급 정지를 켠다\n"
     "/resume 긴급 정지를 끈다\n"
     "/auto 자동 투자 상태, /auto off [까닭], /auto on 끄고 켠다\n"
+    "/fills 오늘 모의 주문의 체결을 확인한다\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
 AUTO_HANDED = "[자동 투자] 요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다."
@@ -1036,6 +1037,8 @@ class BotLoop:
             return self._halt_answer(text if untold is None else f"{text}\n{untold}", halted=False)
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
+        if name == "fills":
+            return self._answer_fills(args, sent_at)
         text = HELP_TEXT
         if self._live is not None:
             from roboframework.services.telegram_live import HELP_LINES as LIVE_HELP_LINES
@@ -1046,6 +1049,23 @@ class BotLoop:
 
             text = f"{text}\n{HELP_LINES}"
         return text
+
+    def _answer_fills(self, args: tuple[str, ...], sent_at: datetime | None) -> str:
+        if args:
+            return "[모의매매] 체결을 확인하려면 인자 없이 /fills를 보내세요."
+        if (self._account or "").strip() not in ("", "paper"):
+            return "[모의매매] 체결 확인은 모의 매매에서만 요청할 수 있어요."
+        now = require_aware(self._clock(), "clock()")
+        at = require_aware(sent_at if sent_at is not None else now, "sent_at")
+        if at.astimezone(Market.KR.timezone).date() != now.astimezone(Market.KR.timezone).date():
+            return "[모의매매] 지난 날짜의 요청은 처리하지 않아요. 오늘의 체결은 /fills를 다시 보내 확인하세요."
+        try:
+            queued = self._folder.write_fills_request(at)
+        except OSError:
+            return "[모의매매] 체결 확인 요청을 접수하지 못했어요."
+        if queued:
+            return "[모의매매] 체결 확인을 요청했어요. 확인 결과를 따로 알려드릴게요."
+        return "[모의매매] 체결 확인 요청을 이미 받았어요."
 
     def _untold_halt(self) -> str | None:
         """풀려는 정지가 아직 알리지 않은 것이면 답에 더할 줄. 보지 못해도 풀기는 그대로 한다."""

@@ -140,6 +140,8 @@ class FakeCommands:
         if self.writes_result:
             record = {
                 "at": self.clock().isoformat(),
+                "run_id": f"{self.clock().date()}-daily",
+                "dry_run": False,
                 "status": "auto_off" if self.order_code == 4 else "done",
                 "exit_code": self.order_code,
                 "message": None,
@@ -1816,6 +1818,231 @@ def _ordered_day(world: World, day: date = DAY) -> None:
 
 def _after_close_calls(world: World) -> list[tuple[str, ...]]:
     return [args for _, args in world.commands.calls if args[0] in ("fills", "sync")]
+
+
+def _paper_order_completed(world: World) -> Path:
+    world.commands.orders = [dict(world.commands.orders[0], order_id="paper-order-1", status="pending")]
+    _ordered_day(world)
+    return world.settings.trading_dir / "last_result.json"
+
+
+@pytest.mark.parametrize("outcome", [
+    CommandResult(0, "fills of the day: 0 written", ""),
+    CommandResult(0, "fills of the day: 1 written (partial)", ""),
+    CommandResult(1, "", "sensitive raw error"),
+    CommandResult(None, "", ""),
+])
+def test_paper_fills_is_attempted_once_after_30_minutes_and_again_at_close(tmp_path: Path, outcome: CommandResult) -> None:
+    """30분 뒤 한 번만 맡기고, 비거나 부분 체결이거나 실패해도 주문과 저녁 처리는 유지한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    result_path = _paper_order_completed(world)
+    receipt = result_path.read_bytes()
+    before = world.days.read(DAY).order
+    notices = world.texts()
+    world.commands.fills = [outcome, world.commands.fills[0]]
+    world.trading_at(kst(DAY, 9, 30))
+    assert _after_close_calls(world) == []
+    world.trading_at(kst(DAY, 9, 31))
+    assert _after_close_calls(world) == [("fills", "--date", DAY.isoformat())]
+    assert world.days.read(DAY).order == {**before, "early_fills_at": kst(DAY, 9, 31).isoformat()}
+    assert world.days.read(DAY).after_close is None
+    assert result_path.read_bytes() == receipt and world.texts() == notices
+
+    world.loop = TradingLoop(world.settings, world.commands, world.stop, clock=lambda: world.now, background=lambda work: work())
+    world.trading_at(kst(DAY, 10))
+    assert len(_after_close_calls(world)) == 1
+    world.trading_at(kst(DAY, 16))
+    assert [call[0] for call in _after_close_calls(world)] == ["fills", "fills", "sync"]
+    assert world.days.read(DAY).after_close["status"] == "done" and result_path.read_bytes() == receipt
+
+
+@pytest.mark.parametrize("state", ["legacy_result", "per_run_result", "placed", "stale", "wrong_run", "dry", "no_id",
+                                  "wrong_account", "live_service", "live_folder", "live_marker", "unknown_folder",
+                                  "invalid_mark", "deep_result", "closed"])
+def test_paper_fills_checks_the_current_paper_order_and_market_hours(tmp_path: Path, state: str) -> None:
+    """옛 상태를 읽되 현재 모의의 실제 주문 근거와 장중 시각이 맞을 때만 조회한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    mode = {"live_folder": "live", "unknown_folder": "unknown"}.get(state, "paper")
+    world = World(tmp_path, approval_days=0, mode=mode)
+    # 설정/장부가 서로 다른 경우에도 이미 끝난 상태의 새 조회만 검증한다.
+    at, run = kst(DAY, 9, 1).isoformat(), f"{DAY}-daily"
+    order = {"order_id": "paper-order-1", "status": "pending"}
+    marked = {"early_fills_at": {"bad": 1}} if state == "invalid_mark" else {}
+    world.days.write(TradingDayState(day=DAY, order={"status": "done", "at": at, **marked}))
+    record = {"at": at, "run_id": run, "dry_run": False, "orders": [order]}
+    if state == "stale":
+        record["at"] = kst(DAY - timedelta(days=1), 9, 1).isoformat()
+    elif state == "wrong_run":
+        record["run_id"] = f"{DAY}-other"
+    elif state == "dry":
+        record["dry_run"] = True
+    elif state == "no_id":
+        record["orders"] = [{"status": "pending"}]
+    elif state == "wrong_account":
+        record["account"] = "live"
+    result_path = world.settings.trading_dir / "last_result.json"
+    if state == "per_run_result":
+        durable = world.settings.trading_dir / "results" / f"{run}.json"
+        durable.parent.mkdir()
+        durable.write_text(json.dumps(record))
+        record = record | {"orders": [], "status": "already_ran"}
+    if state == "placed":
+        journal = world.settings.trading_dir / "journal.jsonl"
+        with journal.open("a") as stream:
+            stream.write(json.dumps({"type": "run_started", "run": run, "day": DAY.isoformat()}) + "\n")
+            stream.write(json.dumps({"type": "placed", "run": run, "order": order}) + "\n")
+        record = record | {"orders": [], "status": "already_ran"}
+    result_path.write_text("[" * 2000 + "]" * 2000 if state == "deep_result" else json.dumps(record))
+    if state == "live_service":
+        world.loop._settings = replace(world.settings, account="live")
+    if state == "live_marker":
+        (world.settings.trading_dir / "account.json").write_text("{}")
+    world.trading_at(kst(DAY, 15, 30) if state == "closed" else kst(DAY, 10))
+    expected = state in ("legacy_result", "per_run_result", "placed")
+    assert len(_after_close_calls(world)) == expected and world.texts() == []
+    if state in ("invalid_mark", "deep_result"):
+        world.trading_at(kst(DAY, 16))
+        assert world.days.read(DAY).after_close["status"] == "done"
+
+
+def test_manual_paper_fills_does_not_advance_the_automatic_time(tmp_path: Path) -> None:
+    """일찍 받은 수동 요청과 그 뒤 자동 확인을 독립적으로 처리한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0)
+    _paper_order_completed(world)
+    assert world.folder.write_fills_request(kst(DAY, 9, 11))
+    assert not world.folder.write_fills_request(kst(DAY, 9, 11))
+    world.trading_at(kst(DAY, 9, 11))
+    assert "모의 체결을 확인했어요" in world.texts()[-1]
+    assert len(_after_close_calls(world)) == 1 and "early_fills_at" not in world.days.read(DAY).order
+    world.trading_at(kst(DAY, 9, 31))
+    assert len(_after_close_calls(world)) == 2
+
+
+def test_late_open_does_not_extend_the_automatic_fills_window(tmp_path: Path) -> None:
+    """10시에 여는 날에도 15:30 뒤에는 장중 조회를 따라잡지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    late = {"2027": {"holidays": [], "late_open": {DAY.isoformat(): "10:00"}}}
+    world = World(tmp_path, approval_days=0, holidays=late)
+    world.commands.orders = [{"order_id": "paper-order-1", "status": "pending", "symbol": "005930", "side": "buy", "quantity": "3"}]
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 10, 1))
+    world.trading_at(kst(DAY, 15, 30))
+    assert world.commands.names() == ["targets", "run"]
+    world.trading_at(kst(DAY, 17))
+    assert _after_close_calls(world) == [("fills", "--date", DAY.isoformat())]
+
+
+def test_retry_of_an_already_completed_order_uses_the_original_completion_for_fills(tmp_path: Path) -> None:
+    """접수 뒤 상태를 적기 전에 다시 켜도 이미 끝난 회차의 완료 시각으로 조회 때를 정한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    order = {"status": "started", "at": kst(DAY, 9, 1).isoformat()}
+    world.days.write(replace(world.days.read(DAY), order=order))
+    run, original = f"{DAY}-daily", kst(DAY, 9, 2).isoformat()
+    with (world.settings.trading_dir / "journal.jsonl").open("a") as stream:
+        for entry in (
+            {"type": "run_started", "run": run, "day": DAY.isoformat()},
+            {"type": "placed", "run": run, "order": {"order_id": "paper-order-1"}},
+            {"type": "run_finished", "run": run, "at": original},
+        ):
+            stream.write(json.dumps(entry) + "\n")
+
+    def resume(module: str, args: tuple[str, ...], timeout: float, interruptible: bool) -> CommandResult:
+        if args[0] != "run":
+            return world.commands(module, args, timeout, interruptible)
+        record = {"at": world.now.isoformat(), "status": "already_ran", "run_id": run, "dry_run": False, "orders": []}
+        (world.settings.trading_dir / "last_result.json").write_text(json.dumps(record))
+        return CommandResult(0, "already ran", "")
+
+    world.loop._run_module = resume
+    world.trading_at(kst(DAY, 10))
+    recorded = world.days.read(DAY).order
+    assert recorded["early_fills_from"] == original and recorded["early_fills_at"] == kst(DAY, 10).isoformat()
+    assert _after_close_calls(world) == [("fills", "--date", DAY.isoformat())]
+
+
+def test_manual_fills_retries_the_notice_without_another_broker_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """답을 보낼 함에 못 쓸 때 요청을 남기고, 다음 고리에서 답만 다시 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0)
+    _paper_order_completed(world)
+    assert world.folder.write_fills_request(kst(DAY, 9, 15))
+    post = world.loop._folder.post_text
+    tries = 0
+
+    def flaky(text: str, **kwargs: object) -> None:
+        nonlocal tries
+        if "모의 체결을 확인했어요" in text:
+            tries += 1
+            if tries == 1:
+                raise OSError("outbox unavailable")
+        post(text, **kwargs)
+
+    monkeypatch.setattr(world.loop._folder, "post_text", flaky)
+    world.trading_at(kst(DAY, 9, 15))
+    assert (world.folder.folder / ".fills_request.taking").exists()
+    world.trading_at(kst(DAY, 9, 16))
+    assert world.folder.take_fills_request() is None and tries == 2 and len(_after_close_calls(world)) == 1
+
+
+@pytest.mark.parametrize("mode", ["together", "joins_running"])
+def test_the_one_paper_fills_worker_serves_overlapping_requests_and_delays_close(tmp_path: Path, mode: str) -> None:
+    """수동과 자동이 겹치면 한 번만 부르고 진행 중 마감 작업은 기다린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _paper_order_completed(world)
+    pending: list[Callable[[], None]] = []
+    world.loop._background = pending.append
+    if mode == "together":
+        assert world.folder.write_fills_request(kst(DAY, 9, 31))
+    world.trading_at(kst(DAY, 9, 31))
+    if mode == "joins_running":
+        assert world.folder.write_fills_request(kst(DAY, 9, 31))
+    assert not world.folder.write_fills_request(kst(DAY, 9, 32))
+    assert world.days.read(DAY).order["early_fills_at"] == kst(DAY, 9, 31).isoformat()
+    world.trading_at(kst(DAY, 16))
+    assert len(pending) == 1 and _after_close_calls(world) == []
+    pending.pop()()
+    assert len(_after_close_calls(world)) == 1 and "모의 체결을 확인했어요" in world.texts()[-1]
+    world.trading_at(kst(DAY, 16, 1))
+    assert [entry[0] for entry in _after_close_calls(world)] == ["fills", "fills", "sync"]
+
+
+@pytest.mark.parametrize("case", ["no_order", "old", "holiday", "fails"])
+def test_unavailable_manual_fills_is_consumed_with_a_safe_answer(tmp_path: Path, case: str) -> None:
+    """지난날, 휴장일, 주문 없음, 조회 실패는 직접 까닭을 알려 주되 명령 원문은 싣지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0)
+    if case == "fails":
+        _paper_order_completed(world)
+        world.commands.fills = [CommandResult(1, "raw output", "raw private error")]
+    date = HOLIDAY if case == "holiday" else DAY
+    sent = DAY - timedelta(days=1) if case == "old" else date
+    assert world.folder.write_fills_request(kst(sent, 9, 9))
+    world.trading_at(kst(date, 9, 10))
+    note = world.texts()[-1]
+    assert note.startswith("[모의매매]") and "raw" not in note
+    assert len(_after_close_calls(world)) == (case == "fails")
+    assert world.folder.take_fills_request() is None
 
 
 def test_after_close_records_fills_then_uploads(tmp_path: Path) -> None:

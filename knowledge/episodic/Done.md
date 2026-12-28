@@ -3,6 +3,38 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I103 모의 체결을 주문 완료 30분 뒤와 텔레그램 요청에 갱신하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: knowledge/semantic/design/Deploy.md 13.8
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 모의 주문 완료 30분 뒤에 기존 체결 기록 명령을 한 번 부른다. 허락된 텔레그램 대화의 `/fills` 요청은 별도로 받고, 주문 흐름과 장 마감 단계는 보존한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 주문 접수 때 저장한 상태와 개별 체결을 내는 장부가 따로 있고, 체결은 지금 장 마감 뒤에만 장부에 적는 것을 확인했다. 사용자 요청에 따라 주문 완료 30분 뒤의 자동 조회와 텔레그램 수동 조회를 함께 맡겼다. 기존 관련 시험 270개가 통과했다.
+- 2026-12-28: 가짜 증권사의 부분 체결 및 전체 체결을 서비스에서 기존 체결 기록기에 넘겼다. 앱이 읽는 체결 수량과 평균가를 확인했다. 같은 응답의 재조회에는 중복 기록이 없고, 재시작 뒤 자동 시도가 중복되지 않았다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 이번 동작은 매매 및 텔레그램 설계에 기록해 사실 목록에는 따로 올리지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md의 하루 차례·상태 파일·투자 이력·텔레그램 명령과 Connectors.md의 받기에 반영했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/trading.py`, `src/roboframework/services/telegram_folder.py`, `src/roboframework/services/telegram_service.py`, `tests/unit/roboframework/notify/test_telegram.py`, `tests/unit/roboframework/services/test_trading_service.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 모의 주문 완료 30분 뒤 한 번, 또는 텔레그램 /fills 접수 때 증권사가 확인한 새 체결을 기록한다. 주문 접수 원본은 보관하고 앱이 읽는 체결 수량과 평균가를 갱신한다. 가짜 서비스로 검증했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#143-텔레그램-폴더 ↔ src/roboframework/services/telegram_folder.py#TelegramFolder: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#71-단위-테스트 ↔ tests/unit/roboframework/services/test_trading_service.py#FakeCommands: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- 격리된 사본 Python 11,705개 통과·123개 건너뜀. 데스크톱 621개와 타입 검사, ProjInit 스테이징 검사 8개 통과.
+
+
 ## I91 Mac에서 가짜 서버를 닫는 시험 13건이 실패함: `test_gemini.py`와 `test_http.py`의 `DripServer.close`가 듣는 소켓에 `shutdown`을 불러 `OSError: [Errno 57]`가 난다. 두 운영체제에서 기다리는 스레드를 깨우고 끝나게 한다(앱 담당이 PR #9에서 알림)
 
 - 시작일: 2026-12-27

@@ -333,12 +333,12 @@ def test_status_shows_the_member_session(tmp_path: Path) -> None:
 # ---- 자동 투자 스위치(14.4, 13.10) ----
 
 
-def _auto_loop(tmp_path: Path) -> tuple[BotLoop, FakeBot, TelegramFolder, FakeCommands, Path]:
+def _auto_loop(tmp_path: Path, *, account: str | None = None) -> tuple[BotLoop, FakeBot, TelegramFolder, FakeCommands, Path]:
     trading, telegram = tmp_path / "trading", tmp_path / "telegram"
     trading.mkdir()
     telegram.mkdir()
     bot, folder, commands = FakeBot(), TelegramFolder(telegram), FakeCommands()
-    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=bot.monotonic, trading_dir=trading)
+    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=bot.monotonic, trading_dir=trading, account=account)
     return loop, bot, folder, commands, trading
 
 
@@ -399,6 +399,43 @@ def test_auto_off_and_on_hand_a_request_to_the_trading_service(tmp_path: Path) -
     assert (request.enabled, request.reason, request.requested_at) == (True, None, NOW)
     assert not (trading / "auto_trading.json").exists()
     assert commands.calls == []
+
+
+def test_fills_only_passes_the_request_from_the_bot_to_the_paper_folder(tmp_path: Path) -> None:
+    """보낸 시각으로 요청을 하나 남기고 접수만 답한다. 처리 중인 같은 날 요청도 합친다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, bot, folder, commands, trading = _auto_loop(tmp_path)
+    sent = NOW - timedelta(seconds=30)
+    bot.events = [
+        Command(name=CommandName.FILLS, args=(), message_id=1, sent_at=sent),
+        Command(name=CommandName.FILLS, args=(), message_id=2, sent_at=NOW),
+    ]
+    loop.step()
+    assert ["요청했어요" in text for text in bot.sent] == [True, False] and "이미 받았어요" in bot.sent[-1]
+    assert commands.calls == [] and list(trading.iterdir()) == []
+    assert (folder.folder / "fills_request.json").stat().st_mode & 0o777 == 0o600
+    assert folder.take_fills_request() == sent
+    assert "이미 받았어요" in loop.answer_command("fills", (), sent_at=NOW)
+    assert folder.take_fills_request() == sent and not (folder.folder / "fills_request.json").exists()
+    folder.finish_fills_request()
+    assert folder.take_fills_request() is None
+
+
+@pytest.mark.parametrize(("account", "args", "days_before"), [(None, ("live",), 0), ("live", (), 0), ("unknown", (), 0), (None, (), 1)])
+def test_fills_rejects_arguments_and_non_paper_or_old_requests(
+    tmp_path: Path, account: str | None, args: tuple[str, ...], days_before: int
+) -> None:
+    """인자, 다른 계좌와 다른 날의 요청으로는 파일을 쓰거나 명령을 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, _, folder, commands, _ = _auto_loop(tmp_path, account=account)
+    reply = loop.answer_command("fills", args, sent_at=NOW - timedelta(days=days_before))
+    assert reply.startswith("[모의매매]") and "요청했어요" not in reply
+    assert folder.take_fills_request() is None and commands.calls == []
+    assert "/fills" in HELP_TEXT
 
 
 def test_on_does_not_overwrite_a_pending_off(tmp_path: Path) -> None:
