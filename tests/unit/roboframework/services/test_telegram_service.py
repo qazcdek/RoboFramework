@@ -242,6 +242,12 @@ def test_commands_call_only_status_halt_and_resume(setup) -> None:
     assert bot.sent[0].startswith("[주문 기록]\nroboframework.trading status ok")
     assert "[위험 관리]\nroboframework.risk status ok" in bot.sent[0]
     assert bot.sent[3:] == [HELP_TEXT, HELP_TEXT]
+    paper, controls = HELP_TEXT.split("\n\n", 1)
+    assert paper.startswith("쓸 수 있는 명령\n모의투자 조회\n")
+    assert "/paper_portfolio" in paper and "조회 시각" in paper
+    assert "/paper_fills" in paper and "기존 /fills" in paper
+    assert controls.startswith("계좌 상태·제어\n")
+    assert all(command in controls for command in ("/status", "/halt", "/resume", "/auto"))
 
 
 def test_failed_command_shows_its_exit_code(setup) -> None:

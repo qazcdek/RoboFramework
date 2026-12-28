@@ -85,13 +85,17 @@ LATE_AFTER = timedelta(minutes=5)
 # 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
 PIECE_LIMIT = 3500
 HELP_TEXT = (
-    "쓸 수 있는 명령:\n"
-    "/status 주문 기록과 위험 관리 상태\n"
-    "/halt [까닭] 긴급 정지를 켠다\n"
-    "/resume 긴급 정지를 끈다\n"
-    "/auto 자동 투자 상태, /auto off [까닭], /auto on 끄고 켠다\n"
-    "/paper_fills 오늘 모의 주문의 체결을 확인한다 (/fills도 가능)\n"
-    "/paper_portfolio [쪽 번호] 최근 모의 보유 종목을 본다\n"
+    "쓸 수 있는 명령\n"
+    "모의투자 조회\n"
+    "/paper_portfolio [쪽 번호] · 마지막으로 저장된 보유 종목과 조회 시각\n"
+    "/paper_fills · 오늘 모의 주문의 체결 확인\n"
+    "기존 /fills도 같은 모의 체결 조회입니다.\n\n"
+    "계좌 상태·제어\n"
+    "/status · 주문 기록과 위험 관리 상태\n"
+    "/halt [까닭] · 긴급 정지 켜기\n"
+    "/resume · 긴급 정지 풀기\n"
+    "/auto · 자동 투자 상태\n"
+    "/auto off [까닭], /auto on · 자동 투자 끄기와 켜기\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
 _PORTFOLIO_PAGE_SIZE = 20
@@ -1060,7 +1064,7 @@ class BotLoop:
 
     def _answer_fills(self, args: tuple[str, ...], sent_at: datetime | None) -> str:
         if args:
-            return "[모의매매] 체결을 확인하려면 인자 없이 /paper_fills 또는 /fills를 보내세요."
+            return "[모의매매] 체결을 확인하려면 인자 없이 /paper_fills를 보내세요."
         if (self._account or "").strip() not in ("", "paper"):
             return "[모의매매] 체결 확인은 모의 매매에서만 요청할 수 있어요."
         now = require_aware(self._clock(), "clock()")
