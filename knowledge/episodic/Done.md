@@ -3,6 +3,37 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I104 텔레그램에서 모의 계좌 보유 종목을 조회하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령), [계좌 상태](../semantic/design/EngineApi.md#22-get-v1account)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- `/paper_portfolio`로 최근 모의 계좌 스냅샷의 보유 종목과 수량을 조회한다. 조회 기준 시각을 밝히고 긴 목록은 페이지로 나눈다. `/paper_fills`로 모의 체결을 갱신하며 먼저 안내한 `/fills`도 같은 명령으로 받는다. 가짜 텔레그램과 지어낸 장부로 요청부터 답까지 확인한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 가짜 장부를 읽기 전용으로 사용하는 수집 이미지에서 모의 보유 종목과 한국 시각 기준을 확인했다. 텔레그램 연결과 서비스 단위 시험으로 쪽 이동, 빈 계좌, 실전 계좌 거절 및 체결 명령 별칭을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 명령의 접두어와 동작을 배포 및 텔레그램 연결 설계에 기록해 사실 목록에는 따로 올리지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 텔레그램 명령과 Connectors.md 명령 받기에 반영했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `src/roboframework/services/trading.py`, `tests/unit/roboframework/notify/test_telegram.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 텔레그램 /paper_portfolio에서 마지막 모의 계좌 조회의 종목 코드와 수량을 한국 시각과 함께 20종목씩 보여준다. /paper_fills와 기존 /fills는 같은 체결 갱신으로 연결한다. 가짜 장부로 검증했으며 운영 반영 승인은 별도다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- Claude 작업을 제외한 사본에서 회귀 시험 667개 통과. 네트워크 없는 수집 이미지에서 가짜 장부를 읽고 원본이 보존되는 것을 확인.
+
+
 ## I103 모의 체결을 주문 완료 30분 뒤와 텔레그램 요청에 갱신하기
 
 - 시작일: 2026-12-28

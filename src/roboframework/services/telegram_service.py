@@ -8,6 +8,8 @@
 import fcntl
 import logging
 import os
+import re
+import stat
 import threading
 import time
 from collections import deque
@@ -88,9 +90,13 @@ HELP_TEXT = (
     "/halt [까닭] 긴급 정지를 켠다\n"
     "/resume 긴급 정지를 끈다\n"
     "/auto 자동 투자 상태, /auto off [까닭], /auto on 끄고 켠다\n"
-    "/fills 오늘 모의 주문의 체결을 확인한다\n"
+    "/paper_fills 오늘 모의 주문의 체결을 확인한다 (/fills도 가능)\n"
+    "/paper_portfolio [쪽 번호] 최근 모의 보유 종목을 본다\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
+_PORTFOLIO_PAGE_SIZE = 20
+_PORTFOLIO_SYMBOL = re.compile(r"[0-9A-Z]{6}")
+_PORTFOLIO_QUANTITY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 AUTO_HANDED = "[자동 투자] 요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다."
 AUTO_OFF_HANDED = (
     AUTO_HANDED + " 주문이나 시험 회차가 도는 중이면 끝난 뒤에 바뀐다. 지금 막으려면 /halt를 쓴다."
@@ -1039,6 +1045,8 @@ class BotLoop:
             return self.answer_auto(args, sent_at=sent_at)
         if name == "fills":
             return self._answer_fills(args, sent_at)
+        if name == "paper_portfolio":
+            return self._answer_paper_portfolio(args)
         text = HELP_TEXT
         if self._live is not None:
             from roboframework.services.telegram_live import HELP_LINES as LIVE_HELP_LINES
@@ -1052,13 +1060,13 @@ class BotLoop:
 
     def _answer_fills(self, args: tuple[str, ...], sent_at: datetime | None) -> str:
         if args:
-            return "[모의매매] 체결을 확인하려면 인자 없이 /fills를 보내세요."
+            return "[모의매매] 체결을 확인하려면 인자 없이 /paper_fills 또는 /fills를 보내세요."
         if (self._account or "").strip() not in ("", "paper"):
             return "[모의매매] 체결 확인은 모의 매매에서만 요청할 수 있어요."
         now = require_aware(self._clock(), "clock()")
         at = require_aware(sent_at if sent_at is not None else now, "sent_at")
         if at.astimezone(Market.KR.timezone).date() != now.astimezone(Market.KR.timezone).date():
-            return "[모의매매] 지난 날짜의 요청은 처리하지 않아요. 오늘의 체결은 /fills를 다시 보내 확인하세요."
+            return "[모의매매] 지난 날짜의 요청은 처리하지 않아요. 오늘의 체결은 /paper_fills를 다시 보내 확인하세요."
         try:
             queued = self._folder.write_fills_request(at)
         except OSError:
@@ -1066,6 +1074,62 @@ class BotLoop:
         if queued:
             return "[모의매매] 체결 확인을 요청했어요. 확인 결과를 따로 알려드릴게요."
         return "[모의매매] 체결 확인 요청을 이미 받았어요."
+
+    def _answer_paper_portfolio(self, args: tuple[str, ...]) -> str:
+        """앱이 읽는 모의 계좌 조회에서 보유 코드와 수량만 한 쪽 보여준다."""
+        from roboframework.api import reading
+        from roboframework.trading.accounts import AccountPaths
+
+        name = "[모의매매]"
+        page_text = args[0] if args else "1"
+        if len(args) > 1 or re.fullmatch(r"[0-9]{1,9}", page_text) is None or (page := int(page_text)) < 1:
+            return f"{name} /paper_portfolio 또는 /paper_portfolio 2처럼 양의 쪽 번호 하나를 보내세요."
+        account_only = f"{name} 보유 종목은 모의 계좌에서만 확인할 수 있어요."
+        if (self._account or "").strip() not in ("", "paper"):
+            return account_only
+        if self._trading_dir is None:
+            return f"{name} 모의 계좌 폴더가 설정되지 않아 보유 종목을 확인할 수 없어요."
+        missing = f"{name} 저장된 모의 계좌 조회 기록이 아직 없어요."
+        broken = f"{name} 모의 계좌의 보유 종목을 읽지 못했어요."
+        try:
+            paths = AccountPaths(self._trading_dir)
+            if os.path.lexists(paths.account_file):
+                return account_only
+            if not stat.S_ISREG(paths.journal_file.lstat().st_mode):
+                return broken
+            account = reading.account(reading.read_journal(paths.folder), None, self._clock())
+            if account["status"] == "empty":
+                return missing
+            if account["mode"] != "paper":
+                return account_only
+            at = datetime.fromisoformat(account["as_of"]).astimezone(_KST)
+        except FileNotFoundError:
+            return missing
+        except (reading.BrokenData, OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
+            return broken
+
+        head = f"{name} 보유 종목\n조회 기준 {at:%Y-%m-%d %H:%M:%S} (한국 시각)"
+        positions = account["positions"]
+        pages = max(1, (len(positions) + _PORTFOLIO_PAGE_SIZE - 1) // _PORTFOLIO_PAGE_SIZE)
+        if page > pages:
+            return f"{head}\n{page}쪽은 없어요. 1~{pages}쪽 중에서 골라 보내세요."
+        if not positions:
+            return f"{head}\n보유 종목이 없어요."
+        start = (page - 1) * _PORTFOLIO_PAGE_SIZE
+        lines = [head, f"{page}/{pages}쪽 · 총 {len(positions)}종목"]
+        unreadable = 0
+        for position in positions[start : start + _PORTFOLIO_PAGE_SIZE]:
+            code, quantity = position["symbol"], position["quantity"]
+            if (_PORTFOLIO_SYMBOL.fullmatch(code) is not None and len(quantity) <= 32
+                    and _PORTFOLIO_QUANTITY.fullmatch(quantity) is not None):
+                lines.append(f"{code}  {quantity}주")
+            else:
+                unreadable += 1
+        if unreadable:
+            lines.append(f"이 쪽의 보유 항목 {unreadable}개는 읽지 못했어요.")
+        if page < pages:
+            lines.append(f"다음 쪽 /paper_portfolio {page + 1}")
+        return "\n".join(lines)
 
     def _untold_halt(self) -> str | None:
         """풀려는 정지가 아직 알리지 않은 것이면 답에 더할 줄. 보지 못해도 풀기는 그대로 한다."""

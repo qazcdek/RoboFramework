@@ -1666,7 +1666,7 @@ class TradingLoop:
         if at is None:
             return False
         if at.astimezone(_KST).date() != local.date() or at > local:
-            self._finish_paper_fills("오늘 받은 요청만 처리해요. /fills를 다시 보내세요.")
+            self._finish_paper_fills("오늘 받은 요청만 처리해요. /paper_fills를 다시 보내세요.")
             return False
         return True
 
