@@ -3,12 +3,14 @@
 @doc: knowledge/semantic/design/EngineTrading.md#8-계좌-폴더
 """
 
+import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from roboframework.broker import AccountMode
-from roboframework.trading.journal import JOURNAL_FILE_NAME, LOCK_FILE_NAME, TRADING_DIR_ENV
+from roboframework.trading.journal import JOURNAL_FILE_NAME, LOCK_FILE_NAME, TRADING_DIR_ENV, JournalError, OrderJournal
 
 SUPABASE_SESSION_ENV = "ROBOFRAMEWORK_SUPABASE_SESSION"
 # @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
@@ -158,3 +160,79 @@ class AccountPaths:
         if not path.is_absolute():
             raise ValueError(f"{SUPABASE_SESSION_ENV} must be an absolute path, got {value}")
         return path
+
+
+def foreign_folder(paths: AccountPaths, account: AccountMode) -> str | None:
+    """폴더가 account의 것이 아니면 까닭. 이 폴더에는 아무것도 쓰지 않는다. 읽기만 하고 잠금도 만들지 않는다.
+
+    실전의 짝(account.json)과 마지막 받아들이기, 모의만 쓰는 파일을 본다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    mark = paths.account_file.name
+    marked = os.path.lexists(paths.account_file)
+    if marked and account is AccountMode.PAPER:
+        return f"the folder has {mark}, so it is not of a {account.value} account"
+    if account is AccountMode.LIVE and os.path.lexists(paths.broker_orders_file):
+        return f"the folder has {paths.broker_orders_file.name} of a paper account"
+    broken = False
+    try:
+        records = OrderJournal(paths.folder).records()
+    except JournalError:
+        records = _readable_adoptions(paths.journal_file)
+        broken = True
+    adoptions = [record for record in records if record.get("type") == "adopted"]
+    for record in reversed(adoptions):
+        snapshot = record.get("snapshot")
+        mode = snapshot.get("mode") if isinstance(snapshot, dict) else None
+        if mode in (AccountMode.PAPER.value, AccountMode.LIVE.value):
+            if mode != account.value:
+                return f"the journal belongs to a {mode} account, not {account.value}"
+            break
+    else:
+        if adoptions and account is AccountMode.LIVE and not marked:
+            return "the journal belongs to an unknown account, not live"
+    if account is AccountMode.PAPER:
+        return None
+    if broken and not marked:
+        return f"the journal cannot be read and the folder has no {mark}, so it is not known to be of a live account"
+    for path in (paths.last_result_file, *_days(paths)):
+        try:
+            found = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            if marked:
+                continue
+            return f"{path.name} cannot be read and the folder has no {mark}, so it is not known to be of a live account"
+        mode = found.get("account") if isinstance(found, dict) else None
+        if mode == AccountMode.PAPER.value:
+            return f"{path.name} is of a paper account"
+        if not marked and mode != AccountMode.LIVE.value:
+            return f"{path.name} is not of a live account and the folder has no {mark}"
+    return None
+
+
+def _readable_adoptions(path: Path) -> list[dict]:
+    """깨진 장부에서 온전하게 읽히는 받아들이기만 찾는다. 장부 자체를 복구하거나 쓰지 않는다."""
+    try:
+        lines = path.read_bytes().split(b"\n")[:-1]
+    except OSError:
+        return []
+    adoptions = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record.get("type") == "adopted":
+            adoptions.append(record)
+    return adoptions
+
+
+def _days(paths: AccountPaths) -> list[Path]:
+    """매매 서비스의 그날 상태 파일들."""
+    try:
+        return sorted(paths.service_days_dir.glob("[0-9]*.json"))
+    except OSError:
+        return []

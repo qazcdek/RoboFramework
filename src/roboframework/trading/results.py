@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +40,30 @@ def exit_code_for(result: RunResult) -> int:
     if any(not decision.approved for decision in result.decisions):
         return EXIT_REJECTED
     return EXIT_OK
+
+
+_JOURNAL_LINE = re.compile(r"journal line ([0-9]+)(?= |$)")
+_DAILY_RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-daily")
+_NEXT = "컴퓨터의 터미널에서 `python -m roboframework.trading status`를 보고"
+
+
+def failure_note(result: RunResult) -> str | None:
+    """사람이 손대야 풀리는 두 끝의 까닭과 다음에 칠 명령. 텔레그램으로 가므로 경로와 계좌번호가 없다. 그 밖의 끝은 None이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
+    """
+    if result.status is RunStatus.INTERRUPTED:
+        runs = result.message.removeprefix("unfinished runs: ").split(", ")
+        names = ", ".join(run for run in runs if _DAILY_RUN.fullmatch(run)) or "앞의 회차"
+        return (
+            f"앞의 회차({names})가 도중에 멈춰 끝나지 않았어요. 그때 주문이 나갔을 수 있으니 증권사 앱에서 주문과 체결을 확인하세요. "
+            f"그다음 {_NEXT} `adopt`로 계좌를 다시 받아들이세요."
+        )
+    if result.status is RunStatus.JOURNAL_ERROR:
+        line = _JOURNAL_LINE.match(result.message)
+        where = f"{line[1]}번째 줄이 깨졌어요" if line else "읽을 수 없거나 마지막 줄이 끊겼어요"
+        return f"주문 기록의 {where}. 고치거나 지우지 말고 먼저 사본을 남기세요. 그다음 {_NEXT} 까닭을 확인하세요."
+    return None
 
 
 def result_record(
@@ -96,6 +121,8 @@ def result_record(
     if result.stopped is not None:
         # 실전이 스스로 잠근 회차에만 붙인다.
         record["stopped"] = result.stopped
+    if account is AccountMode.LIVE and (note := failure_note(result)) is not None:
+        record["explain"] = note
     if result.adjusted is not None:
         # 조정 파일로 돈 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
         record["adjust"] = {

@@ -182,7 +182,7 @@
 - **확인값**은 [account_check](../../../src/roboframework/trading/live_permit.py#account_check)`(account_number, key)`가 낸다. 계좌번호를 `여덟 자리-두 자리`로 맞춘 뒤 열쇠 파일의 열쇠로 HMAC-SHA256을 셈한다. 열쇠를 새로 만들면 허가와 `account.json`이 함께 안 맞아 멈춘다.
 - **`account.json`**([AccountPaths.account_file](../../../src/roboframework/trading/accounts.py#AccountPaths.account_file))도 같은 규칙(링크, 주인, 권한, 칸)으로 읽는다([read_account](../../../src/roboframework/trading/live_permit.py#read_account)). 첫 받아들이기만 새로 만들고([record_account](../../../src/roboframework/trading/live_permit.py#record_account)), 있는 파일은 덮어쓰지 않는다. 모양은 `{"format": "roboframework.live-account", "format_version": 1, "account": "live", "account_check": "<64자>"}`이다.
   - 받아들인 기록이 있는데 이 파일이 없으면 `WRONG_ACCOUNT`다. 다시 만들지 않는다. 파일만 만들고 끊긴 첫 받아들이기는 확인값이 같으면 이어서 한다.
-  - 모의는 자기 폴더에 이 파일이 있으면([_refuse_live_folder](../../../src/roboframework/trading/cli.py#_refuse_live_folder)) `adopt`, `run`, `fills`, `transfer`, `auto on`을 거절한다. 모의 폴더에는 이 파일이 생기지 않으므로 지금의 동작은 그대로다.
+  - 모의는 자기 폴더에 이 파일이 있으면([_refuse_live_folder](../../../src/roboframework/trading/cli.py#_refuse_live_folder)) `adopt`, `run`, `fills`, `transfer`, `auto on`을 거절한다. 앞의 넷은 두 계좌 모두 [남의 폴더인지](EngineTrading.md#81-정한-계좌)를 먼저 보고 아무것도 쓰지 않는다. 모의 폴더에는 이 파일이 생기지 않으므로 지금의 동작은 그대로다.
 
 **연결을 만드는 함수.** [open_broker](../../../src/roboframework/trading/open_broker.py#open_broker)`(paths, market, environ, access) -> BrokerClient`. 계좌 이름을 환경에서 스스로 읽는다. 비었거나 `paper`면 지금의 모의 구현이다. `live`면 차례로 본다.
 
@@ -498,7 +498,7 @@ python -m roboframework.trading live revoke
 - **파일이 있으면 잠긴 것이다.** 읽을 수 없는 것, 모양이 다른 것, 링크, 남이 쓸 수 있는 것도 같다. 잠겼으면 진짜 회차는 증권사를 부르지 않고 `LIVE_REFUSED`이며 그날의 한 번을 쓰지 않는다. 읽기는 된다(아래의 표). 처음 적은 **이상**을 남기고 뒤의 것으로 덮지 않는다. `running`은 이상이 아니라 끝나지 않았다는 표라서, 누가 건 것이든 진짜 이상이 나면 그 까닭으로 바꿔 적고 끝나지 않은 일의 이름을 글에 남긴다.
 - **잠그는 회차의 끝**: `JOURNAL_ERROR`, `WRONG_ACCOUNT`, `LIVE_ACCOUNT`, `INTERRUPTED`, `RECONCILE_STOPPED`(기록에 없는 오늘 주문도 이것이다), `PLACE_FAILED`, `CRASHED`. 상태가 무엇이든 주문 뒤에 본 다음도 잠근다: 낸 주문이 판정을 지난 것과 다름, 증권사가 받자마자 거절한 주문, 뒤의 계좌 조회 실패, **주문 뒤에 다시 읽은 오늘 주문**에 기록에 없는 것이 있거나 읽지 못함.
 - **잠그지 않는 것**: 긴급 정지, 꺼진 스위치, 허가·승인·거래일·한도의 거절, 주문 앞의 조회 실패와 계좌 상태·자금 배분의 실패. 주문이 나가지 않았고 다음 회차가 처음부터 다시 본다. **목표의 묶음이 장부와 다르거나 장부를 모르는 것**(4.2의 3)도 `WRONG_ACCOUNT`지만 잠그지 않는다. 새 묶음의 첫날 앞이나 끊긴 바꾸기처럼 보통 있는 일이고, 회차마다 다시 본다. 목표 파일의 계좌 이름이 다른 것과 키가 다른 계좌의 것은 잠근다.
-- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 모의의 폴더를 잘못 가리킨 때다. 그때도 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
+- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 그때는 잠기지 않았으므로 결과와 출력도 잠겼다고 하지 않는다. 모의의 폴더를 잘못 가리켰으면 결과 파일도 쓰지 않고(8.1의 [남의 폴더](EngineTrading.md#81-정한-계좌)) 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
 - **체결 적기**(`fills`)도 먼저 잠그고 시작한다. 실전에서는 그날의 주문을 모두 읽어 기록의 `placed` 줄과 양쪽으로 견주는 것을 더한다([9.9](EngineTrading.md#99-체결-내역)). 문제가 하나라도 있거나 기록이 깨졌으면 까닭을 적는다. **증권사를 읽지 못했으면 `running`인 채 남고, 같은 날의 `fills`를 다시 해서 문제 없이 끝나면 풀린다.** 매매 서비스가 되풀이해 부르므로 잠깐 끊긴 것에 사람을 부르지 않기 위해서다. 끝내 읽지 못하면 사람이 풀 때까지 잠겨 있다. **저절로 풀리는 것은 읽지 못한 것뿐이다.** 읽지 못한 날이 둘이면 `run_id`에 둘을 빈칸으로 이어 적고, 둘을 모두 다시 해야 풀린다. 읽다가 이미 찾은 문제가 있으면 나머지를 읽지 못했어도 그 문제로 잠근다. `fill` 줄만 적고 끊긴 앞의 시도가 있을 수 있으므로, 끝에 기록에서 그날의 합친 체결 수량을 모두 다시 셈해 `overfilled`를 찾는다. 회차가 잠근 것은 `fills`가 풀지 않는다. `fills`를 아예 부르지 않은 날은 이 잠금이 알지 못하고, 다음 회차의 맞춰 보기가 본다.
 - 잠근 회차의 결과에는 `stopped`(까닭)가 붙고 종료 코드는 1이다([9.6](EngineTrading.md#96-회차-결과-파일)). `status`는 실전이면 `live stop:` 줄을 보인다.
 
@@ -508,6 +508,8 @@ python -m roboframework.trading live revoke
 ```
 
 **읽기와 매매를 따로 막는다**(사용자 결정). 이상이 생겨도 까닭을 찾으려면 계좌를 보아야 하므로 매매만 막는다. 증권사를 부르지 않는 `status`는 어느 때나 된다.
+
+**토큰이 거부될 때의 발급.** 증권사가 토큰을 거부해도 사람 없이 하루에 묻는 발급은 많아야 6번이다. 코드로 세었다: 시험 회차나 주문 앞에서 거부되면 1번이고 회차가 멈춘다. 주문을 내다가 거부되면 2번이다. 장 뒤의 체결 적기는 네 번까지 다시 하므로 4번이다.
 
 | 막는 것 | 조회(`fills`, 받아들이기) | 시험 회차 | 주문 |
 | --- | --- | --- | --- |
@@ -526,7 +528,7 @@ python -m roboframework.trading live revoke
 - 주문 기록을 읽을 수 없거나, 다른 계좌의 것이거나, 끝나지 않은 회차가 있으면 풀지 않는다. 풀어도 바로 다시 잠기기 때문이다. 계좌를 다시 받아들이면 끝나지 않은 회차가 정리된다. 받아들이기는 잠겨 있어도 된다.
 - 잠근 파일의 내용과 푼 까닭을 `live_clears.jsonl`([AccountPaths.live_clears_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_clears_file))에 한 줄로 남긴 뒤 지운다. 남기지 못하면 풀지 않는다. 지운 뒤 다시 보아 여전히 잠겨 있으면(폴더에 다른 사용자의 쓰기 권한이 있는 때 등) 풀었다고 하지 않고 1로 끝난다.
 - **긴급 정지, 스위치, 허가는 건드리지 않는다.** 그 가운데 아직 주문을 막는 것을 하나씩 말한다. 잠겨 있지 않으면 그렇게 말하고 0이다.
-- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)이다.
+- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)과 [test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py)(표가 없는 폴더를 잠겼다고 하지 않음)다.
 
 사람이 하는 차례다.
 
@@ -850,7 +852,7 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | 모의 매매 컨테이너의 계좌 이름을 `live`로 | 서비스가 뜨지 않거나 명령이 거절. 모의의 기록이 그대로 |
 | 모의의 저장 파일에 실전 이름의 키를 넣음 | 모의가 앞과 같이 모의 주소만 부름. 실전 이름의 키를 쓰지 않음 |
 | 실전에 모의의 목표 폴더 | `WRONG_ACCOUNT`. 요청 0건, 잠김(이름이 다른 것) |
-| 실전에 모의의 계좌 폴더 | 거절. 모의의 폴더에 `stopped.json`이나 `account.json`이 생기지 않음 |
+| 실전에 모의의 계좌 폴더 | 거절. 모의의 폴더는 한 바이트도 바뀌지 않음(`last_result.json`도) |
 | 끝난 허가를 지우지 않음 | 끝난 다음 날 거절 |
 | `release`가 다른 이미지 | 허가 없음으로 거절 |
 | 터미널에서 `run`을 바로 부름: 승인 없이, 두 번째로, 늦은 시각에, 휴장일에 | 넷 모두 거절. 두 번째는 `already_ran` |
