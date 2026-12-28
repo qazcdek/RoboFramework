@@ -1194,26 +1194,27 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 ```
 
 - 키는 해(네 자리 문자열)다. 값의 `holidays`는 그해의 평일 휴장일(설날·추석, 공휴일, 대체 공휴일, 선거일, 근로자의 날, 연말 휴장일 등), `late_open`은 늦게 여는 날(새해 첫 개장일, 수능일 등)과 그날의 개장 시각(`HH:MM`, 09:00보다 늦고 15:30보다 이름)이다. 늦게 여는 날이 아니면 09:00에 연다. 값이 날짜 목록 하나이면 `holidays`만 있는 것으로 본다. 밑줄로 시작하는 키(`_note`, `_sources`)는 사람이 읽는 메모라 건너뛴다. 한국거래소가 알리는 날을 사람이 옮겨 적는다. 서버에서 받는 길은 아직 없다.
-- **저장소의 잠정 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json): 2026년의 남은 휴장일(12-25, 12-31)과 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 한국거래소의 공식 발표 전이라 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 [보도](https://biz.sbs.co.kr/amp/article/20000353397)를 따랐다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
+- **저장소의 휴장일 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json)은 2026년 평일 휴장일 17일을 담는다. [한국거래소 휴장일 조회](https://open.krx.co.kr/contents/MKD/01/0110/01100305/MKD01100305.jsp), [2026년 월력요항](https://astro.kasi.re.kr/kor/life/post/almanac?year=2026), [올빼미공시 일정](https://kind.krx.co.kr/external/dst/notice/11637/%5B%ED%95%9C%EA%B5%AD%EA%B1%B0%EB%9E%98%EC%86%8C%5D%202026%EB%85%84%20%EC%98%AC%EB%B9%BC%EB%AF%B8%EA%B3%B5%EC%8B%9C%20%EC%95%88%EB%82%B4.pdf), [선거일·제헌절 안내](https://www.youtube.com/watch?v=igEIf6B-bjs), [연말 시장운영 안내](https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm)를 근거로 아래 방법에 따라 저장된 시세의 거래일과 대조했다. 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 2027년 휴장일 목록은 잠정 일정으로 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 위 한국거래소 연말 시장운영 안내에서 확인했다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
 - **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S79)이다. 해마다 12월에 다음 해를 더한다.
 - 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽는다. 다만 컨테이너에는 파일 하나로 붙으므로(13.6), 편집기나 git이 새 파일로 바꿔치면 컨테이너는 옛 파일을 계속 볼 수 있다. 고친 뒤 `docker exec <매매 컨테이너> cat /market_holidays.json`으로 새 내용인지 보고, 옛것이면 장이 끝난 뒤 이 파일을 붙인 컨테이너(목표, 매매, 실시간 호가)를 `up --detach --force-recreate`로 다시 띄운다. 컨테이너 없이 돌면 다시 띄우지 않아도 된다.
 - **지난 해와 지난 날을 지우지 않는다.** 이 파일은 앞날의 주문만이 아니라 지난달을 다시 세는 데에도 쓴다.
   - 묶음의 한 달을 세는 명령([매매 연동 9.12](EngineTrading.md#912-묶음의-한-달))은 계좌를 처음 받아들인 해부터의 휴장일이 모두 있어야 한다.
   - 두 묶음의 순수익 견줌은 목표 파일의 `roll_start`(모델을 굴리기 시작한 날)부터 견주는 달의 끝까지를 굴린다. 이 파일로 센 거래일과 저장된 시세의 거래일이 하루라도 다르면 자료가 없다고 거절한다. 그래서 **`roll_start` 뒤의 지난 휴장일이 하나라도 빠졌으면 견줌은 언제 불러도 거절된다.** 그해가 통째로 없어도 같다.
-  - 지난 휴장일은 짐작하지 않고 저장된 거래일과 맞춘다. 아래 명령은 읽기만 하고, 어긋난 날만 적는다. `<시작>`은 `roll_start`와 계좌를 받아들인 날 가운데 이른 쪽, `<끝>`은 시세가 저장된 마지막 날까지로 준다.
+  - 지난 휴장일은 짐작하지 않고 저장된 거래일과 맞춘다. 아래 명령은 읽기만 하고, 어긋난 날만 적는다. `DATA_DIR`에는 저장 시세 폴더, `START`에는 `roll_start`와 계좌를 받아들인 날 가운데 이른 쪽, `END`에는 시세가 저장된 마지막 날을 준다.
 
     ```sh
-    uv run --env-file .env python - <시작> <끝> <<'PY'
-    import os, sys
+    uv run python - "$DATA_DIR" deploy/market-days-kr.json "$START" "$END" <<'PY'
+    import sys
     from datetime import date, timedelta
     from pathlib import Path
     from roboframework.market import Market
     from roboframework.services.market_days import MarketCalendar
     from roboframework.storage import RawDailyBarStore
 
-    start, end = map(date.fromisoformat, sys.argv[1:])
-    calendar = MarketCalendar(Path(os.environ.get("ROBOFRAMEWORK_MARKET_HOLIDAYS") or "deploy/market-days-kr.json"))
-    stored = RawDailyBarStore(os.environ["ROBOFRAMEWORK_DATA_DIR"]).stored_days(Market.KR, start, end)
+    data_dir, calendar_path, first, last = sys.argv[1:]
+    start, end = date.fromisoformat(first), date.fromisoformat(last)
+    calendar = MarketCalendar(Path(calendar_path))
+    stored = RawDailyBarStore(data_dir).stored_days(Market.KR, start, end)
     days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
     differing = [day for day in days if calendar.is_trading_day(day) != (day in stored)]
     for day in differing:
@@ -1223,7 +1224,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
     ```
 
     `어긋난 날 0`이어야 한다. "시세가 없음"은 휴장일일 수도, 아직 받지 못한 날일 수도 있으니 한국거래소의 휴장일을 확인한 뒤에만 `holidays`에 넣는다. 받지 못한 날이면 시세를 채운다. 그해가 파일에 없으면 `has no year`로 멈추므로 그해를 먼저 더한다.
-  - 저장소의 잠정 파일은 아직 2026년의 지난 휴장일(12월 25일 앞의 것)이 없다. `roll_start`가 그 앞이면 견줌이 거절된다.
+  - I93에서 빠졌던 2026년 휴장일 15일을 더했다. 이전 파일은 `roll_start`가 2026-10-01이면 10월 5일과 9일을 거래일로 세어 견줌을 거절했다.
 - 휴장일에는 아무 명령도 부르지 않고 알리지도 않는다. 올리기가 켜졌으면 아침의 회원 로그인 확인만 한 번 한다(13.9).
 
 ### 13.3 하루의 차례

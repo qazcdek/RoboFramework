@@ -21,7 +21,7 @@
 2. 12월 28~30일의 결과를 본다: 승인, 주문, 체결의 모양, 저녁의 `python -m roboframework.trading compare --date …`, 올리기. 사용자에게 보고한다(약속).
 3. 실시간 첫 수집을 본다: `python -m roboframework.storage.realtime_summary --data-dir private/data --day 2026-12-28`의 마지막 줄과 누락을 보고한다. `deploy: OK`가 확인되면 15:40 이후 `:rt1229` 배포를 사용자에게 따로 승인받는다([Data.md 13.9](../semantic/design/Data.md)).
 4. 12월 28일 저녁 정산 성공 뒤 승인 E3183에 따라 `roboframework-collection:fills-108985f8`로 모의 매매·텔레그램 두 서비스만 교체한다. 저장소의 휴장일 파일로 옮기며 기존 계좌와 분리 비밀 마운트를 보존한다. `--pull never`로 이미 검증한 이미지를 사용한다. 이전 이미지와 Compose로 두 서비스의 롤백이 가능하다. 배포 뒤 이미지와 건강 상태를 보고한다.
-5. `deploy/market-days-kr.json`의 2026년 휴장일을 채운다(I93, `private/handoff/market-days-full.json`).
+5. I93에서 `deploy/market-days-kr.json`의 2026년 휴장일 15일을 보완했다. 저장 일봉 241일과 대조한 결과 불일치 0일이며, 2027년 일정과 1월 4일 10시 개장을 보존했다. 운영 서비스에서 새 달력을 사용하는지 승인된 배포 뒤 확인한다.
 6. DART 재무 채우기의 끝을 본다. 3의 "재무" 줄.
 
 ## 3. 하던 일

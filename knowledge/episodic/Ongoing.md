@@ -708,3 +708,21 @@
 
 ### 변경 파일
 - `knowledge/prospective/ResumePlan.md`
+
+
+## I93 휴장일 파일(`deploy/market-days-kr.json`)에 2026년의 지난 휴장일 15일이 없어, `roll_start`가 2026-10-01인 순수익의 견줌이 늘 `missing_data`로 거절됨. 2026-12-28 장이 끝난 뒤의 배포에서 채우고, 지난 해를 지우지 않는다는 것과 저장된 거래일과 맞는지 보는 법을 Deploy.md 13.2에 적는다
+
+- 시작일: 2026-12-28
+- 근거 문서: [거래일과 휴장일](../semantic/design/Deploy.md#132-거래일과-휴장일)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 별도 사본에서 2026년 평일 휴장일을 공개 거래소 자료와 저장 일봉으로 대조한다. 2027년 일정과 장중 운영 컨테이너의 달력을 보존하고, 장 마감 뒤 승인된 배포에서 달력 파일을 확인한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 격리 사본과 공개 KRX 자료로 2026년 저장 거래일 241일을 대조해 불일치를 15일에서 0일로 줄였다. 2027년 부분과 새해 첫 개장 설정은 보존했다. 운영에서 사용 중인 달력은 승인된 배포 뒤 확인한다.
+
+### 변경 파일
+- `deploy/market-days-kr.json`, `tests/unit/roboframework/services/test_market_days.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/Reference.md`, `reference/research/2026년KRX휴장일.md`, `knowledge/prospective/ResumePlan.md`
