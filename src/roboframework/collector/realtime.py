@@ -20,6 +20,7 @@ from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
+    KisRealtimeClient,
     OrderBook,
     RealtimeChannel,
     RealtimeEvent,
@@ -72,6 +73,9 @@ _BAD_REPORT_EVERY = timedelta(minutes=1)
 _MERGE_WITHIN = timedelta(seconds=3)
 # 무사히 받은 뒤 이만큼 실패 없이 지나야 이어진 실패가 끝난다(연결의 _ALIVE_RESET과 같다).
 _STREAK_RESET = timedelta(minutes=1)
+# 다른 세션의 다음 시세를 받도록, 시세가 오는 동안은 빈 연결을 짧게 기다린다.
+_ACTIVE_READ_WAIT = 0.01
+_RECENT_DATA = timedelta(seconds=1)
 
 
 @dataclass(slots=True)
@@ -140,8 +144,6 @@ Listener = Callable[[KisEnvironment, RealtimeEvent], None]
 def _default_client(
     *, environment: KisEnvironment, connect: Callable[[str], WebSocketConnection]
 ) -> RealtimeClient:
-    from roboframework.marketdata.kis_realtime import KisRealtimeClient
-
     return KisRealtimeClient.from_env(environment=environment, connect=connect)
 
 
@@ -275,6 +277,23 @@ class RealtimeSessions:
         received = 0
         polled = False
         waits: list[datetime] = []
+        active = {environment for (_, environment), entries in self._owners.items() if entries}
+        short_wait = (
+            _ACTIVE_READ_WAIT
+            if len(active) > 1
+            and all(isinstance(self._clients[environment], KisRealtimeClient) for environment in active)
+            and isinstance(timeout, int | float) and not isinstance(timeout, bool)
+            and timeout > _ACTIVE_READ_WAIT
+            else None
+        )
+        recently_received = False
+        if short_wait is not None:
+            now = self._clock()
+            recently_received = any(
+                timedelta(0) <= now - last < _RECENT_DATA
+                for (environment, scope), last in self._last_data.items()
+                if environment in active and scope is None
+            )
         for environment, client in self._clients.items():
             if not self._active(environment):
                 continue
@@ -287,10 +306,11 @@ class RealtimeSessions:
                 continue
             polled = True
             timing = self._timing[environment]
+            read_wait = short_wait if short_wait is not None and (received or recently_received) else timeout
             try:
                 started = _monotonic()
                 try:
-                    events = client.receive(timeout)
+                    events = client.receive(read_wait)
                 finally:
                     timing.receive.add(_monotonic() - started)
             except MarketDataError as error:

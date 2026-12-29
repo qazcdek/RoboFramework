@@ -391,40 +391,46 @@ def test_collector_waits_for_the_open_flushes_and_merges_at_1540(setup: Setup) -
     assert live.closed == 0
 
 
-@pytest.mark.parametrize("with_paper", [False, True])
-def test_receive_window_separates_asymmetric_backlog_from_storage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, with_paper: bool
+@pytest.mark.parametrize(("busy", "quiet"), [(LIVE, None), (LIVE, PAPER), (PAPER, LIVE)])
+def test_receive_window_captures_asymmetric_traffic_without_backlog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    busy: KisEnvironment, quiet: KisEnvironment | None,
 ) -> None:
-    """느린 모의 소켓을 기다릴 때 쌓이는 실전 지연과 디스크 쓰기 시간을 따로 보인다.
+    """어느 쪽이 한가해도 상대 시세를 밀어내지 않고, 둘 다 조용해지면 예전 대기로 돌아간다.
 
     @doc: knowledge/semantic/design/Data.md#136-수집기
     """
-    start, stop = at(15, 39, 30), at(15, 40)
+    start = at(15, 39, 27)
+    stop_sending = start + timedelta(seconds=30)
     clock = Clock(start)
     write_time = 0.0
+    waits: dict[KisEnvironment, list[tuple[datetime, float]]] = {LIVE: [], PAPER: []}
+    symbols = {LIVE: "000001", PAPER: "000002"}
     monkeypatch.setattr(
         realtime_collector, "_monotonic", lambda: (clock.now - start).total_seconds() + write_time
     )
 
     class PacedSocket:
         def __init__(self, environment: KisEnvironment) -> None:
-            self.interval = timedelta(seconds=0.25 if environment is LIVE else 5)
-            self.symbol = "000001" if environment is LIVE else "000002"
+            self.environment = environment
+            self.interval = timedelta(seconds=0.25 if environment is busy else 5)
             self.next_at = start
 
         def send_text(self, text: str) -> None:
             pass
 
         def receive_text(self, timeout: float) -> str | None:
+            waits[self.environment].append((clock.now, timeout))
             deadline = clock.now + timedelta(seconds=timeout)
-            if self.next_at >= stop or self.next_at > deadline:
+            if self.next_at >= stop_sending or self.next_at > deadline:
                 clock.now = deadline
                 return None
             event_at = self.next_at
             clock.now = max(clock.now, event_at)
             self.next_at += self.interval
             values = ["0"] * 34
-            values[:4] = [self.symbol, f"{event_at:%H%M%S}", "100", "2"]
+            values[:4] = [symbols[self.environment], f"{event_at:%H%M%S}", "100", "2"]
+            values[13] = str((event_at - start) // self.interval + 1)
             values[21], values[33] = "1", f"{event_at:%Y%m%d}"
             return "0|H0STCNT0|001|" + "^".join(values)
 
@@ -444,7 +450,6 @@ def test_receive_window_separates_asymmetric_backlog_from_storage(
         )
 
     sessions = RealtimeSessions(
-        environments=(LIVE, PAPER) if with_paper else (LIVE,),
         make_client=make,
         connect=lambda url: PacedSocket(PAPER if "31000" in url else LIVE),
         clock=clock,
@@ -469,7 +474,8 @@ def test_receive_window_separates_asymmetric_backlog_from_storage(
     monkeypatch.setattr(collector._store, "append", append_with_time)
     monkeypatch.setattr(collector._log, "write", write_with_time)
     with caplog.at_level("INFO", logger=realtime_collector.__name__):
-        record = collector.collect_day(holdings=["000001", "000002"], live_reserved=37)
+        holdings = [symbols[LIVE]] if quiet is None else list(symbols.values())
+        record = collector.collect_day(holdings=holdings, live_reserved=37)
 
     prefix = "realtime receive window "
     messages = [message for message in caplog.messages if message.startswith(prefix)]
@@ -479,20 +485,49 @@ def test_receive_window_separates_asymmetric_backlog_from_storage(
     assert sum(window["stored_rows"] for window in windows) == record.rows["trade"]
     assert [window["storage_ms"] for window in windows] == [50.0, 50.0, 30.0]
     assert [window["started_at"] for window in windows[1:]] == [window["ended_at"] for window in windows[:-1]]
-    live = [window["sessions"]["LIVE"] for window in windows]
-    assert sum(item["text_messages"] for item in live) == (61 if with_paper else 120)
-    assert [item["event_age"]["trade"]["count"] for item in live] == [item["text_messages"] for item in live]
-    ages = [item["event_age"]["trade"]["max_ms"] for item in live]
-    if with_paper:
-        assert ages[0] < ages[1] < ages[2] and ages[2] >= 14_000
-        assert live[-1]["socket_read"] == {"count": 12, "mean_ms": 0.0, "max_ms": 0.0}
-        paper = [window["sessions"]["PAPER"] for window in windows]
-        assert sum(item["text_messages"] for item in paper) == 6
-        assert max(item["event_age"]["trade"]["max_ms"] for item in paper) == 0
-        assert all(item["empty_reads"] > 0 and item["socket_read"]["max_ms"] == 500 for item in paper)
+    trades = RealtimeStore(tmp_path).read_trades(KR, DAY)
+    expected = {busy: 120} if quiet is None else {busy: 120, quiet: 6}
+    for environment, count in expected.items():
+        metrics = [window["sessions"][environment.value] for window in windows]
+        assert sum(item["text_messages"] for item in metrics) == count, environment
+        assert sum(item["event_age"]["trade"]["count"] for item in metrics) == count
+        assert max(item["event_age"]["trade"]["max_ms"] for item in metrics) <= (1_000 if environment is busy else 100)
+        assert [row.cumulative_volume for row in trades if row.symbol == symbols[environment]] == list(range(1, count + 1))
+    if quiet is None:
+        assert not waits[PAPER] and all(wait == 0.5 for _, wait in waits[LIVE])
     else:
-        assert max(ages) == 750  # 거래소 시각은 초까지 들어온다.
-        assert all("PAPER" not in window["sessions"] for window in windows)
+        for environment, reads in waits.items():
+            assert all(0 < wait <= 0.5 for _, wait in reads)
+            assert any(wait == 0.01 for moment, wait in reads if start < moment < stop_sending), environment
+            assert any(wait == 0.5 for moment, wait in reads if moment >= stop_sending + timedelta(seconds=1)), environment
+
+
+def test_legacy_clients_keep_the_callers_wait_during_shared_traffic(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """한국투자증권 이외의 세션에는 시세가 들어와도 지정한 대기를 준다.
+
+    @doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기
+    """
+    waits: list[float] = []
+
+    def record(client: FakeClient) -> None:
+        receive = client.receive
+
+        def take(timeout: float) -> tuple[object, ...]:
+            waits.append(timeout)
+            return receive(timeout)
+
+        monkeypatch.setattr(client, "receive", take)
+
+    setup.clock.now = at(9)
+    for environment, client in setup.clients.items():
+        client.step = timedelta(milliseconds=10)
+        setup.sessions.assign("quotes", environment, [(TRADE, "000001")])
+        client.script.extend([(trade("000001", at(9)),)] * 2)
+        record(client)
+    results = [setup.sessions.poll(timeout=0.4) for _ in range(3)]
+    assert results == [0, 2, 2] and waits == [0.4] * 6
 
 
 @pytest.mark.parametrize("bad_at", [None, at(15, 39).replace(tzinfo=None)])
