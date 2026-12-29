@@ -232,7 +232,7 @@ class TestCheckPart:
             (PartKind.ARCHITECTURE, "rank_linear", {}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": False}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": True}),
-            (
+            pytest.param(
                 PartKind.ARCHITECTURE,
                 "boosted_trees",
                 {
@@ -244,6 +244,7 @@ class TestCheckPart:
                     "min_rows_per_leaf": 20,
                     "row_share": 0.7,
                 },
+                marks=pytest.mark.xgboost_process,
             ),
         ],
     )
