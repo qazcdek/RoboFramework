@@ -16,7 +16,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +120,7 @@ LIVE_TAG = "[매매]"
 UNKNOWN_TAG = "[매매: 계좌 종류 모름]"
 _TAGS = {"paper": PAPER_TAG, "live": LIVE_TAG}
 _DRY_RUN_OK = (0, 3)
+PAPER_UNPAID = "paper_unpaid"
 # 실전 주문 명령의 설명에서 바뀌는 것은 회차 이름과 장부의 줄 번호뿐이다.
 _EXPLAIN_RUN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-daily"
 _EXPLAIN_NEXT = r"그다음 컴퓨터의 터미널에서 `python -m roboframework\.trading status`를 보고 "
@@ -935,6 +936,8 @@ class TradingLoop:
             return state
         if result.code == AUTO_OFF_EXIT:
             return self._end_auto_off(state)
+        if (ended := self._end_unpaid_preview(state, result)) is not None:
+            return ended
         if result.code not in _DRY_RUN_OK:
             detail = _dry_run_failure(result, is_live=self._is_live)
             self._post(self._with_lock(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}"))
@@ -1081,6 +1084,8 @@ class TradingLoop:
             return self._list_failed(state, LIST_DRY_RUN_STALLED)
         if result.code == AUTO_OFF_EXIT:
             return self._end_auto_off(state, list_day=True)
+        if (ended := self._end_unpaid_preview(state, result)) is not None:
+            return ended
         if result.code not in _DRY_RUN_OK:
             return self._list_failed(state, f"주문 미리 보기가 실패함: {_dry_run_failure(result)}")
         try:
@@ -1148,6 +1153,22 @@ class TradingLoop:
         state = replace(state, confirmation={"status": LIST_FAILED, "detail": detail})
         self._days.write(state)
         return state
+
+    def _end_unpaid_preview(self, state: TradingDayState, result: CommandResult) -> TradingDayState | None:
+        if self._is_live or result.code not in (0, 1, 3):
+            return None
+        first, _, rest = result.stdout.partition("\n")
+        if not first.startswith(f"run {state.day}-daily: ") or not first.endswith(f" (dry run), exit code {result.code}"):
+            return None
+        name, _, value = rest.partition("\n")[0].partition(": ")
+        amount = _unpaid_amount(value) if name == "unpaid" else None
+        if amount is None:
+            return None
+        text = _unpaid_text(state.day, amount)
+        if result.code not in _DRY_RUN_OK:
+            text = f"{PAPER_TAG} {state.day} 주문 미리 보기가 실패했다: {_dry_run_failure(result)}\n{text}"
+        ended = replace(state, confirmation={"status": "failed", "detail": PAPER_UNPAID})
+        return self._end_day(ended, text)
 
     def _dry_run(self, path: str, preview_file: Path, timeout: float, *, adjust: Path | None = None) -> CommandResult:
         """시험 회차를 불러 미리 보기 파일을 쓰게 한다. 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다.
@@ -1422,6 +1443,8 @@ class TradingLoop:
         첫 줄에 붙일 글이다(아침 목록을 보내지 못한 날의 글이 없을 때만).
         """
         day = state.day
+        if not self._is_live and self._recover_unpaid_order(state):
+            return
         if "copy" not in (state.targets or {}):
             self._post(f"[매매] {day} {OLD_STATE_REASON}이라 오늘은 주문하지 않았다.")
             self._days.write(replace(state, order={"status": "skipped", "detail": "no approved copy"}))
@@ -1441,6 +1464,11 @@ class TradingLoop:
         finished = self._now()
         order: dict[str, Any] = {"status": "done", "exit_code": result.code, "at": finished.isoformat()}
         record = _read_result(self._settings.trading_dir / "last_result.json", started)
+        if not self._is_live:
+            paper = self._paper_order_result(day, started, finished, record)
+            if paper is not None and (amount := _result_unpaid(paper)) is not None:
+                self._finish_unpaid_order(state, order, amount, result, started, paper)
+                return
         if not self._is_live and record is not None and record.get("status") == ALREADY_RAN:
             if original := self._paper_finished_at(day, finished):
                 order["early_fills_from"] = original.isoformat()
@@ -1467,6 +1495,49 @@ class TradingLoop:
             self._post(text)
             self._days.write(replace(state, order=order))
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
+
+    def _recover_unpaid_order(self, state: TradingDayState) -> bool:
+        """회차가 미수 결과를 쓴 뒤 서비스가 멈췄으면 결과로 알리고 다시 주문을 부르지 않는다."""
+        if not _order_started(state):
+            return False
+        try:
+            started = require_aware(datetime.fromisoformat((state.order or {})["at"]), "at")
+        except (KeyError, TypeError, ValueError):
+            return False
+        alias = _read_result(self._settings.trading_dir / "last_result.json", started)
+        record = self._paper_order_result(state.day, started, self._now(), alias)
+        if record is None or (amount := _result_unpaid(record)) is None:
+            return False
+        code = record.get("exit_code")
+        if type(code) is not int:
+            return False
+        order = {"status": "done", "exit_code": code, "at": record["at"]}
+        self._finish_unpaid_order(state, order, amount, CommandResult(code, "", ""), started, record)
+        return True
+
+    def _paper_order_result(
+        self, day: date, started: datetime, finished: datetime, alias: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """회차별 결과가 먼저 쓰인다. 공용 파일보다 우선하고 이번 모의 회차의 시각만 받는다."""
+        run_id = f"{day}-daily"
+        path = AccountPaths(self._settings.trading_dir).results_dir / f"{run_id}.json"
+        for record in (_read_result(path, started), alias):
+            if record is None or record.get("run_id") != run_id or record.get("dry_run") is not False:
+                continue
+            at = datetime.fromisoformat(record["at"])
+            if record.get("account") in (None, PAPER) and at <= finished and at.astimezone(_KST).date() == day:
+                return record
+        return None
+
+    def _finish_unpaid_order(
+        self, state: TradingDayState, order: dict[str, Any], amount: Decimal, result: CommandResult, started: datetime,
+        record: dict[str, Any],
+    ) -> None:
+        order["detail"] = PAPER_UNPAID
+        notice = _unpaid_text(state.day, amount)
+        if result.code not in _DRY_RUN_OK:
+            notice = f"{self._result_text(state.day, result, started, record=record)}\n{notice}"
+        self._end_day(replace(state, order=order), notice, until=self._deadline)
 
     def _tell_auto_off(self, state: TradingDayState, *, list_day: bool = False) -> TradingDayState:
         """자동 투자 꺼짐을 끈 첫날과 그 뒤 7일마다 한 번 알린다. 알렸으면 notices에 남긴 상태를 돌려준다."""
@@ -1931,8 +2002,11 @@ class TradingLoop:
             return "expired"
         return "approved" if answer.decision == "approved" else "rejected"
 
-    def _result_text(self, day: date, result: CommandResult, started: datetime) -> str:
-        record = _read_result(self._settings.trading_dir / "last_result.json", started)
+    def _result_text(
+        self, day: date, result: CommandResult, started: datetime, *, record: dict[str, Any] | None = None,
+    ) -> str:
+        if record is None:
+            record = _read_result(self._settings.trading_dir / "last_result.json", started)
         code = result.code if result.code is not None else "없음(시간 초과)"
         clean = self._clean
         if record is None:
@@ -2311,6 +2385,27 @@ def _read_result(path: Path, started: datetime) -> dict[str, Any] | None:
     if at.utcoffset() is None or at < started:
         return None
     return record if isinstance(record, dict) else None
+
+
+def _unpaid_amount(value: object) -> Decimal | None:
+    if not isinstance(value, str) or len(value) > 80 or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", value) is None:
+        return None
+    try:
+        amount = Decimal(value)
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount > 0 else None
+
+
+def _result_unpaid(record: Mapping[str, Any]) -> Decimal | None:
+    return _unpaid_amount(record.get("unpaid")) if record.get("orders") == [] else None
+
+
+def _unpaid_text(day: date, amount: Decimal) -> str:
+    return (
+        f"{PAPER_TAG} {day} 원화 미수금 {amount:,}원이 확인돼 오늘은 매수·매도 주문을 내지 않았다. "
+        "증권사 앱에서 D+2 예수금을 확인한다."
+    )
 
 
 def _broker_order_id(order: object) -> bool:

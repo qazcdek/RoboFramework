@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.allocation import KisCostModel, ZeroCostModel
-from roboframework.broker import AccountMode, OrderSide
+from roboframework.broker import AccountMode, CashBalance, OrderSide
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import TargetWeights
 from roboframework.risk import RejectReason, RiskGate
@@ -116,6 +116,52 @@ def test_risk_rejection_skips_only_rejected(setup) -> None:
     decisions = [r for r in journal.records() if r["type"] == "decision"]
     assert [d["approved"] for d in decisions] == [True, False]
     assert decisions[1]["rejections"][0]["reason"] == "order_value"
+
+
+@pytest.mark.parametrize("available", ["0", "50000"])
+def test_paper_settlement_debt_stops_both_sides_without_changing_buying_power(
+    setup, monkeypatch: pytest.MonkeyPatch, available: str,
+) -> None:
+    """D+2 예수금이 음수인 모의 계좌는 매수 가능 금액과 관계없이 매매하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    """
+    runner, broker, journal, _, _ = setup()
+    balance = CashBalance(currency=Currency.KRW, cash=Decimal("-1000"), available=Decimal(available))
+    monkeypatch.setattr(broker, "_get_balances", lambda: [balance])
+
+    preview = runner.run_once(target=TARGET, prices=PRICES, dry_run=True)
+
+    assert preview.status is RunStatus.DONE and preview.unpaid == Decimal("1000")
+    assert preview.account is not None and preview.account.cash == Decimal(available)
+    assert preview.cash is not None and preview.cash.actual == Decimal("-1000")
+    assert preview.decisions == () and broker.placed == []
+    assert _types(journal) == ["adopted"]
+
+    result = runner.run_once(target=TARGET, prices=PRICES)
+
+    assert result.status is RunStatus.DONE and result.unpaid == Decimal("1000")
+    assert result.allocation is not None and result.allocation.unpaid == result.unpaid
+    assert result.allocation.trades == {} and result.allocation.target_shares == {BETA: 100}
+    assert result.decisions == () and broker.placed == []
+    assert next(row["unpaid"] for row in journal.records() if row["type"] == "allocation") == "1000"
+    assert runner.run_once(target=TARGET, prices=PRICES).status is RunStatus.ALREADY_RAN
+
+
+def test_paper_debt_preserves_account_reconciliation(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    """미수금을 알면서도 다른 맞춰 보기 오류는 그대로 돌려준다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    """
+    runner, broker, _, _, _ = setup()
+    balance = CashBalance(currency=Currency.KRW, cash=Decimal("-1000"), available=Decimal("50000"))
+    monkeypatch.setattr(broker, "_get_balances", lambda: [balance])
+    broker.positions[ALPHA] = Decimal(1)
+
+    result = runner.run_once(target=TARGET, prices=PRICES)
+
+    assert result.status is RunStatus.RECONCILE_STOPPED and result.unpaid == Decimal("1000")
+    assert result.issues and result.allocation is None and broker.placed == []
 
 
 def test_halt_before_run(setup) -> None:

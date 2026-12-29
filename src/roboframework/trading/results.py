@@ -121,6 +121,8 @@ def result_record(
     if result.stopped is not None:
         # 실전이 스스로 잠근 회차에만 붙인다.
         record["stopped"] = result.stopped
+    if (unpaid := getattr(result, "unpaid", 0)) > 0:
+        record["unpaid"] = str(unpaid)
     if account is AccountMode.LIVE and (note := failure_note(result)) is not None:
         record["explain"] = note
     if result.adjusted is not None:

@@ -205,10 +205,10 @@ src/roboframework/trading/
 2. 기록을 읽는다. 망가졌으면 `JOURNAL_ERROR`. 증권사 연결이나 기록의 받아들이기가 [정한 계좌](#81-정한-계좌)의 종류가 아니면 `WRONG_ACCOUNT`. 회차 ID는 `<서울 날짜>-<run_name>`이다(`run_name`은 `[a-z0-9-]+`, 아니면 `ValueError`). 같은 회차가 이미 시작됐으면 **주문을 내지 않고** `ALREADY_RAN`이다. 실전으로 정했으면 이어서 [실전에서만 보는 것](#82-실전에서만-보는-것)을 보고, 하나라도 어긋나면 `LIVE_REFUSED`다. 끝나지 않은 다른 회차가 있으면(받아들이기 뒤의 것) `INTERRUPTED`. 계좌를 받아들인 적이 없으면 `NOT_ADOPTED`.
 3. `run_started`를 쓴다. 이 줄이 멱등의 기준이다. 같은 날 같은 회차를 다시 돌리면 2에서 멈춘다.
    - 이어서 [자동 투자 스위치](#63-자동-투자-스위치)를 본다. 꺼져 있으면(읽지 못해 꺼짐으로 본 것 포함) 계좌 조회도 주문도 하지 않고 `AUTO_OFF`로 그날을 끝낸다(`run_finished`, 메시지 `auto trading is off; no orders today`). 그날의 회차가 남으므로 그날 다시 켜도 같은 회차는 `ALREADY_RAN`이다. 긴급 정지보다 먼저 본다.
-4. `snapshot()`으로 조회해 `snapshot`(`before`)을 쓴다. `BrokerError`면 `BROKER_ERROR`. 모의로 정했는데 실전 계좌면 `LIVE_ACCOUNT`, 실전으로 정했는데 모의 계좌면 `WRONG_ACCOUNT`.
+4. `snapshot()`으로 조회해 `snapshot`(`before`)을 쓴다. `BrokerError`면 `BROKER_ERROR`. 모의로 정했는데 실전 계좌면 `LIVE_ACCOUNT`, 실전으로 정했는데 모의 계좌면 `WRONG_ACCOUNT`. 모의 계좌의 원화 D+2 예수금(`cash`)이 음수면 그 절댓값을 미수금으로 결과에 남긴다(S12). 이전 조회·목표 파일·현금 견줌으로 미수금을 추정하지 않는다.
 5. [맞춰 보기](#42-규칙)를 하고 `reconciled`를 쓴다. 문제가 있으면 `RECONCILE_STOPPED`.
 6. 평가액을 세고 [AccountState](EngineRisk.md#41-accountstate)를 만들어 `account_state`를 쓴다. 현금은 원화 `available`, 하루 시작·기준 평가액은 [5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 낸 금액과 수는 기록의 `ordered_today`, 최근가는 `prices`다. 가격이 없거나 값이 맞지 않으면 `ACCOUNT_ERROR`.
-7. `allocate`로 매매 수량을 정하고 `allocation`을 쓴다. 보유는 원화 종목의 정수 수량, 현금은 통화별 `available`이다. `ValueError`·`TypeError`면 `ALLOCATION_ERROR`.
+7. `allocate`로 매매 수량을 정하고 `allocation`을 쓴다. 보유는 원화 종목의 정수 수량, 현금은 통화별 `available`이다. 모의 원화 미수금이 확인되면 원화에만 실제 음수 `cash`를 주어, 매수 가능 금액이 0 이상이어도 배분의 미수 처리로 매수·매도를 모두 멈춘다. `ValueError`·`TypeError`면 `ALLOCATION_ERROR`.
    - `adjust`가 있으면 [주문 조정 파일](#910-주문-조정-파일)대로 매수 수량만 줄이고 `adjusted`를 쓴다. 0이 된 매수는 주문을 만들지 않는다. 그 뒤의 8~12는 그대로다. `adjust.day`가 그날이 아니면 회차를 시작하기 전에 `ValueError`다.
 8. 매매 수량을 시장가 주문으로 바꾼다. **매도 먼저, 매수 나중**이고 같은 방향 안에서는 종목 코드 순서다. `client_order_id`는 `<YYYYMMDD>-<run_name>-<순번 3자리>`다. 주문 하나의 금액 한도를 넘는 매도는 [나눠 판다](#64-한도를-넘는-매도-나누기).
 9. `RiskGate.review`로 판정하고 주문마다 `decision`을 쓴다. 판정 뒤 `RiskGate.is_halted()`가 참이면(긴급 정지, 망가진 설정) 아무 주문도 내지 않고 `HALTED`다.
@@ -224,6 +224,8 @@ src/roboframework/trading/
 ### 6.1 결과
 
 [RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 `status: `[RunStatus](../../../src/roboframework/trading/runner.py#RunStatus), `run_id: str | None`, `issues: tuple[ReconcileIssue, ...]`, `decisions: tuple[RiskDecision, ...]`, `orders: tuple[Order, ...]`(증권사가 받은 주문), `message: str`, `dry_run: bool`, `account: AccountState | None`(6에서 만든 계좌 상태), `allocation: Allocation | None`(7의 자금 배분 결과, 조정 전), `adjusted: `[AdjustedTrades](../../../src/roboframework/trading/adjust.py#AdjustedTrades)` | None`(조정 파일로 돈 회차의 조정 결과), `unsplittable: frozenset[str]`([나눌 수 없는 매도](#64-한도를-넘는-매도-나누기)의 `client_order_id`), `stopped: str | None`(실전이 스스로 잠근 까닭. 모의는 늘 `None`)이다. `account`와 `allocation`은 그 단계까지 갔을 때만 있고 [주문 미리 보기 파일](#98-주문-미리-보기-파일)이 쓴다. 판정과 주문에는 쓰지 않는다. 알림(텔레그램 등)은 부르는 쪽이 이 결과로 보낸다. `DONE`이 아닌 상태는 모두 사람이 볼 일이다. 다만 `ALREADY_RAN`은 정상인 다시 부르기다.
+
+- `unpaid: Decimal`은 이번 계좌 조회에서 확인한 모의 원화 미수금이다. 없거나 확인하지 못했으면 0이다. 이 값은 현금 견줌과 별개이며 맞춰 보기나 계좌 상태에서 멈췄을 때도 남는다.
 
 | 상태 | 뜻 |
 | --- | --- |
@@ -501,6 +503,7 @@ src/roboframework/trading/
 ```
 
 - 키 값과 계좌 번호는 넣지 않는다. 금액·수량은 문자열이다.
+- 모의 계좌에서 원화 미수금을 확인한 회차에만 `unpaid`(양수 금액 문자열)를 더한다. 회차의 상태와 기존 오류는 그대로 기록한다. 주문 명령은 이때만 회차 상태 바로 다음의 표준 출력에 `unpaid: <금액>`을 한 줄 더 낸다. 시험 회차는 결과 파일이 없어 이 줄로 받는다.
 - [계좌의 이름](#81-정한-계좌)을 정한 회차에만 맨 바깥에 `"account": "paper"`나 `"live"`가 붙는다.
 - [주문 조정 파일](#910-주문-조정-파일)로 돈 회차에만 `adjust`(`{"file_sha256", "changes": [{"symbol", "before", "after"}]}`, 수량은 문자열)가 붙는다. 조정 없이 돈 회차의 모양은 그대로다.
 - 실전의 `INTERRUPTED`와 `JOURNAL_ERROR`에만 `"explain": "<글>"`이 붙는다([failure_note](../../../src/roboframework/trading/results.py#failure_note)). 앞의 회차가 도중에 멈춤과 주문 기록이 깨짐(몇째 줄인지)을 쉬운 한국어로 말하고, 사람이 다음에 칠 명령을 넣는다. 텔레그램으로 가는 글이라 경로와 계좌번호가 없다. 시험 회차는 파일이 없으므로 같은 글을 표준 출력의 `explain: ` 줄로 낸다. 모의에는 둘 다 없다.

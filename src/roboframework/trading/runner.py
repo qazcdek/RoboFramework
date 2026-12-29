@@ -99,6 +99,8 @@ class RunResult:
     stopped: str | None = None
     # 증권사의 현금과 기록의 견줌. 시험 회차만 본다.
     cash: CashCheck | None = None
+    # 이번에 조회한 모의 원화 D+2 예수금의 미수 금액.
+    unpaid: Decimal = _ZERO
 
 
 # 실전이면 스스로 잠그는 끝(EngineLive.md 7.3).
@@ -465,6 +467,11 @@ class OrderRunner:
         if snapshot.mode is not self._account:
             status = RunStatus.LIVE_ACCOUNT if snapshot.mode is AccountMode.LIVE else RunStatus.WRONG_ACCOUNT
             raise _Stop(status, f"refusing to trade a {snapshot.mode.value} account")
+        if self._account is AccountMode.PAPER:
+            progress.unpaid = next(
+                (balance.cash.copy_abs() for balance in snapshot.balances if balance.currency is Currency.KRW and balance.cash < 0),
+                _ZERO,
+            )
         progress.issues = reconcile(view.known, snapshot)
         self._write(
             "reconciled",
@@ -619,6 +626,8 @@ class OrderRunner:
             and p.instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF)
         }
         cash = {b.currency: b.available for b in snapshot.balances}
+        if progress.unpaid > 0:
+            cash[Currency.KRW] = progress.unpaid.copy_negate()
         try:
             allocation = allocate(
                 target=target,
@@ -761,6 +770,7 @@ class _Progress:
         self.unsplittable: frozenset[str] = frozenset()
         self.stopped: str | None = None
         self.cash: CashCheck | None = None
+        self.unpaid = _ZERO
 
     def result(self) -> RunResult:
         return RunResult(
@@ -776,4 +786,5 @@ class _Progress:
             unsplittable=self.unsplittable,
             stopped=self.stopped,
             cash=self.cash,
+            unpaid=self.unpaid,
         )

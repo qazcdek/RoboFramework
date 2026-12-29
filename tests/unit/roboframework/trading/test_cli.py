@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from roboframework.broker import CashBalance
 from roboframework.experiments.targets import TargetsBook, _weights
 from roboframework.market import AssetClass, Bar, BarInterval, Currency, Instrument, Market
 from roboframework.models import TargetWeights
@@ -287,6 +288,41 @@ def test_adopt_run_status_and_results(world, capsys: pytest.CaptureFixture[str])
     assert "adopted: yes" in out and "baseline equity: 9500000" in out
     assert "last run: 2026-12-24-daily done" in out and "emergency halt: no" in out
     assert "ordered today: 4000000.0000 in 2 orders" in out
+
+
+def test_paper_debt_is_present_in_dry_run_output_and_fresh_order_result(
+    world, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """미리 보기에는 표준 출력으로, 진짜 회차에는 결과 파일로 모의 미수금을 전한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
+    """
+    world["run"]("adopt")
+    capsys.readouterr()
+    broker = world["broker"]
+    balance = CashBalance(currency=Currency.KRW, cash=Decimal("-1234.50"), available=Decimal("50000"))
+    monkeypatch.setattr(broker, "_get_balances", lambda: [balance])
+    args = ("run", "--targets", str(world["targets"]))
+    path = world["paths"].last_result_file
+
+    assert world["run"](*args, "--dry-run") == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "run 2026-12-24-daily: done (dry run), exit code 0", "unpaid: 1234.50",
+    ]
+    assert not path.exists() and broker.placed == []
+
+    preview = path.parent / "missing-folder" / "preview.json"
+    assert world["run"](*args, "--dry-run", "--preview-out", str(preview)) == 1
+    output = capsys.readouterr()
+    assert output.out.splitlines()[:2] == [
+        "run 2026-12-24-daily: done (dry run), exit code 1", "unpaid: 1234.50",
+    ]
+    assert "cannot write preview" in output.err and not path.exists()
+
+    assert world["run"](*args) == 0
+    result = json.loads(path.read_text())
+    assert result["status"] == "done" and result["unpaid"] == "1234.50" and result["orders"] == []
+    assert broker.placed == []
 
 
 def test_rejected_orders_exit_three(world, capsys: pytest.CaptureFixture[str]) -> None:
