@@ -440,6 +440,7 @@ class TestTraining:
         assert model.predict(_rows(model, DAYS[255], rate="9.9")) == forecast
         assert TopEqualWeightPolicy(horizon_days=5).decide(observation, forecast)
 
+    @pytest.mark.xgboost_process
     def test_trees_with_market_features(self, document: Document) -> None:
         """시장 지표는 종목의 몫에만 쓰이고 시장의 몫은 보정이 정한다(I62)."""
         pytest.importorskip("xgboost")
