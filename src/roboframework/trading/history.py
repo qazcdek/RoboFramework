@@ -119,13 +119,13 @@ class PostgrestClient:
         return f"PostgrestClient(url={self._url})"
 
     def select_all(self, table: str, columns: str, filters: Mapping[str, str]) -> list[dict[str, Any]]:
-        """조건에 맞는 행을 1,000행씩 빈 쪽이 올 때까지 모두 읽는다.
+        """조건에 맞는 행을 기본 키 순서대로 1,000행씩 읽는다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#973-중복-없음
         """
         rows: list[dict[str, Any]] = []
         while True:
-            query = {"select": columns, **filters, "limit": str(_SELECT_PAGE), "offset": str(len(rows))}
+            query = {"select": columns, **filters, "order": "id.asc", "limit": str(_SELECT_PAGE), "offset": str(len(rows))}
             page = self._call("GET", table, query, None)
             # 서버의 최대 행 수가 limit보다 작을 수 있으므로 빈 쪽이 올 때까지 읽는다.
             if not page:

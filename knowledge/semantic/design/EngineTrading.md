@@ -509,7 +509,7 @@ src/roboframework/trading/
 
 ### 9.7 투자 이력 올리기
 
-`sync`는 사용자 컴퓨터의 주문 기록을 Supabase의 투자 이력 표([외부 연결 설계 10.2](Connectors.md#102-표와-열))에 올린다. 사용자 컴퓨터에 먼저 적고 Supabase를 거기에 맞추므로, 언제 다시 돌려도 빠진 행만 더한다. [sync_history](../../../src/roboframework/trading/history.py#sync_history)`(paths, *, alias, client) -> SyncSummary`가 하고, 명령은 그 결과를 출력한다. 매매 서비스에 붙이는 일은 아직 하지 않았다.
+`sync`는 사용자 컴퓨터의 주문 기록을 Supabase의 투자 이력 표([외부 연결 설계 10.2](Connectors.md#102-표와-열))에 올린다. 사용자 컴퓨터에 먼저 적고 Supabase를 거기에 맞추므로, 언제 다시 돌려도 빠진 행만 더한다. [sync_history](../../../src/roboframework/trading/history.py#sync_history)`(paths, *, alias, client) -> SyncSummary`가 하고, 명령은 그 결과를 출력한다. [매매 서비스](Deploy.md#138-투자-이력-올리기)는 모의 계좌의 업로드 별칭을 설정한 경우에 장 마감 뒤 이 명령을 호출한다.
 
 #### 9.7.1 읽는 곳
 
@@ -543,9 +543,9 @@ src/roboframework/trading/
 
 #### 9.7.3 중복 없음
 
-- 표마다 먼저 이 계좌의 이미 있는 열쇠를 읽고([select_all](../../../src/roboframework/trading/history.py#PostgrestClient.select_all), `GET /rest/v1/<표>?select=…&account_id=eq.<id>`, 1,000행씩 `limit`·`offset`, 서버의 최대 행 수가 더 작을 수 있으므로 빈 쪽이 올 때까지), 없는 행만 `POST`로 더한다([insert](../../../src/roboframework/trading/history.py#PostgrestClient.insert), 500행씩, `Prefer: return=representation`로 새 행의 `id`를 받음). 열쇠는 계좌는 `alias`, 회차는 `run_id`, 주문은 `client_order_id`, 평가는 `day`, 체결은 `(day, broker_order_id, filled_quantity)`다(표의 유일 제약 `(account_id, day, broker_order_id, filled_quantity)`와 같음. 증권사 주문 번호는 날마다 새로 매겨질 수 있다). 체결의 수량은 `numeric`이라 PostgREST가 JSON 숫자로 줄 수 있으므로 `Decimal`로 읽어 값으로 견준다(`300`과 `"300.0"`은 같다). 그래서 같은 체결을 다시 올려도 두 번 들어가지 않는다.
+- 표마다 먼저 이 계좌의 이미 있는 열쇠를 읽고([select_all](../../../src/roboframework/trading/history.py#PostgrestClient.select_all), `GET /rest/v1/<표>?select=…&account_id=eq.<id>&order=id.asc`, 1,000행씩 `limit`·`offset`, 서버의 최대 행 수가 더 작을 수 있으므로 빈 쪽이 올 때까지), 없는 행만 `POST`로 더한다([insert](../../../src/roboframework/trading/history.py#PostgrestClient.insert), 500행씩, `Prefer: return=representation`로 새 행의 `id`를 받음). 표마다 유일한 기본 키 `id`로 모든 쪽을 정렬해, 질의 결과의 행 순서가 달라져 기존 행을 놓치는 일을 막는다. 열쇠는 계좌는 `alias`, 회차는 `run_id`, 주문은 `client_order_id`, 평가는 `day`, 체결은 `(day, broker_order_id, filled_quantity)`다(표의 유일 제약 `(account_id, day, broker_order_id, filled_quantity)`와 같음. 증권사 주문 번호는 날마다 새로 매겨질 수 있다). 체결의 수량은 `numeric`이라 PostgREST가 JSON 숫자로 줄 수 있으므로 `Decimal`로 읽어 값으로 견준다(`300`과 `"300.0"`은 같다). 그래서 같은 체결을 다시 올려도 두 번 들어가지 않는다.
 - `on conflict`로 넘기는 upsert(`Prefer: resolution=ignore-duplicates`)는 쓰지 않는다. 넘긴 행은 응답에 오지 않아 주문이 가리킬 회차의 `id`를 다시 읽어야 하고, 겹침의 기준 열을 표의 제약과 맞춰 적어야 하기 때문이다. update를 쓰는 upsert는 권한이 없다.
-- 그 사이 다른 프로세스가 같은 행을 넣어 `POST`가 HTTP 409(PostgreSQL `23505`, 겹침)이면 그 표를 다시 읽고 남은 행만 한 번 더 넣는다. 그래도 409면 멈춘다.
+- 여러 쪽을 읽는 동안 다른 프로세스가 행을 더하면 이미 읽은 쪽의 앞에도 새 행이 들어갈 수 있다. 그사이 추가된 같은 행 때문에 `POST`가 HTTP 409(PostgreSQL `23505`, 겹침)이면 그 표를 다시 읽고 남은 행만 한 번 더 넣는다. 그래도 409면 멈춘다.
 - 계좌 행은 `alias`로 찾는다. 찾은 계좌의 `mode`가 기록의 `mode`와 다르면 다른 계좌의 별칭이므로 멈춘다.
 - 별칭은 1~40자이고 숫자가 여섯 자리 이상 이어지면 보내기 전에 거부한다(계좌번호를 별칭으로 넣지 않게, S79).
 
