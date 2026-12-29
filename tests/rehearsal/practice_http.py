@@ -417,7 +417,11 @@ class PracticeServer(ThreadingHTTPServer):
         except OSError:
             return
         with tls:
-            self.RequestHandlerClass(tls, client_address, self)
+            try:
+                self.RequestHandlerClass(tls, client_address, self)
+            except Exception:
+                # 클라이언트가 연결 종료를 보고 서버를 정상 종료하기 전에 오류를 기록한다.
+                self.handle_error(tls, client_address)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """상대가 끊은 것은 넘기고, 그 밖의 오류면 종류만 적고 멈춘다."""

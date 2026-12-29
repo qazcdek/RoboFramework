@@ -905,17 +905,25 @@ def test_the_server_stops_when_it_cannot_write_the_ledger(
     """
     server = start(fake_kis.FakeKis)
     add = server.server.ledger.add
+    handle_error = server.server.handle_error
+    open_tls_at_error: list[bool] = []
 
     def full(line: dict[str, Any]) -> None:
         if line["event"] == "request":
             raise OSError(28, "No space left on device")
         add(line)
 
+    def observe_error(connection: socket.socket, address: tuple[str, int]) -> None:
+        open_tls_at_error.append(isinstance(connection, ssl.SSLSocket) and connection.fileno() >= 0)
+        handle_error(connection, address)
+
     monkeypatch.setattr(server.server.ledger, "add", full)
+    monkeypatch.setattr(server.server, "handle_error", observe_error)
     with pytest.raises(KisBrokerError):
         _broker(server, tmp_path).get_balances()
+    assert open_tls_at_error == [True]
     assert server.finish() == practice_http.BROKEN
-    assert "OSError" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines() == ["kis: internal error OSError"]
 
 
 def test_a_restart_keeps_the_account_and_the_ledger(start: Callable[..., Running], tmp_path: Path) -> None:
