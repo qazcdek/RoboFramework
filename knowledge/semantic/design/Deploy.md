@@ -2261,6 +2261,7 @@ $P deploy/practice/tour.py --work <빈 폴더> --image <수집 이미지> --gpu-
 - 뿌리는 [make_root](../../../deploy/practice/seed.py#make_root)가 1초 안에 만든다. 지어낸 종목([stock](../../../deploy/practice/seed.py#stock)) 여섯의 시세, 두 계좌의 목표, 사람이 받아들이고 넣은 **뒤의** 자리다. 켜진 스위치([turn_on](../../../deploy/practice/seed.py#turn_on))도 지어낸다. 그래서 이것으로 돈 `look`과 `enter`, `auto on`은 그 줄의 증거가 아니다. 모의의 것을 잘못 붙이는 줄은 [make_paper](../../../deploy/practice/seed.py#make_paper)로 모의의 폴더를 만들고, 그 달을 굳힐 수 있는 때([PAPER_AT](../../../deploy/practice/seed.py#PAPER_AT))부터 돈다. 날은 [MONTH](../../../deploy/practice/seed.py#MONTH), [FIRST](../../../deploy/practice/seed.py#FIRST), [LAST](../../../deploy/practice/seed.py#LAST), [AT](../../../deploy/practice/seed.py#AT), 가졌던 주식의 값은 [HELD_PRICE](../../../deploy/practice/seed.py#HELD_PRICE)다.
 - 디스크가 차는 줄은 크기를 정한 메모리의 디스크(tmpfs)만 채운다. 진짜 디스크는 건드리지 않는다.
 - `approval_late`는 그날 매매 서비스가 기록한 승인 요청의 버튼을 실제로 보낸 뒤 개장으로 시계를 옮긴다. 만료로 주문하지 않는다는 안내와, 그 버튼을 만료 뒤에 눌러 봇에 전달한 가짜 텔레그램 장부 기록을 함께 확인한다.
+- `halt_app`은 승인 뒤 개장 전에 상자의 모의 한도와 실전 정지 폴더를 준 엔진 API의 `POST /v1/safety/stop`을 같은 프로세스 안에서 부른다. 두 계좌를 새로 정지했다고 답하고 별도 정지 파일이 둘 다 생겼는지 확인한다. 개장 뒤에는 회차가 `halted`이고 잠기지 않았으며 가짜 증권사의 주문·취소가 0건이어야 한다. 정지를 걸지 않는 별도 줄 `first_order_blocked`는 같은 주문 코드에서 `place_failed`와 잠금이 남는지 본다.
 - `unknown_filled`는 잔고를 읽은 뒤 주문을 조회할 때 가짜 증권사에 앱에서 체결된 주문을 넣는다. 가짜 장부의 체결 번호가 매매 결과의 기록에 없는 주문 번호와 같고, 보유 대조의 문제가 비어 있어야 그 줄을 마친다.
 - 같은 고장을 아침 앞에 낸 변형은 [broken_before_morning](../../../deploy/practice/steps.py#broken_before_morning)이다.
 
@@ -2278,7 +2279,7 @@ $P deploy/practice/tour.py --work <빈 폴더> --image <수집 이미지> --gpu-
 | `approval_late` | `calm` | 미검증. 만료 안내는 보았으나 승인 버튼을 실제로 눌렀는지 확인하지 않았다 | 86.2 |
 | `approval_paper_button` | `calm` | 같음 | 96.6 |
 | `halt_telegram` | `faults` | 같음 | 88.4 |
-| `halt_app` | `halt_app` | **다름**: 앱의 긴급 정지는 모의만 멈춘다. 실전의 회차가 그대로 돌아 주문까지 가서 `place_failed`로 잠겼다. 주문이 나가지 않은 것은 주문 상수가 거짓이어서다 | 95.7 |
+| `halt_app` | `halt_app` | **다름(수정 전)**: 당시 연습은 앱의 엔진 API에 모의 경로만 주어 모의만 멈췄다. 실전 회차는 `place_failed`로 잠겼고, 주문 상수가 주문을 막았다 | 95.7 |
 | `halt_one_unwritable` | `faults` | 같음 | 5.2 |
 | `no_permit` | `calm` | 같음 | 2.9 |
 | `paper_named_live` | `paper` | 같음 | 4.6 |

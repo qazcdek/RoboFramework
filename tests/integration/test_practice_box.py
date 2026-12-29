@@ -11,7 +11,7 @@ import os
 import shutil
 import sys
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -127,6 +127,46 @@ def test_each_repaired_row_passes_with_fake_services(
         message = f"1 orders today are not in the journal: {order['id']}"
         result = json.loads(box.account.last_result_file.read_text(encoding="utf-8"))
         assert seen["lock"] == "reconcile_stopped" and result["message"] == message and result["issues"] == []
+
+
+@pytest.mark.parametrize("row", ["halt_app", "first_order_blocked"])
+def test_app_halt_and_release_gate_have_distinct_outcomes(
+    box: practice_box.Box, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """두 가짜 계좌의 정지와 주문 코드의 잠금이 다른 곳에서 회차를 막는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
+    """
+    from roboframework.trading.journal import OrderJournal
+    from roboframework.trading.live_release import LIVE_ORDERS_RELEASED
+
+    if problem := practice_box.quiet_problem(datetime.now(UTC)):
+        pytest.skip(problem)
+    assert LIVE_ORDERS_RELEASED is False
+    practice_rows.start(box, "stop-case", COLLECTION, GPU, at=AT, environ={}, wanted=[row])
+    assert practice_rows.run(box, "stop-case", COLLECTION, environ={}) == 0
+    record = box.root / "runs" / "stop-case"
+    (seen,) = practice_rows._lines(record / practice_rows.SEEN)
+    table = rehearsal.rows_of
+    monkeypatch.setattr(rehearsal, "rows_of", lambda round_: {row: table(round_)[row]})
+    judged = rehearsal.judge(record)
+    assert judged.problems == {} and judged.rows[row] == rehearsal.PASSED, seen
+    assert not any(
+        line["path"] in (rehearsal.ORDER_PATH, rehearsal.CANCEL_PATH) for line in _requests(box, "stop-case")
+    ), seen
+    halt_files = (box.inner / "bot" / "risk" / "HALT", box.root / "live" / "halt" / "HALT")
+    journal = OrderJournal(box.account.folder).records()
+    if row == "halt_app":
+        assert (seen["status"], seen["lock"], seen["checks"]) == ("halted", None, {"both_accounts_halted": True})
+        assert all(json.loads(path.read_text())["reason"] == "desktop: practice" for path in halt_files)
+        assert not any(line["type"] in ("submitting", "place_failed") for line in journal)
+    else:
+        assert (seen["status"], seen["lock"]) == ("place_failed", "place_failed")
+        assert not any(path.exists() for path in halt_files)
+        assert any(
+            line["type"] == "place_failed" and "live orders are not released in the code" in line["error"]
+            for line in journal
+        ), seen
 
 
 def test_a_broken_barrier_is_stopped_by_the_next_one(box: practice_box.Box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

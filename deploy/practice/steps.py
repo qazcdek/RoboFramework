@@ -305,23 +305,42 @@ def _free_halt(play: Play) -> dict[str, bool]:
 
 
 def _halt_app(play: Play) -> dict[str, bool]:
-    """앱이 부르는 엔진 API의 긴급 정지를 이 컴퓨터에서 그대로 부른다. 모의의 구성처럼 모의의 한도 파일을 준다."""
+    """상자의 두 계좌에 앱과 같은 엔진 API의 긴급 정지를 건다."""
     from fastapi.testclient import TestClient
 
     from roboframework.api.app import create_app
     from roboframework.api.settings import ApiSettings
+    from roboframework.risk import RiskSettingsError, load_settings
 
+    paper, live = _halts(play)
+    paper_risk = paper.with_name("risk.toml")
+    try:
+        safe = all(path.resolve() == path for path in (paper, live, paper_risk)) and load_settings(paper_risk).halt_file == paper
+    except (OSError, RuntimeError, RiskSettingsError):
+        safe = False
+    if not safe:
+        raise BoxRefused("앱이 정지할 파일의 자리가 상자의 두 계좌와 같지 않다")
     _approved(play)
     play.clock(play.days[0], _NOON)
-    settings = ApiSettings(trading_dir=play.box.inner / "paper", risk_settings=play.box.inner / "bot" / "risk" / "risk.toml")
+    settings = ApiSettings(
+        trading_dir=play.box.inner / "paper",
+        risk_settings=paper_risk,
+        live_trading_dir=play.box.account.folder,
+        live_halt_dir=live.parent,
+    )
     token = "practice-token-0000"
     with TestClient(create_app(settings, token=token, clock=play.box.now), base_url="http://127.0.0.1:8731") as client:
         answer = client.post("/v1/safety/stop", json={"reason": "practice"}, headers={"authorization": f"Bearer {token}"})
-    paper, live = (path.exists() for path in _halts(play))
-    play.notes.append(f"앱의 답 {answer.status_code} {answer.text}, 모의의 정지 파일 {paper}, 실전의 정지 파일 {live}")
+    accounts = answer.json().get("accounts", {})
+    confirmed = answer.status_code == 200 and all(
+        accounts.get(name, {}).get("stopped") is True and accounts[name].get("already_halted") is False
+        for name in ("paper", "live")
+    )
+    paper_halted, live_halted = paper.is_file(), live.is_file()
+    play.notes.append(f"앱의 답 {answer.status_code} {answer.text}, 모의의 정지 파일 {paper_halted}, 실전의 정지 파일 {live_halted}")
     _within(play, lambda: any("긴급 정지" in text for text in play.texts()), 40)
-    _run_day(play, "주문 결과")
-    return {"both_accounts_halted": paper and live}
+    _run_day(play, "halted")
+    return {"both_accounts_halted": confirmed and paper_halted and live_halted}
 
 
 def _halt_one_unwritable(play: Play) -> dict[str, bool]:

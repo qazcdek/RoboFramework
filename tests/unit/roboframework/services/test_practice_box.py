@@ -692,6 +692,46 @@ def test_the_row_reads_the_public_live_stop_and_reports_unreadable_files(
     assert play.lock() == "unreadable"
 
 
+@pytest.mark.parametrize("wrong_halt", [False, True])
+def test_app_stop_uses_both_of_the_practice_halt_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong_halt: bool
+) -> None:
+    """두 정지 파일과 계좌별 성공을 보고, 모의의 정지 자리가 다르면 시작하기 전에 거절한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
+    """
+    box = practice_box.Box(tmp_path / "root")
+    paper = box.inner / "bot" / "risk" / "HALT"
+    live = box.root / "live" / "halt" / "HALT"
+    paper.parent.mkdir(parents=True, exist_ok=True)
+    live.parent.mkdir(parents=True, exist_ok=True)
+    (box.inner / "paper").mkdir(exist_ok=True)
+    box.account.folder.mkdir(parents=True, exist_ok=True)
+    risk = 'max_order_value = "1000000"\n'
+    if wrong_halt:
+        risk += 'halt_file = "other-HALT"\n'
+    (paper.parent / "risk.toml").write_text(risk, encoding="utf-8")
+    monkeypatch.setattr(box, "now", lambda: AT)
+    approved: list[object] = []
+    times: list[tuple] = []
+    played: list[tuple[str, ...]] = []
+    monkeypatch.setattr(practice_steps, "_approved", approved.append)
+    monkeypatch.setattr(practice_steps, "_within", lambda *args: True)
+    monkeypatch.setattr(practice_steps, "_run_day", lambda play, *words: played.append(words))
+    play = SimpleNamespace(box=box, days=[AT.date()], clock=lambda *args: times.append(args), notes=[])
+
+    if wrong_halt:
+        with pytest.raises(practice_box.BoxRefused, match="정지할 파일의 자리"):
+            practice_steps._halt_app(play)
+        assert not approved and not times and not played
+        assert not any(path.exists() for path in (paper, live, paper.with_name("other-HALT")))
+        return
+    assert practice_steps._halt_app(play) == {"both_accounts_halted": True}
+    assert approved == [play] and times == [(AT.date(), practice_steps._NOON)] and played == [("halted",)]
+    assert [json.loads(path.read_text(encoding="utf-8"))["reason"] for path in (paper, live)] == ["desktop: practice"] * 2
+    assert not box.account.live_stop_file.exists() and not paper.samefile(live)
+
+
 @pytest.mark.parametrize("case", ["accepted", "not_fired", "position_mismatch", "wrong_order", "not_filled"])
 def test_unknown_filled_requires_the_actual_order_check(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """같은 잠금 상태라도 보유 차이, 다른 주문, 체결이 없으면 통과하지 않는다.
