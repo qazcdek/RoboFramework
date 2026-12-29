@@ -6,6 +6,7 @@
 import json
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from itertools import pairwise
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+import roboframework.collector.realtime as realtime_collector
 from roboframework.collector import (
     IntradayWatcher,
     RealtimeQuoteCollector,
@@ -387,6 +389,134 @@ def test_collector_waits_for_the_open_flushes_and_merges_at_1540(setup: Setup) -
     # 끊을 때 등록을 거둔다. 세션은 닫지 않는다.
     assert live.subscriptions == [] and paper.subscriptions == []
     assert live.closed == 0
+
+
+@pytest.mark.parametrize("with_paper", [False, True])
+def test_receive_window_separates_asymmetric_backlog_from_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, with_paper: bool
+) -> None:
+    """느린 모의 소켓을 기다릴 때 쌓이는 실전 지연과 디스크 쓰기 시간을 따로 보인다.
+
+    @doc: knowledge/semantic/design/Data.md#136-수집기
+    """
+    start, stop = at(15, 39, 30), at(15, 40)
+    clock = Clock(start)
+    write_time = 0.0
+    monkeypatch.setattr(
+        realtime_collector, "_monotonic", lambda: (clock.now - start).total_seconds() + write_time
+    )
+
+    class PacedSocket:
+        def __init__(self, environment: KisEnvironment) -> None:
+            self.interval = timedelta(seconds=0.25 if environment is LIVE else 5)
+            self.symbol = "000001" if environment is LIVE else "000002"
+            self.next_at = start
+
+        def send_text(self, text: str) -> None:
+            pass
+
+        def receive_text(self, timeout: float) -> str | None:
+            deadline = clock.now + timedelta(seconds=timeout)
+            if self.next_at >= stop or self.next_at > deadline:
+                clock.now = deadline
+                return None
+            event_at = self.next_at
+            clock.now = max(clock.now, event_at)
+            self.next_at += self.interval
+            values = ["0"] * 34
+            values[:4] = [self.symbol, f"{event_at:%H%M%S}", "100", "2"]
+            values[21], values[33] = "1", f"{event_at:%Y%m%d}"
+            return "0|H0STCNT0|001|" + "^".join(values)
+
+        def close(self) -> None:
+            pass
+
+    def make(*, environment: KisEnvironment, connect: Callable[..., Any]) -> KisRealtimeClient:
+        return KisRealtimeClient(
+            app_key="fake-app-key",
+            app_secret="fake-app-secret",
+            environment=environment,
+            http=lambda _: HttpResponse(status=200, body=b'{"approval_key":"fake-approval-key"}'),
+            connect=connect,
+            clock=clock,
+            monotonic=lambda: (clock.now - start).total_seconds(),
+            sleep=clock.sleep,
+        )
+
+    sessions = RealtimeSessions(
+        environments=(LIVE, PAPER) if with_paper else (LIVE,),
+        make_client=make,
+        connect=lambda url: PacedSocket(PAPER if "31000" in url else LIVE),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    collector = RealtimeQuoteCollector(
+        sessions=sessions, data_dir=tmp_path, clock=clock, flush_every=timedelta(seconds=12)
+    )
+    append = collector._store.append
+    write = collector._log.write
+
+    def append_with_time(*args: Any) -> int:
+        nonlocal write_time
+        write_time += 0.03
+        return append(*args)
+
+    def write_with_time(*args: Any) -> None:
+        nonlocal write_time
+        write_time += 0.02
+        write(*args)
+
+    monkeypatch.setattr(collector._store, "append", append_with_time)
+    monkeypatch.setattr(collector._log, "write", write_with_time)
+    with caplog.at_level("INFO", logger=realtime_collector.__name__):
+        record = collector.collect_day(holdings=["000001", "000002"], live_reserved=37)
+
+    prefix = "realtime receive window "
+    messages = [message for message in caplog.messages if message.startswith(prefix)]
+    assert len(messages) == 3
+    assert not any(word in message for message in messages for word in ("000001", "000002", "fake-", "H0STCNT0"))
+    windows = [json.loads(message.removeprefix(prefix)) for message in messages]
+    assert sum(window["stored_rows"] for window in windows) == record.rows["trade"]
+    assert [window["storage_ms"] for window in windows] == [50.0, 50.0, 30.0]
+    assert [window["started_at"] for window in windows[1:]] == [window["ended_at"] for window in windows[:-1]]
+    live = [window["sessions"]["LIVE"] for window in windows]
+    assert sum(item["text_messages"] for item in live) == (61 if with_paper else 120)
+    assert [item["event_age"]["trade"]["count"] for item in live] == [item["text_messages"] for item in live]
+    ages = [item["event_age"]["trade"]["max_ms"] for item in live]
+    if with_paper:
+        assert ages[0] < ages[1] < ages[2] and ages[2] >= 14_000
+        assert live[-1]["socket_read"] == {"count": 12, "mean_ms": 0.0, "max_ms": 0.0}
+        paper = [window["sessions"]["PAPER"] for window in windows]
+        assert sum(item["text_messages"] for item in paper) == 6
+        assert max(item["event_age"]["trade"]["max_ms"] for item in paper) == 0
+        assert all(item["empty_reads"] > 0 and item["socket_read"]["max_ms"] == 500 for item in paper)
+    else:
+        assert max(ages) == 750  # 거래소 시각은 초까지 들어온다.
+        assert all("PAPER" not in window["sessions"] for window in windows)
+
+
+@pytest.mark.parametrize("bad_at", [None, at(15, 39).replace(tzinfo=None)])
+def test_a_bad_event_time_does_not_stop_receiving_or_count_as_lag(
+    setup: Setup, caplog: pytest.LogCaptureFixture, bad_at: object
+) -> None:
+    """시각이 잘못된 시세는 이전과 같이 무효로 세고 다음 체결을 저장한다.
+
+    @doc: knowledge/semantic/design/Data.md#136-수집기
+    """
+    setup.clock.now = at(15, 39, 56)
+    live = setup.clients[LIVE]
+    live.step = timedelta(seconds=1)
+    valid = trade("000001", at(15, 39, 59))
+    live.script.extend([(replace(valid, at=bad_at),), (valid,)])
+    with caplog.at_level("INFO", logger=realtime_collector.__name__):
+        record = setup.collector.collect_day(holdings=["000001"])
+    assert record.errors == {"invalid": 1}
+    assert record.rows == {"trade": 1}
+    assert [item.at for item in RealtimeStore(setup.root).read_trades(KR, DAY)] == [valid.at]
+    prefix = "realtime receive window "
+    (message,) = (item for item in caplog.messages if item.startswith(prefix))
+    age = json.loads(message.removeprefix(prefix))["sessions"]["LIVE"]["event_age"]["trade"]
+    assert age == {"count": 1, "mean_ms": 0.0, "max_ms": 0.0}
 
 
 def test_collector_after_1540_does_nothing(setup: Setup) -> None:
