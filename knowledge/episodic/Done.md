@@ -3,6 +3,165 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I110 텔레그램 모의·실전 보유 종목을 이름으로 보기
+
+- 시작일: 2026-12-29
+- 완료일: 2026-12-29
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 모의와 실전의 저장된 보유에서 종목명과 수량을 표시하고 가짜 계좌로 검증한다.
+
+### 진행 기록
+- 2026-12-29: 작업을 시작했다.
+- 2026-12-29: 가짜 모의·실전 조회에서 종목명, 코드 대체, 한국 시각, 쪽 나누기와 계좌 경계를 검증했다. 독립 평가에서 종목 마스터가 없을 때 기본 구성이 계속 뜨도록 선택 덧붙임으로 분리했고, 손상된 압축 자료는 종목명 조회에서 건너뛰도록 보완했다.
+- 2026-12-29: 실전 봇에는 조회 시각과 보유 코드·수량만 주는 파일 교환을 확인했다. 실전 주문 잠금은 유지한다. 운영 적용 범위는 별도 승인을 받는다.
+- 2026-12-29: 완료 절차의 `facts` 절차: 종목명 조회와 실전 파일 교환의 경계를 정본에 기록했다. 새 사실 항목은 추가하지 않았다.
+- 2026-12-29: 완료 절차의 정본 병합: Deploy.md 14.1·14.4·14.9 및 Connectors.md 8.3에 명령, 선택 마운트, 두 계좌의 조회 범위를 반영했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- 텔레그램 명령 파서, 서비스, 실전 보유 조회 파일, 매매 고리와 종목명 읽기
+- 종목 마스터 Compose 덧붙임, 단위·구성 시험, 설계 및 인수인계 문서
+
+### 결과
+- 모의·실전 포트폴리오에 저장된 종목명과 수량을 표시하고 이름 미등록 종목은 코드로 표시한다. 운영 적용은 별도 승인 뒤 진행한다.
+- 자동 포인터 검토가 가리킨 Connectors.md 8.3과 Deploy.md 13.3·13.5.1·13.15를 구현과 대조했다. 매매 고리의 조회 게시와 손상된 마스터의 대체 동작을 설계에 덧붙였다.
+
+### 검증
+- ProjInit 문서·포인터·작업·훅 검사, 전체 Python 및 데스크톱 테스트·타입 검사, 관련 단위 시험 796개와 종목명 Compose 구성 시험 1개 통과. 가짜 실전 장부의 게시·조회와 계좌 간 분리를 독립 평가에서 확인했다.
+
+
+## I108 실전 텔레그램 정지와 해제를 목업으로 표시하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 실전 전용 이름에 준비 중이라는 목업 답만 둔다. 가짜 텔레그램과 임시 계좌로 두 상태가 보존되는지 확인하고 실제 동작은 구현하지 않는다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 가짜 계좌에서 두 명령이 준비 중이라고 답할 뿐이며 실전·모의 정지 파일을 건드리지 않는 것을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 목업의 범위를 정본 설계에 적었다. 별도 사실은 추가하지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 14.4와 Connectors.md 8.3에 목업과 기능의 경계를 적었다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `tests/unit/roboframework/services/test_telegram_live.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 실전 전용 정지·해제의 안내 목업만 마련했다. 어떤 계좌의 상태도 바꾸지 않으며 실제 동작 구현은 이후로 남겼다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다
+
+### 검증
+- 가짜 텔레그램과 임시 모의·실전 정지 파일을 사용한 관련 시험 392개 통과.
+
+
+## I107 텔레그램에서 모의 계좌만 긴급 정지하거나 풀기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령), [위험 관리 명령](../semantic/design/EngineRisk.md#52-명령)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 모의 전용 명령을 추가하고 기존 전체 긴급 정지를 보존한다. 가짜 텔레그램과 모의·실전 정지 파일을 사용해 계좌 분리와 잘못된 구성의 거절을 확인한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 모의 전용 명령에서 실전 한도 오배선, 외부 정지 경로, 같은 정지 파일을 거절하도록 했다. 같은 수신 묶음에서는 뒤에 온 긴급 정지가 앞선 해제로 풀리지 않는 것을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 명령의 범위와 분리 조건은 정본 설계에 적었다. 별도 사실은 추가하지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 14.4·14.6.2·14.10, Connectors.md 8.3, EngineRisk.md 5.2를 갱신했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `src/roboframework/services/telegram_live.py`, `src/roboframework/services/halt_place.py`, `src/roboframework/risk/cli.py`, `src/roboframework/risk/emergency.py`
+- `tests/unit/roboframework/services/test_telegram_live.py`, `tests/unit/roboframework/services/test_telegram_feedback.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`, `knowledge/semantic/design/EngineRisk.md`
+
+### 결과
+- 모의 계좌만 정지·해제하는 텔레그램 명령을 추가하고, 기존 전체 정지와 계좌 분리 안전장치를 보존했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1410-정지-파일의-자리 ↔ src/roboframework/services/halt_place.py#halt_file_of: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1467-시험 ↔ tests/unit/roboframework/services/test_telegram_feedback.py#test_halt_runs_before_buttons: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만 ↔ tests/unit/roboframework/services/test_telegram_live.py#World: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineRisk.md#52-명령 ↔ src/roboframework/risk/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- 가짜 모의·실전 계좌 및 정지·해제 순서 회귀를 포함해 관련 시험 639개 통과, 2개 건너뜀. Python 전체와 데스크톱 검증 명령 통과.
+
+
+## I104 텔레그램에서 모의 계좌 보유 종목을 조회하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: [텔레그램 명령](../semantic/design/Deploy.md#144-명령), [계좌 상태](../semantic/design/EngineApi.md#22-get-v1account)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- `/paper_portfolio`로 최근 모의 계좌 스냅샷의 보유 종목과 수량을 조회한다. 조회 기준 시각을 밝히고 긴 목록은 페이지로 나눈다. `/paper_fills`로 모의 체결을 갱신하며 먼저 안내한 `/fills`도 같은 명령으로 받는다. 가짜 텔레그램과 지어낸 장부로 요청부터 답까지 확인한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 가짜 장부를 읽기 전용으로 사용하는 수집 이미지에서 모의 보유 종목과 한국 시각 기준을 확인했다. 텔레그램 연결과 서비스 단위 시험으로 쪽 이동, 빈 계좌, 실전 계좌 거절 및 체결 명령 별칭을 확인했다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 명령의 접두어와 동작을 배포 및 텔레그램 연결 설계에 기록해 사실 목록에는 따로 올리지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md 텔레그램 명령과 Connectors.md 명령 받기에 반영했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/telegram_service.py`, `src/roboframework/services/trading.py`, `tests/unit/roboframework/notify/test_telegram.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 텔레그램 /paper_portfolio에서 마지막 모의 계좌 조회의 종목 코드와 수량을 한국 시각과 함께 20종목씩 보여준다. /paper_fills와 기존 /fills는 같은 체결 갱신으로 연결한다. 가짜 장부로 검증했으며 운영 반영 승인은 별도다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- Claude 작업을 제외한 사본에서 회귀 시험 667개 통과. 네트워크 없는 수집 이미지에서 가짜 장부를 읽고 원본이 보존되는 것을 확인.
+
+
+## I103 모의 체결을 주문 완료 30분 뒤와 텔레그램 요청에 갱신하기
+
+- 시작일: 2026-12-28
+- 완료일: 2026-12-28
+- 근거 문서: knowledge/semantic/design/Deploy.md 13.8
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 모의 주문 완료 30분 뒤에 기존 체결 기록 명령을 한 번 부른다. 허락된 텔레그램 대화의 `/fills` 요청은 별도로 받고, 주문 흐름과 장 마감 단계는 보존한다.
+
+### 진행 기록
+- 2026-12-28: 작업을 시작했다.
+- 2026-12-28: 주문 접수 때 저장한 상태와 개별 체결을 내는 장부가 따로 있고, 체결은 지금 장 마감 뒤에만 장부에 적는 것을 확인했다. 사용자 요청에 따라 주문 완료 30분 뒤의 자동 조회와 텔레그램 수동 조회를 함께 맡겼다. 기존 관련 시험 270개가 통과했다.
+- 2026-12-28: 가짜 증권사의 부분 체결 및 전체 체결을 서비스에서 기존 체결 기록기에 넘겼다. 앱이 읽는 체결 수량과 평균가를 확인했다. 같은 응답의 재조회에는 중복 기록이 없고, 재시작 뒤 자동 시도가 중복되지 않았다.
+- 2026-12-28: 완료 절차의 `facts` 절차: 이번 동작은 매매 및 텔레그램 설계에 기록해 사실 목록에는 따로 올리지 않았다.
+- 2026-12-28: 완료 절차의 정본 병합: Deploy.md의 하루 차례·상태 파일·투자 이력·텔레그램 명령과 Connectors.md의 받기에 반영했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `src/roboframework/notify/telegram.py`, `src/roboframework/services/trading.py`, `src/roboframework/services/telegram_folder.py`, `src/roboframework/services/telegram_service.py`, `tests/unit/roboframework/notify/test_telegram.py`, `tests/unit/roboframework/services/test_trading_service.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Connectors.md`
+
+### 결과
+- 모의 주문 완료 30분 뒤 한 번, 또는 텔레그램 /fills 접수 때 증권사가 확인한 새 체결을 기록한다. 주문 접수 원본은 보관하고 앱이 읽는 체결 수량과 평균가를 갱신한다. 가짜 서비스로 검증했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#83-받기 ↔ src/roboframework/notify/telegram.py#Command: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#143-텔레그램-폴더 ↔ src/roboframework/services/telegram_folder.py#TelegramFolder: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#71-단위-테스트 ↔ tests/unit/roboframework/services/test_trading_service.py#FakeCommands: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- 격리된 사본 Python 11,705개 통과·123개 건너뜀. 데스크톱 621개와 타입 검사, ProjInit 스테이징 검사 8개 통과.
+
+
 ## I91 Mac에서 가짜 서버를 닫는 시험 13건이 실패함: `test_gemini.py`와 `test_http.py`의 `DripServer.close`가 듣는 소켓에 `shutdown`을 불러 `OSError: [Errno 57]`가 난다. 두 운영체제에서 기다리는 스레드를 깨우고 끝나게 한다(앱 담당이 PR #9에서 알림)
 
 - 시작일: 2026-12-27

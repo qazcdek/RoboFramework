@@ -20,12 +20,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from roboframework import get_version
 from roboframework.api import reading
+from roboframework.api.account_stops import AccountStops
 from roboframework.api.auth import AuthRoutes
 from roboframework.api.auto_trading import AutoTradingRoutes
 from roboframework.api.docker_cleanup import DockerCleanupRoutes
 from roboframework.api.engine_check import EngineCheckRoutes
 from roboframework.api.fill_compare import FillCompareRoutes
 from roboframework.api.keys import KeyRoutes
+from roboframework.api.live_accounts import LiveAccountView
 from roboframework.api.agents import AgentRoutes
 from roboframework.api.models import ModelRoutes
 from roboframework.api.settings import ApiSettings
@@ -47,13 +49,17 @@ _ERROR_CODES = {400: "bad_request", 401: "unauthorized", 404: "not_found", 405: 
 
 
 class _ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(self, status: int, code: str, message: str, *, account: str | None = None) -> None:
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+        self.account = account
 
 
-def _error(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+def _error(status: int, code: str, message: str, account: str | None = None) -> JSONResponse:
+    content: dict[str, Any] = {"error": {"code": code, "message": message}}
+    if account is not None:
+        content["account"] = account
+    return JSONResponse(status_code=status, content=content)
 
 
 class _TokenCheck:
@@ -74,6 +80,9 @@ class _TokenCheck:
         given = request.headers.get("authorization", "").encode()
         if not hmac.compare_digest(given, self._expected):
             await _error(401, "unauthorized", "missing or wrong token")(scope, receive, send)
+            return
+        if request.url.path.startswith("/v1/") and not request.url.path.startswith("/v1/accounts/") and "account" in request.query_params:
+            await _error(400, "bad_request", "select the account in the path")(scope, receive, send)
             return
         started = False
 
@@ -114,13 +123,15 @@ def create_app(
     now = clock or (lambda: datetime.now(UTC))
     expected = f"Bearer {token}".encode()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    live = LiveAccountView(settings)
+    stops = AccountStops(live, now)
 
     # 순수 ASGI 미들웨어다. BaseHTTPMiddleware는 경로가 연결이 끊긴 것을 알 수 없게 만든다(모델 관리의 자식 끝내기).
     app.add_middleware(_TokenCheck, expected=expected)
 
     @app.exception_handler(_ApiError)
     async def api_error(request: Request, error: _ApiError) -> JSONResponse:
-        return _error(error.status, error.code, error.message)
+        return _error(error.status, error.code, error.message, error.account)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
@@ -141,64 +152,105 @@ def create_app(
             cache["day"] = today
         return cache["names"]
 
-    def journal() -> tuple[list[dict[str, Any]] | None, str | None]:
+    def journal(mode: str | None) -> tuple[list[dict[str, Any]] | None, str | None]:
+        if mode == "live":
+            require_live(mode)
+            return live.journal()
         try:
             return reading.read_journal(settings.trading_dir), None
         except reading.BrokenData as error:
             return None, str(error)
+
+    def require_live(mode: str, *, trading: bool = True) -> None:
+        if settings.has_live_settings and (not trading or settings.live_trading_dir is not None):
+            return
+        raise _ApiError(503, "account_not_configured", "ROBOFRAMEWORK_LIVE_TRADING_DIR is not set", account=mode)
+
+    @app.get("/v1/accounts")
+    def accounts() -> dict[str, Any]:
+        return live.listing()
 
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "api_version": API_VERSION, "engine_version": get_version(), "time": now().isoformat()}
 
     @app.get("/v1/account")
-    def account() -> dict[str, Any]:
-        records, problem = journal()
+    @app.get("/v1/accounts/{account}/balance")
+    def account(request: Request) -> dict[str, Any]:
+        mode = _account_name(request)
+        records, problem = journal(mode)
         if records is None:
-            return {**reading.empty_account(), "status": "broken", "problem": problem}
+            return _scoped({**reading.empty_account(), "status": "broken", "problem": problem}, mode)
         try:
-            return reading.account(records, settings.data_dir, now(), names())
+            return _scoped(reading.account(records, settings.data_dir, now(), names()), mode)
         except reading.BrokenData as error:
-            return {**reading.empty_account(), "status": "broken", "problem": str(error)}
+            problem = "the live balance cannot be read" if mode == "live" else str(error)
+            return _scoped({**reading.empty_account(), "status": "broken", "problem": problem}, mode)
 
     @app.get("/v1/targets/latest")
-    def targets_latest() -> dict[str, Any]:
-        return reading.targets_latest(settings.targets_dir, names())
+    @app.get("/v1/accounts/{account}/targets/latest")
+    def targets_latest(request: Request) -> dict[str, Any]:
+        mode = _account_name(request)
+        if mode == "live":
+            require_live(mode)
+            return _scoped(live.targets(names()), mode)
+        return _scoped(reading.targets_latest(settings.targets_dir, names()), mode)
 
     @app.get("/v1/orders")
+    @app.get("/v1/accounts/{account}/orders")
     def orders(request: Request) -> dict[str, Any]:
-        start, end = _period(request, now(), 30)
-        records, problem = journal()
+        mode = _account_name(request)
+        start, end = _period(request, now(), 30, mode)
+        records, problem = journal(mode)
         empty = {"status": "broken", "as_of": None, "problem": problem, "from": start.isoformat(),
                  "to": end.isoformat(), "orders": []}
         if records is None:
-            return empty
+            return _scoped(empty, mode)
         try:
-            return reading.orders(records, start, end, names())
+            return _scoped(reading.orders(records, start, end, names()), mode)
         except reading.BrokenData as error:
-            return {**empty, "problem": str(error)}
+            problem = "the live orders cannot be read" if mode == "live" else str(error)
+            return _scoped({**empty, "problem": problem}, mode)
 
     @app.get("/v1/history")
+    @app.get("/v1/accounts/{account}/history")
     def history(request: Request) -> dict[str, Any]:
-        start, end = _period(request, now(), 90)
-        records, problem = journal()
+        mode = _account_name(request)
+        start, end = _period(request, now(), 90, mode)
+        records, problem = journal(mode)
         empty = {"status": "broken", "as_of": None, "problem": problem, "from": start.isoformat(),
                  "to": end.isoformat(), "baseline_equity": None, "days": [], "transfers": []}
         if records is None:
-            return empty
+            return _scoped(empty, mode)
         try:
-            return reading.history(records, start, end)
+            return _scoped(reading.history(records, start, end), mode)
         except reading.BrokenData as error:
-            return {**empty, "problem": str(error)}
+            problem = "the live history cannot be read" if mode == "live" else str(error)
+            return _scoped({**empty, "problem": problem}, mode)
 
     @app.get("/v1/safety")
-    def safety() -> dict[str, Any]:
-        records, problem = journal()
-        return reading.safety(settings.risk_settings, records, now(), problem)
+    @app.get("/v1/accounts/{account}/safety")
+    def safety(request: Request) -> dict[str, Any]:
+        mode = _account_name(request)
+        if mode == "live":
+            require_live(mode, trading=False)
+            return _scoped(live.safety(now()), mode)
+        records, problem = journal(mode)
+        return _scoped(reading.safety(settings.risk_settings, records, now(), problem), mode)
+
+    @app.get("/v1/accounts/{account}/today")
+    def today(request: Request) -> dict[str, Any]:
+        mode = _account_name(request)
+        if mode != "live":
+            raise _ApiError(404, "not_found", "today is available for the live account")
+        require_live(mode, trading=False)
+        return _scoped(live.today(now()), mode)
 
     @app.post("/v1/safety/stop")
-    async def stop(request: Request) -> dict[str, Any]:
+    async def stop(request: Request) -> Any:
         reason = await _reason(request)
+        if settings.has_live_settings:
+            return await stops.run(reason)
         if settings.risk_settings is None:
             raise _ApiError(
                 500,
@@ -253,14 +305,29 @@ def create_app(
     return app
 
 
-def _period(request: Request, now: datetime, default_days: int) -> tuple[date, date]:
+def _account_name(request: Request) -> str | None:
+    account = request.path_params.get("account")
+    if account is not None and account not in ("paper", "live"):
+        raise _ApiError(404, "unknown_account", "unknown account")
+    return account
+
+
+def _scoped(body: dict[str, Any], mode: str | None) -> dict[str, Any]:
+    return body if mode is None else {**body, "account": mode}
+
+
+def _period(request: Request, now: datetime, default_days: int, account: str | None = None) -> tuple[date, date]:
     today = now.astimezone(_SEOUL).date()
-    end = _date(request.query_params.get("to"), "to") or today
-    start = _date(request.query_params.get("from"), "from") or end - timedelta(days=default_days)
+    try:
+        end = _date(request.query_params.get("to"), "to") or today
+        start = _date(request.query_params.get("from"), "from") or end - timedelta(days=default_days)
+    except _ApiError as error:
+        error.account = account
+        raise
     if start > end:
-        raise _ApiError(400, "bad_request", "from must not be later than to")
+        raise _ApiError(400, "bad_request", "from must not be later than to", account=account)
     if (end - start).days > _MAX_RANGE_DAYS:
-        raise _ApiError(400, "bad_request", f"the period must be at most {_MAX_RANGE_DAYS} days")
+        raise _ApiError(400, "bad_request", f"the period must be at most {_MAX_RANGE_DAYS} days", account=account)
     return start, end
 
 

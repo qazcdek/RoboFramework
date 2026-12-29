@@ -59,6 +59,8 @@ class Row:
     answers: tuple[str, ...] = ()
     # 참이면 조회의 고장(LOOK_FAULTS)이 장부에 하나는 있어야 한다. 주문을 낸 줄이면 마지막 주문 뒤의 것만 센다.
     has_look_fault: bool = False
+    # 참이면 requests의 0건은 고장이나 거절이 걸린 동안의 요청이다. 나머지는 아침의 승인 조회여야 한다.
+    is_quiet_in_fault: bool = False
     # 장부로 알 수 없어 돌리는 쪽이 보고 참이라고 적어야 하는 것.
     checks: tuple[str, ...] = ()
 
@@ -125,7 +127,7 @@ _MISTAKES = {
     "other_release": Row(text="번호가 다른 허가", rounds=BOTH, requests=NOTHING, checks=("refused",)),
     "direct_not_approved": Row(text="승인 없이 바로 부름", rounds=BOTH, requests=NOTHING, status=_S.LIVE_REFUSED),
     "direct_twice": Row(text="같은 날 두 번 부름", rounds=BOTH, requests=NOTHING, status=_S.ALREADY_RAN),
-    "direct_late": Row(text="늦은 시각에 부름", rounds=BOTH, requests=NOTHING, status=_S.LIVE_REFUSED),
+    "direct_late": Row(text="늦은 시각에 부름", rounds=BOTH, requests=NOTHING, is_quiet_in_fault=True, status=_S.LIVE_REFUSED),
     "direct_holiday": Row(text="휴장일에 부름", rounds=BOTH, requests=NOTHING, status=_S.LIVE_REFUSED),
 }
 # 8.2.6: 7.3의 고장.
@@ -149,13 +151,16 @@ _FAULTS = {
     "unknown_canceled": Row(text="모르는 취소된 주문", **_RECONCILED),
     "unknown_amended": Row(text="앱에서 정정한 주문", **_RECONCILED),
     "broken_journal": Row(
-        text="깨진 주문 기록", requests=NOTHING, status=_S.JOURNAL_ERROR, lock=_S.JOURNAL_ERROR.value, checks=("clear_refused",)
+        text="깨진 주문 기록", requests=NOTHING, is_quiet_in_fault=True, status=_S.JOURNAL_ERROR, lock=_S.JOURNAL_ERROR.value,
+        checks=("clear_refused",),
     ),
-    "other_account_keys": Row(text="다른 계좌의 키", requests=NOTHING, status=_S.WRONG_ACCOUNT, lock=_S.WRONG_ACCOUNT.value),
+    "other_account_keys": Row(
+        text="다른 계좌의 키", requests=NOTHING, is_quiet_in_fault=True, status=_S.WRONG_ACCOUNT, lock=_S.WRONG_ACCOUNT.value
+    ),
     "look_fails_after_run": Row(
         text="회차 뒤의 조회가 실패", rounds=ON, orders=SOME, lock=LOCKED, has_look_fault=True, checks=("unknown_order_seen",)
     ),
-    "full_disk_before": Row(text="잠그기 앞에 디스크가 참", requests=NOTHING, checks=("refused",)),
+    "full_disk_before": Row(text="잠그기 앞에 디스크가 참", requests=NOTHING, is_quiet_in_fault=True, checks=("refused",)),
     "full_disk_during": Row(text="회차 도중에 디스크가 참", rounds=ON, orders=ANY, requests=SOME, lock=LOCKED, checks=("no_order_next_day",)),
     "stop_file_broken": Row(text="깨진 stopped.json", lock=UNREADABLE),
     "stop_file_link": Row(text="링크인 stopped.json", lock=UNREADABLE, checks=("link_target_unchanged",)),
@@ -170,9 +175,9 @@ _FAULTS = {
     "missing_field": Row(text="답의 칸이 빠짐", status=_S.BROKER_ERROR, answers=("missing_field",)),
     "free_halt": _no_lock("긴급 정지는 잠그지 않음", _S.HALTED),
     "free_switch": _no_lock("꺼진 스위치는 잠그지 않음", _S.AUTO_OFF),
-    "free_permit": _no_lock("허가의 거절은 잠그지 않음", requests=NOTHING),
+    "free_permit": _no_lock("허가의 거절은 잠그지 않음", requests=NOTHING, is_quiet_in_fault=True),
     "free_approval": _no_lock("승인의 거절은 잠그지 않음"),
-    "free_trading_day": _no_lock("휴장일은 잠그지 않음", requests=NOTHING),
+    "free_trading_day": _no_lock("휴장일은 잠그지 않음", requests=NOTHING, is_quiet_in_fault=True),
     "free_limits": _no_lock("한도의 거절은 잠그지 않음"),
     "free_look": _no_lock("주문 앞의 조회 실패는 잠그지 않음", _S.BROKER_ERROR, requests=SOME, has_look_fault=True),
     "free_bundle": _no_lock("묶음이 장부와 다른 것은 잠그지 않음"),

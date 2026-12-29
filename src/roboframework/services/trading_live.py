@@ -467,7 +467,9 @@ def approval_text(
         if order.approved
     ]
     shown = changed_day if changed_day is not None and 1 <= changed_day <= ASK_DAYS_AFTER_CHANGE else None
-    return live_approval(day, expires_at, orders, changed_day=shown)
+    cash = getattr(preview, "cash_warning", None)
+    warnings = (cash,) if cash is not None else ()
+    return live_approval(day, expires_at, orders, changed_day=shown, warnings=warnings)
 
 
 def write_request(

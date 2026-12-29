@@ -128,7 +128,7 @@ def _document_line(name: str) -> str:
     lock = {None: "", "free": "잠기지 않음", "locked": "무엇이든 잠김"}.get(row.lock, f"`{row.lock}`")
     cells = (
         f"`{name}`", row.text + (f" (답 {', '.join(faults)})" if faults else ""),
-        ", ".join("가" if item is Round.OFF else "나" for item in row.rounds), count(row.requests), orders,
+        ", ".join("가" if item is Round.OFF else "나" for item in row.rounds), "고장 중 " * row.is_quiet_in_fault + count(row.requests), orders,
         f"`{row.status.value}`" if row.status else "", lock, ", ".join(f"`{check}`" for check in row.checks),
     )  # fmt: skip
     return "|" + "|".join(f" {cell} " if cell else " " for cell in cells) + "|"
@@ -204,6 +204,58 @@ def test_a_wrong_result_does_not_pass(make, name: str, tmp_path: Path) -> None:
     assert rehearsal_answer(tmp_path / "runs", PermitLevel.READ, 1).problem
 
 
+MORNING = datetime(2027, 1, 3, 23, 30, tzinfo=UTC).isoformat()  # 서울 08:30
+QUIET = ("direct_late", "other_account_keys", "full_disk_before", "broken_journal", "free_permit", "free_trading_day")
+TOKEN = "/oauth2/tokenP"
+
+
+def _quiet(make, row: str, requests: list[dict[str, object]], start: int, end: int) -> rehearsal.Verdict:
+    """앞 줄들의 요청 뒤로 start와 end번째 사이가 고장인 줄."""
+    found = make()
+    found.requests[row] = requests
+    before = sum(len(found.requests[item["row"]]) for item in found.rows[: found.rows.index(found.row(row))])
+    found.row(row).update(fault_from=before + start, fault_until=before + end)
+    return judge(found.write())
+
+
+@pytest.mark.parametrize("row", QUIET)
+def test_the_morning_looks_are_counted_apart(make, row: str) -> None:
+    """고장이 걸린 동안의 요청이 0건이면 앞뒤 아침의 승인 조회가 있어도 지난다. 고장 중의 것은 아침이어도 하나면 막힌다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#829-연습의-판정과-도구의-코드
+    """
+    looks = [
+        _request(TOKEN, at=MORNING),
+        _request(at=MORNING),
+        _request("/uapi/domestic-stock/v1/trading/inquire-psbl-order", at=MORNING, method="GET"),
+        _request("/uapi/domestic-stock/v1/trading/inquire-daily-ccld", at=MORNING, method="GET"),
+    ]
+    assert {name for name, item in ROWS.items() if item.is_quiet_in_fault} == set(QUIET)
+    for start in (0, 1, len(looks)):
+        assert _quiet(make, row, looks, start, start).is_passed
+    for start, end in ((0, 1), (1, 2), (2, 3), (0, 3)):
+        assert list(_quiet(make, row, looks, start, end).problems) == [row]
+    unmarked = make()
+    unmarked.requests[row] = looks
+    assert list(judge(unmarked.write()).problems) == [row]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"at": "2027-01-04T09:00:00+09:00"}, {"at": "2027-01-04T06:59:59+09:00"}, {"path": ORDER}, {"path": CANCEL},
+     {"path": "/uapi/other", "method": "GET"}, {"path": "/uapi/domestic-stock/v1/quotations/chk-holiday", "method": "GET"},
+     {"path": TOKEN, "method": "GET"}, {"path": TOKEN, "answer": "token_refused"}, {"method": "POST"},
+     {"same_key": False}, {"same_account": False}, {"answer": "unexpected"}, {"answer": "page_cut"}, {"answer": "other_account"}],
+)  # fmt: skip
+def test_other_requests_outside_the_fault_do_not_pass(make, extra: dict[str, object]) -> None:
+    """고장 밖이어도 아침이 아닌 조회, 보내기, 지어낸 것이 아닌 키의 요청은 놓치지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#829-연습의-판정과-도구의-코드
+    """
+    at = {} if not extra else {"at": MORNING}
+    assert list(_quiet(make, "direct_late", [_request(**at | extra)], 0, 0).problems) == ["direct_late"]
+
+
 def _drop(name: str) -> Callable[[_Round], None]:
     return lambda found: found.rows.remove(found.row(name))
 
@@ -221,6 +273,10 @@ NOT_WHOLE: dict[str, Callable[[_Round], None]] = {
     "requests before as a word": lambda found: found.rows[0].update(requests_before="0"),
     "requests before as yes": lambda found: found.rows[0].update(requests_before=False),
     "more requests than there are": lambda found: found.rows[-1].update(last_request=999),
+    "a fault in another row": _set("prepare", fault_from=0, fault_until=0),
+    "half of a fault": _set("direct_late", fault_from=0),
+    "a fault before the row": _set("direct_late", fault_from=0, fault_until=999),
+    "a fault as a word": _set("direct_late", fault_from="0", fault_until="0"),
     "a count as a word": lambda found: found.rows[-1].update(last_request="1"),
     "an unknown status": _set("look", status="fine"),
     "a lock that is no name": _set("look", lock=True),

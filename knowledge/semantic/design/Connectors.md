@@ -836,12 +836,13 @@ python fake_telegram.py (같은 인자) --port 443
 
 | `event` | 다른 칸 |
 | --- | --- |
-| `request` | `seq`, `method`, `path`, `tr_id`, `call`(아래의 이름), `key`·`token`·`account`(`match`, `other`, `absent` 등 같은지만), `page`, `order`(종목, 매수·매도, 시장가·지정가, 수량, 가격, 받았으면 `order_id`와 `result`), 텔레그램은 `message`(글, 버튼, 번호)와 `updates`, `answer`(`kind`, `status`, `code`, `applied`), `faults`(이번에 낸 고장의 이름), 모르는 요청이면 `unexpected` |
+| `request` | `seq`, `method`, `path`, `tr_id`, `call`(아래의 이름), `key`·`token`·`account`(`match`, `other`, `absent` 등 같은지만), `page`, `order`(종목, 매수·매도, 시장가·지정가, 수량, 가격, 받았으면 `order_id`와 `result`), 텔레그램은 `message`(글, 버튼, 번호), `updates`, `presses`, `answer`(`kind`, `status`, `code`, `applied`), `faults`(이번에 낸 고장의 이름), 모르는 요청이면 `unexpected` |
 | `change` | 시작할 때 넣은 고장의 이름 |
 | `incomplete` | 보내다 끊긴 요청. 셈하지 않는다 |
 | `start`, `stop` | 이어서 시작했는지, 종료 코드와 **한 번도 내지 않은 고장**(`unused_faults`) |
 
 - 주문이 나갔는지는 `call`이 `buy`, `sell`, `cancel`인 줄로 본다. `answer.applied`는 그 요청이 계좌에 들어갔는지다. 답이 끊겨도 바르게 적힌다.
+- 가짜 버튼의 `presses` 증거는 콜백을 온전한 `getUpdates` 답에 담을 때 같은 줄에 적는다. 각 항목의 `fault`는 예약한 이름, `at`은 실제로 누름을 적용한 시뮬레이션 한국 시각, `request_id`는 누른 버튼 값에서 읽은 전체 요청 번호, `choice`는 누른 선택, `update_id`는 답의 `updates`에도 있는 번호, `chat`은 정한 대화와 일치하는지(`match`, `other`)다.
 - 키, 토큰, 계좌번호의 값은 적지 않는다. 모르는 경로는 긴 숫자와 긴 글자를 가리고, 정한 꼴이 아닌 칸은 `(이상함)`이다. 텔레그램에 보낸 글은 그대로 적으므로, 하이픈이 있는 계좌번호(`12345678-01`)와 봇의 토큰만 가린다.
 - 가짜 증권사는 **판정이 읽는 장부** `requests.jsonl`도 같은 때에 적는다([FakeKis.judged](../../../tests/rehearsal/fake_kis.py#FakeKis.judged)). 칸과 갈래의 이름은 [연습의 판정](../../../src/roboframework/trading/rehearsal.py#ANSWERS)이 정한 것이고, 요청의 줄만 있다. 옮기는 규칙: 받아들이고 답을 끊은 주문은 `order_cut`, 둘째 쪽부터 끊긴 조회는 `page_cut`, 거절한 주문과 취소는 `order_rejected`, 키나 토큰의 거절은 `token_refused`, `outcome`의 `rejected`는 `order_dead`, `overfilled`는 그 주문의 줄에 `fills_over`, 그 밖의 조회 거절은 `server_error`다. 주문의 길에 알아볼 수 없는 본문이 오면 `order`가 비어 판정이 장부를 깨진 것으로 본다(지나지 못한다).
 - **바퀴마다 엔진 쪽에 앞 바퀴의 토큰 파일이 없어야 한다.** 새 기록 폴더로 시작하는 바퀴면 엔진의 토큰 파일(`token_path`)을 먼저 지운다. 새 서버는 그 토큰을 준 적이 없어 거절하고, 장부에 `same_key`가 거짓으로 남아 그 줄이 지나지 못한다. 텔레그램 봇의 상태 파일도 같이 지운다. 남기면 앞 바퀴의 위치부터 물어 새 서버의 단추와 글을 받지 못한다. 같은 폴더로 이어서 시작할 때는 둘 다 지우지 않는다.
@@ -852,6 +853,7 @@ python fake_telegram.py (같은 인자) --port 443
 - `when.call`(꼭): 증권사는 `any`, `token`, `query`, `balance`, `buyable`, `orders`, `holiday`, `order`(매수와 매도), `buy`, `sell`, `cancel`. 텔레그램은 `any`와 메서드의 이름. 요청 없이 처음에 넣을 것은 `start`다.
 - 더 좁히기: `page`(몇째 쪽), `date`(`YYYY-MM-DD`)와 `not_before`(`HH:MM`, 한국 시각), `after`(`{"call": "order", "count": 2}`: 그런 요청이 둘 지나간 뒤), `prefix`(텔레그램의 요청 번호의 앞). **조건이 모두 맞은 요청만 세어** `nth`째(기본 1)부터 `times`번(기본 1, `"always"`면 늘) 낸다.
 - 답을 바꾸는 고장은 요청 하나에 하나만 난다. 몇째인지는 고장마다 따로 세므로 서로 영향을 주지 않는다. 같은 요청에 둘이 겹치면 앞에 적은 것만 나고, 끝내 나지 못한 것은 `unused_faults`에 남는다.
+- [PracticeServer.exchange](../../../tests/rehearsal/practice_http.py#PracticeServer.exchange)는 텔레그램의 `getUpdates`가 긴 폴링으로 기다리는 동안과 최종 응답을 만들기 직전에 사용자의 `say`, `press` 조건을 다시 확인한다. 시각과 버튼 등 조건이 모두 맞으면 [Schedule.pick](../../../tests/rehearsal/practice_http.py#Schedule.pick)이 그 요청을 고장마다 한 번만 센다. `after_seconds`가 있으면 적용 시각에서 그만큼 지난 뒤 [FakeTelegram.answer](../../../tests/rehearsal/fake_telegram.py#FakeTelegram.answer)가 업데이트를 답에 담는다.
 
 | `do` | 하는 일 | 인자 |
 | --- | --- | --- |
@@ -2031,7 +2033,10 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 - 처음(상태 파일에 위치가 없을 때)은 쌓인 업데이트를 버린다. `offset=-1`로 마지막 하나만 받아 그 다음을 위치로 삼고 사건으로 돌려주지 않는다. 봇이 꺼져 있던 동안 쌓인 옛 명령(`/resume` 등)이 처음 켤 때 실행되지 않게 하기 위해서다.
 - 대화 거르기: 메시지의 `chat.id`, 콜백의 `message.chat.id`가 `chat_id`가 아니면 버리고 `update_id`와 대화 id만 경고 로그로 남긴다. 위치는 그래도 올린다.
 - 모양이 틀린 메시지: 허락한 대화의 메시지(명령, 명령이 아닌 글, 고친 글)의 `message_id`나 `date`가 없거나 정수가 아니거나 `date`를 시각으로 바꿀 수 없으면(터무니없이 큰 수 등) 예외를 내지 않고 버리며 `update_id`만 경고 로그로 남긴다. 위치는 올린다. 이상한 업데이트 하나가 받기를 되풀이해 멈추게 하여 그 뒤의 `/halt`가 닿지 않는 일을 막기 위해서다.
-- 명령: 대화의 글이 `/`로 시작하면 첫 낱말(`@봇이름`은 뗀다)을 명령으로, 나머지를 공백으로 나눈 인자로 본다. [Command](../../../src/roboframework/notify/telegram.py#Command)는 `name: CommandName`, `args: tuple[str, ...]`, `message_id: int`, `sent_at: datetime`(메시지의 `date`, UTC), `update_id: int | None`이다. `poll`이 낸 사건에는 `update_id`가 늘 있다(다시 온 것을 거르는 데 쓴다). 기본값 `None`은 사건을 직접 만드는 옛 코드를 위한 것이다. [CommandName](../../../src/roboframework/notify/telegram.py#CommandName)은 `STATUS`(`/status`), `HALT`(`/halt`), `RESUME`(`/resume`), `AUTO`(`/auto`, M4-T6), `HELP`(`/help`, `/start`), `UNKNOWN`(그 밖의 `/명령`)이다. `/auto`는 뒤의 글을 다른 명령처럼 인자로 그대로 넘긴다: `/auto`는 `args=()`, `/auto off 휴가 중`은 `("off", "휴가", "중")`, `/auto on`은 `("on",)`. `on`·`off`의 뜻과 까닭의 검사(200자, 제어 문자)는 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)). 이 모듈은 인자를 고치거나 거르지 않는다. 다른 명령처럼 허락한 대화의 `/auto`만 해석하고 다른 대화의 것은 버린다. 봇의 명령 목록을 텔레그램에 올리는 곳(`setMyCommands`)은 없으므로 더할 곳이 없다. 오래된 명령을 버릴지는 `sent_at`을 보고 부르는 쪽이 정한다.
+- 명령: 대화의 글이 `/`로 시작하면 첫 낱말에서 `@봇이름`을 떼고 이름은 대소문자를 구별하지 않는다. 나머지는 공백으로 나눈 인자로 본다. [Command](../../../src/roboframework/notify/telegram.py#Command)는 `name: CommandName`, `args: tuple[str, ...]`, `message_id: int`, `sent_at: datetime`(메시지의 `date`, UTC), `update_id: int | None`이다. `poll`이 낸 사건에는 `update_id`가 늘 있다(다시 온 것을 거르는 데 쓴다). 기본값 `None`은 사건을 직접 만드는 옛 코드를 위한 것이다. [CommandName](../../../src/roboframework/notify/telegram.py#CommandName)은 `STATUS`(`/status`), `HALT`(`/halt`), `RESUME`(`/resume`), `PAPER_HALT`(`/paper_halt`), `PAPER_RESUME`(`/paper_resume`), `LIVE_HALT`(`/live_halt`, 목업), `LIVE_RESUME`(`/live_resume`, 목업), `AUTO`(`/auto`, M4-T6), `FILLS`(`/paper_fills`, 호환 별칭 `/fills`, I103), `PAPER_PORTFOLIO`(`/paper_portfolio`, I104), `LIVE_PORTFOLIO`(`/live_portfolio`, I110), `HELP`(`/help`, `/start`), `UNKNOWN`(그 밖의 `/명령`)이다. 허락한 대화에서 처음 보낸 글만 명령으로 해석한다. 봇의 명령 목록을 텔레그램에 올리는 곳(`setMyCommands`)은 없다. 오래된 명령을 버릴지는 `sent_at`을 보고 부르는 쪽이 정한다.
+  - `/auto`는 `args=()`, `/auto off 휴가 중`은 `("off", "휴가", "중")`, `/auto on`은 `("on",)`으로 넘긴다. `on`·`off`의 뜻과 까닭의 검사(200자, 제어 문자)는 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)).
+  - `/paper_fills`는 오늘의 모의 체결 갱신을 요청하는 명령이다. `/paper_fills`와 `/fills`는 `args=()`으로, `/paper_fills 오늘`은 `("오늘",)`로 넘긴다. 인자가 없는 요청을 받아 갱신하는 일은 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)).
+  - `/paper_portfolio`와 `/live_portfolio`는 각각 모의와 실전 계좌의 마지막 보유 기록을 보는 명령이다. 인자가 없으면 `args=()`으로, `/Live_Portfolio@RoboBot 2`는 `("2",)`로 넘긴다. `/portfolio`는 기본 명령에서 `UNKNOWN`이다. 페이지 번호를 검사하고 해당 계좌의 보유 기록을 읽는 일은 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)).
 - 버튼 응답: 콜백 데이터가 `a:<id>`나 `r:<id>`가 아니면 버린다. [ConfirmationAnswer](../../../src/roboframework/notify/telegram.py#ConfirmationAnswer)는 `request_id`, `decision: `[Decision](../../../src/roboframework/notify/telegram.py#Decision)(`APPROVED`, `REJECTED`), `expired: bool`, `answered_at: datetime`(받아 처리한 시각), `update_id: int | None`(`Command`와 같다)이다.
   - 상태 파일의 그 요청이 아직 답이 없고 처리 시각이 만료 전이면 누른 버튼대로다.
   - 만료 뒤면 어느 버튼이든 `REJECTED`이고 `expired`가 참이다. 콜백에는 누른 시각이 없으므로 받아 처리한 시각으로 판단한다. 봇이 늦게 받으면 제때 누른 승인도 거절이 되는데, 이것이 안전한 쪽이다.

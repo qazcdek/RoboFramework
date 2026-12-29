@@ -7,7 +7,10 @@
 
 import io
 import json
+import lzma
+import re
 import zipfile
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -23,6 +26,7 @@ PREVIEW_FORMAT = "roboframework.order-preview"
 PREVIEW_VERSION = 1
 # 텔레그램 한 메시지는 4,096자다. 버튼과 머리줄의 자리를 남긴다.
 MESSAGE_LIMIT = 3500
+_CASH_WARNING = re.compile(r"현금이 기록보다 [1-9][0-9]{0,2}(?:,[0-9]{3})*원 (?:많음|적음)")
 TOP_ORDERS = 5
 UNFILLED_NAMES = 5
 # 요약에 하나씩 적는 막힌 주문과 문제의 수. 나머지는 "외 n건"이다.
@@ -148,6 +152,7 @@ class OrderPreview:
     unfilled: tuple[Unfilled, ...]
     issues: tuple[str, ...]
     cash_before: Decimal | None = None
+    cash_warning: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -238,10 +243,19 @@ def read_preview(path: Path, day: date) -> OrderPreview:
         orders=_orders(_list(content, "orders")),
         unfilled=tuple(_unfilled(item) for item in _list(content, "unfilled")),
         issues=tuple(_issue(item) for item in _list(content, "issues")),
+        cash_warning=_cash_warning(content.get("cash_check")),
     )
     if preview.day != day:
         raise PreviewError(f"미리 보기의 날짜 {preview.day}가 {day}가 아님")
     return preview
+
+
+def _cash_warning(check: object) -> str | None:
+    """컴퓨터가 쓴 금액 한 줄만 승인 글에 넘긴다. 선택 칸이 틀려도 미리 보기는 읽는다."""
+    if not isinstance(check, dict) or check.get("problem") is not None:
+        return None
+    text = check.get("text")
+    return text if isinstance(text, str) and len(text) <= 100 and _CASH_WARNING.fullmatch(text) else None
 
 
 def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
@@ -250,7 +264,7 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
     names: dict[str, str] = {}
-    if data_dir is None or not data_dir.is_dir():
+    if data_dir is None:
         return names
     store = MasterFileStore(data_dir)
     for file, tail in _MASTER_TAILS.items():
@@ -261,7 +275,9 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
                 continue
             with zipfile.ZipFile(io.BytesIO(stored.content)) as archive:
                 text = archive.read(file).decode("cp949")
-        except (StorageError, OSError, ValueError, KeyError, zipfile.BadZipFile):
+        except (
+            StorageError, OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile, lzma.LZMAError, zlib.error
+        ):
             continue
         for line in text.splitlines():
             if len(line) > tail + _NAME_START:
@@ -387,6 +403,8 @@ def summary_message(
         f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
     ]
+    if preview.cash_warning is not None:
+        head.append(preview.cash_warning)
     return _summary(
         preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous, freed=_FREED_IF_APPROVED
     )

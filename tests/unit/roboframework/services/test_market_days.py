@@ -100,6 +100,10 @@ def test_the_provisional_file_in_the_repository_reads(tmp_path: Path) -> None:
     """
     calendar = MarketCalendar(Path(__file__).resolve().parents[4] / "deploy" / "market-days-kr.json")
 
+    assert not calendar.is_trading_day(date(2026, 10, 5))
+    assert calendar.is_trading_day(date(2026, 10, 6))
+    assert calendar.open_time(date(2026, 10, 6)) == time(9)
+    assert not calendar.is_trading_day(date(2026, 10, 9))
     assert not calendar.is_trading_day(date(2026, 12, 31))
     assert calendar.open_time(date(2027, 1, 4)) == time(10)
     assert not calendar.is_trading_day(date(2027, 9, 15))

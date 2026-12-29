@@ -799,6 +799,7 @@ class _Disk:
     def __init__(self, patch: pytest.MonkeyPatch, folder: Path, at: int, is_lasting: bool) -> None:
         self.count, self.at, self.is_lasting = 0, at, is_lasting
         fsync, move, disk = os.fsync, os.replace, self
+        synced_paths = (folder, folder / live_ledger.LEDGER_FILE_NAME, folder / f".{live_ledger.HEAD_FILE_NAME}.tmp")
 
         class File(FileIO):
             def write(self, content: bytes) -> int:
@@ -808,8 +809,16 @@ class _Disk:
                 return super().write(content)
 
         def sync(descriptor: int) -> None:
-            if Path(os.readlink(f"/proc/self/fd/{descriptor}")).is_relative_to(folder) and self.fails():
-                raise OSError("disk is full")
+            opened = os.fstat(descriptor)
+            for path in synced_paths:
+                try:
+                    saved = path.stat()
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(opened, saved):
+                    if self.fails():
+                        raise OSError("disk is full")
+                    break
             fsync(descriptor)
 
         def rename(source: Any, target: Any, **options: Any) -> None:

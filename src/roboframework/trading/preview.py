@@ -15,6 +15,7 @@ from typing import Any
 from roboframework.allocation import CostModel, TradeSide
 from roboframework.broker import OrderSide
 from roboframework.market import AssetClass, Currency, Instrument
+from roboframework.trading.cash_check import CashCheck
 from roboframework.trading.runner import RunResult
 from roboframework.trading.split import parent_order_id
 from roboframework.trading.targets import TargetFile
@@ -138,6 +139,7 @@ def preview_record(
             }
             for issue in result.issues
         ],
+        **({} if (cash := getattr(result, "cash", None)) is None else {"cash_check": _cash(cash)}),  # 칸이 없는 옛 결과도 받는다
     }
 
 
@@ -156,6 +158,18 @@ def write_preview(path: Path, record: Mapping[str, Any]) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def _cash(found: CashCheck) -> dict[str, Any]:
+    if found.recorded is None:
+        return {"actual": _text(found.actual), "text": None, "problem": found.problem}
+    return {
+        "actual": _text(found.actual),
+        "recorded": _text(found.recorded),
+        "allowance": _text(found.allowance),
+        "text": found.text,
+        "problem": None,
+    }
 
 
 def _merge_piece(whole: dict[str, Any], piece: Mapping[str, Any]) -> None:

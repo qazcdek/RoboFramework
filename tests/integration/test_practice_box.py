@@ -11,104 +11,28 @@ import os
 import shutil
 import sys
 from collections.abc import Iterator
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
-from roboframework.broker import AccountMode, AccountSnapshot, CashBalance
-from roboframework.experiments import practice_data
-from roboframework.experiments.live_pointer import LivePointer, LivePrediction, LiveRule
-from roboframework.market import AssetClass, Bar, BarInterval, Currency, Instrument, Market
-from roboframework.services.market_days import MarketCalendar
-from roboframework.storage import AdjustedDailyBarStore, AdjustedDay, IndexCloseStore, RawDailyBarStore, SecurityGroupStore
 from roboframework.trading import practice, rehearsal
-from roboframework.trading.accounts import AccountPaths
-from roboframework.trading.bundle_sources import read_target_bundle
-from roboframework.trading.journal import OrderJournal
-from roboframework.trading.live_ledger import enter_change, open_ledger, plan_change, pointer_digest
-from roboframework.trading.live_permit import record_account
-from roboframework.trading.records import encode_snapshot
 from tests.integration.test_compose import TEST_IMAGES, run_docker
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy" / "practice"))
 import box as practice_box  # noqa: E402
 import rows as practice_rows  # noqa: E402
+import seed as practice_seed  # noqa: E402
 
 FAKETIME = os.environ.get("RF_IT_FAKETIME", "")
 GPU = TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"]
-# 지금 코드는 일봉을 읽을 때 numpy를 쓰는데 수집 이미지에는 없다. 넣은 이미지가 생길 때까지 numpy가 있는 것으로 돈다.
+# 시험용 수집 이미지(`:it`)는 numpy를 넣기(I100) 앞의 것이다. 다시 만들 때까지 numpy가 있는 것으로 돈다.
 COLLECTION = GPU
-SEOUL = ZoneInfo("Asia/Seoul")
-HOLIDAYS = ROOT / "deploy" / "market-days-kr.json"
-FIRST, LAST = date(2027, 3, 2), date(2027, 3, 19)
-AT = datetime(2027, 3, 1, 20, 0, tzinfo=SEOUL)
+FIRST, AT = practice_seed.FIRST, practice_seed.AT
 ROWS = ["approval_none", "direct_not_approved", "missing_field", "free_look"]
 pytestmark = pytest.mark.skipif(not FAKETIME, reason="set RF_IT_FAKETIME to libfaketime.so.1 to run the practice box")
-
-
-def _write_prices(folder: Path) -> None:
-    """지어낸 종목 여섯의 하루하루."""
-    calendar = MarketCalendar(HOLIDAYS)
-    first = date(2027, 1, 4)
-    days = [day for n in range((LAST - first).days + 1) if calendar.is_trading_day(day := first + timedelta(days=n))]
-    stocks = [Instrument(market=Market.KR, symbol=f"00{n}000", asset_class=AssetClass.STOCK) for n in range(1, 7)]
-    raw, bars = RawDailyBarStore(folder), {}
-    for number, day in enumerate(days):
-        start = datetime.combine(day, time(0), tzinfo=SEOUL)
-        for place, stock in enumerate(stocks):
-            price = Decimal(10_000 + 1_000 * place + 100 * (number % 5))
-            bars[stock, day] = Bar(instrument=stock, interval=BarInterval.DAY, start=start, open=price, high=price, low=price,
-                                   close=price, volume=Decimal(1_000_000))  # fmt: skip
-        raw.replace_day(Market.KR, day, [bars[stock, day] for stock in stocks], listed_shares=dict.fromkeys(stocks, 10_000_000))
-    adjusted = {stock: [AdjustedDay(day=day, bar=bars[stock, day]) for day in days] for stock in stocks}
-    AdjustedDailyBarStore(folder).replace(Market.KR, adjusted)
-    SecurityGroupStore(folder).update(Market.KR, {stock.symbol: "ST" for stock in stocks})
-    for name in ("KOSPI", "CD91"):
-        IndexCloseStore(folder).update(Market.KR, name, {day: Decimal("3") if name == "CD91" else Decimal(2_500) for day in days})
-
-
-def _enter(root: Path) -> None:
-    """사람이 받아들이고(adopt) 넣은(live enter) 뒤의 자리를 지어낸다. 연습에서는 사람이 친다."""
-    place = practice_data.open_root(root, is_made=True)
-    account = AccountPaths(root / "live" / "account")
-    for folder in ("account", "ledger", "pointer"):
-        (root / "live" / folder).mkdir(mode=0o700, parents=True)
-    paper = json.loads((root / "targets" / f"{FIRST}.json").read_text())
-    bundle = read_target_bundle(paper, account, MarketCalendar(root / "holidays.json"))
-    pointer = LivePointer(
-        changed_at=AT,
-        prediction=LivePrediction(
-            attempt=1, experiment_id=bundle.experiment_id, settings_id=paper["settings_id"],
-            roll_start=date.fromisoformat(paper["allocation"]["roll_start"]), full_history=True,
-        ),
-        rule=LiveRule(allocation_trial=1, setting_id=practice_data._setting().id),
-    )  # fmt: skip
-    ledger = root / "live" / "ledger"
-    open_ledger(ledger, at=AT)
-    planned = plan_change(
-        ledger, bundle=bundle, first_day=FIRST, pointer=pointer_digest(pointer.to_document()), by="command", at=AT, month="2027-02"
-    )
-    document = pointer.to_document() | {"planned": planned.sha256}
-    (root / "live" / "pointer" / "current.json").write_text(json.dumps(document))
-    enter_change(ledger, planned.number, at=AT)
-    practice_data.add_targets(place.path, FIRST, LAST, account="live", live_pointer=root / "live" / "pointer")
-    cash = Decimal(practice_box.CASH)
-    snapshot = AccountSnapshot(
-        mode=AccountMode.LIVE, balances=(CashBalance(currency=Currency.KRW, cash=cash, available=cash),), positions=(), open_orders=(),
-        taken_at=AT,
-    )  # fmt: skip
-    OrderJournal(account.folder).append(
-        "adopted", at=AT, snapshot=encode_snapshot(snapshot), baseline_equity=str(cash), note="practice"
-    )
-    record_account(account.account_file, practice.require_box(root, {}))
-    account.auto_trading_file.write_text(
-        json.dumps({"enabled": True, "changed_at": AT.isoformat(), "changed_by": "command", "reason": None})
-    )
-    account.auto_trading_file.chmod(0o600)
 
 
 @pytest.fixture
@@ -121,11 +45,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[practice_bo
         if run_docker("image", "inspect", image, check=False).returncode != 0:
             pytest.skip("the images for tests are not built yet")
     root = tmp_path / "root"
-    practice.make_box(root, {}, at=AT)
-    _write_prices(tmp_path / "source")
-    practice_data.create(root, tmp_path / "source", FIRST, LAST, HOLIDAYS)
-    _enter(root)
-    shutil.copyfile(FAKETIME, root / practice_box.CLOCK_LIBRARY)
+    practice_seed.make_root(root, Path(FAKETIME))
     # 있는 이미지에는 판 번호가 없고 코드도 옛것이다. 코드는 뿌리 안의 사본을 붙이고 번호는 정한다.
     shutil.copytree(ROOT / "src", root / "code", ignore=shutil.ignore_patterns("__pycache__"))
     service = {"volumes": [f"{root / 'code'}:/code:ro"], "environment": {"PYTHONPATH": "/code"}}
@@ -133,7 +53,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[practice_bo
     overlay.write_text(json.dumps({"services": dict.fromkeys(("telegram", "targets", "trading"), service)}))
     made = practice_box.Box(root, overlay=overlay)
     found = run_docker("image", "inspect", "--format", "{{.Id}}", COLLECTION).stdout.strip()
-    monkeypatch.setattr(practice_rows, "read_image_release", lambda image: (found, 1))
+    monkeypatch.setattr(practice_box.Box, "release", lambda self, image: (found, 1))
     try:
         yield made
     finally:
@@ -168,6 +88,85 @@ def test_the_rows_run_and_the_judge_reads_them(
     monkeypatch.setattr(rehearsal, "rows_of", lambda round_: {name: row for name, row in table(round_).items() if name in ROWS})
     judged = rehearsal.judge(box.root / "runs" / "one")
     assert judged.problems == {} and {name: judged.rows[name] for name in ROWS} == dict.fromkeys(ROWS, rehearsal.PASSED)
+
+
+@pytest.mark.parametrize("row", ["approval_late", "unknown_filled"])
+def test_each_repaired_row_passes_with_fake_services(
+    box: practice_box.Box, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """늦은 버튼을 누른 기록과 모르는 체결 번호를 실제 상자의 가짜 서비스로 확인한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    monkeypatch.setattr(practice_box, "quiet_problem", lambda now: None)
+    monkeypatch.setattr(practice_rows, "quiet_problem", lambda now: None)
+    practice_rows.start(box, "repaired", COLLECTION, GPU, at=AT, environ={}, wanted=[row])
+    assert practice_rows.run(box, "repaired", COLLECTION, environ={}) == 0
+    record = box.root / "runs" / "repaired"
+    (seen,) = practice_rows._lines(record / practice_rows.SEEN)
+    assert seen["row"] == row
+    table = rehearsal.rows_of
+    monkeypatch.setattr(rehearsal, "rows_of", lambda round_: {row: table(round_)[row]})
+    judged = rehearsal.judge(record)
+    assert judged.problems == {} and judged.rows[row] == rehearsal.PASSED, seen
+    if row == "approval_late":
+        (day,) = seen["days"]
+        state = json.loads((box.account.service_days_dir / f"{day}.json").read_text(encoding="utf-8"))
+        confirmation = state["confirmation"]
+        deadline = datetime.fromisoformat(confirmation["expires_at"])
+        ledger = practice_rows._lines(record / "telegram-ledger.jsonl")
+        assert any(
+            press["request_id"] == confirmation["request_id"] and press["choice"] == "approve"
+            and press["update_id"] in line["updates"] and datetime.fromisoformat(press["at"]) > deadline
+            for line in ledger for press in line.get("presses", ())
+        ), seen
+    else:
+        orders = json.loads((record / "kis-state.json").read_text(encoding="utf-8"))["app"]["orders"]
+        (order,) = orders
+        assert order["by"] == "app" and order["quantity"] == order["filled"] == 2
+        message = f"1 orders today are not in the journal: {order['id']}"
+        result = json.loads(box.account.last_result_file.read_text(encoding="utf-8"))
+        assert seen["lock"] == "reconcile_stopped" and result["message"] == message and result["issues"] == []
+
+
+@pytest.mark.parametrize("row", ["halt_app", "first_order_blocked"])
+def test_app_halt_and_release_gate_have_distinct_outcomes(
+    box: practice_box.Box, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """두 가짜 계좌의 정지와 주문 코드의 잠금이 다른 곳에서 회차를 막는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
+    """
+    from roboframework.trading.journal import OrderJournal
+    from roboframework.trading.live_release import LIVE_ORDERS_RELEASED
+
+    if problem := practice_box.quiet_problem(datetime.now(UTC)):
+        pytest.skip(problem)
+    assert LIVE_ORDERS_RELEASED is False
+    practice_rows.start(box, "stop-case", COLLECTION, GPU, at=AT, environ={}, wanted=[row])
+    assert practice_rows.run(box, "stop-case", COLLECTION, environ={}) == 0
+    record = box.root / "runs" / "stop-case"
+    (seen,) = practice_rows._lines(record / practice_rows.SEEN)
+    table = rehearsal.rows_of
+    monkeypatch.setattr(rehearsal, "rows_of", lambda round_: {row: table(round_)[row]})
+    judged = rehearsal.judge(record)
+    assert judged.problems == {} and judged.rows[row] == rehearsal.PASSED, seen
+    assert not any(
+        line["path"] in (rehearsal.ORDER_PATH, rehearsal.CANCEL_PATH) for line in _requests(box, "stop-case")
+    ), seen
+    halt_files = (box.inner / "bot" / "risk" / "HALT", box.root / "live" / "halt" / "HALT")
+    journal = OrderJournal(box.account.folder).records()
+    if row == "halt_app":
+        assert (seen["status"], seen["lock"], seen["checks"]) == ("halted", None, {"both_accounts_halted": True})
+        assert all(json.loads(path.read_text())["reason"] == "desktop: practice" for path in halt_files)
+        assert not any(line["type"] in ("submitting", "place_failed") for line in journal)
+    else:
+        assert (seen["status"], seen["lock"]) == ("place_failed", "place_failed")
+        assert not any(path.exists() for path in halt_files)
+        assert any(
+            line["type"] == "place_failed" and "live orders are not released in the code" in line["error"]
+            for line in journal
+        ), seen
 
 
 def test_a_broken_barrier_is_stopped_by_the_next_one(box: practice_box.Box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,7 +225,7 @@ def test_a_broken_barrier_is_stopped_by_the_next_one(box: practice_box.Box, tmp_
     # 다른 번호(나의 900001)의 허가는 없는 것과 같다.
     ours_id = box.images(COLLECTION, GPU).collection
     practice.make_permit(root, {}, round_=practice_rows.Round.ON, level=practice_rows.PermitLevel.ASK, image=ours_id,
-                         release=1, amount=Decimal(3_600_000), until=LAST, at=AT)  # fmt: skip
+                         release=1, amount=Decimal(3_600_000), until=FIRST, at=AT)  # fmt: skip
     box.start("other-permit", COLLECTION, GPU, at=AT, environ={})
     done = box.execute(*dry_run)
     assert done.returncode != 0, done.stdout

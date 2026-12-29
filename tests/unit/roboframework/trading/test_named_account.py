@@ -5,12 +5,15 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from roboframework.broker import AccountMode
 from roboframework.trading import OrderJournal
 from roboframework.trading.accounts import ACCOUNT_ENV, named_account
+from roboframework.trading.results import failure_note
+from roboframework.trading.runner import RunResult, RunStatus
 
 NOW = datetime(2026, 12, 24, 0, 0, tzinfo=UTC)
 
@@ -105,11 +108,176 @@ def test_the_journal_of_another_account_is_refused(make_world, targets, first: s
     owner = make_world("shared", first, AccountMode(first))
     owner.begin()
     other = make_world("shared", then, AccountMode(then))
-    before = owner.journal()
+    before = _bytes(other.paths.folder)
     assert other.run("run", "--targets", targets(account=then)) == 1
-    assert other.last()["status"] == "wrong_account" and "journal" in other.last()["message"]
     assert other.run("adopt") == 1 and other.run("fills") == 1
-    assert other.broker.reads == 0 and other.broker.placed == [] and other.journal() == before
+    assert other.broker.reads == 0 and other.broker.placed == [] and _bytes(other.paths.folder) == before
+
+
+def _bytes(folder: Path) -> dict[str, bytes | None]:
+    """폴더 안의 모든 이름과 바이트. 새로 생긴 빈 폴더와 잠금 파일도 보인다."""
+    return {str(path.relative_to(folder)): path.read_bytes() if path.is_file() else None for path in sorted(folder.rglob("*"))}
+
+
+def _mark(kind: str, world, folder: Path) -> None:
+    """모의(paper)나 실전(live)의 폴더 하나를 계좌의 표 하나로 짓는다."""
+    if kind == "used":
+        return
+    journal = world.journal()
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    if kind == "broken":
+        (folder / "journal.jsonl").write_bytes(journal + b"broken")
+    elif kind == "day":
+        (folder / "service/days").mkdir(parents=True)
+        (folder / "service/days/2026-12-23.json").write_text("{}", encoding="utf-8")
+    else:
+        (folder / kind).write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "kind"),
+    [("paper", "live", kind) for kind in (
+        "used", "broken", "kis_orders.json", "last_result.json", "day", "mixed", "mixed_cut", "mixed_utf8", "mixed_json",
+        "mixed_unknown",
+    )]
+    + [("live", "paper", kind) for kind in ("used", "account.json", "live_cut")],
+)
+def test_nothing_is_written_to_the_folder_of_another_account(
+    make_world, targets, tmp_path: Path, capsys: pytest.CaptureFixture[str], first: str, then: str, kind: str
+) -> None:
+    """남의 폴더에는 결과 파일도 잠금도 기록도 남기지 않는다. 폴더의 바이트를 앞뒤로 견준다. 잠겼다고도 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    owner = make_world("shared", first, AccountMode(first))
+    owner.begin()
+    assert owner.run("run", "--targets", targets(account=first)) == 0
+    folder = owner.paths.folder
+    other = make_world("shared", then, AccountMode(then))
+    if kind.startswith("mixed"):
+        owner.paths.account_file.write_text("{}", encoding="utf-8")
+        corrupt = {"mixed_cut": b'{"type":', "mixed_utf8": b'{"type":"\xea\xb0', "mixed_json": b'{"type":}\n'}.get(kind)
+        if corrupt is not None:
+            path = owner.paths.journal_file
+            path.write_bytes(path.read_bytes() + corrupt)
+        if kind == "mixed_unknown":
+            OrderJournal(folder).append("adopted", at=NOW, snapshot={})
+    elif kind == "live_cut":
+        owner.paths.account_file.unlink(missing_ok=True)
+        path = owner.paths.journal_file
+        path.write_bytes(path.read_bytes() + b'{"type":')
+    else:
+        _mark(kind, owner, folder)
+    (folder / "lock").unlink(missing_ok=True)
+    inside, outside = folder / "preview.json", tmp_path / "preview.json"
+    inside.write_text("old", encoding="utf-8")
+    before, file = _bytes(folder), targets(account=then)
+    capsys.readouterr()
+    for command in (
+        ("run", "--targets", file), ("run", "--targets", file, "--dry-run", "--preview-out", str(inside)),
+        ("run", "--targets", file, "--dry-run", "--preview-out", str(outside)), ("adopt",), ("fills",), ("transfer", "--amount", "1"),
+    ):  # fmt: skip
+        outside.write_text("old", encoding="utf-8")
+        assert other.run(*command) == 1, command
+        shown = capsys.readouterr()
+        assert _bytes(folder) == before, command
+        assert "locked" not in shown.out + shown.err and shown.err.startswith("stopped: ") and str(folder) not in shown.out + shown.err
+        assert outside.exists() is (str(outside) not in command)
+        if command[0] == "run" and kind != "account.json":
+            assert shown.out.startswith("run None: wrong_account") and "message: " in shown.out
+    assert other.broker.reads == 0 and other.broker.placed == []
+
+
+@pytest.mark.parametrize(("first", "then"), [("paper", "live"), ("live", "paper")])
+def test_foreign_folder_keeps_the_preview_link(make_world, targets, tmp_path: Path, first: str, then: str) -> None:
+    """다른 계좌의 폴더 안에 있는 심볼릭 링크가 밖을 가리켜도 지우지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#81-정한-계좌
+    """
+    owner = make_world("shared", first, AccountMode(first))
+    owner.begin()
+    if first == "live":
+        owner.paths.account_file.write_text("{}", encoding="utf-8")
+    outside = tmp_path / "outside-preview"
+    outside.write_text("outside", encoding="utf-8")
+    inside = owner.paths.folder / "preview.json"
+    inside.symlink_to(outside)
+    other = make_world("shared", then, AccountMode(then))
+    assert other.run("run", "--targets", targets(account=then), "--dry-run", "--preview-out", str(inside)) == 1
+    assert inside.is_symlink() and outside.read_text(encoding="utf-8") == "outside"
+    assert other.broker.reads == 0 and not other.broker.placed
+
+
+def test_public_failure_note_only_quotes_daily_run_names() -> None:
+    """어긋난 옛 회차 이름에 붙은 글과 숫자를 보낼 설명에 옮기지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
+    """
+    result = RunResult(status=RunStatus.INTERRUPTED,
+                       message="unfinished runs: 2026-12-22-daily, 2026-12-23-daily-private-123456789")
+    note = failure_note(result)
+    assert note is not None and "2026-12-22-daily" in note and "2026-12-23" not in note and "123456789" not in note
+    result = RunResult(status=RunStatus.JOURNAL_ERROR,
+                       message="journal /a/journal line 123456789/journal.jsonl ends with a cut line")
+    note = failure_note(result)
+    assert note is not None and "123456789" not in note
+
+
+def test_an_own_folder_without_the_mark_is_not_called_locked(make_world, targets, capsys: pytest.CaptureFixture[str]) -> None:
+    """`account.json`이 없어 잠그지 못한 실전 폴더는 결과를 남기되 잠겼다고 하지 않는다. 있으면 잠그고 그렇게 말한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+    """
+    live = make_world("live", "live", AccountMode.LIVE)
+    live.begin()
+    for is_marked in (False, True):
+        if is_marked:
+            live.paths.account_file.write_text("{}", encoding="utf-8")
+        capsys.readouterr()
+        assert live.run("run", "--targets", targets()) == 1
+        assert ("live trading is locked" in capsys.readouterr().out) is is_marked
+        assert live.last()["status"] == "wrong_account" and ("stopped" in live.last()) is is_marked
+        assert live.paths.live_stop_file.exists() is is_marked
+        live.paths.live_stop_file.unlink(missing_ok=True)
+        if not is_marked:
+            with live.paths.journal_file.open("ab") as journal:
+                journal.write(b'{"type":"run_started","at":"2026-12-23T00:00:00+00:00","run":"2026-12-23-daily","day":"2026-12-23"}\n')
+        assert live.run("run", "--targets", targets(account="live")) == 1
+        assert ("live trading is locked" in capsys.readouterr().out) is is_marked
+        assert live.last()["status"] == "interrupted" and ("stopped" in live.last()) is is_marked
+
+
+@pytest.mark.parametrize("name", ["live", "paper"])
+def test_a_live_run_explains_what_a_person_must_do(make_world, targets, capsys: pytest.CaptureFixture[str], name: str) -> None:
+    """앞날의 회차가 끝나지 않았거나 기록이 깨졌으면 까닭과 다음 명령을 말한다. 경로는 없다. 모의의 출력과 파일은 앞과 같다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
+    """
+    is_live = name == "live"
+    world = make_world(name, name, AccountMode(name))
+    world.begin()
+    if is_live:
+        world.paths.account_file.write_text("{}", encoding="utf-8")
+    whole = world.journal()
+    started = b'{"type":"run_started","at":"2026-12-23T00:00:00+00:00","run":"2026-12-23-daily","day":"2026-12-23"}\n'
+    cases = {
+        whole + started: "2026-12-23-daily",
+        whole + b"[broken\n": f"{whole.count(chr(10).encode()) + 1}번째 줄",
+        whole + b"cut": "마지막 줄이 끊겼어요",
+    }
+    for content, reason in cases.items():
+        world.paths.journal_file.write_bytes(content)
+        for extra in (("--dry-run",), ()):
+            capsys.readouterr()
+            assert world.run("run", "--targets", targets(account=name), *extra) == 1
+            lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("explain: ")]
+            assert len(lines) == is_live
+            if is_live:
+                assert reason in lines[0] and "python -m roboframework.trading status" in lines[0]
+                assert str(world.paths.folder) not in lines[0]
+        assert world.last().get("explain") == (lines[0].removeprefix("explain: ") if is_live else None)
+        world.paths.live_stop_file.unlink(missing_ok=True)
 
 
 def test_only_a_named_account_adds_fields(make_world, targets, capsys: pytest.CaptureFixture[str]) -> None:

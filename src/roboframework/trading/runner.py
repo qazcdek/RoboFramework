@@ -30,6 +30,7 @@ from roboframework.models import TargetWeights
 from roboframework.risk import AccountState, RiskDecision, RiskGate
 from roboframework.trading.adjust import AdjustedTrades, OrderAdjust, adjust_trades
 from roboframework.trading.auto_switch import AutoSwitch
+from roboframework.trading.cash_check import CashCheck, check_cash
 from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
 from roboframework.trading.reconcile import ReconcileIssue, extra_positions, reconcile
@@ -96,6 +97,8 @@ class RunResult:
     unsplittable: frozenset[str] = frozenset()
     # 실전이 스스로 잠근 까닭. 모의에서는 늘 None이다.
     stopped: str | None = None
+    # 증권사의 현금과 기록의 견줌. 시험 회차만 본다.
+    cash: CashCheck | None = None
 
 
 # 실전이면 스스로 잠그는 끝(EngineLive.md 7.3).
@@ -354,10 +357,13 @@ class OrderRunner:
             raise
         finally:
             stop.end_ordering()
+        is_told = result.stopped is not None
         reason = result.stopped or (f"{result.status.value}: {result.message}" if result.status in _LOCKING else None)
         try:
             if reason is not None:
                 stop.lock(run_id, result.status.value, result.stopped or result.message, self._now())
+                if not is_told and stop.refusal() is None:
+                    reason = None  # account.json이 없는 폴더라 잠그지 않았다. 잠겼다고 하지 않는다
             elif live.is_armed:
                 stop.disarm(run_id)
         except LivePermitError as error:
@@ -479,6 +485,8 @@ class OrderRunner:
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
         progress.account = state
+        if self._dry_run:
+            progress.cash = self._check_cash(snapshot)
         orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id, adjust)
         limits = self._gate.limits()
         if limits is not None:
@@ -517,6 +525,12 @@ class OrderRunner:
             progress.stopped = self._trouble_after(progress, after, day)
             if progress.stopped is not None:
                 self._write("error", run=run_id, error=progress.stopped)
+
+    def _check_cash(self, snapshot: AccountSnapshot) -> CashCheck | None:
+        try:
+            return check_cash(self._journal.records(), snapshot)
+        except JournalError:
+            return None  # 방금 읽은 기록이다. 알리기만 하는 일로 회차를 멈추지 않는다
 
     def _trouble_after(self, progress: "_Progress", after: AccountSnapshot | None, day: date) -> str | None:
         """실전의 회차 뒤에 본 이상. 낸 주문을 그날의 판정과, 증권사의 오늘 주문을 기록과 견준다."""
@@ -746,6 +760,7 @@ class _Progress:
         self.adjusted: AdjustedTrades | None = None
         self.unsplittable: frozenset[str] = frozenset()
         self.stopped: str | None = None
+        self.cash: CashCheck | None = None
 
     def result(self) -> RunResult:
         return RunResult(
@@ -760,4 +775,5 @@ class _Progress:
             adjusted=self.adjusted,
             unsplittable=self.unsplittable,
             stopped=self.stopped,
+            cash=self.cash,
         )

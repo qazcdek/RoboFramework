@@ -3,13 +3,17 @@
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
 
+import io
+import json
 import threading
+import zipfile
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from roboframework.market import Market
 from roboframework.marketdata import FailureKind
 from roboframework.notify.telegram import (
     ChatMessage,
@@ -25,6 +29,7 @@ from roboframework.notify.telegram import (
 from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.telegram_folder import TelegramFolder
+from roboframework.services.telegram_live import LiveDesk
 from roboframework.services.telegram_service import (
     CONFLICT_WAIT,
     FIRST_BACKOFF,
@@ -38,6 +43,7 @@ from roboframework.services.telegram_service import (
     TelegramLock,
     TelegramServiceSettings,
 )
+from roboframework.storage.master_files import MasterFileStore
 
 NOW = datetime(2027, 1, 4, 0, 0, tzinfo=UTC)
 
@@ -241,6 +247,14 @@ def test_commands_call_only_status_halt_and_resume(setup) -> None:
     assert bot.sent[0].startswith("[주문 기록]\nroboframework.trading status ok")
     assert "[위험 관리]\nroboframework.risk status ok" in bot.sent[0]
     assert bot.sent[3:] == [HELP_TEXT, HELP_TEXT]
+    paper, controls = HELP_TEXT.split("\n\n", 1)
+    assert paper.startswith("쓸 수 있는 명령\n모의투자 조회\n")
+    assert "/paper_portfolio" in paper and "조회 시각" in paper
+    assert "/paper_fills" in paper and "기존 /fills" in paper
+    assert controls.startswith("계좌 상태·제어\n")
+    assert all(command in controls for command in ("/status", "/halt", "/resume", "/auto"))
+    assert "/paper_halt" in controls and "/paper_resume" in controls
+    assert "연결된 모든 계좌 긴급 정지" in controls
 
 
 def test_failed_command_shows_its_exit_code(setup) -> None:
@@ -333,12 +347,22 @@ def test_status_shows_the_member_session(tmp_path: Path) -> None:
 # ---- 자동 투자 스위치(14.4, 13.10) ----
 
 
-def _auto_loop(tmp_path: Path) -> tuple[BotLoop, FakeBot, TelegramFolder, FakeCommands, Path]:
+def _auto_loop(
+    tmp_path: Path, *, account: str | None = None, data_dir: Path | None = None, live_dir: Path | None = None
+) -> tuple[BotLoop, FakeBot, TelegramFolder, FakeCommands, Path]:
     trading, telegram = tmp_path / "trading", tmp_path / "telegram"
     trading.mkdir()
     telegram.mkdir()
     bot, folder, commands = FakeBot(), TelegramFolder(telegram), FakeCommands()
-    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=bot.monotonic, trading_dir=trading)
+    live = None
+    if live_dir is not None:
+        halt_dir = tmp_path / "live_halt"
+        halt_dir.mkdir()
+        live = LiveDesk(str(live_dir), str(halt_dir), paper=folder)
+    loop = BotLoop(
+        bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=bot.monotonic,
+        trading_dir=trading, account=account, data_dir=data_dir, live=live,
+    )
     return loop, bot, folder, commands, trading
 
 
@@ -401,6 +425,266 @@ def test_auto_off_and_on_hand_a_request_to_the_trading_service(tmp_path: Path) -
     assert commands.calls == []
 
 
+def test_fills_only_passes_the_request_from_the_bot_to_the_paper_folder(tmp_path: Path) -> None:
+    """보낸 시각으로 요청을 하나 남기고 접수만 답한다. 처리 중인 같은 날 요청도 합친다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, bot, folder, commands, trading = _auto_loop(tmp_path)
+    sent = NOW - timedelta(seconds=30)
+    bot.events = [
+        Command(name=CommandName.FILLS, args=(), message_id=1, sent_at=sent),
+        Command(name=CommandName.FILLS, args=(), message_id=2, sent_at=NOW),
+    ]
+    loop.step()
+    assert ["요청했어요" in text for text in bot.sent] == [True, False] and "이미 받았어요" in bot.sent[-1]
+    assert commands.calls == [] and list(trading.iterdir()) == []
+    assert (folder.folder / "fills_request.json").stat().st_mode & 0o777 == 0o600
+    assert folder.take_fills_request() == sent
+    assert "이미 받았어요" in loop.answer_command("fills", (), sent_at=NOW)
+    assert folder.take_fills_request() == sent and not (folder.folder / "fills_request.json").exists()
+    folder.finish_fills_request()
+    assert folder.take_fills_request() is None
+
+
+@pytest.mark.parametrize(("account", "args", "days_before"), [(None, ("live",), 0), ("live", (), 0), ("unknown", (), 0), (None, (), 1)])
+def test_fills_rejects_arguments_and_non_paper_or_old_requests(
+    tmp_path: Path, account: str | None, args: tuple[str, ...], days_before: int
+) -> None:
+    """인자, 다른 계좌와 다른 날의 요청으로는 파일을 쓰거나 명령을 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, _, folder, commands, _ = _auto_loop(tmp_path, account=account)
+    reply = loop.answer_command("fills", args, sent_at=NOW - timedelta(days=days_before))
+    assert reply.startswith("[모의매매]") and "요청했어요" not in reply
+    assert folder.take_fills_request() is None and commands.calls == []
+    assert "/fills" in HELP_TEXT
+
+
+def _portfolio_snapshot(*positions: tuple[str, str], mode: str = "paper") -> dict:
+    return {
+        "mode": mode, "taken_at": "2027-01-03T23:58:22+00:00", "balances": [], "open_orders": [],
+        "positions": [
+            {"instrument": {"market": "KR", "symbol": code, "asset_class": "stock"},
+             "quantity": quantity, "average_price": "75000"}
+            for code, quantity in positions
+        ],
+        "account_id": "private-account-12345678", "path": "/fake/account-folder",
+    }  # fmt: skip
+
+
+def _portfolio_journal(trading: Path, adopted: dict, latest: dict | None = None) -> Path:
+    rows = [{"type": "adopted", "snapshot": adopted, "baseline_equity": "500000"}]
+    if latest is not None:
+        rows.append({"type": "snapshot", "run": "fake-daily", "snapshot": latest})
+    journal = trading / "journal.jsonl"
+    journal.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return journal
+
+
+def _portfolio_master(data: Path) -> None:
+    file = "kospi_code.mst"
+    rows = {"005930": "삼성전자", "000660": "SK하이닉스"}
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as archive:
+        lines = [f"{code:<9}{'KR7' + code + '003':<12}{name}" + "S" * 227 for code, name in rows.items()]
+        archive.writestr(file, "\n".join(lines).encode("cp949"))
+    MasterFileStore(data).write(Market.KR, file, content.getvalue(), datetime(2027, 1, 3, tzinfo=UTC))
+
+
+def test_paper_portfolio_uses_the_latest_paper_snapshot_and_local_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """앱과 같은 저장 조회를 읽어 가격이 없어도 종목과 수량, 한국 시각만 보여준다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    from roboframework.api import reading
+
+    data = tmp_path / "data"
+    _portfolio_master(data)
+    loop, bot, folder, commands, trading = _auto_loop(tmp_path, account="paper", data_dir=data)
+    latest = _portfolio_snapshot(("005930", "7"), ("00A1B2", "2.50"), ("000660", "12"))
+    journal = _portfolio_journal(trading, _portfolio_snapshot(("035420", "99")), latest)
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write('{"type": "snapshot",')
+    original = journal.read_bytes()
+    monkeypatch.setattr(reading, "read_market", lambda *args: pytest.fail("looked up market prices"))
+    bot.events = [Command(name=CommandName.PAPER_PORTFOLIO, args=(), message_id=1, sent_at=NOW)]
+    loop.step()
+
+    (text,) = bot.sent
+    assert "2027-01-04 08:58:22 (한국 시각)" in text
+    assert text.splitlines()[-3:] == ["SK하이닉스  12주", "삼성전자  7주", "00A1B2  2.5주"]
+    assert all(raw not in text for raw in ("035420", "000660", "005930", "75000", "private-account", "/fake/"))
+    assert commands.calls == [] and list(trading.iterdir()) == [journal] and journal.read_bytes() == original
+    assert list(folder.outbox()) == []
+
+
+def test_live_portfolio_shows_local_names_without_reading_the_paper_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """실전 파일의 종목만 이름으로 보여주며 모의 장부와 증권사에 접근하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    from roboframework.api import reading
+
+    data, live = tmp_path / "data", tmp_path / "live"
+    _portfolio_master(data)
+    live.mkdir()
+    positions = [{"symbol": "005930", "quantity": "7"}, {"symbol": "00A1B2", "quantity": "2.5"}]
+    snapshot = {"version": 1, "as_of": "2027-01-03T23:58:22+00:00", "positions": positions}
+    file = live / "live_portfolio.json"
+    file.write_text(json.dumps(snapshot), encoding="utf-8")
+    loop, bot, _, commands, trading = _auto_loop(tmp_path, data_dir=data, live_dir=live)
+    _portfolio_journal(trading, _portfolio_snapshot(("000660", "28")))
+    monkeypatch.setattr(reading, "read_journal", lambda *args: pytest.fail("read an account journal"))
+    monkeypatch.setattr(reading, "read_market", lambda *args: pytest.fail("looked up market prices"))
+    bot.events = [Command(name=CommandName.LIVE_PORTFOLIO, args=(), message_id=1, sent_at=NOW)]
+    loop.step()
+
+    (reply,) = bot.sent
+    assert reply.startswith("[실전매매] 보유 종목\n조회 기준 2027-01-04 08:58:22")
+    assert reply.splitlines()[-2:] == ["삼성전자  7주", "00A1B2  2.5주"]
+    assert "005930" not in reply and "SK하이닉스" not in reply and commands.calls == []
+    assert "/live_portfolio" in loop.answer_command("help", ())
+    assert "쪽 번호 하나" in loop.answer_command("live_portfolio", ("0",))
+    assert "1~1쪽" in loop.answer_command("live_portfolio", ("2",))
+    file.write_text('{"bad": "/fake/account-folder"}', encoding="utf-8")
+    assert loop.answer_command("live_portfolio", ()) == "[실전매매] 실전 계좌의 보유 종목을 읽지 못했어요."
+    file.unlink()
+    assert "기록이 아직 없어요" in loop.answer_command("live_portfolio", ())
+
+
+def test_live_portfolio_never_falls_back_to_a_paper_folder(tmp_path: Path) -> None:
+    """실전 창구가 없거나 모의와 폴더가 겹쳐도 모의 보유를 실전으로 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
+    """
+    loop, _, folder, _, trading = _auto_loop(tmp_path)
+    _portfolio_journal(trading, _portfolio_snapshot(("005930", "7")))
+    assert "설정되지 않아" in loop.answer_command("live_portfolio", ())
+    assert "/live_portfolio" not in loop.answer_command("help", ())
+    loop._live = LiveDesk(str(folder.folder), "", paper=folder)
+    assert loop.answer_command("live_portfolio", ()) == "[실전매매] 실전 계좌의 보유 종목을 읽지 못했어요."
+
+
+def test_paper_portfolio_uses_codes_if_the_local_master_cannot_be_unpacked(tmp_path: Path) -> None:
+    """수신 확인이 있는 마스터라도 열 수 없으면 종목 코드를 표시한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    data = tmp_path / "data"
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as archive:
+        archive.writestr("kospi_code.mst", b"saved master")
+    invalid_zip = bytearray(content.getvalue())
+    header = invalid_zip.index(b"PK\x01\x02")
+    invalid_zip[header + 10 : header + 12] = (123).to_bytes(2, "little")
+    MasterFileStore(data).write(Market.KR, "kospi_code.mst", bytes(invalid_zip), datetime(2027, 1, 3, tzinfo=UTC))
+    loop, _, _, _, trading = _auto_loop(tmp_path, data_dir=data)
+    _portfolio_journal(trading, _portfolio_snapshot(("005930", "7")))
+    assert "005930  7주" in loop.answer_command("paper_portfolio", ())
+
+
+def test_paper_portfolio_pages_show_each_holding_once_and_fit_a_message(tmp_path: Path) -> None:
+    """20종목씩 순서대로 보이며 마지막 쪽과 잘못 고른 쪽을 표시한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, _, _, commands, trading = _auto_loop(tmp_path)
+    codes = [f"{number:06d}" for number in range(1, 44)]
+    _portfolio_journal(trading, _portfolio_snapshot(*((code, "9" * 28) for code in reversed(codes))))
+    seen = []
+    for page in range(1, 4):
+        args = () if page == 1 else (f"{page:02d}",)
+        reply = loop.answer_command("paper_portfolio", args)
+        assert f"{page}/3쪽 · 총 43종목" in reply and len(reply.encode("utf-16-le")) // 2 <= 3900
+        seen.extend(line.split()[0] for line in reply.splitlines() if line.endswith("주"))
+        assert (f"다음 쪽 /paper_portfolio {page + 1}" in reply) is (page < 3)
+    assert seen == codes and "1~3쪽" in loop.answer_command("paper_portfolio", ("4",))
+    assert commands.calls == []
+
+
+def test_paper_portfolio_hides_only_invalid_positions_on_the_page(tmp_path: Path) -> None:
+    """표시할 수 없는 행의 원문은 버리고 같은 쪽의 다른 보유는 남긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, _, _, _, trading = _auto_loop(tmp_path)
+    _portfolio_journal(trading, _portfolio_snapshot(("12345678-01", "3"), ("005930", "12"), ("000660", "9" * 39)))
+    reply = loop.answer_command("paper_portfolio", ())
+    assert "005930  12주" in reply and "보유 항목 2개는 읽지 못했어요" in reply
+    assert "12345678-01" not in reply and "000660" not in reply and "9" * 39 not in reply
+
+
+@pytest.mark.parametrize("args", [("0",), ("-1",), ("+1",), ("2", "3"), ("１",), ("9" * 5000,), ("live",)])
+def test_paper_portfolio_rejects_malformed_pages_before_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...]) -> None:
+    """양의 ASCII 쪽 번호 하나만 받고 원본 인자는 답에 내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    from roboframework.api import reading
+
+    loop, _, _, _, trading = _auto_loop(tmp_path)
+    _portfolio_journal(trading, _portfolio_snapshot())
+    monkeypatch.setattr(reading, "read_journal", lambda *args: pytest.fail("read the journal for a bad page"))
+    assert "양의 쪽 번호 하나" in loop.answer_command("paper_portfolio", args)
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("missing", "조회 기록이 아직 없어요"), ("empty", "보유 종목이 없어요"), ("unconfigured", "폴더가 설정되지 않아"),
+    ("broken", "읽지 못했어요"), ("deep_json", "읽지 못했어요"), ("read_error", "읽지 못했어요"),
+    ("bot_live", "모의 계좌에서만"), ("bot_unknown", "모의 계좌에서만"), ("marker", "모의 계좌에서만"),
+    ("dangling_marker", "모의 계좌에서만"), ("last_live", "모의 계좌에서만"),
+    ("unsafe_symbol", "읽지 못했어요"), ("journal_link", "읽지 못했어요"),
+])  # fmt: skip
+def test_paper_portfolio_distinguishes_absence_and_failure_without_exposing_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: str
+) -> None:
+    """없는 기록, 빈 보유, 읽기 실패와 실전 경계를 구분해 안전한 말로 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    from roboframework.api import reading
+
+    bot_mode = {"bot_live": "live", "bot_unknown": "sandbox"}.get(case)
+    loop, _, _, commands, trading = _auto_loop(tmp_path, account=bot_mode)
+    if case == "unconfigured":
+        loop._trading_dir = None
+    secret = "/fake/account-folder/12345678-01"
+    if case not in ("missing", "unconfigured"):
+        positions = () if case == "empty" else ((secret if case == "unsafe_symbol" else "005930", "7"),)
+        latest = _portfolio_snapshot(*positions, mode="live" if case == "last_live" else "paper")
+        journal = _portfolio_journal(trading, _portfolio_snapshot(), latest)
+        if case == "broken":
+            journal.write_text(f"{{wrong record {secret}\n", encoding="utf-8")
+        if case == "deep_json":
+            journal.write_text("[" * 2000 + "]" * 2000 + "\n", encoding="utf-8")
+        if case == "marker":
+            (trading / "account.json").write_text(secret, encoding="utf-8")
+        if case == "dangling_marker":
+            (trading / "account.json").symlink_to("missing")
+        if case == "journal_link":
+            behind = trading / "other.jsonl"
+            journal.rename(behind)
+            journal.symlink_to(behind)
+        if case == "read_error":
+            def unreadable(*args):
+                raise OSError(secret)
+
+            monkeypatch.setattr(reading, "read_journal", unreadable)
+    reply = loop.answer_command("paper_portfolio", ())
+    assert expected in reply and secret not in reply and "12345678-01" not in reply
+    if case == "empty":
+        assert "2027-01-04 08:58:22" in reply
+    if case in ("marker", "dangling_marker", "bot_live", "bot_unknown", "last_live", "journal_link"):
+        assert "005930" not in reply
+    assert commands.calls == []
+    assert "/paper_portfolio" in HELP_TEXT and "/paper_fills" in HELP_TEXT and "/fills" in HELP_TEXT
+    assert loop.answer_command("portfolio", ()) == HELP_TEXT
+
+
 def test_on_does_not_overwrite_a_pending_off(tmp_path: Path) -> None:
     """처리되지 않은 끄기가 있으면 켜기는 그것을 덮지 않고 넘기지 않는다. 끄기는 켜기를 덮는다.
 
@@ -455,7 +739,7 @@ def test_help_tells_auto_from_halt() -> None:
 
 
 def test_commands_from_another_chat_are_not_heard(tmp_path: Path) -> None:
-    """진짜 연결(가짜 HTTP)로 받으면 정한 대화가 아닌 곳의 /halt, /auto off는 듣지 않고, 정한 대화의 /auto off는 보낸 시각과 함께 요청이 된다.
+    """진짜 연결(가짜 HTTP)이 다른 대화의 명령을 버리고 지정된 대화의 요청만 넘긴다.
 
     @doc: knowledge/semantic/design/Deploy.md#144-명령
     """
@@ -472,6 +756,8 @@ def test_commands_from_another_chat_are_not_heard(tmp_path: Path) -> None:
             {"update_id": 2, "message": {"message_id": 2, "date": 0, "chat": {"id": other}, "text": "/auto off"}},
             {"update_id": 3, "message": {"message_id": 3, "date": 0, "chat": {"id": ours}, "text": "/status"}},
             {"update_id": 4, "message": {"message_id": 4, "date": 1798934400, "chat": {"id": ours}, "text": "/auto off 휴가"}},
+            {"update_id": 5, "message": {"message_id": 5, "date": 0, "chat": {"id": other}, "text": "/paper_portfolio"}},
+            {"update_id": 6, "message": {"message_id": 6, "date": 0, "chat": {"id": ours}, "text": "/paper_portfolio"}},
         ],
     ]
     sent: list[str] = []
@@ -506,7 +792,7 @@ def test_commands_from_another_chat_are_not_heard(tmp_path: Path) -> None:
     request = folder.peek_auto_request()  # 정한 대화의 /auto off만 닿았다
     assert request is not None and (request.enabled, request.reason) == (False, "휴가")
     assert request.requested_at == datetime.fromtimestamp(1798934400, UTC)
-    assert len(sent) == 2
+    assert len(sent) == 3 and sum("조회 기록이 아직 없어요" in text for text in sent) == 1
 
 
 def test_order_list_is_sent_without_buttons_and_marked(setup) -> None:

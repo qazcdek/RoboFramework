@@ -8,10 +8,12 @@
 import fcntl
 import logging
 import os
+import re
+import stat
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
-from roboframework.services.order_preview import LIST_LAST_LINES
+from roboframework.services.order_preview import LIST_LAST_LINES, read_names
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
@@ -83,13 +85,27 @@ LATE_AFTER = timedelta(minutes=5)
 # 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
 PIECE_LIMIT = 3500
 HELP_TEXT = (
-    "쓸 수 있는 명령:\n"
-    "/status 주문 기록과 위험 관리 상태\n"
-    "/halt [까닭] 긴급 정지를 켠다\n"
-    "/resume 긴급 정지를 끈다\n"
-    "/auto 자동 투자 상태, /auto off [까닭], /auto on 끄고 켠다\n"
+    "쓸 수 있는 명령\n"
+    "모의투자 조회\n"
+    "/paper_portfolio [쪽 번호] · 마지막으로 저장된 보유 종목명과 조회 시각\n"
+    "/paper_fills · 오늘 모의 주문의 체결 확인\n"
+    "기존 /fills도 같은 모의 체결 조회입니다.\n\n"
+    "계좌 상태·제어\n"
+    "/status · 주문 기록과 위험 관리 상태\n"
+    "/paper_halt [까닭] · 모의 계좌 긴급 정지\n"
+    "/paper_resume · 모의 계좌 긴급 정지 풀기\n"
+    "/halt [까닭] · 연결된 모든 계좌 긴급 정지\n"
+    "/resume · 긴급 정지 풀기\n"
+    "/auto · 자동 투자 상태\n"
+    "/auto off [까닭], /auto on · 자동 투자 끄기와 켜기\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
+_HALT_COMMANDS = ("halt", "paper_halt")
+_RESUME_COMMANDS = ("resume", "paper_resume")
+_PORTFOLIO_PAGE_SIZE = 20
+_PORTFOLIO_NAME_LIMIT = 60
+_PORTFOLIO_SYMBOL = re.compile(r"[0-9A-Z]{6}")
+_PORTFOLIO_QUANTITY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 AUTO_HANDED = "[자동 투자] 요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다."
 AUTO_OFF_HANDED = (
     AUTO_HANDED + " 주문이나 시험 회차가 도는 중이면 끝난 뒤에 바뀐다. 지금 막으려면 /halt를 쓴다."
@@ -326,6 +342,7 @@ class BotLoop:
         *,
         clock: Callable[[], datetime] | None = None,
         trading_dir: Path | None = None,
+        data_dir: Path | None = None,
         monotonic: Callable[[], float] | None = None,
         feedback: "FeedbackDesk | None" = None,
         agents: "AgentsDesk | None" = None,
@@ -362,6 +379,7 @@ class BotLoop:
         self._unresolved: "list[tuple[ConfirmationAnswer, object, str | None, bool]]" = []
         # 계좌 폴더(읽기 전용). 있으면 /status에 회원 로그인 확인의 상태를 붙인다(13.9).
         self._trading_dir = trading_dir
+        self._data_dir = data_dir
         self._folder = folder
         self._run_module = run_module
         self._stop = stop
@@ -426,7 +444,7 @@ class BotLoop:
     def _feedback_step(self) -> float:
         """글 받기를 켰을 때의 한 바퀴(14.6.2).
 
-        받기 위치를 남기지 않고 받고 버튼 응답을 미룬다. `/halt`를 먼저 실행하고, 그 밖은 온 차례대로 버튼마다 답 파일
+        받기 위치를 남기지 않고 받고 버튼 응답을 미룬다. 긴급 정지 명령을 먼저 실행하고, 그 밖은 온 차례대로 버튼마다 답 파일
         (또는 `-k`와 그 표시)을 쓴 뒤 `resolve`하고, 글마다 `held` → `inbox`를 쓴다. 그 뒤에 받기 위치를 남기고 답을 보낸다.
         """
         from roboframework.notify.telegram import ChatMessage, Command, ConfirmationAnswer, TelegramError
@@ -446,13 +464,22 @@ class BotLoop:
             return self._poll_failed(error)
         reconnected = self._polled()
         self._desk.polled()
-        halts = [event for event in events if isinstance(event, Command) and str(event.name) == "halt"]
-        replies = [self._act(event) for event in halts]
+        halts = [
+            (index, event) for index, event in enumerate(events)
+            if isinstance(event, Command) and event.name in _HALT_COMMANDS
+        ]
+        replies = [self._act(event) for _, event in halts]
+        last_halt = halts[-1][0] if halts else -1
         texts = []
-        # 그 밖은 온 차례대로 한다. 버튼 앞에 온 글은 그 버튼보다 먼저 남는다(처리 중인지가 맞게, S70).
-        for event in events:
-            if any(event is halt for halt in halts):
-                continue
+        # 정지를 앞당겨도 같은 묶음에서 더 옛날의 해제가 그 정지를 풀지 않게 한다.
+        # 그 밖은 온 차례대로 한다. 버튼 앞에 온 글은 그 버튼보다 먼저 남는다(S70).
+        for index, event in enumerate(events):
+            if isinstance(event, Command):
+                if event.name in _HALT_COMMANDS:
+                    continue
+                if index < last_halt and event.name in _RESUME_COMMANDS:
+                    replies.append("뒤에 받은 긴급 정지가 있어 앞선 정지 해제는 건너뛰었어요.")
+                    continue
             if isinstance(event, ChatMessage):
                 texts.append((event, self._desk.handle_text(event)))
             elif isinstance(event, ConfirmationAnswer):
@@ -1011,17 +1038,24 @@ class BotLoop:
 
                 text += f"\n\n[이력 올리기]\n{status_line(self._trading_dir)}"
             return text if self._live is None else f"{text}\n\n{self._live.halt_line()}"
-        if name == "halt":
+        if name in ("live_halt", "live_resume"):
+            return "[실전매매] 이 명령은 준비 중입니다. 계좌 상태는 그대로입니다."
+        paper_only = name in ("paper_halt", "paper_resume")
+        if paper_only and (self._account or "").strip() not in ("", "paper"):
+            return "[모의매매] 모의 전용 명령은 모의 계좌에서만 사용할 수 있어요."
+        if name in _HALT_COMMANDS:
             reason = "telegram: " + (" ".join(args) or "no reason")
-            if self._live is not None:
+            if self._live is not None and not paper_only:
                 return self._halt_both(self._live, reason)
-            result = self._run_module(
-                "roboframework.risk", ["halt", "--reason", reason], COMMAND_TIMEOUT, True
-            )
-            text = f"[긴급 정지]\n{_shown(result)}"
+            command = ["--paper-only", "halt"] if paper_only else ["halt"]
+            result = self._run_module("roboframework.risk", [*command, "--reason", reason], COMMAND_TIMEOUT, True)
+            head = "[모의매매] 긴급 정지" if paper_only else "[긴급 정지]"
+            text = f"{head}\n{_shown(result)}"
             return self._halt_answer(text, halted=True) if result.code == 0 else text
-        if name == "resume":
-            if self._live is not None:
+        if name in _RESUME_COMMANDS:
+            if paper_only and args:
+                return "[모의매매] 모의 긴급 정지를 풀려면 인자 없이 /paper_resume을 보내세요."
+            if self._live is not None and not paper_only:
                 if (refusal := _resume_refusal(args)) is not None:
                     return refusal
                 if self._live.shares_halt_file():
@@ -1029,13 +1063,19 @@ class BotLoop:
 
                     return RESUME_SHARED_REFUSED
             untold = self._untold_halt()
-            result = self._run_module("roboframework.risk", ["resume"], COMMAND_TIMEOUT, True)
-            text = f"[긴급 정지 끄기]\n{_shown(result)}"
+            command = ["--paper-only", "resume"] if paper_only else ["resume"]
+            result = self._run_module("roboframework.risk", command, COMMAND_TIMEOUT, True)
+            head = "[모의매매] 긴급 정지 해제" if paper_only else "[긴급 정지 끄기]"
+            text = f"{head}\n{_shown(result)}"
             if result.code != 0:
                 return text
             return self._halt_answer(text if untold is None else f"{text}\n{untold}", halted=False)
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
+        if name == "fills":
+            return self._answer_fills(args, sent_at)
+        if name in ("paper_portfolio", "live_portfolio"):
+            return self._answer_portfolio(name, args)
         text = HELP_TEXT
         if self._live is not None:
             from roboframework.services.telegram_live import HELP_LINES as LIVE_HELP_LINES
@@ -1046,6 +1086,110 @@ class BotLoop:
 
             text = f"{text}\n{HELP_LINES}"
         return text
+
+    def _answer_fills(self, args: tuple[str, ...], sent_at: datetime | None) -> str:
+        if args:
+            return "[모의매매] 체결을 확인하려면 인자 없이 /paper_fills를 보내세요."
+        if (self._account or "").strip() not in ("", "paper"):
+            return "[모의매매] 체결 확인은 모의 매매에서만 요청할 수 있어요."
+        now = require_aware(self._clock(), "clock()")
+        at = require_aware(sent_at if sent_at is not None else now, "sent_at")
+        if at.astimezone(Market.KR.timezone).date() != now.astimezone(Market.KR.timezone).date():
+            return "[모의매매] 지난 날짜의 요청은 처리하지 않아요. 오늘의 체결은 /paper_fills를 다시 보내 확인하세요."
+        try:
+            queued = self._folder.write_fills_request(at)
+        except OSError:
+            return "[모의매매] 체결 확인 요청을 접수하지 못했어요."
+        if queued:
+            return "[모의매매] 체결 확인을 요청했어요. 확인 결과를 따로 알려드릴게요."
+        return "[모의매매] 체결 확인 요청을 이미 받았어요."
+
+    def _answer_portfolio(self, command: str, args: tuple[str, ...]) -> str:
+        """마지막으로 저장한 보유를 계좌별로 읽고 종목명과 수량을 보여준다."""
+        paper = command == "paper_portfolio"
+        name = "[모의매매]" if paper else "[실전매매]"
+        page_text = args[0] if args else "1"
+        if len(args) > 1 or re.fullmatch(r"[0-9]{1,9}", page_text) is None or (page := int(page_text)) < 1:
+            return f"{name} /{command} 또는 /{command} 2처럼 양의 쪽 번호 하나를 보내세요."
+        if paper:
+            return self._answer_paper_portfolio(page)
+
+        from roboframework.services.portfolio_snapshot import read_live_portfolio
+
+        if self._live is None:
+            return f"{name} 실전 텔레그램 창구가 설정되지 않아 보유 종목을 확인할 수 없어요."
+        broken = f"{name} 실전 계좌의 보유 종목을 읽지 못했어요."
+        try:
+            if not self._live.ready():
+                return broken
+            snapshot = read_live_portfolio(self._live.folder.folder)
+        except (OSError, ValueError, RecursionError):
+            return broken
+        if snapshot is None:
+            return f"{name} 저장된 실전 계좌 조회 기록이 아직 없어요."
+        rows = [(row.symbol, row.quantity) for row in snapshot.positions]
+        return self._show_portfolio(command, name, snapshot.as_of.astimezone(_KST), rows, page)
+
+    def _answer_paper_portfolio(self, page: int) -> str:
+        """앱이 읽는 로컬 계좌 기록에서 모의 조회만 가져온다."""
+        from roboframework.api import reading
+        from roboframework.trading.accounts import AccountPaths
+
+        name = "[모의매매]"
+        account_only = f"{name} 보유 종목은 모의 계좌에서만 확인할 수 있어요."
+        if (self._account or "").strip() not in ("", "paper"):
+            return account_only
+        if self._trading_dir is None:
+            return f"{name} 모의 계좌 폴더가 설정되지 않아 보유 종목을 확인할 수 없어요."
+        missing = f"{name} 저장된 모의 계좌 조회 기록이 아직 없어요."
+        broken = f"{name} 모의 계좌의 보유 종목을 읽지 못했어요."
+        try:
+            paths = AccountPaths(self._trading_dir)
+            if os.path.lexists(paths.account_file):
+                return account_only
+            if not stat.S_ISREG(paths.journal_file.lstat().st_mode):
+                return broken
+            account = reading.account(reading.read_journal(paths.folder), None, self._clock())
+            if account["status"] == "empty":
+                return missing
+            if account["mode"] != "paper":
+                return account_only
+            at = datetime.fromisoformat(account["as_of"]).astimezone(_KST)
+            rows = [(row["symbol"], row["quantity"]) for row in account["positions"]]
+        except FileNotFoundError:
+            return missing
+        except (reading.BrokenData, OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
+            return broken
+        return self._show_portfolio("paper_portfolio", name, at, rows, page)
+
+    def _show_portfolio(
+        self, command: str, name: str, at: datetime, positions: Sequence[tuple[str, str]], page: int
+    ) -> str:
+        """코드 순으로 페이지를 나누고, 확인된 종목명과 수량을 적는다."""
+        head = f"{name} 보유 종목\n조회 기준 {at:%Y-%m-%d %H:%M:%S} (한국 시각)"
+        pages = max(1, (len(positions) + _PORTFOLIO_PAGE_SIZE - 1) // _PORTFOLIO_PAGE_SIZE)
+        if page > pages:
+            return f"{head}\n{page}쪽은 없어요. 1~{pages}쪽 중에서 골라 보내세요."
+        if not positions:
+            return f"{head}\n보유 종목이 없어요."
+        start = (page - 1) * _PORTFOLIO_PAGE_SIZE
+        names = read_names(self._data_dir, at.date())
+        lines = [head, f"{page}/{pages}쪽 · 총 {len(positions)}종목"]
+        unreadable = 0
+        for code, quantity in positions[start : start + _PORTFOLIO_PAGE_SIZE]:
+            if not (
+                _PORTFOLIO_SYMBOL.fullmatch(code) and len(quantity) <= 32 and _PORTFOLIO_QUANTITY.fullmatch(quantity)
+            ):
+                unreadable += 1
+                continue
+            label = names.get(code)
+            shown = label[:_PORTFOLIO_NAME_LIMIT] if label and label.isprintable() else code
+            lines.append(f"{shown}  {quantity}주")
+        if unreadable:
+            lines.append(f"이 쪽의 보유 항목 {unreadable}개는 읽지 못했어요.")
+        if page < pages:
+            lines.append(f"다음 쪽 /{command} {page + 1}")
+        return "\n".join(lines)
 
     def _untold_halt(self) -> str | None:
         """풀려는 정지가 아직 알리지 않은 것이면 답에 더할 줄. 보지 못해도 풀기는 그대로 한다."""

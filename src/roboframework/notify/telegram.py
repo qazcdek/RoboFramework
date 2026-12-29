@@ -128,7 +128,14 @@ class CommandName(enum.StrEnum):
     STATUS = "status"
     HALT = "halt"
     RESUME = "resume"
+    PAPER_HALT = "paper_halt"
+    PAPER_RESUME = "paper_resume"
+    LIVE_HALT = "live_halt"
+    LIVE_RESUME = "live_resume"
     AUTO = "auto"
+    FILLS = "fills"
+    PAPER_PORTFOLIO = "paper_portfolio"
+    LIVE_PORTFOLIO = "live_portfolio"
     HELP = "help"
     UNKNOWN = "unknown"
 
@@ -137,7 +144,15 @@ _COMMANDS = {
     "status": CommandName.STATUS,
     "halt": CommandName.HALT,
     "resume": CommandName.RESUME,
+    "paper_halt": CommandName.PAPER_HALT,
+    "paper_resume": CommandName.PAPER_RESUME,
+    "live_halt": CommandName.LIVE_HALT,
+    "live_resume": CommandName.LIVE_RESUME,
     "auto": CommandName.AUTO,
+    "fills": CommandName.FILLS,
+    "paper_fills": CommandName.FILLS,
+    "paper_portfolio": CommandName.PAPER_PORTFOLIO,
+    "live_portfolio": CommandName.LIVE_PORTFOLIO,
     "help": CommandName.HELP,
     "start": CommandName.HELP,
 }

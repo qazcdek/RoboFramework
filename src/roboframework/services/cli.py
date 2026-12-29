@@ -492,6 +492,7 @@ def _run_telegram(
                 stop,
                 clock=_utc_now,
                 trading_dir=_trading_dir(environ),
+                data_dir=_telegram_data_dir(environ),
                 feedback=desk,
                 agents=agents,  # type: ignore[arg-type]
                 retrain=retrain_desk,
@@ -707,6 +708,16 @@ def _trading_dir(environ: Mapping[str, str]) -> Path | None:
         return None
     path = Path(raw).expanduser()
     return path if path.is_absolute() and path.is_dir() else None
+
+
+def _telegram_data_dir(environ: Mapping[str, str]) -> Path | None:
+    """종목 마스터가 없으면 보유 조회에서 종목 코드를 보여준다."""
+    from roboframework.services.collection_settings import data_dir_from_env
+
+    try:
+        return data_dir_from_env(environ)
+    except (ValueError, OSError):
+        return None
 
 
 def _book(environ: Mapping[str, str], *, at: str | None, cancel: str | None) -> int:

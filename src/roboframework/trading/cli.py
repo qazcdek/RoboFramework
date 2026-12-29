@@ -22,7 +22,7 @@ from roboframework.market import Currency, Instrument
 from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
 from roboframework.marketdata.http import HttpRequest, HttpResponse
-from roboframework.trading.accounts import AccountPaths, named_account
+from roboframework.trading.accounts import AccountPaths, foreign_folder, named_account
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 from roboframework.trading.fills import FillReport, WrongAccountError, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
@@ -45,6 +45,7 @@ from roboframework.trading.results import (
     EXIT_STOPPED,
     EXIT_USAGE,
     exit_code_for,
+    failure_note,
     result_record,
     write_result,
 )
@@ -99,7 +100,7 @@ def main(
             return live_commands.turn_on(paths, args.reason, env, now)
         live = access = None
         if account is AccountMode.PAPER:
-            if args.command in ("adopt", "run", "fills", "transfer") or (args.command, getattr(args, "action", None)) == ("auto", "on"):
+            if (args.command, getattr(args, "action", None)) == ("auto", "on"):
                 _refuse_live_folder(paths)
         else:
             if args.command == "run" and (args.name is not None or args.adjust is not None):
@@ -114,6 +115,15 @@ def main(
                 refusal = live.permit_refusal(now().astimezone(_SEOUL).date())
                 if refusal is not None:
                     raise _LiveRefused(refusal)
+        if args.command in ("adopt", "run", "fills", "transfer") and (foreign := foreign_folder(paths, account)) is not None:
+            # 다른 계좌의 폴더다. 결과 파일도, 스스로 잠그는 파일도, 기록의 잠금도 만들지 않는다.
+            preview = Path(args.preview_out) if args.command == "run" and args.preview_out is not None else None
+            if preview is not None and not (preview.parent.resolve() / preview.name).is_relative_to(paths.folder.resolve()):
+                preview.unlink(missing_ok=True)  # 남은 파일이 이번 것으로 읽히지 않게 한다. 남의 폴더 안이면 두고 상태로 알린다
+            if args.command == "run" and (account is AccountMode.LIVE or not os.path.lexists(paths.account_file)):
+                wrong = RunResult(status=RunStatus.WRONG_ACCOUNT, message=foreign, dry_run=args.dry_run)
+                _print_result(wrong, exit_code_for(wrong), None)
+            raise WrongAccountError(foreign)
         make_broker = broker_factory or (lambda paths, market: open_broker(paths, market, env, access))
         if args.command == "transfer" or (args.command == "auto" and args.action != "status"):
             is_turning_off = args.command == "auto" and args.action == "off"
@@ -466,6 +476,8 @@ def _lock_wrong(result: RunResult, live: LiveGuard | None, at: datetime) -> RunR
     reason = f"{result.status.value}: {result.message}"
     try:
         live.stop.lock_waiting(f"{at.astimezone(_SEOUL).date()}-daily", result.status.value, result.message, at)
+        if live.stop.refusal() is None:
+            return result  # account.json이 없는 폴더라 잠그지 않았다. 잠겼다고 하지 않는다
     except LivePermitError as error:
         reason = f"{reason} (NOT locked: {error})"
     return replace(result, stopped=reason)
@@ -476,16 +488,21 @@ def _finish_run(result: RunResult, paths: AccountPaths, market: MarketView, *, a
     code = exit_code_for(result)
     if not result.dry_run:
         write_result(paths, result_record(result, at=at, exit_code=code, account=named))
-    _print_result(result, code, market)
+    _print_result(result, code, market, named)
     return code
 
 
-def _print_result(result: RunResult, code: int, market: MarketView) -> None:
+def _print_result(result: RunResult, code: int, market: MarketView | None, named: AccountMode | None = None) -> None:
     label = " (dry run)" if result.dry_run else ""
     print(f"run {result.run_id}: {result.status.value}{label}, exit code {code}")
-    print(f"prices from {market.last_day}")
+    if market is not None:
+        print(f"prices from {market.last_day}")
     if result.message:
         print(f"message: {result.message}")
+    if named is AccountMode.LIVE and (note := failure_note(result)) is not None:
+        print(f"explain: {note}")
+    if result.cash is not None and result.cash.text is not None:
+        print(f"cash: {result.cash.text}")
     if result.stopped is not None:
         print(f"live trading is locked: {result.stopped}. Look into it, then run live clear")
     for issue in result.issues:

@@ -20,7 +20,8 @@ src/roboframework/trading/
 ├── journal.py     # 주문 기록 파일, 잠금, 기록 읽기
 ├── reconcile.py   # 증권사 계좌와 기록 맞춰 보기
 ├── runner.py      # 하루 주문 한 회(OrderRunner)
-├── accounts.py    # 계좌 폴더 하나의 파일 경로
+├── accounts.py    # 계좌 폴더 하나의 파일 경로와 남의 폴더 가리기(8.1)
+├── cash_check.py  # 증권사의 현금과 기록의 견줌(5.3)
 ├── prices.py      # 저장 일봉에서 최근가와 종목 읽기
 ├── targets.py     # 목표 비중 파일 읽기
 ├── split.py       # 한도를 넘는 매도 나누기(6.4)
@@ -175,6 +176,25 @@ src/roboframework/trading/
 - 입출금은 **일어난 뒤 다음 회차 앞에** 적는다. 앞 회차보다 먼저 일어난 일을 그 회차 뒤에 적으면 하루 시작 평가액에 두 번 든다. 늦게 적은 입금은 하루의 손실처럼(매수가 막힘), 늦게 적은 출금은 이익처럼(그날의 하루 손실 한도가 느슨함) 보인다. 다음 거래일에는 바로잡히고, 누적 손실의 기준은 늦게 적어도 맞다.
 - 적은 출금의 합이 기준 평가액을 넘어 기준 평가액이 0 이하가 되면 회차가 `ACCOUNT_ERROR`로 멈춘다. **매도까지 나가지 않는다.** 새 기준 평가액을 주고 계좌를 다시 받아들여야(`adopt --baseline N`) 풀린다.
 
+### 5.3 현금의 견줌
+
+시험 회차는 증권사의 현금을 주문 기록에서 셈한 것과 견줘 다르면 미리 보기에 보인다. **알리기만 한다.** 회차를 멈추거나 잠그지 않고, 진짜 회차는 보지 않는다. [check_cash](../../../src/roboframework/trading/cash_check.py#check_cash)`(records, snapshot) -> `[CashCheck](../../../src/roboframework/trading/cash_check.py#CashCheck)이고 예외를 내지 않는다.
+
+- 기록의 현금([recorded](../../../src/roboframework/trading/cash_check.py#CashCheck)) = 마지막 `adopted` 줄의 현금 + 그 뒤의 `transfer` 합 + 그 뒤에 낸 주문의 체결(매도 금액 − 비용, −(매수 금액 + 비용)). 주문마다 마지막 `fill` 줄만 센다. 비용은 증권사가 준 수수료와 세금이고, 주지 않았으면 `estimated_cost`다. 증권사의 현금은 오늘까지의 체결이 든 D+2 예수금이다.
+- **받아들인 때부터 쌓아 견준다.** 그래서 차이는 `transfer`로 적거나 `adopt`로 다시 받아들일 때까지 날마다 보인다.
+- 기록의 체결로 셈한 보유가 지금의 보유와 다르면(저녁의 `fills`가 빠진 날 등) 현금도 그만큼 다르므로 견주지 않고 까닭(`problem`)만 준다. 기록을 읽지 못한 때도 같다.
+- 글([text](../../../src/roboframework/trading/cash_check.py#CashCheck.text))은 `현금이 기록보다 2,000,000원 많음`(또는 `적음`)뿐이다. 입금, 출금, 배당, 다른 계좌의 답을 가를 수 없으므로 까닭을 짐작해 적지 않는다. 차이([difference](../../../src/roboframework/trading/cash_check.py#CashCheck.difference))가 아래보다 클 때만 보인다.
+
+보이는 기준은 **1,000원 + 주문마다 50원 + 거래 금액의 0.02%**다([ALLOWANCE](../../../src/roboframework/trading/cash_check.py#ALLOWANCE), [ALLOWANCE_PER_ORDER](../../../src/roboframework/trading/cash_check.py#ALLOWANCE_PER_ORDER), [ALLOWANCE_RATE](../../../src/roboframework/trading/cash_check.py#ALLOWANCE_RATE)). 우리 어림은 주문 하나로 원 미만을 버리고 증권사는 체결마다 버릴 수 있어서, 한 주문을 여러 체결로 나눠 그 차이를 쟀다(지어낸 매도 4,000개씩, 수수료 0.0140527%, 세금 0.05% + 0.15%).
+
+| 주문 금액 | 체결 1건 | 5건 | 30건 | 200건 |
+| --- | --- | --- | --- | --- |
+| 20만 원 | 1원 | 9원 | 48원 | 161원 |
+| 100만 원 | 1원 | 9원 | 44원 | 340원 |
+| 1,000만 원 | 1원 | 9원 | 46원 | 269원 |
+
+값은 가장 큰 차이다. 보통의 주문(체결 30건까지)은 50원 안이고, 드물게 잘게 나뉜 주문은 1,000원의 여유가 받는다. 0.02%는 수수료율이 어림과 다른 때(수수료 전체가 0.015%쯤)를 받는다. 증권사의 진짜 계좌로 잰 것은 아니다. 이보다 작은 입금이나 출금은 보이지 않는다.
+
 ## 6. 하루 주문 한 회
 
 [OrderRunner](../../../src/roboframework/trading/runner.py#OrderRunner)`(*, broker: BrokerClient, gate: RiskGate, journal: OrderJournal, cost_model: CostModel, clock: Callable[[], datetime] = 지금 UTC, skip_threshold: Decimal = Decimal("0.005"), auto_switch: Callable[[], AutoSwitch] | None = None, account: AccountMode = AccountMode.PAPER, live: LiveGuard | None = None)`는 계좌 하나의 주문 구성 요소다. `auto_switch`는 [자동 투자 스위치](#63-자동-투자-스위치)를 읽는 함수이고, 없으면 늘 켜짐으로 본다(명령은 계좌 폴더의 스위치를 읽는 함수를 넘긴다). 비용 모델은 `KisCostModel`을 넘기면 된다. 회차마다 그날로 `cost_model.on(day)`를 불러 쓴다.
@@ -315,10 +335,17 @@ src/roboframework/trading/
 | 견주는 것 | 틀릴 때 |
 | --- | --- |
 | 목표 파일의 `account`([9.3](#93-목표-파일), [TargetFile.is_for](../../../src/roboframework/trading/targets.py#TargetFile.is_for)). 칸이 없으면 모의의 것이다. 그래서 **`live`인 목표는 모의가, 칸이 없는 목표는 실전이** 거절한다 | `WRONG_ACCOUNT` |
+| **계좌 폴더**([foreign_folder](../../../src/roboframework/trading/accounts.py#foreign_folder)). 아래 | `WRONG_ACCOUNT`. 폴더에 아무것도 쓰지 않음 |
 | 증권사 연결의 `mode` | 실전으로 정했는데 모의면 부르기 전에 `WRONG_ACCOUNT`. 모의로 정했는데 실전이면 지금처럼 `LIVE_ACCOUNT` |
 | 주문 기록의 마지막 받아들이기의 종류 | `WRONG_ACCOUNT` |
 
-- 회차는 `WRONG_ACCOUNT`이면 증권사를 부르지 않고 주문 기록에 아무 줄도 쓰지 않는다. 회차 ID가 없으므로 결과는 `last_result.json`에만 남는다. 그날의 한 번을 쓴 것이 아니라서 바른 목표로 다시 돌릴 수 있다. 종료 코드는 1이다. 시험 회차도 같고 파일을 쓰지 않는다.
+- **남의 폴더에는 한 바이트도 쓰지 않는다.** `adopt`, `run`, `fills`, `transfer`는 시작할 때 [foreign_folder](../../../src/roboframework/trading/accounts.py#foreign_folder)`(paths, account) -> str | None`로 폴더를 읽기만 해서 본다. 다른 계좌의 것이면 결과 파일, `stopped.json`, 기록의 잠금 파일도 만들지 않고 1로 끝난다. 전에는 거절하면서 모의의 `last_result.json`을 실전의 것으로 덮었다.
+  - `account.json`이 있으면 모의 명령은 거절한다. 실전 명령은 이 파일이 있어도 마지막 `adopted` 줄이나 모의 전용 파일이 모의 계좌를 가리키면 그 폴더에 쓰지 않는다.
+  - 장부가 깨지면 온전한 줄에서 마지막으로 확인할 수 있는 계좌 종류를 찾는다. 그 종류가 명령과 다르면 쓰지 않는다. 빈 `adopted` 줄은 앞에서 확인한 계좌 종류를 덮지 않는다. 모의는 `stopped.json`을 보지 않는다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)).
+  - 실전은 `account.json`이 없는데 기록을 읽을 수 없거나, 모의의 `kis_orders.json`이 있거나, `last_result.json`이나 `service/days/`의 파일이 `live`의 것이 아니어도 거절한다. 빈 폴더와 스위치만 있는 폴더는 새 폴더다.
+  - 실전은 허가를 먼저 본다. 허가가 없으면 폴더를 보기 앞에 멈추고, 그때도 폴더에 쓰지 않는다.
+  - `run`은 표준 출력에 `run None: wrong_account, exit code 1`과 `message:` 줄을, 표준 오류에 `stopped: <까닭>`을 낸다. 모의의 명령이 `account.json`을 만난 때는 표준 오류만이다. 잠그지 않았으므로 잠겼다고 하지 않는다. `--preview-out`에 남은 파일은 지우되, 파일이나 심볼릭 링크가 남의 폴더 안에 있으면 그대로 둔다.
+- 제 폴더에서 난 `WRONG_ACCOUNT`(목표, 연결의 종류)이면 회차는 증권사를 부르지 않고 주문 기록에 아무 줄도 쓰지 않는다. 회차 ID가 없으므로 결과는 `last_result.json`에만 남는다. 그날의 한 번을 쓴 것이 아니라서 바른 목표로 다시 돌릴 수 있다. 종료 코드는 1이다. 시험 회차도 같고 파일을 쓰지 않는다.
 - 계좌 받아들이기(4.3)와 체결 적기(9.9)도 증권사와 기록의 종류를 같은 규칙으로 보고 `ValueError`(체결은 그 하위의 [WrongAccountError](../../../src/roboframework/trading/fills.py#WrongAccountError))로 거절한다. 종료 코드는 1이다.
 - 체결 적기, `transfer`, `auto off`, 모의의 `auto on`([_require_own_journal](../../../src/roboframework/trading/cli.py#_require_own_journal))는 기록의 마지막 `adopted` 줄의 종류만 본다([other_account](../../../src/roboframework/trading/journal.py#other_account)). 다른 계좌의 폴더면 아무것도 쓰지 않고 1로 끝난다. 다른 줄이 망가졌어도 모의는 앞처럼 적고, 종류를 읽을 수 없으면 모의는 앞처럼 지나가고 실전은 거절한다. **`auto off`는 기록이 깨졌거나 종류를 읽을 수 없어도 실전에서도 듣는다.** 다른 계좌의 폴더임이 뚜렷할 때만 거절한다. 실전의 `auto on`은 더 많이 본다([실전 절차 설계 3.5](EngineLive.md#35-실전의-자동-투자-켜기)).
 - **실전 연결은 조회만 하고, 주문하는 구현은 없다**(S79). 연결은 [open_broker](../../../src/roboframework/trading/open_broker.py#open_broker) 하나가 만든다([실전 절차 설계 3.4](EngineLive.md#34-허가와-실전-연결의-코드)). 실전으로 정하면 쓸 수 있는 허가가 있을 때만 만들고, 모의 연결로 대신하지 않는다. 지금은 허가를 만들 수 없으므로 이름을 `live`로 바꿔도 주문과 조회는 0건이다.
@@ -476,6 +503,7 @@ src/roboframework/trading/
 - 키 값과 계좌 번호는 넣지 않는다. 금액·수량은 문자열이다.
 - [계좌의 이름](#81-정한-계좌)을 정한 회차에만 맨 바깥에 `"account": "paper"`나 `"live"`가 붙는다.
 - [주문 조정 파일](#910-주문-조정-파일)로 돈 회차에만 `adjust`(`{"file_sha256", "changes": [{"symbol", "before", "after"}]}`, 수량은 문자열)가 붙는다. 조정 없이 돈 회차의 모양은 그대로다.
+- 실전의 `INTERRUPTED`와 `JOURNAL_ERROR`에만 `"explain": "<글>"`이 붙는다([failure_note](../../../src/roboframework/trading/results.py#failure_note)). 앞의 회차가 도중에 멈춤과 주문 기록이 깨짐(몇째 줄인지)을 쉬운 한국어로 말하고, 사람이 다음에 칠 명령을 넣는다. 텔레그램으로 가는 글이라 경로와 계좌번호가 없다. 시험 회차는 파일이 없으므로 같은 글을 표준 출력의 `explain: ` 줄로 낸다. 모의에는 둘 다 없다.
 - 실전이 [스스로 잠근](EngineLive.md#73-이상이-났을-때) 회차에만 맨 바깥에 `"stopped": "<까닭>"`이 붙는다. `status`가 `done`이어도 붙을 수 있다.
 - [나눌 수 없는 매도](#64-한도를-넘는-매도-나누기)의 `decisions[]` 항목에만 `"unsplittable": true`가 붙는다. 그 밖의 항목에는 칸이 없다(거짓으로 적지 않는다).
 
@@ -607,7 +635,7 @@ src/roboframework/trading/
 
 ### 9.8 주문 미리 보기 파일
 
-텔레그램 승인 요청([컨테이너 배치 설계 13.5](Deploy.md#135-승인과-알림))이 쓰는 주문 미리 보기다(E960, E963). 매매 서비스와 나눠 쓰는 약속이므로 모양을 바꿀 때는 판을 올린다. `run --dry-run --preview-out PATH`가 시험 회차를 돈 뒤 [preview_record](../../../src/roboframework/trading/preview.py#preview_record)`(result, *, target, day, price_day, prices, cost_model, skip_threshold=Decimal("0.005")) -> dict | None`로 만들고 [write_preview](../../../src/roboframework/trading/preview.py#write_preview)`(path, record)`로 쓴다(같은 폴더의 임시 파일에 권한 600으로 써서 이름을 바꿈). 표준 출력은 `--preview-out`이 없을 때와 같다. 판정과 주문 경로는 바꾸지 않는다.
+텔레그램 승인 요청([컨테이너 배치 설계 13.5](Deploy.md#135-승인과-알림))이 쓰는 주문 미리 보기다(E960, E963). 매매 서비스와 나눠 쓰는 약속이므로 필수 칸이나 기존 값의 뜻을 바꿀 때는 판을 올린다. 선택 칸 `cash_check`는 그 칸 없이 읽는 서비스와도 호환돼 판 1에 더한다. `run --dry-run --preview-out PATH`가 시험 회차를 돈 뒤 [preview_record](../../../src/roboframework/trading/preview.py#preview_record)`(result, *, target, day, price_day, prices, cost_model, skip_threshold=Decimal("0.005")) -> dict | None`로 만들고 [write_preview](../../../src/roboframework/trading/preview.py#write_preview)`(path, record)`로 쓴다(같은 폴더의 임시 파일에 권한 600으로 써서 이름을 바꿈). 표준 출력은 `--preview-out`이 없을 때와 같고, [현금이 기록과 다르면](#53-현금의-견줌) `cash: ` 줄이 하나 는다. 판정과 주문 경로는 바꾸지 않는다.
 
 ```json
 {
@@ -627,7 +655,8 @@ src/roboframework/trading/
   "unfilled": [
     {"symbol": "000003", "target_weight": "0.01", "price": "150000", "allotted": "100000", "reason": "below_one_share"}
   ],
-  "issues": []
+  "issues": [],
+  "cash_check": {"actual": "9000000", "recorded": "7000000", "allowance": "1000", "text": "현금이 기록보다 2,000,000원 많음", "problem": null}
 }
 ```
 
@@ -643,6 +672,7 @@ src/roboframework/trading/
 | `orders` | 판정한 주문마다(매도 먼저, 종목 코드 순서): 종목 코드, 매수·매도, 수량, 기준가, 금액(수량 × 기준가), 주문 전 보유 수량, 목표 비중(목표에 없으면 `"0"`), 위험 관리 통과 여부, 거부 까닭([위험 관리의 RejectReason](EngineRisk.md#42-판정-결과) 값) |
 | `unfilled` | 목표 비중이 0보다 큰데 주문 뒤 주식 수가 0인 종목: 종목 코드, 목표 비중, 기준가, 배정 금액(목표 비중 × 배분 평가 금액 `V`, [자금 배분 4.3](Allocation.md#43-계산-순서)), 까닭 |
 | `issues` | 맞춰 보기 문제(`kind`, `symbol`, `detail`). 파일을 쓰는 회차에서는 늘 비었다(아래). |
+| `cash_check` | [현금의 견줌](#53-현금의-견줌): 증권사의 현금(`actual`), 기록에서 셈한 현금(`recorded`), 보이는 기준(`allowance`), 사람에게 보일 글(`text`, 다르지 않으면 `null`). 셈할 수 없었으면 `recorded`와 `allowance`가 없고 `problem`에 까닭이 있다. 승인을 묻는 글은 `text`가 있을 때만 그대로 한 줄을 붙인다 |
 
 - [주문 조정 파일](#910-주문-조정-파일)을 준 시험 회차는 `orders[]`마다 선택 필드 `original_quantity`(조정 전 자금 배분의 수량)를 더한다. 판은 1 그대로이고, 조정으로 0이 된 매수는 `orders`에 없다. 조정 없이 돈 시험 회차의 모양은 그대로다.
 - [나눠 파는 매도](#64-한도를-넘는-매도-나누기)는 종목마다 한 항목으로 합친다. 통과한 조각들이 한 항목(수량과 금액은 합)이고, 하루 한도에 걸려 막힌 나머지가 있으면 `approved`가 거짓인 항목이 하나 더 있다. 두 항목에는 합친 주문 수 `pieces`(정수)를 더한다. 나눈 매도가 없으면 `pieces`가 없고 모양은 그대로다. 그래서 승인 글의 종목 수, 모두 파는 종목, 보유의 바뀜이 그대로 맞는다. 현금 어림의 비용은 조각마다 세어 더한다.
@@ -935,15 +965,15 @@ src/roboframework/trading/
 | [trading/test_live_change](../../../tests/unit/roboframework/trading/test_live_change.py) | [묶음을 바꾸는 명령](EngineLive.md#75-묶음을-바꾸는-명령): 바꾸기의 사이마다 끊고 다시 치기, 파일을 바꾸지 못함, 낮의 거절과 물러나기의 요청, 날이 지난 현금, `enter`의 조건을 하나씩 틀리게, 되돌리기, 설정이 빠지면 아무것도 만들지 않음, 틀린 끝 네 자리, 허가 없이 끝난 물러나기 |
 | [trading/test_live_buttons](../../../tests/unit/roboframework/trading/test_live_buttons.py) | [실전의 버튼](EngineLive.md#76-실전의-버튼): 넣기 앞에 다시 보는 자격과 허가, 규칙에서는 거절, 제안 파일의 칸과 권한 |
 | [trading/test_live_days](../../../tests/unit/roboframework/trading/test_live_days.py) | [허가의 조건 셋](EngineLive.md#34-허가와-실전-연결의-코드): 시험 회차로 세지 않는 날, 탈이 난 날, 잠금을 푼 뒤, 번호가 다른 날, 오늘의 자격, 읽지 못하는 기록. 허가를 만들 때 스위치를 말함 |
-| [trading/test_rehearsal](../../../tests/unit/roboframework/trading/test_rehearsal.py) | [연습의 판정과 기록](EngineLive.md#829-연습의-판정과-도구의-코드): 일부러 틀린 결과, 빠진 줄, 골라 돌린 것, 깨진 줄은 지난 것이 아님. 허가마다 지나야 하는 바퀴 |
+| [trading/test_rehearsal](../../../tests/unit/roboframework/trading/test_rehearsal.py) | [연습의 판정과 기록](EngineLive.md#829-연습의-판정과-도구의-코드): 일부러 틀린 결과, 빠진 줄, 골라 돌린 것, 깨진 줄은 지난 것이 아님. 고장 중의 요청과 아침이 아닌 요청을 놓치지 않음. 허가마다 지나야 하는 바퀴 |
 | [trading/test_practice](../../../tests/unit/roboframework/trading/test_practice.py) | [연습의 도구](EngineLive.md#829-연습의-판정과-도구의-코드): 진짜일 수 있는 것을 만나면 시작하지 않음, 지어낸 계좌의 허가만, 지어낸 한 달 |
 | [trading/test_live_guard](../../../tests/unit/roboframework/trading/test_live_guard.py) | [8.2 실전에서만 보는 것](#82-실전에서만-보는-것): 허가 없음과 기간, 단계마다의 승인, 요청의 칸과 답의 때를 하나씩 틀리게, 바뀐 뒤 세 거래일, 휴장일과 모르는 해, 시작과 주문의 시간대, 하루 한 회차, `--name`·`--adjust`, 스위치 없음, 빠진 한도, `max_account_value`, 주문 도중 허가가 사라짐, 바깥에서 허가를 넣을 길이 없음, 모의에는 듣지 않음 |
-| [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
+| [trading/test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py) | [8.1 정한 계좌](#81-정한-계좌): 이름 읽기와 모르는 이름, `live`인 목표를 모의가, 칸이 없거나 `paper`인 목표를 실전이 거절(조회·주문·기록 0건, 바른 목표로 다시 돎), 연결과 기록의 종류가 다름, 이름을 정한 때만 느는 칸과 그 밖의 바이트 같음, 실전으로 정한 명령이 모의 구현을 만들지 않고 멈춤, 다른 계좌의 폴더에 `transfer`·`auto`로 쓰지 않음, 남의 폴더에 `adopt`·`run`·`fills`·`transfer`를 돌린 앞뒤로 폴더의 파일과 바이트가 모두 같고 잠겼다고 하지 않음, 망가진 줄이 있어도 모의의 `fills`·`transfer`·`auto off`가 앞처럼 됨 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
 | [trading/test_auto_switch](../../../tests/unit/roboframework/trading/test_auto_switch.py) | [6.3 자동 투자 스위치](#63-자동-투자-스위치): 파일 없음의 켜짐, 망가진 파일(JSON 아님, 모양 틀림, UTF-8 아님)의 꺼짐과 까닭, 원자적 600 쓰기와 같은 상태의 그대로, 망가진 파일로 멈춘 회차의 메시지에 까닭, 꺼짐에서 시험 회차(승인 전)도 계좌 조회 없이 `AUTO_OFF`(종료 코드 4)이고 진짜 회차는 그날을 남김, 승인 뒤 주문 전에 꺼짐, 주문 도중에 꺼짐(낸 주문과 뒤의 조회는 그대로), 켜도 긴급 정지가 남음, 꺼져도 체결 확인은 됨, 실전 계좌에서 켜기 거부, `auto` 명령 |
 | [trading/test_session_keeper](../../../tests/unit/roboframework/trading/test_session_keeper.py) | [9.7.8 저절로 다시 로그인하기](#978-저절로-다시-로그인하기): 가짜 Supabase Auth로 상태마다(`ok`, `renewed`, `signed_in_again`, `signed_out_by_user`, `needs_password`, `wrong_password`, `other_user`, `unreachable`, `not_configured`), 갱신 거부 뒤 다시 로그인하고 `sync`가 이어 올림, 사람이 로그아웃한 뒤에는 하지 않고 사람이 로그인하면 다시 함, 틀린 비밀번호를 한 번만 보내고 저장된 비밀번호가 바뀌면 다시 함, 주인이 다르면 세션을 바꾸지 않음, 두 프로세스가 함께 갱신해도 세션이 깨지지 않음, `--json`의 모양과 종료 코드, 비밀번호·토큰·이메일이 출력·로그·기록 파일에 없음 |
 | [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 표가 `auto_off`를 받기 전후(꺼진 날과 주문 도중 꺼진 날의 회차·주문·체결만 미루고 경고, SQL 적용 뒤 채움, 다른 상태의 제약 위반은 멈춤), `RunStatus`의 값이 모두 SQL 파일들에 있음(모의의 기록에 적히지 않는 `wrong_account`, `live_refused`는 뺌), 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
-| [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
+| [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음, [현금의 견줌](#53-현금의-견줌)(많음·적음, 입출금과 체결을 셈함, 기준 바로 안팎, 보유가 맞지 않으면 모름, 회차를 멈추지 않음) |
 | [trading/test_adjust](../../../tests/unit/roboframework/trading/test_adjust.py) | [9.10 주문 조정 파일](#910-주문-조정-파일): 속성 시험(임의의 계좌·목표·한도·상한·가격 변화 300가지에서 조정 뒤 통과한 매수의 수량과 금액이 종목마다, 합으로도 원래 통과한 매수 이하이고 수량이 설계의 식과 같으며 매도는 그대로), 비중 한도에 막힌 매수가 "전부 절반"으로 풀리지 않음, 하루 한도에서 한 매수를 빼도 막혔던 매수가 사지지 않음, 오른 최근가는 금액 상한으로 줄어듦, 없던 매수는 0, 조정 뒤에도 한도와 긴급 정지가 걸림, `adjusted` 줄·결과 파일의 `adjust`·미리 보기의 `original_quantity`, 시험 회차는 기록을 안 씀, 같은 회차는 한 번, 틀린 모양·다른 날·다른 목표 파일·없는 파일·JSON 실수·큰 파일·너무 큰 수량과 금액·아주 긴 정수는 `AdjustError`와 종료 코드 2, 같은 목표의 다른 안(`-r1`·`-r2`)은 `--adjust-sha256`으로 가리고 진짜 회차는 그 값이 꼭 있어야 함, 2로 끝난 뒤 바른 명령이 그대로 돎(`run_started`를 쓰지 않음), 아주 작은 가격과 큰 상한에서도 적용이 예외를 내지 않음, 매수가 모두 0인 날은 `DONE`·0, `adjust_record`의 규칙 |
 | [trading/test_compare](../../../tests/unit/roboframework/trading/test_compare.py) | [9.11 모의 체결과 백테스트의 견줌](#911-모의-체결과-백테스트의-견줌): 가짜 일지와 가짜 일봉으로 주문마다의 줄(체결, 일부 체결, 정정으로 번호가 둘인 주문의 합침, 체결 줄 없음, 상한가 잠김, 위험 관리 거부, 주문 실패와 내지 않은 주문, 봉 없음, 걸린 시간), 비운 날(`no_run`, `no_bars`, `no_fills`), 삼각 분포의 누적분포, 한 달의 묶음(날로 묶은 오차, 모자란 주문의 권하지 않음, 후한·박한 모델과 맞는 모델의 한 줄 말, 체결 실패의 권함, 거래되지 않은 주문 수와 체결 없는 날 수), 망가진 기록 줄의 종료 코드 1, `compare` 명령(하루, 한 달, 회차 없는 달, 틀린 날짜, 증권사를 만들지 않음) |
 | [trading/test_bundle_month](../../../tests/unit/roboframework/trading/test_bundle_month.py) | [9.12 묶음의 한 달](#912-묶음의-한-달): 온전한 달과 도는 달, 밖의 답이 없을 때의 모름, 15거래일·5분의 4의 경계, 빠진 날의 까닭, 달 가운데 바뀜과 첫 거래일, 모든 날로 배움, 깨지거나 지워진 기록, 문제의 풀림, R79의 상수, 3층만 바뀐 달의 견줌, 닫힌 묶음과 깨진 표시 파일, 사람이 닫지 않은 진 묶음, 굳힌 달(판·문턱·견주는 바뀜이 바뀐 뒤, 처음부터 자격이 없던 달, 다시 부름, 늦게 온 자료, 끝내 모름, 깨진 줄, 이름이 바뀐 줄, 닫기가 앞섬), 잘린 주문 기록, 아침의 것이 아닌 회차, 실험 쪽과 이은 자격과 같은 묶음의 견줌, 매매 회차가 실험 쪽을 올리지 않음, 명령, 주문하는 길이 없음. 순수익의 견줌: 남은 답만 읽고 굴리지도 쓰지도 않음, 말해 준 명령이 같은 물음에 답함, 판정을 시작할 때의 시도 수, 모르는 까닭마다, 1층·2층이 바뀐 달에는 보이기만 함, 굳힌 줄에 수익이 없음 |

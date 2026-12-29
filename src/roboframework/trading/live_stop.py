@@ -48,7 +48,7 @@ class LiveStop:
         @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
         """
         try:
-            found = self._read()
+            found = self.read()
         except LivePermitError as error:
             return f"live trading is locked: {error}"
         if found is None:
@@ -141,7 +141,7 @@ class LiveStop:
         @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
         """
         try:
-            stopped = self._read()
+            stopped = self.read()
         except LivePermitError as error:
             stopped = {"message": str(error)}
         line = json.dumps({"at": require_aware(at, "at").isoformat(), "reason": reason, "stopped": stopped}, ensure_ascii=False)
@@ -162,7 +162,7 @@ class LiveStop:
     def _running(self) -> list[str]:
         """끝나지 않은 일의 이름들. 이상으로 잠겼거나 읽을 수 없거나 잠기지 않았으면 비어 있다."""
         try:
-            found = self._read()
+            found = self.read()
         except LivePermitError:
             return []
         return found["run_id"].split() if found is not None and found["status"] == _RUNNING else []
@@ -170,9 +170,10 @@ class LiveStop:
     def _rename(self, names: list[str]) -> None:
         """끝나지 않은 일의 이름만 바꾼다. 처음 잠근 시각은 남긴다."""
         path = self._paths.live_stop_file
-        write_own_file(path.parent, path.name, {**(self._read() or {}), "run_id": " ".join(names)}, is_replacing=True)
+        write_own_file(path.parent, path.name, {**(self.read() or {}), "run_id": " ".join(names)}, is_replacing=True)
 
-    def _read(self) -> Mapping[str, Any] | None:
+    def read(self) -> Mapping[str, Any] | None:
+        """잠금을 건드리지 않고 기록을 읽는다. 모양이 틀리면 LivePermitError다."""
         path = self._paths.live_stop_file
         found = read_own_file(path.parent, path.name)
         if found is None:

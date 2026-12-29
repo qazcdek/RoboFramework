@@ -460,17 +460,25 @@ def test_an_old_halt_text_is_given_up_only_when_it_is_wrong(world: World, monkey
 
 
 @pytest.mark.parametrize("is_on", [True, False])
+@pytest.mark.parametrize(
+    ("minutes_from_midnight", "last_on_hour"),
+    [(-5, 156), (40, 144), (45, 144), (50, 144), (55, 144), (60, 167)],
+)
 def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
-    world: World, monkeypatch: pytest.MonkeyPatch, is_on: bool
+    world: World, monkeypatch: pytest.MonkeyPatch, is_on: bool, minutes_from_midnight: int, last_on_hour: int
 ) -> None:
     """보냈는지 모르는 실패만 이어져도 한 글이 끝없이 가지 않는다. 뒤의 글은 가고, 마지막에 가는 글은 그때의 상태와 맞는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
     """
-    halt(world.halt_file, reason="desktop", now=NOW)
-    world.loop.halt_round()
-    start = datetime.now(UTC)
+    from roboframework.services import telegram_folder
+
+    start = NOW.replace(hour=0) + timedelta(minutes=minutes_from_midnight)
     world.now = start
+    # 버리는 때를 셀 때는 파일 이름을 읽으므로 보낼 함에도 같은 시계를 쓴다.
+    monkeypatch.setattr(telegram_folder, "time", SimpleNamespace(time_ns=lambda: int(world.now.timestamp()) * 10**9))
+    halt(world.halt_file, reason="desktop", now=start)
+    world.loop.halt_round()
     arrived: list[tuple[int, str]] = []
 
     def unsure(text: str, **more: Any) -> None:
@@ -486,12 +494,19 @@ def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
             world.loop.halt_round()
         if hour == 5 and not is_on:
             resume(world.halt_file)
+        if is_on and hour == 24 * 7 - 1:
+            (item,) = world.paper.outbox()
+            tries = world.loop._tries_of(item)
+            world.now = start + timedelta(days=7, microseconds=-1)
+            assert not world.loop._past_its_day(item, tries)
+            world.now += timedelta(microseconds=1)
+            assert world.loop._past_its_day(item, tries)
         if hour in (10, 60) and list(world.paper.outbox()):
             assert all(world.loop._is_resting(tries) for tries in world.loop._tries.values()) and world.loop._tries
     told = [hour for hour, text in arrived if "켜졌어요" in text]
     assert list(world.paper.outbox()) == [] and len(told) < (55 if is_on else 50)
     if is_on:
-        assert 24 * 6 < told[-1] < 24 * 7 + 1 and "지난 글" not in arrived[-1][1]
+        assert told[-1] == last_on_hour and "지난 글" not in arrived[-1][1]
     else:
         assert told[-1] < 48 and all("지금 풀려 있어요" in text for hour, text in arrived if hour > 6 and "켜졌어요" in text)
         assert sum("긴급 정지가 풀렸어요" in text for _, text in arrived) == 1

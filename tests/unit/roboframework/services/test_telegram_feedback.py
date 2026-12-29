@@ -730,16 +730,33 @@ def test_unreadable_state_refuses_approval_and_writes_rejection(world: World) ->
     assert world.answer(f"trade-{DAY}") == "rejected"
 
 
-def test_halt_runs_before_buttons(world: World) -> None:
+@pytest.mark.parametrize(("name", "args"), [("halt", "halt"), ("paper_halt", "--paper-only halt")])
+def test_halt_runs_before_buttons(world: World, name: str, args: str) -> None:
     """@doc: knowledge/semantic/design/Deploy.md#1467-시험"""
     _processing(world)
     world.server.push(("button", f"trade-{DAY}", False))
-    world.server.push(("command", "halt", ("멈춰",)))
+    world.server.push(("command", name, ("멈춰",)))
     world.step()
     log = world.server.log
-    assert log.index("run roboframework.risk halt --reason telegram: 멈춰") < log.index(
+    assert log.index(f"run roboframework.risk {args} --reason telegram: 멈춰") < log.index(
         f"resolve trade-{DAY} rejected"
     )
+
+
+@pytest.mark.parametrize("resume", ["paper_resume", "resume"])
+def test_paper_halt_keeps_a_later_stop_effective(world: World, resume: str) -> None:
+    """@doc: knowledge/semantic/design/Deploy.md#1462-한-묶음의-차례"""
+    world.server.push(("command", resume, ()))
+    world.server.push(("command", "paper_halt", ("멈춰",)))
+    world.step()
+    assert "run roboframework.risk --paper-only halt --reason telegram: 멈춰" in world.server.log
+    assert not any(line.startswith("run roboframework.risk ") and "resume" in line for line in world.server.log)
+    assert any("앞선 정지 해제는 건너뛰었어요" in text for text in world.server.texts())
+
+    world.server.push(("command", "paper_halt", ("멈춰",)))
+    world.server.push(("command", "paper_resume", ()))
+    world.step()
+    assert "run roboframework.risk --paper-only resume" in world.server.log
 
 
 def test_resolve_storage_failure_is_retried_before_receiving(world: World) -> None:

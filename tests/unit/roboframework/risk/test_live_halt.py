@@ -209,6 +209,8 @@ def test_resume_never_lifts_the_halt_of_another_account(host, name: str, tmp_pat
     paper = tmp_path / "paper"
     paper.mkdir()
     if name in ("beside the settings", "not written"):
+        # 한도 옆에 HALT 파일을 두는 경우에는 halt 폴더를 쓰지 않는다.
+        host.inside.parent.rmdir()
         paper = host.file.parent
     if name == "a link":
         host.inside.parent.rmdir()

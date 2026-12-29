@@ -707,6 +707,39 @@ def _cash_lines(summary: str) -> tuple[int, list[int]]:
     return total, parts
 
 
+@pytest.mark.parametrize("cash_check, expected", [
+    ({"text": "현금이 기록보다 2,000,000원 많음", "actual": "/fake/private/journal"}, "현금이 기록보다 2,000,000원 많음"),
+    ({"text": "현금이 기록보다 1,200원 적음"}, "현금이 기록보다 1,200원 적음"),
+    ({"text": None}, None),
+    ({"text": "현금이 기록보다 1,200원 적음", "problem": "기록을 읽을 수 없음"}, None),
+    ({"text": 12345678}, None),
+    ({"text": "현금이 기록보다 1,200원 적음\n12345678-01"}, None),
+    ({"text": "현금이 기록보다 1,200원 적음\n"}, None),
+    ({"text": "현금이 기록보다 12345678-01원 많음"}, None),
+    ({"text": "현금이 기록보다 1," + "000," * 40 + "000원 많음"}, None),
+    ("현금이 기록보다 1,200원 적음", None),
+])  # fmt: skip
+def test_only_the_optional_cash_line_appears_in_approval(
+    tmp_path: Path, cash_check: object, expected: str | None
+) -> None:
+    """정해진 현금 차이 한 줄만 승인 요약에 넣고 옛 파일과 다른 종류의 요약은 예전대로 읽는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    content = preview([])
+    old = read_preview(_written(tmp_path, content), DAY)
+    found = read_preview(_written(tmp_path, content | {"cash_check": cash_check}), DAY)
+    plain = summary_message(old, {}, nth=1, total=3, expires_at=EXPIRES)
+    warning = summary_message(found, {}, nth=1, total=3, expires_at=EXPIRES)
+    if expected is None:
+        assert warning == plain
+    else:
+        assert warning.splitlines().count(expected) == 1
+        assert warning.replace(expected + "\n", "") == plain
+    assert list_summary_message(found, {}, order_at=EXPIRES) == list_summary_message(old, {}, order_at=EXPIRES)
+    assert revised_summary_message(found, {}) == revised_summary_message(old, {})
+
+
 def test_kept_holdings_get_their_own_cash_line_and_the_lines_add_up(tmp_path: Path) -> None:
     """주문 없이 그대로 둔 보유가 목표보다 많은 만큼을 따로 한 줄로 떼고, 남는 돈의 줄을 더하면 주문 뒤 현금과 같다.
 

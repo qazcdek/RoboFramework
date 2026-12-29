@@ -82,3 +82,25 @@ def read_halt_note(halt_file: Path) -> str | None:
         return None
     except OSError as error:
         return f"unreadable: {error}"
+
+
+def is_same_file(left: Path | None, right: Path | None) -> bool:
+    """두 정지 파일이 같은 것인가. 아직 없는 파일도, 같은 폴더를 다른 이름으로 붙인 것도 가린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1410-정지-파일의-자리
+    """
+    if left is None or right is None:
+        return False
+    first, second = Path(os.path.realpath(left)), Path(os.path.realpath(right))
+    if first == second:
+        return True
+    pairs = [(first, second)]
+    if first.name == second.name:
+        pairs.append((first.parent, second.parent))
+    for one, other in pairs:
+        try:
+            if os.path.samefile(one, other):
+                return True
+        except OSError:
+            continue
+    return False

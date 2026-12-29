@@ -425,12 +425,183 @@ def test_refused_requests_fail_only_when_the_days_do_not_move(tmp_path: Path, ca
     assert list(TelegramFolder(world.telegram_dir).outbox()) == []
     assert day(16).failures == 2
     assert len(list(TelegramFolder(world.telegram_dir).outbox())) == 1
-    assert (day(17, 16).problem, day(18).failures) == (None, 0)
+    # 다시 나아가도 다 받은 것은 아니므로 실패 수는 그대로다.
+    assert (day(17, 16).problem, day(18).failures) == (None, 2)
     world.reports = [DONE]
     world.run(kst(21, 23))
     state = read_flows_state(world.data_dir, FINANCIALS_FILE)
-    assert state.last_success_at is not None and "stalled" not in state.results
+    assert state.last_success_at is not None and "stalled" not in state.results and "refusal" not in state.results
+    assert state.failures == 0
     assert len(world.times("financials")) == 7
+
+
+ERROR_PAGE = {"enabled": True, "stopped": "UNKNOWN error1.html"}
+
+
+def refused(*requests: str) -> dict[str, Any]:
+    """거절된 요청만 남은 결과.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    return {"enabled": True, "result": {**DONE["result"], "finished": False, "refused": len(requests),
+                                        "refused_requests": list(requests)}}
+
+
+def december(first: date, days: int, world: World, report: Callable[[date], Mapping[str, Any]],
+             *, moves: bool) -> list[tuple[date, str]]:
+    """평일마다 저녁에 한 번 돌리고, 알림이 간 날과 글을 돌려준다. moves면 다 본 날이 날마다 나아간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    alerts: list[tuple[date, str]] = []
+    folder = TelegramFolder(world.telegram_dir)
+    for day in (first + timedelta(days=n) for n in range(days)):
+        if day.weekday() >= 5:
+            continue
+        if moves:
+            FinancialStateLog(world.data_dir).put(KR, "daily_through", day - timedelta(days=1))
+        world.calls.clear()
+        world.reports = [report(day)]
+        world.run(datetime(day.year, day.month, day.day, 23, tzinfo=KR.timezone))
+        assert len(world.times("financials")) == 1
+        texts = [item.content["text"] for item in folder.outbox()]
+        alerts += [(day, text) for text in texts[len(alerts):]]
+    return alerts
+
+
+def test_a_batch_blocked_since_friday_is_told_on_tuesday(tmp_path: Path) -> None:
+    """금요일에 잇따른 거절로 멈추고 다음 날부터 거절만 남으면, 실패 수가 지워지지 않아 다 본 날이 사흘을 넘긴 화요일에 알린다.
+
+    이어지면 이레마다 한 번이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(11, 20, 29))
+    world.caught_up(kst(10, 20, 30), kst(11, 12))
+    FinancialStateLog(world.data_dir).put(KR, "daily_through", date(2026, 12, 9))
+    batch = refused("accounts 2026-11014 00100000~00199999 (100)")
+    friday = date(2026, 12, 11)
+    alerts = december(friday, 20, world, lambda day: ERROR_PAGE if day == friday else batch, moves=False)
+    assert [day.day for day, _ in alerts] == [15, 22, 29]
+    assert alerts[0][1] == (
+        "[수집] 분기 재무: DART가 요청 1개를 거절해 다 받지 못하고 있다(주요계정 1). 2026-12-11부터 이어졌고 "
+        "마지막 성공은 없다. 그 탓에 2026-12-11부터 새 보고서를 다 본 날이 나아가지 못한다. 다음 실행이 다시 묻는다. "
+        "할 일은 설계 문서 Deploy.md 8.10에 있다.")
+
+
+@pytest.mark.parametrize(("succeeded", "days"), [(True, [18, 25, 1]), (False, [21, 28])])
+def test_only_xbrl_refused_is_told_after_a_week(tmp_path: Path, succeeded: bool, days: list[int]) -> None:
+    """XBRL만 막히고 정정이 날마다 한 건이면 다 본 날은 나아간다. 마지막 성공(없으면 처음 거절된 날)에서 이레를 넘기면 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(10, 20, 29))
+    world.caught_up(kst(9, 20, 30), kst(10, 12))
+    if succeeded:
+        world.run(kst(10, 23))
+    else:
+        world.caught_up(kst(10, 20, 30), kst(10, 12))
+        world.now = kst(11, 9)
+
+    def report(day: date) -> dict[str, Any]:
+        receipts = [f"xbrl 202612{n:02}000001" for n in range(11, 11 + (day - date(2026, 12, 11)).days + 1)]
+        return refused(*receipts, "company 00000001")
+
+    alerts = december(date(2026, 12, 11), 22, world, report, moves=True)
+    assert [day.day for day, _ in alerts] == days
+    count = days[0] - 10
+    last = "마지막 성공은 2026-12-10이다" if succeeded else "마지막 성공은 없다"
+    assert alerts[0][1] == (
+        f"[수집] 분기 재무: DART가 요청 {count + 1}개를 거절해 다 받지 못하고 있다(XBRL 원본 {count}, 기업개황 1). "
+        f"2026-12-11부터 이어졌고 {last}. 다음 실행이 다시 묻는다. 할 일은 설계 문서 Deploy.md 8.10에 있다.")
+    state = read_flows_state(world.data_dir, FINANCIALS_FILE)
+    assert (state.problem, state.failures) == (None, 0)
+
+
+def test_a_new_stall_does_not_wait_for_the_week(tmp_path: Path) -> None:
+    """XBRL의 거절을 알린 뒤 새 보고서의 묶음이 막히면 이레를 기다리지 않고 알린다. 다 받으면 처음부터 다시 센다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(10, 20, 29))
+    world.caught_up(kst(9, 20, 30), kst(10, 12))
+    world.run(kst(10, 23))
+    xbrl = refused("xbrl 20261211000001")
+    assert [day.day for day, _ in december(date(2026, 12, 11), 8, world, lambda _: xbrl, moves=True)] == [18]
+    both = refused("xbrl 20261211000001", "accounts 2026-11014 00100000~00199999 (100)")
+    # 다 본 날은 18일 저녁부터 그대로다. 22일과 23일이 실패 두 번이다.
+    alerts = december(date(2026, 12, 21), 4, world, lambda _: both, moves=False)
+    assert [day.day for day, _ in alerts[1:]] == [23]
+    assert "2026-12-18부터 새 보고서를 다 본 날이" in alerts[1][1]
+    world.reports = [DONE]
+    world.run(kst(25, 23))
+    assert "refusal" not in read_flows_state(world.data_dir, FINANCIALS_FILE).results
+
+
+def test_a_refusal_found_at_dawn_is_told_at_seven(tmp_path: Path) -> None:
+    """새벽에 끝난 실행의 알림은 07시에 간다. 보낼 함에 두지 못했으면 알린 날을 적지 않아 다음 실행이 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(10, 20, 29))
+    world.caught_up(kst(9, 20, 30), kst(10, 12))
+    world.run(kst(10, 23))
+    folder = TelegramFolder(world.telegram_dir)
+    world.caught_up(kst(17, 20, 30), kst(18, 12))
+    state = CollectionState(world.data_dir)
+    now = kst(19, 2)
+    service = DailyFinancials(world.data_dir, lambda: refused("company 00000001"), state, JOBS,
+                              telegram_dir=world.telegram_dir, clock=lambda: now)
+    service.run(kst(18, 20, 30))
+    service.due()
+    assert list(folder.outbox()) == [] and service.state.problem is None and service.state.pending_alert
+    now = kst(19, 7)
+    service.due()
+    service.due()
+    assert ["기업개황 1" in item.content["text"] for item in folder.outbox()] == [True]
+
+    now = kst(28, 21)
+    service._telegram_dir = tmp_path / "file"
+    service._telegram_dir.write_text("", encoding="utf-8")
+    service.run(kst(28, 20, 30))
+    assert service.state.results["refusal"]["alerted_on"] == "2026-12-19"
+    service._telegram_dir = world.telegram_dir
+    now = kst(29, 21)
+    service.run(kst(29, 20, 30))
+    assert service.state.results["refusal"]["alerted_on"] == "2026-12-29"
+    assert len(list(folder.outbox())) == 2
+
+
+def test_a_deferred_refusal_survives_a_failed_outbox_and_restart(tmp_path: Path) -> None:
+    """아침에 보낼 함을 못 쓰면, 재시작하고 다음 저녁에 다시 받아도 알림이 사라지지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    world = World(tmp_path, kst(10, 20, 29))
+    world.caught_up(kst(9, 20, 30), kst(10, 12))
+    world.run(kst(10, 23))
+    blocked = tmp_path / "file"
+    blocked.touch()
+    now = kst(19, 2)
+
+    def service(outbox: Path) -> DailyFinancials:
+        return DailyFinancials(world.data_dir, lambda: refused("xbrl 20261211000001"),
+                               CollectionState(world.data_dir), JOBS, telegram_dir=outbox, clock=lambda: now)
+
+    service(blocked).run(kst(18, 20, 30))
+    now = kst(19, 7)
+    unavailable = service(blocked)
+    unavailable.due()
+    assert unavailable.state.pending_alert
+    assert "alerted_on" not in unavailable.state.results["refusal"]
+
+    now = kst(20, 21)
+    recovered = service(world.telegram_dir)
+    recovered.run(kst(20, 20, 30))
+    service(world.telegram_dir).due()
+    assert recovered.state.pending_alert is None
+    assert recovered.state.results["refusal"]["alerted_on"] == "2026-12-20"
+    assert ["XBRL 원본 1" in item.content["text"] for item in TelegramFolder(world.telegram_dir).outbox()] == [True]
 
 
 @pytest.mark.parametrize(("reports", "problem"), [
@@ -473,6 +644,9 @@ def test_real_wiring_asks_a_blocked_dart_once(tmp_path: Path, reports: list[str]
     assert state.problem == problem and state.last_success_at is None
     if problem is None:
         assert state.results["dart"]["refused"] == 1 and not state.results["dart"].get("out_of_budget")
+        assert state.results["dart"]["refused_requests"][0].startswith("accounts ")
+    # 잇따른 거절로 멈춘 날도 거절이 시작된 날로 센다.
+    assert state.results["stalled"]["since"] == state.results["refusal"]["since"] == "2026-12-14"
     assert KEY not in flows_state_file(world.data_dir, FINANCIALS_FILE).read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="DART key"):
         build_daily_financials(replace(settings, dart_key=None), BreakPoint(threading.Event()),

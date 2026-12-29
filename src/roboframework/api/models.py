@@ -156,7 +156,16 @@ class ModelRoutes:
                 raise _Refused(503, "not_configured", "ROBOFRAMEWORK_JOURNAL_DIR is not set")
             # 운용 폴더를 정하지 않았으면 기본 폴더가 없어도 오류가 아니다(빈 목록).
             optional = self._settings.allocation_dir is None
-            answer = await self._run({**request, "sources": sources, "allocations_optional": optional}, http)
+            payload = {**request, "sources": sources, "allocations_optional": optional}
+            if request["view"] == "candidates" and self._settings.has_live_settings:
+                folder = self._settings.live_ledger_dir
+                if folder is None:
+                    payload["live_ledger_problem"] = "not_given"
+                elif not folder.is_absolute() or not await asyncio.to_thread(folder.is_dir):
+                    payload["live_ledger_problem"] = "unreadable"
+                else:
+                    payload["sources"] = {**sources, "live_ledger": str(folder)}
+            answer = await self._run(payload, http)
         except _Refused as refused:
             return _refusal(refused)
         if answer.get("ok") is True:

@@ -31,3 +31,4 @@
 - [시세 밖의 자료가 비어 있는 비율](../../reference/research/새자료의빈비율.md): 외국인·기관·개인·연기금 순매수, 신용, 대차의 빈 비율을 진짜 자료로 잰 표. 모두 2% 아래라 새 통계량 11개를 함께 검사할 수 있다. 쓰는 곳: M10-T3. 출처: 직접 잼(input_gaps). 넣은 날짜: 2026-12-27.
 - [DART 공시검색과 고유번호](../../reference/api/dart/공시검색과고유번호.md): DART 오픈API 공시검색(`list.json`)과 고유번호(`corpCode.xml`)의 요청·응답 필드, 메시지 코드, 한도, 실제 응답에서 본 것(시각 없음, 정정 공시의 접수번호, 상장폐지 회사 포함). 쓰는 곳: M3-T11, Connectors.md 6.5. 출처: https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001 , https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019018 . 넣은 날짜: 2026-12-24.
 - [격리 실행 방법 조사](../../reference/research/격리방법조사.md): 잠근 Docker, gVisor, bubblewrap, 자식 프로세스가 이 컴퓨터에서 되는지와 시작 시간, 막히는 것의 확인. 쓰는 곳: M5-T2, [격리 실행 설계](design/Isolation.md). 출처: 문서 안의 링크와 이 컴퓨터에서의 확인. 넣은 날짜: 2026-12-25.
+- [2026년 KRX 휴장일 대조](../../reference/research/2026년KRX휴장일.md)는 공식 휴장·개장 안내와 저장 거래일을 대조한 I93의 근거다. 한국거래소와 한국천문연구원 자료를 2026-12-28에 확인했다.

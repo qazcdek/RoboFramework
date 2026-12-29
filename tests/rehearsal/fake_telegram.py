@@ -103,10 +103,12 @@ class FakeTelegram(App):
 
     def change(self, fault: Mapping[str, Any], call: Call | None) -> None:
         """사용자가 글을 쓰거나 버튼을 누른다. after_seconds 뒤에 봇에게 보인다."""
+        at = now()
         chat = self._chat + 1 if fault.get("other_chat") else self._chat
         number = self.state["next_update"]
         self.state["next_update"] += 1
         update: dict[str, Any] = {"update_id": number}
+        queued: dict[str, Any] = {"due": at.timestamp() + fault.get("after_seconds", 0), "update": update}
         user = {"id": chat, "is_bot": False, "first_name": "연습"}
         if fault["do"] == "say":
             message = {**self._message(self._new_message(), fault["text"], chat), "from": user}
@@ -126,13 +128,23 @@ class FakeTelegram(App):
                 "chat_instance": "practice",
                 "data": target[1],
             }
-        due = now().timestamp() + fault.get("after_seconds", 0)
-        self.state["updates"].append({"due": due, "update": update})
+            queued["press"] = {
+                "fault": fault["name"],
+                "at": at.isoformat(timespec="milliseconds"),
+                "request_id": target[1].partition(":")[2],
+                "choice": fault["choice"],
+                "update_id": number,
+                "chat": "match" if chat == self._chat else "other",
+            }
+        self.state["updates"].append(queued)
 
     def wait_seconds(self, call: Call) -> float:
         """긴 폴링의 기다리는 초."""
-        seconds = call.data["fields"].get("timeout", 0) if call.data["name"] == "getUpdates" else 0
-        return min(seconds, 50) if type(seconds) is int and call.record["token"] == "match" else 0
+        fields = call.data["fields"]
+        if call.data["name"] != "getUpdates" or call.record["token"] != "match" or type(fields.get("offset", 0)) is not int:
+            return 0
+        seconds = fields.get("timeout", 0)
+        return min(seconds, 50) if type(seconds) is int else 0
 
     def is_ready(self, call: Call) -> bool:
         """보낼 업데이트가 있는가."""
@@ -140,23 +152,29 @@ class FakeTelegram(App):
 
     def _waiting(self, call: Call) -> list[dict[str, Any]]:
         offset = call.data["fields"].get("offset", 0)
-        due = [item["update"] for item in self.state["updates"] if item["due"] <= now().timestamp()]
-        return due[offset:] if offset < 0 else [update for update in due if update["update_id"] >= offset]
+        at = now().timestamp()
+        due = [item for item in self.state["updates"] if item["due"] <= at]
+        return due[offset:] if offset < 0 else [item for item in due if item["update"]["update_id"] >= offset]
 
     def answer(self, call: Call) -> Answer:
-        """메서드마다 답한다."""
+        """메서드마다 답한다.
+
+        @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+        """
         if call.record["token"] != "match":
             return self.refusal(call, code="401", message="Unauthorized", status=401)
         fields, name = call.data["fields"], call.data["name"]
         if name == "getUpdates":
             if type(fields.get("offset", 0)) is not int:
                 return self.refusal(call, code="400", message="Bad Request: invalid offset", status=400)
-            updates = self._waiting(call)
+            waiting = self._waiting(call)
+            updates = [item["update"] for item in waiting]
             first = updates[0]["update_id"] if updates and fields.get("offset", 0) < 0 else fields.get("offset", 0)
             # 물은 위치 앞의 것은 봇이 받은 것이라 지운다.
             self.state["updates"] = [item for item in self.state["updates"] if item["update"]["update_id"] >= first]
             call.record["updates"] = [update["update_id"] for update in updates]
-            return Answer({"ok": True, "result": updates})
+            presses = [item["press"] for item in waiting if "press" in item]
+            return Answer({"ok": True, "result": updates}, reply_record={"presses": presses} if presses else {})
         if name == "answerCallbackQuery":
             if fields.get("callback_query_id") not in self.state["queries"]:
                 return self.refusal(call, code="400", message="Bad Request: query is too old", status=400)

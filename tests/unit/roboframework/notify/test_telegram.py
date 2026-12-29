@@ -528,6 +528,54 @@ def test_poll_parses_auto_with_its_words_and_drops_other_chats(
     assert fake.calls("getUpdates")[-1]["offset"] == 10
 
 
+@pytest.mark.parametrize(
+    ("name", "mixed_case", "command", "args", "unknown"),
+    [
+        ("fills", "FiLLs", "fills", ("오늘", "ABC"), "fill"),
+        ("paper_fills", "PaPeR_FiLLs", "fills", ("오늘", "ABC"), "paper_fill"),
+        ("paper_portfolio", "PaPeR_PoRtFoLiO", "paper_portfolio", ("02",), "portfolio"),
+        ("live_portfolio", "LiVe_PoRtFoLiO", "live_portfolio", ("02",), "portfolio"),
+    ],
+)
+def test_poll_parses_account_commands_only_from_new_messages_in_the_allowed_chat(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    name: str,
+    mixed_case: str,
+    command: str,
+    args: tuple[str, ...],
+    unknown: str,
+) -> None:
+    """허락한 대화의 새 명령만 받고, 대소문자와 봇 이름을 처리해 인자를 그대로 넘긴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    edited = _text_update(8, f"/{name}")
+    fake.responses["getUpdates"] = [
+        _ok(
+            [
+                _text_update(5, f"/{name}"),
+                _text_update(6, f"/{mixed_case}@RoboBot  {' '.join(args)}"),
+                _text_update(7, f"/{name}", chat_id=OTHER_CHAT),
+                {"update_id": 8, "edited_message": edited["message"]},
+                _text_update(9, "/help"),
+                _text_update(10, f"/{unknown}"),
+            ]
+        ),
+        _ok([]),
+    ]
+    sent = datetime.fromtimestamp(1_798_092_000, UTC)
+    assert bot.poll() == (
+        Command(name=CommandName(command), args=(), message_id=105, update_id=5, sent_at=sent),
+        Command(name=CommandName(command), args=args, message_id=106, update_id=6, sent_at=sent),
+        Command(name=CommandName.HELP, args=(), message_id=109, update_id=9, sent_at=sent),
+        Command(name=CommandName.UNKNOWN, args=(), message_id=110, update_id=10, sent_at=sent),
+    )
+    assert bot.poll() == ()
+    assert fake.calls("getUpdates")[-1]["offset"] == 11
+
+
 def test_button_answers_approve_reject_expire_unknown_and_repeat(
     make_bot: Callable[..., TelegramBot],
     fake: FakeTelegram,
@@ -2114,7 +2162,12 @@ def test_extra_events_carry_their_fields_and_drop_bad_shapes(
         ({"button_prefixes": (1,)}, TypeError),
         ({"extra_commands": "agents"}, TypeError),
         ({"extra_commands": ("/agents",)}, ValueError),
-        *[({"extra_commands": (name,)}, ValueError) for name in ("halt", "resume", "status", "auto", "help", "start")],
+        *[
+            ({"extra_commands": (name,)}, ValueError)
+            for name in (
+                "halt", "resume", "status", "auto", "fills", "paper_fills", "paper_portfolio", "live_portfolio", "help", "start"
+            )
+        ],
     ],
 )
 def test_extras_cannot_take_approval_or_built_in_names(

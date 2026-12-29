@@ -26,6 +26,7 @@ from roboframework.services.asked_targets import AskedTargets, AskedTargetsError
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import (
+    OrderPreview,
     PreviewError,
     goes_on,
     is_put_off,
@@ -68,9 +69,11 @@ from roboframework.services.telegram_folder import (
     AutoRequest,
     AutoRequestError,
     TelegramFolder,
+    sync_folder,
 )
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
+from roboframework.trading.journal import JournalError, OrderJournal
 from roboframework.trading.split import parent_order_id
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -97,6 +100,9 @@ SYNC_ALIAS_ENV = "ROBOFRAMEWORK_SYNC_ALIAS"
 OLD_STATE_REASON = "목표의 사본이 없는 옛 상태 파일"
 # 장 마감 뒤 체결 적기와 투자 이력 올리기(13.8).
 AFTER_CLOSE_DELAY = timedelta(hours=7)
+_EARLY_FILLS_END = time(15, 30)
+_EARLY_FILLS_DELAY = timedelta(minutes=30)
+_EARLY_FILLS_TIMEOUT = 20.0
 AFTER_CLOSE_RETRY = timedelta(minutes=30)
 AFTER_CLOSE_ATTEMPTS = 4
 AFTER_CLOSE_END = time(22, 0)
@@ -114,6 +120,20 @@ LIVE_TAG = "[매매]"
 UNKNOWN_TAG = "[매매: 계좌 종류 모름]"
 _TAGS = {"paper": PAPER_TAG, "live": LIVE_TAG}
 _DRY_RUN_OK = (0, 3)
+# 실전 주문 명령의 설명에서 바뀌는 것은 회차 이름과 장부의 줄 번호뿐이다.
+_EXPLAIN_RUN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-daily"
+_EXPLAIN_NEXT = r"그다음 컴퓨터의 터미널에서 `python -m roboframework\.trading status`를 보고 "
+_EXPLAIN_FORMATS = {
+    "interrupted (dry run), exit code 1": re.compile(
+        rf"앞의 회차\((?P<runs>앞의 회차|{_EXPLAIN_RUN}(?:, {_EXPLAIN_RUN})*)\)가 도중에 멈춰 끝나지 않았어요\. "
+        rf"그때 주문이 나갔을 수 있으니 증권사 앱에서 주문과 체결을 확인하세요\. {_EXPLAIN_NEXT}"
+        r"`adopt`로 계좌를 다시 받아들이세요\."
+    ),
+    "journal_error (dry run), exit code 1": re.compile(
+        r"주문 기록의 (?:[0-9]+번째 줄이 깨졌어요|읽을 수 없거나 마지막 줄이 끊겼어요)\. "
+        rf"고치거나 지우지 말고 먼저 사본을 남기세요\. {_EXPLAIN_NEXT}까닭을 확인하세요\."
+    ),
+}
 # 자동 투자 스위치(13.10). 주문 명령의 종료 코드 4(EngineTrading.md 9.5의 EXIT_AUTO_OFF)로 안다.
 AUTO_OFF_EXIT = 4
 AUTO_OFF = "auto_off"
@@ -613,7 +633,16 @@ class TradingLoop:
             else None
         )
         self._background = background if background is not None else _run_in_thread
+        self._live_portfolio = None
+        if settings.account == LIVE:
+            from roboframework.services.portfolio_snapshot import LivePortfolioWriter
+
+            self._live_portfolio = LivePortfolioWriter(settings.trading_dir, settings.telegram_dir)
         self._checking = threading.Event()
+        self._fills_running = threading.Event()
+        self._early_fills_no_order: date | None = None
+        # 수동 조회의 알림을 쓰지 못하면 명령 대신 그 답만 다시 보낸다. 빈 글은 요청 파일을 지우는 일만 남겼다.
+        self._fills_notice: str | None = None
         # 받은 끄기를 아직 스위치에 쓰지 못함(13.10). 그동안 확인 요청과 주문을 부르지 않는다.
         self._blocked: str | None = None
         # 요청 파일을 가져오지 못해 막힘(끄기를 받았는지 모름). 막힌 동안 한 번만 알린다.
@@ -660,14 +689,22 @@ class TradingLoop:
                 self._live_requests.tick()
             except Exception as error:  # noqa: BLE001 - 단추의 실패가 매매 고리를 멈추면 안 된다(13.15).
                 _LOG.error("the live requests failed: %s", type(error).__name__)
+        if self._live_portfolio is not None:
+            try:
+                self._live_portfolio.tick(local, self._background)
+            except Exception as error:  # noqa: BLE001 - 보유 조회의 실패가 매매 고리를 멈추면 안 된다(14.9).
+                _LOG.error("cannot check the live portfolio: %s", type(error).__name__)
         if local.time() < TARGETS_TIME:
+            self._refresh_paper_fills(local)
             return
         try:
             if not self._calendar.is_trading_day(day):
+                self._refresh_paper_fills(local)
                 return
             opening = datetime.combine(day, self._calendar.open_time(day), _KST)
         except MarketCalendarError as error:
             self._tell_once(day, "calendar", f"[매매] {day} 휴장일을 알 수 없어 오늘은 주문하지 않는다: {error}")
+            self._refresh_paper_fills(local)
             return
         self._trade(day, local, opening)
         if local >= opening + AFTER_CLOSE_DELAY:
@@ -675,6 +712,7 @@ class TradingLoop:
                 self._after_close(day)
             except Exception:  # noqa: BLE001 - 기록 단계의 실패가 매매 고리를 멈추면 안 된다(13.8).
                 _LOG.exception("the after-close step of %s failed", day)
+        self._refresh_paper_fills(self._local(), opening)
         if self._bundles is not None:
             try:
                 self._settle_bundle(day, local)
@@ -917,19 +955,23 @@ class TradingLoop:
             if self._is_live:
                 from roboframework.services.trading_live import approval_text
 
-                summary = approval_text(preview, names, day, expires_at)
+                summary, cash_notice = _approval_summary(preview, lambda shown: approval_text(shown, names, day, expires_at))
             else:
-                summary = summary_message(
+                tail = self._feedback.tail(state) if self._feedback is not None else ()
+                summary, cash_notice = _approval_summary(
                     preview,
-                    names,
-                    nth=nth,
-                    total=self._settings.approval_days,
-                    expires_at=expires_at,
-                    method=method,
-                    listed=len(listing),
-                    tag=tag,
-                    previous=previous,
-                    tail=self._feedback.tail(state) if self._feedback is not None else (),
+                    lambda shown: summary_message(
+                        shown,
+                        names,
+                        nth=nth,
+                        total=self._settings.approval_days,
+                        expires_at=expires_at,
+                        method=method,
+                        listed=len(listing),
+                        tag=tag,
+                        previous=previous,
+                        tail=tail,
+                    ),
                 )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
@@ -963,6 +1005,8 @@ class TradingLoop:
             for text in listing:
                 self._folder.post_text(text)
             self._folder.post_confirmation(request_id, summary, expires_at=expires_at, again=again)
+            if cash_notice is not None:
+                self._post(f"[매매] {day} {cash_notice}")
             if again and self._feedback is not None:
                 state = self._feedback.asked_again(state, request_id)
             state = replace(
@@ -1394,12 +1438,16 @@ class TradingLoop:
         result = self._run_module(
             "roboframework.trading", ["run", "--targets", path, *extra_args], ORDER_TIMEOUT, False
         )
-        order: dict[str, Any] = {"status": "done", "exit_code": result.code, "at": self._now().isoformat()}
+        finished = self._now()
+        order: dict[str, Any] = {"status": "done", "exit_code": result.code, "at": finished.isoformat()}
+        record = _read_result(self._settings.trading_dir / "last_result.json", started)
+        if not self._is_live and record is not None and record.get("status") == ALREADY_RAN:
+            if original := self._paper_finished_at(day, finished):
+                order["early_fills_from"] = original.isoformat()
         if result.code == AUTO_OFF_EXIT:
             # 자동 투자가 꺼짐(13.10). 고장으로 알리지 않는다.
             order["detail"] = AUTO_OFF
             state = replace(state, order=order)
-            record = _read_result(self._settings.trading_dir / "last_result.json", started)
             if record is not None and record.get("orders"):
                 text = self._result_text(day, result, started)
                 note = self._list_note(state) or extra_note
@@ -1412,7 +1460,6 @@ class TradingLoop:
             self._days.write(state)
         else:
             text = self._result_text(day, result, started)
-            record = _read_result(self._settings.trading_dir / "last_result.json", started)
             note = self._list_note(state, ordered=bool(record and record.get("orders"))) or extra_note
             if note is not None:
                 # 첫 줄을 바꾸고, 원래 첫 줄은 머리말 없이 둘째 줄로 둔다(13.5.2).
@@ -1518,8 +1565,178 @@ class TradingLoop:
         _LOG.info("auto trading turned on from telegram")
         return "[자동 투자] 켰다."
 
+    def _refresh_paper_fills(self, local: datetime, opening: datetime | None = None) -> None:
+        """당일 모의 체결 확인을 맡긴다. 상태 파일은 이 고리에서만 바꾼다."""
+        if self._is_live or self._fills_running.is_set() or self._stop.is_set():
+            return
+        day = local.date()
+        requested = self._flush_paper_fills_notice() and self._take_paper_fills(local)
+        if opening is None or opening.date() != day or local < opening:
+            if requested:
+                self._finish_paper_fills("지금 확인할 수 있는 모의 주문이 없어요.")
+            return
+        in_market = local.time() < _EARLY_FILLS_END
+        if not requested and not in_market:
+            return
+        try:
+            state = self._days.read(day)
+        except TradingStateError:
+            if requested:
+                self._finish_paper_fills("모의 주문 상태를 읽지 못해 체결을 확인하지 않았어요.")
+            return
+        order = state.order or {}
+        try:
+            done = require_aware(datetime.fromisoformat(order.get("early_fills_from", order["at"])), "order time")
+        except (KeyError, TypeError, ValueError):
+            done = None
+        automatic = (
+            order.get("status") == "done" and "early_fills_at" not in order and done is not None
+            and opening <= done <= local - _EARLY_FILLS_DELAY and in_market
+        )
+        if not requested and (not automatic or self._early_fills_no_order == day):
+            return
+        if not self._paper_order_placed(day, opening, local):
+            if automatic:
+                self._early_fills_no_order = day
+            if requested:
+                self._finish_paper_fills("오늘 접수된 모의 주문을 확인하지 못했어요.")
+            return
+        if automatic:
+            try:
+                order = {**order, "early_fills_at": local.isoformat()}
+                self._days.write(replace(state, order=order), durable=True)
+                sync_folder(self._days.path(day).parent)
+            except OSError as error:
+                _LOG.warning("cannot save the paper fills attempt of %s: %s", day, type(error).__name__)
+                if requested:
+                    self._finish_paper_fills("모의 체결 확인 시도를 기록하지 못했어요.")
+                return
+        self._start_paper_fills(day, requested)
+
+    def _paper_order_placed(self, day: date, opening: datetime, local: datetime) -> bool:
+        """당일에 증권사 주문 번호를 얻은 모의 회차인지 주문 기록이나 결과에서 확인한다."""
+        paths = AccountPaths(self._settings.trading_dir)
+        if os.path.lexists(paths.account_file):
+            return False
+        try:
+            records = OrderJournal(paths.folder).records()
+        except JournalError:
+            return False
+        mode = next((entry.get("snapshot") for entry in reversed(records) if entry["type"] == "adopted"), None)
+        if not isinstance(mode, dict) or mode.get("mode") != PAPER:
+            return False
+        run = f"{day}-daily"
+        started = any(
+            entry["type"] == "run_started" and entry.get("run") == run and entry.get("day") == day.isoformat()
+            for entry in records
+        )
+        if started and any(
+            entry["type"] == "placed" and entry.get("run") == run and _broker_order_id(entry.get("order"))
+            for entry in records
+        ):
+            return True
+        for path in (paths.results_dir / f"{run}.json", paths.last_result_file):
+            try:
+                result = _read_result(path, opening)
+            except RecursionError:
+                continue
+            if result is None or result.get("account", PAPER) != PAPER or result.get("dry_run") is not False:
+                continue
+            if result.get("run_id") != run or datetime.fromisoformat(result["at"]) > local:
+                continue
+            orders = result.get("orders")
+            if isinstance(orders, list) and any(_broker_order_id(order) for order in orders):
+                return True
+        return False
+
+    def _paper_finished_at(self, day: date, finished: datetime) -> datetime | None:
+        """재시작 때 이미 마친 회차라면 장부에 남은 원래 완료 시각을 읽는다."""
+        try:
+            records = OrderJournal(self._settings.trading_dir).records()
+        except JournalError:
+            return None
+        run = f"{day}-daily"
+        for entry in reversed(records):
+            if entry["type"] != "run_finished" or entry.get("run") != run:
+                continue
+            try:
+                at = require_aware(datetime.fromisoformat(entry["at"]), "finished time")
+                return at if at <= finished and at.astimezone(_KST).date() == day else None
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return None
+        return None
+
+    def _take_paper_fills(self, local: datetime) -> bool:
+        try:
+            at = self._folder.take_fills_request()
+        except (OSError, ValueError) as error:
+            _LOG.warning("cannot take the paper fills request: %s", type(error).__name__)
+            self._post(f"{PAPER_TAG} 체결 확인 요청을 읽지 못했어요.")
+            return False
+        if at is None:
+            return False
+        if at.astimezone(_KST).date() != local.date() or at > local:
+            self._finish_paper_fills("오늘 받은 요청만 처리해요. /paper_fills를 다시 보내세요.")
+            return False
+        return True
+
+    def _finish_paper_fills(self, message: str) -> None:
+        self._fills_notice = message
+        self._flush_paper_fills_notice()
+
+    def _flush_paper_fills_notice(self) -> bool:
+        message = self._fills_notice
+        if message is None:
+            return True
+        if message and not self._post(f"{PAPER_TAG} {message}"):
+            return False
+        self._fills_notice = ""
+        try:
+            self._folder.finish_fills_request()
+        except OSError as error:
+            _LOG.warning("cannot finish the paper fills request: %s", type(error).__name__)
+            return False
+        self._fills_notice = None
+        return True
+
+    def _start_paper_fills(self, day: date, requested: bool) -> None:
+        self._fills_running.set()
+
+        def work() -> None:
+            message = "모의 체결을 확인하지 못했어요. 주문 접수 기록은 그대로예요."
+            try:
+                if self._stop.is_set():
+                    return
+                result = self._run_module(
+                    "roboframework.trading", ["fills", "--date", day.isoformat()], _EARLY_FILLS_TIMEOUT, True
+                )
+                if result.code == 0:
+                    message = "모의 체결을 확인했어요. 새로 확인된 체결만 주문 기록에 반영했어요."
+                else:
+                    _LOG.warning("paper fills refresh of %s ended with code %s", day, result.code)
+            except Exception as error:  # noqa: BLE001 - 체결 조회 오류가 주문이나 마감에 영향을 주지 않는다.
+                _LOG.warning("paper fills refresh of %s failed: %s", day, type(error).__name__)
+            finally:
+                try:
+                    local = self._local()
+                    joined = self._fills_notice is None and local.date() == day
+                    if not self._stop.is_set() and (requested or (joined and self._take_paper_fills(local))):
+                        self._finish_paper_fills(message)
+                finally:
+                    self._fills_running.clear()
+
+        try:
+            self._background(work)
+        except Exception as error:  # noqa: BLE001 - 스레드를 못 띄워도 매매는 그대로다.
+            self._fills_running.clear()
+            _LOG.warning("cannot start the paper fills refresh of %s: %s", day, type(error).__name__)
+            if requested:
+                self._finish_paper_fills("모의 체결 확인을 시작하지 못했어요.")
+
     def _after_close(self, day: date) -> None:
         """장 마감 뒤의 단계를 하고, 실전이면 저녁의 글을 한 번 보낸다."""
+        if self._fills_running.is_set():
+            return
         try:
             self._run_after_close(day)
         finally:
@@ -2033,6 +2250,16 @@ def _locked_text(
     return locked_text(stopped, message, is_locked=is_locked, trading_dir=trading_dir)
 
 
+def _approval_summary(preview: OrderPreview, render: Callable[[OrderPreview], str]) -> tuple[str, str | None]:
+    """위험 관리와 주문을 모두 담은 원래 요약이 들어갈 때만 현금 한 줄을 따로 보낼 수 있다."""
+    try:
+        return render(preview), None
+    except (PreviewError, ValueError):
+        if preview.cash_warning is None:
+            raise
+        return render(replace(preview, cash_warning=None)), preview.cash_warning
+
+
 def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:
     # 이 두 상태는 오류 출력이 비고 표준 출력의 첫 줄에만 상태가 있다.
     first, _, rest = result.stdout.partition("\n")
@@ -2046,6 +2273,19 @@ def _dry_run_failure(result: CommandResult, *, is_live: bool = False) -> str:
             # 엔진이 까닭 뒤에 이어 적은 잠금은 부르는 쪽이 파일을 보고 우리말로 붙인다.
             why = clean_line(why.partition(f"; {LOCKED_MESSAGE}")[0])
         return _locked_text(LIVE_REFUSED, None, why) or LIVE_REFUSED_TEXT + (f": {why}" if why else "")
+    if is_live and result.code == 1 and first.startswith("run "):
+        pattern = _EXPLAIN_FORMATS.get(first.partition(": ")[2])
+        if pattern is not None:
+            notes = [line.removeprefix("explain: ") for line in rest.split("\n") if line.startswith("explain: ")]
+            if len(notes) == 1 and (found := pattern.fullmatch(notes[0])):
+                from roboframework.services.trading_live import _CAUSE_LIMIT, clean_line
+
+                # 줄 번호가 8자리 이상이면 날짜처럼 보이는 계좌와 구별할 수 없다. 회차의 날짜에는 붙임표가 있다.
+                note = re.sub(r"[0-9]{8,}", "(가림)", notes[0])
+                if len(note) > _CAUSE_LIMIT and (runs := found.groupdict().get("runs")):
+                    first_run, *others = runs.split(", ")
+                    note = note.replace(runs, f"{first_run} 외 {len(others)}회차", 1)
+                return clean_line(note)
     return _command_failure(result, is_live=is_live)
 
 
@@ -2071,3 +2311,8 @@ def _read_result(path: Path, started: datetime) -> dict[str, Any] | None:
     if at.utcoffset() is None or at < started:
         return None
     return record if isinstance(record, dict) else None
+
+
+def _broker_order_id(order: object) -> bool:
+    order_id = order.get("order_id") if isinstance(order, dict) else None
+    return isinstance(order_id, str) and bool(order_id.strip())

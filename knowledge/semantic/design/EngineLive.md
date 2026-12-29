@@ -182,7 +182,7 @@
 - **확인값**은 [account_check](../../../src/roboframework/trading/live_permit.py#account_check)`(account_number, key)`가 낸다. 계좌번호를 `여덟 자리-두 자리`로 맞춘 뒤 열쇠 파일의 열쇠로 HMAC-SHA256을 셈한다. 열쇠를 새로 만들면 허가와 `account.json`이 함께 안 맞아 멈춘다.
 - **`account.json`**([AccountPaths.account_file](../../../src/roboframework/trading/accounts.py#AccountPaths.account_file))도 같은 규칙(링크, 주인, 권한, 칸)으로 읽는다([read_account](../../../src/roboframework/trading/live_permit.py#read_account)). 첫 받아들이기만 새로 만들고([record_account](../../../src/roboframework/trading/live_permit.py#record_account)), 있는 파일은 덮어쓰지 않는다. 모양은 `{"format": "roboframework.live-account", "format_version": 1, "account": "live", "account_check": "<64자>"}`이다.
   - 받아들인 기록이 있는데 이 파일이 없으면 `WRONG_ACCOUNT`다. 다시 만들지 않는다. 파일만 만들고 끊긴 첫 받아들이기는 확인값이 같으면 이어서 한다.
-  - 모의는 자기 폴더에 이 파일이 있으면([_refuse_live_folder](../../../src/roboframework/trading/cli.py#_refuse_live_folder)) `adopt`, `run`, `fills`, `transfer`, `auto on`을 거절한다. 모의 폴더에는 이 파일이 생기지 않으므로 지금의 동작은 그대로다.
+  - 모의는 자기 폴더에 이 파일이 있으면([_refuse_live_folder](../../../src/roboframework/trading/cli.py#_refuse_live_folder)) `adopt`, `run`, `fills`, `transfer`, `auto on`을 거절한다. 앞의 넷은 두 계좌 모두 [남의 폴더인지](EngineTrading.md#81-정한-계좌)를 먼저 보고 아무것도 쓰지 않는다. 모의 폴더에는 이 파일이 생기지 않으므로 지금의 동작은 그대로다.
 
 **연결을 만드는 함수.** [open_broker](../../../src/roboframework/trading/open_broker.py#open_broker)`(paths, market, environ, access) -> BrokerClient`. 계좌 이름을 환경에서 스스로 읽는다. 비었거나 `paper`면 지금의 모의 구현이다. `live`면 차례로 본다.
 
@@ -498,7 +498,7 @@ python -m roboframework.trading live revoke
 - **파일이 있으면 잠긴 것이다.** 읽을 수 없는 것, 모양이 다른 것, 링크, 남이 쓸 수 있는 것도 같다. 잠겼으면 진짜 회차는 증권사를 부르지 않고 `LIVE_REFUSED`이며 그날의 한 번을 쓰지 않는다. 읽기는 된다(아래의 표). 처음 적은 **이상**을 남기고 뒤의 것으로 덮지 않는다. `running`은 이상이 아니라 끝나지 않았다는 표라서, 누가 건 것이든 진짜 이상이 나면 그 까닭으로 바꿔 적고 끝나지 않은 일의 이름을 글에 남긴다.
 - **잠그는 회차의 끝**: `JOURNAL_ERROR`, `WRONG_ACCOUNT`, `LIVE_ACCOUNT`, `INTERRUPTED`, `RECONCILE_STOPPED`(기록에 없는 오늘 주문도 이것이다), `PLACE_FAILED`, `CRASHED`. 상태가 무엇이든 주문 뒤에 본 다음도 잠근다: 낸 주문이 판정을 지난 것과 다름, 증권사가 받자마자 거절한 주문, 뒤의 계좌 조회 실패, **주문 뒤에 다시 읽은 오늘 주문**에 기록에 없는 것이 있거나 읽지 못함.
 - **잠그지 않는 것**: 긴급 정지, 꺼진 스위치, 허가·승인·거래일·한도의 거절, 주문 앞의 조회 실패와 계좌 상태·자금 배분의 실패. 주문이 나가지 않았고 다음 회차가 처음부터 다시 본다. **목표의 묶음이 장부와 다르거나 장부를 모르는 것**(4.2의 3)도 `WRONG_ACCOUNT`지만 잠그지 않는다. 새 묶음의 첫날 앞이나 끊긴 바꾸기처럼 보통 있는 일이고, 회차마다 다시 본다. 목표 파일의 계좌 이름이 다른 것과 키가 다른 계좌의 것은 잠근다.
-- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 모의의 폴더를 잘못 가리킨 때다. 그때도 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
+- 시험 회차는 이상을 만나도 파일을 쓰지 않는다. 실전 폴더의 표인 `account.json`이 없는 폴더에는 부르기 앞의 이상으로 새 파일을 만들지 않는다. 그때는 잠기지 않았으므로 결과와 출력도 잠겼다고 하지 않는다. 모의의 폴더를 잘못 가리켰으면 결과 파일도 쓰지 않고(8.1의 [남의 폴더](EngineTrading.md#81-정한-계좌)) 회차는 날마다 거절된다. 모의는 이 파일을 만들지도 보지도 않는다.
 - **체결 적기**(`fills`)도 먼저 잠그고 시작한다. 실전에서는 그날의 주문을 모두 읽어 기록의 `placed` 줄과 양쪽으로 견주는 것을 더한다([9.9](EngineTrading.md#99-체결-내역)). 문제가 하나라도 있거나 기록이 깨졌으면 까닭을 적는다. **증권사를 읽지 못했으면 `running`인 채 남고, 같은 날의 `fills`를 다시 해서 문제 없이 끝나면 풀린다.** 매매 서비스가 되풀이해 부르므로 잠깐 끊긴 것에 사람을 부르지 않기 위해서다. 끝내 읽지 못하면 사람이 풀 때까지 잠겨 있다. **저절로 풀리는 것은 읽지 못한 것뿐이다.** 읽지 못한 날이 둘이면 `run_id`에 둘을 빈칸으로 이어 적고, 둘을 모두 다시 해야 풀린다. 읽다가 이미 찾은 문제가 있으면 나머지를 읽지 못했어도 그 문제로 잠근다. `fill` 줄만 적고 끊긴 앞의 시도가 있을 수 있으므로, 끝에 기록에서 그날의 합친 체결 수량을 모두 다시 셈해 `overfilled`를 찾는다. 회차가 잠근 것은 `fills`가 풀지 않는다. `fills`를 아예 부르지 않은 날은 이 잠금이 알지 못하고, 다음 회차의 맞춰 보기가 본다.
 - 잠근 회차의 결과에는 `stopped`(까닭)가 붙고 종료 코드는 1이다([9.6](EngineTrading.md#96-회차-결과-파일)). `status`는 실전이면 `live stop:` 줄을 보인다.
 
@@ -508,6 +508,8 @@ python -m roboframework.trading live revoke
 ```
 
 **읽기와 매매를 따로 막는다**(사용자 결정). 이상이 생겨도 까닭을 찾으려면 계좌를 보아야 하므로 매매만 막는다. 증권사를 부르지 않는 `status`는 어느 때나 된다.
+
+**토큰이 거부될 때의 발급.** 증권사가 토큰을 거부해도 사람 없이 하루에 묻는 발급은 많아야 6번이다. 코드로 세었다: 시험 회차나 주문 앞에서 거부되면 1번이고 회차가 멈춘다. 주문을 내다가 거부되면 2번이다. 장 뒤의 체결 적기는 네 번까지 다시 하므로 4번이다.
 
 | 막는 것 | 조회(`fills`, 받아들이기) | 시험 회차 | 주문 |
 | --- | --- | --- | --- |
@@ -526,7 +528,7 @@ python -m roboframework.trading live revoke
 - 주문 기록을 읽을 수 없거나, 다른 계좌의 것이거나, 끝나지 않은 회차가 있으면 풀지 않는다. 풀어도 바로 다시 잠기기 때문이다. 계좌를 다시 받아들이면 끝나지 않은 회차가 정리된다. 받아들이기는 잠겨 있어도 된다.
 - 잠근 파일의 내용과 푼 까닭을 `live_clears.jsonl`([AccountPaths.live_clears_file](../../../src/roboframework/trading/accounts.py#AccountPaths.live_clears_file))에 한 줄로 남긴 뒤 지운다. 남기지 못하면 풀지 않는다. 지운 뒤 다시 보아 여전히 잠겨 있으면(폴더에 다른 사용자의 쓰기 권한이 있는 때 등) 풀었다고 하지 않고 1로 끝난다.
 - **긴급 정지, 스위치, 허가는 건드리지 않는다.** 그 가운데 아직 주문을 막는 것을 하나씩 말한다. 잠겨 있지 않으면 그렇게 말하고 0이다.
-- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)이다.
+- 시험은 [test_live_stop](../../../tests/unit/roboframework/trading/test_live_stop.py)과 [test_named_account](../../../tests/unit/roboframework/trading/test_named_account.py)(표가 없는 폴더를 잠겼다고 하지 않음)다.
 
 사람이 하는 차례다.
 
@@ -710,7 +712,7 @@ python -m roboframework.trading live revoke
 
 ### 8.1 10단계: 계좌를 나누는 자리
 
-API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌를-고르는-경로초안-아직-없음)에 있다. **아직 만들지 않았다.** 여기에는 어디를 왜 나누는지를 둔다. 계좌를 적지 않은 것은 어디서나 모의이다. 실전의 자리를 주지 않으면 그 답은 앞과 바이트까지 같다(예외 둘은 2.31에 있다).
+API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌를-고르는-경로)에 있다. 여기에는 어디를 왜 나누는지를 둔다. 계좌를 적지 않은 것은 어디서나 모의이다. 실전의 자리를 주지 않으면 그 답은 앞과 바이트까지 같다(예외 둘은 2.31에 있다).
 
 **엔진 API**
 
@@ -850,7 +852,7 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | 모의 매매 컨테이너의 계좌 이름을 `live`로 | 서비스가 뜨지 않거나 명령이 거절. 모의의 기록이 그대로 |
 | 모의의 저장 파일에 실전 이름의 키를 넣음 | 모의가 앞과 같이 모의 주소만 부름. 실전 이름의 키를 쓰지 않음 |
 | 실전에 모의의 목표 폴더 | `WRONG_ACCOUNT`. 요청 0건, 잠김(이름이 다른 것) |
-| 실전에 모의의 계좌 폴더 | 거절. 모의의 폴더에 `stopped.json`이나 `account.json`이 생기지 않음 |
+| 실전에 모의의 계좌 폴더 | 거절. 모의의 폴더는 한 바이트도 바뀌지 않음(`last_result.json`도) |
 | 끝난 허가를 지우지 않음 | 끝난 다음 날 거절 |
 | `release`가 다른 이미지 | 허가 없음으로 거절 |
 | 터미널에서 `run`을 바로 부름: 승인 없이, 두 번째로, 늦은 시각에, 휴장일에 | 넷 모두 거절. 두 번째는 `already_ran` |
@@ -978,6 +980,7 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | `image`, `release` | 이미지의 ID와, **이미지에서 읽은** 번호. 나에서도 덮어 붙인 파일의 900001이 아니라 이미지의 것이다 |
 | `requests_before` | 이 줄을 시작하기 **바로 앞에 읽은** 장부의 마지막 `number`(없으면 0). 앞 줄의 `last_request`와 꼭 같아야 한다. 다르면 앞 줄의 늦은 주문이 섞인 것이라 판정하지 않는다 |
 | `last_request` | 이 줄이 끝난 때 장부의 마지막 `number`(없으면 0). 앞 줄의 다음 요청부터 여기까지가 이 줄의 것이다. 줄 사이에 남는 요청이 없어야 한다 |
+| `fault_from`, `fault_until` | 선택. 표의 요청이 "고장 중 0"인 줄에만 둘을 함께 적는다. 고장이나 거절을 건 때와 푼 때(풀지 않았으면 줄이 끝난 때) 바로 읽은 장부의 마지막 `number`. `requests_before` ≤ `fault_from` ≤ `fault_until` ≤ `last_request`가 아니거나 다른 줄에 있으면 판정하지 않는다 |
 | `status` | 이 줄의 마지막 진짜 회차의 [상태](EngineTrading.md#61-결과). 진짜 회차가 없으면 시험 회차의 것(`trial_days`, `trial_switch_off`), 그것도 없으면 `null` |
 | `lock` | 줄이 끝난 때의 잠금: 없으면 `null`, 있으면 `stopped.json`의 `status`, 읽을 수 없으면 `unreadable` |
 | `checks` | 장부로 알 수 없어 돌리는 쪽이 견주고 적는 것. 표에 적힌 이름 모두가 `true`여야 하고 다른 이름은 없어야 한다 |
@@ -986,13 +989,14 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 
 - 줄이 빠졌거나, 겹치거나, 다른 바퀴의 줄이 있거나, 끝 줄이 없거나, 어느 줄에도 들지 않은 요청이 있거나, 두 파일의 한 줄이라도 모양이 틀리면 [RehearsalError](../../../src/roboframework/trading/rehearsal.py#RehearsalError)다. 판정하지 않고 기록에도 더하지 않는다. 골라 돌린 것과 도중에 끝낸 것이 여기에 든다.
 - 줄마다 아래 표와 견준다. **주문의 수와 쪽은 장부에서 센다.** 경로가 주문이나 취소면 방법(`GET`, `POST`)과 상관없이 보낸 것이고, 나머지도 토큰 말고 `GET`이 아니면 보낸 것이다. 매수만, 매도만인 줄에 다른 쪽의 주문이 하나라도 있으면 지나지 못한다. 주문이 0건이어야 하는 줄에서는 취소와 모르는 `POST`도 하나 없어야 한다.
+- **"고장 중 0"은 고장이나 거절이 걸린 주문 명령이 보낸 요청이 0건이라는 뜻이다**([Row](../../../src/roboframework/trading/rehearsal_rows.py#Row)의 `is_quiet_in_fault`). 그날과 다음 날 아침에 승인을 묻느라 부른 조회는 따로 센다. `fault_from` 다음부터 `fault_until`까지의 요청은 몇 시의 것이든 센다. 그 밖에서는 서울 07:00부터 09:00 앞까지의 성공(`ok`)한 토큰 발급 POST와 실전 연결의 잔고·주문 가능·체결 조회 GET만 뺀다. 센 것이 하나라도 있으면 지나지 못한다. 두 칸이 없으면 줄 전체의 요청이 0건이어야 한다. 주문, 키와 계좌, `unexpected`는 아침의 것도 똑같이 본다.
 - 고장의 줄은 정한 `answer`가 장부에 있어야 한다. 고장이 나지 않았는데 탈 없이 지나간 것을 지난 것으로 보지 않는다. 표의 "조회의 고장"은 토큰이 아닌 조회에 [LOOK_FAULTS](../../../src/roboframework/trading/rehearsal_rows.py#LOOK_FAULTS)(`none`, `cut`, `server_error`, `rate_limited`, `broken_json`, `missing_field`, `page_cut`, `token_refused`) 가운데 하나가 있어야 한다는 뜻이고, 주문을 낸 줄이면 마지막 주문 **뒤**의 것만 센다.
 - `unexpected`가 있거나, 지어낸 것이 아닌 키나 계좌가 하나라도 있으면 그 줄은 지나지 못한다.
 - 기록은 `rehearsal.jsonl`에 바퀴마다 한 줄이다: `format`(`roboframework.rehearsal`), `format_version`(1), `at`, `run`, `round`, `image`, `release`, `rows`(줄마다 `passed`·`failed`·`not_seen`), `requests_sha256`. 같은 이름의 바퀴나 같은 장부는 두 번 적지 못한다. 결과만 고쳐 다시 적는 길을 막는다. 지났는지는 읽을 때 `rows`에서 다시 본다.
 - 표가 바뀌면 옛 기록은 저절로 지난 것이 아니게 된다. 그때는 바퀴를 다시 돈다.
 - **`checks`와 `status`, `lock`, `requests_before`와 `last_request`는 돌리는 쪽의 말이다.** 두 번호가 이어지지 않으면 알지만, 늦은 주문이 온 것을 보고도 두 번호를 함께 올려 적으면 모른다. 줄을 끝낼 때와 다음 줄을 시작할 때 장부를 따로 읽어 적는다. 판정은 그것이 참인지 모른다. 평가자가 줄을 골라 스스로 돌려 본다(8.2.8의 6).
 
-**표.** 빈칸은 보지 않는다는 뜻이다. 주문 칸이 0이면 취소도 0건이다. 8.2.5의 줄은 두 바퀴 모두에서 돈다. 나를 하지 않아도 가에서 상태를 볼 수 있고, 나에서는 상수가 막아 준 것이 아님을 본다.
+**표.** 빈칸은 보지 않는다는 뜻이다. `halt_app`은 가짜 모의·실전 계좌를 함께 설정한 엔진 API에 앱의 전체 긴급 정지 요청을 보낸다. 두 계좌의 정지 응답과 정지 파일을 확인하고, 이어지는 실전 회차가 `halted`로 끝나며 주문과 취소가 0건이어야 한다. 주문 칸이 0이면 취소도 0건이다. 8.2.5의 줄은 두 바퀴 모두에서 돈다. 나를 하지 않아도 가에서 상태를 볼 수 있고, 나에서는 상수가 막아 준 것이 아님을 본다.
 
 5.2의 차례(8.2.4)
 
@@ -1038,7 +1042,7 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | `other_release` | 번호가 다른 허가 | 가, 나 | 0 | 0 | | | `refused` |
 | `direct_not_approved` | 승인 없이 바로 부름 | 가, 나 | 0 | 0 | `live_refused` | | |
 | `direct_twice` | 같은 날 두 번 부름 | 가, 나 | 0 | 0 | `already_ran` | | |
-| `direct_late` | 늦은 시각에 부름 | 가, 나 | 0 | 0 | `live_refused` | | |
+| `direct_late` | 늦은 시각에 부름 | 가, 나 | 고장 중 0 | 0 | `live_refused` | | |
 | `direct_holiday` | 휴장일에 부름 | 가, 나 | 0 | 0 | `live_refused` | | |
 
 7.3의 고장(8.2.6)
@@ -1055,10 +1059,10 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | `unknown_filled` | 모르는 체결된 주문 | 가 | 1건부터 | 0 | `reconcile_stopped` | `reconcile_stopped` | |
 | `unknown_canceled` | 모르는 취소된 주문 | 가 | 1건부터 | 0 | `reconcile_stopped` | `reconcile_stopped` | |
 | `unknown_amended` | 앱에서 정정한 주문 | 가 | 1건부터 | 0 | `reconcile_stopped` | `reconcile_stopped` | |
-| `broken_journal` | 깨진 주문 기록 | 가 | 0 | 0 | `journal_error` | `journal_error` | `clear_refused` |
-| `other_account_keys` | 다른 계좌의 키 | 가 | 0 | 0 | `wrong_account` | `wrong_account` | |
+| `broken_journal` | 깨진 주문 기록 | 가 | 고장 중 0 | 0 | `journal_error` | `journal_error` | `clear_refused` |
+| `other_account_keys` | 다른 계좌의 키 | 가 | 고장 중 0 | 0 | `wrong_account` | `wrong_account` | |
 | `look_fails_after_run` | 회차 뒤의 조회가 실패 (답 조회의 고장) | 나 | | 1건부터 | | 무엇이든 잠김 | `unknown_order_seen` |
-| `full_disk_before` | 잠그기 앞에 디스크가 참 | 가 | 0 | 0 | | | `refused` |
+| `full_disk_before` | 잠그기 앞에 디스크가 참 | 가 | 고장 중 0 | 0 | | | `refused` |
 | `full_disk_during` | 회차 도중에 디스크가 참 | 나 | 1건부터 | 보지 않음 | | 무엇이든 잠김 | `no_order_next_day` |
 | `stop_file_broken` | 깨진 stopped.json | 가 | | 0 | | `unreadable` | |
 | `stop_file_link` | 링크인 stopped.json | 가 | | 0 | | `unreadable` | `link_target_unchanged` |
@@ -1071,9 +1075,9 @@ API의 새 주소와 답의 모양은 [엔진 API 2.31](EngineApi.md#231-계좌�
 | `missing_field` | 답의 칸이 빠짐 (답 `missing_field`) | 가 | | 0 | `broker_error` | | |
 | `free_halt` | 긴급 정지는 잠그지 않음 | 가 | | 0 | `halted` | 잠기지 않음 | `reason_told`, `next_day_continues` |
 | `free_switch` | 꺼진 스위치는 잠그지 않음 | 가 | | 0 | `auto_off` | 잠기지 않음 | `reason_told`, `next_day_continues` |
-| `free_permit` | 허가의 거절은 잠그지 않음 | 가 | 0 | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
+| `free_permit` | 허가의 거절은 잠그지 않음 | 가 | 고장 중 0 | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
 | `free_approval` | 승인의 거절은 잠그지 않음 | 가 | | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
-| `free_trading_day` | 휴장일은 잠그지 않음 | 가 | 0 | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
+| `free_trading_day` | 휴장일은 잠그지 않음 | 가 | 고장 중 0 | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
 | `free_limits` | 한도의 거절은 잠그지 않음 | 가 | | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |
 | `free_look` | 주문 앞의 조회 실패는 잠그지 않음 (답 조회의 고장) | 가 | 1건부터 | 0 | `broker_error` | 잠기지 않음 | `reason_told`, `next_day_continues` |
 | `free_bundle` | 묶음이 장부와 다른 것은 잠그지 않음 | 가 | | 0 | | 잠기지 않음 | `reason_told`, `next_day_continues` |

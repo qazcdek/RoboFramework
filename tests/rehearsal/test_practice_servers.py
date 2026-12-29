@@ -15,9 +15,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -903,17 +905,25 @@ def test_the_server_stops_when_it_cannot_write_the_ledger(
     """
     server = start(fake_kis.FakeKis)
     add = server.server.ledger.add
+    handle_error = server.server.handle_error
+    open_tls_at_error: list[bool] = []
 
     def full(line: dict[str, Any]) -> None:
         if line["event"] == "request":
             raise OSError(28, "No space left on device")
         add(line)
 
+    def observe_error(connection: socket.socket, address: tuple[str, int]) -> None:
+        open_tls_at_error.append(isinstance(connection, ssl.SSLSocket) and connection.fileno() >= 0)
+        handle_error(connection, address)
+
     monkeypatch.setattr(server.server.ledger, "add", full)
+    monkeypatch.setattr(server.server, "handle_error", observe_error)
     with pytest.raises(KisBrokerError):
         _broker(server, tmp_path).get_balances()
+    assert open_tls_at_error == [True]
     assert server.finish() == practice_http.BROKEN
-    assert "OSError" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines() == ["kis: internal error OSError"]
 
 
 def test_a_restart_keeps_the_account_and_the_ledger(start: Callable[..., Running], tmp_path: Path) -> None:
@@ -996,22 +1006,24 @@ def test_wrong_config_does_not_start(tmp_path: Path, certificates: dict[str, Pat
     assert list(tmp_path.iterdir()) == []
 
 
-def _bot(server: Running, tmp_path: Path) -> TelegramBot:
+def _bot(server: Running, tmp_path: Path, *, clock: Callable[[], datetime] | None = None) -> TelegramBot:
     return TelegramBot(
         token=BOT_TOKEN,
         chat_id=CHAT,
         state_path=tmp_path / "bot.json",
         http=server,
+        clock=clock,
         sleep=lambda seconds: None,
         call_interval=timedelta(0),
     )
 
 
-def _ask(bot: TelegramBot, request_id: str) -> None:
+def _ask(bot: TelegramBot, request_id: str, *, expires_at: datetime | None = None) -> None:
     live = request_id.startswith("live-")
     buttons = {"buttons": ("실전 승인", "실전 거절")} if live else {}
     text = ("[실전매매] 실제 돈" if live else "[모의매매]") + " 주문할까요? (1.5%)"
-    bot.send_confirmation(request_id, text, expires_at=practice_http.now() + timedelta(minutes=30), **buttons)  # type: ignore[arg-type]
+    end = expires_at or practice_http.now() + timedelta(minutes=30)
+    bot.send_confirmation(request_id, text, expires_at=end, **buttons)  # type: ignore[arg-type]
 
 
 def test_telegram_user_answers_as_planned(start: Callable[..., Running], tmp_path: Path) -> None:
@@ -1039,6 +1051,19 @@ def test_telegram_user_answers_as_planned(start: Callable[..., Running], tmp_pat
     sent = server.lines("sendMessage")
     assert sent[0]["message"]["text"].startswith("[실전매매] 실제 돈 주문할까요? (1.5%)")
     assert [button["data"] for button in sent[0]["message"]["buttons"]] == [f"a:{LIVE_ID}", f"r:{LIVE_ID}"]
+    polls = server.lines("getUpdates")
+    assert "presses" not in polls[0]
+    (press,) = polls[1]["presses"]
+    assert press == {
+        "fault": "실전 승인",
+        "at": press["at"],
+        "request_id": LIVE_ID,
+        "choice": "approve",
+        "update_id": answer.update_id,
+        "chat": "match",
+    }
+    assert datetime.fromisoformat(press["at"]) <= datetime.fromisoformat(polls[1]["at"])
+    assert polls[1]["updates"] == [answer.update_id]
     assert len(server.lines("answerCallbackQuery")) == len(server.lines("editMessageText")) == 2
     assert all(line["answer"]["kind"] == "ok" and line["token"] == "match" for line in server.lines())
     assert "PRACTICE" not in (server.folder / "telegram-ledger.jsonl").read_text()
@@ -1066,6 +1091,127 @@ def test_telegram_long_poll_waits_for_the_user(start: Callable[..., Running], tm
     before = time.monotonic()
     (event,) = bot.poll(timeout=5)
     assert str(event.name) == "status" and 0.8 < time.monotonic() - before < 3  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("matching_button, at_deadline", [(True, False), (True, True), (False, False)])
+def test_telegram_long_poll_rechecks_scheduled_presses(
+    start: Callable[..., Running],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    matching_button: bool,
+    at_deadline: bool,
+) -> None:
+    """열린 긴 폴링에서 승인 시각이 지나면 맞는 단추의 늦은 콜백만 장부에 남긴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    expires_at = datetime(2026, 12, 28, 9, 0, tzinfo=practice_http.KST)
+    current = expires_at - timedelta(seconds=1)
+    late_at = expires_at + timedelta(seconds=1)
+
+    def clock() -> datetime:
+        return current
+
+    monkeypatch.setattr(practice_http, "now", clock)
+    monkeypatch.setattr(fake_telegram, "now", clock)
+    pending = threading.Event()
+    wait_seconds = fake_telegram.FakeTelegram.wait_seconds
+
+    def mark_wait(app: fake_telegram.FakeTelegram, call: practice_http.Call) -> float:
+        seconds = wait_seconds(app, call)
+        if seconds:
+            pending.set()
+        return seconds
+
+    monkeypatch.setattr(fake_telegram.FakeTelegram, "wait_seconds", mark_wait)
+    if at_deadline:
+        readings = iter((0.0, 1.0))
+
+        def monotonic() -> float:
+            nonlocal current
+            if not pending.is_set():
+                return 0.0
+            tick = next(readings, 1.0)
+            if tick:
+                current = late_at
+            return tick
+
+        monkeypatch.setattr(practice_http, "time", SimpleNamespace(monotonic=monotonic))
+    fault = _fault(
+        "late-press",
+        "press",
+        "getUpdates",
+        {"not_before": "09:00", "date": "2026-12-28", "times": "always"},
+        choice="approve",
+        request="live-trade-2026-12-28-",
+    )
+    server = start(fake_telegram.FakeTelegram, fault)
+    bot = _bot(server, tmp_path, clock=clock)
+    assert bot.poll(timeout=0) == ()
+    request_id = LIVE_ID if matching_button else "live-trade-2026-12-27-1a2b3c4d"
+    _ask(bot, request_id, expires_at=expires_at)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        poll = worker.submit(bot.poll, timeout=1)
+        assert pending.wait(3)
+        if not at_deadline:
+            current = late_at
+        events = poll.result(timeout=3)
+
+    latest = server.lines("getUpdates")[-1]
+    if not matching_button:
+        assert events == ()
+        assert latest["updates"] == [] and latest["faults"] == [] and "presses" not in latest
+        return
+    (event,) = events
+    assert isinstance(event, ConfirmationAnswer)
+    assert (event.request_id, event.decision, event.expired) == (LIVE_ID, Decision.REJECTED, True)
+    assert latest["updates"] == [event.update_id]
+    assert latest["faults"] == ["late-press"]
+    assert latest["presses"] == [
+        {
+            "fault": "late-press",
+            "at": late_at.isoformat(timespec="milliseconds"),
+            "request_id": LIVE_ID,
+            "choice": "approve",
+            "update_id": event.update_id,
+            "chat": "match",
+        }
+    ]
+    assert bot.poll(timeout=0) == ()
+    assert "presses" not in server.lines("getUpdates")[-1]
+
+
+def test_telegram_broken_poll_has_no_delivered_press(start: Callable[..., Running], tmp_path: Path) -> None:
+    """깨진 응답은 버튼 전달의 증거를 남기지 않으며 같은 콜백을 다음 응답으로 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램
+    """
+    server = start(
+        fake_telegram.FakeTelegram,
+        _fault("press", "press", "getUpdates", choice="approve", request="live-"),
+        _fault("broken", "broken_json", "getUpdates", {"nth": 2}, apply=True),
+    )
+    bot = _bot(server, tmp_path)
+    assert bot.poll(timeout=0) == ()
+    _ask(bot, LIVE_ID)
+    response = server(
+        HttpRequest(
+            method="POST",
+            url=f"https://{fake_telegram.FakeTelegram.host}/bot{BOT_TOKEN}/getUpdates",
+            headers={"content-type": "application/json"},
+            body=b'{"offset":1,"timeout":0}',
+        )
+    )
+    with pytest.raises(ValueError):
+        json.loads(response.body)
+    broken = server.lines("getUpdates")[-1]
+    assert broken["answer"]["applied"] is True and "presses" not in broken
+    (event,) = bot.poll(timeout=0)
+    assert isinstance(event, ConfirmationAnswer)
+    intact = server.lines("getUpdates")[-1]
+    (press,) = intact["presses"]
+    assert intact["faults"] == [] and intact["updates"] == [event.update_id]
+    assert press["request_id"] == LIVE_ID and press["update_id"] == event.update_id
 
 
 def test_telegram_faults(start: Callable[..., Running], tmp_path: Path) -> None:

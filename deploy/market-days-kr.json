@@ -1,11 +1,21 @@
 {
-  "_note": "잠정 파일이다. 한국거래소의 공식 발표 전이라 공휴일 달력으로 정했고, 확실하지 않은 날은 쉬는 쪽으로 넣었다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 late_open에 더한다. 설계: knowledge/semantic/design/Deploy.md 13.2절",
+  "_note": "2026년 평일 휴장일은 한국거래소 공지와 저장된 거래일을 대조했다. 2027년 휴장일 목록은 잠정이며 수능일 늦은 개장은 발표되면 late_open에 더한다. 설계: knowledge/semantic/design/Deploy.md 13.2절",
   "_sources": [
+    "https://open.krx.co.kr/contents/MKD/01/0110/01100305/MKD01100305.jsp",
+    "https://astro.kasi.re.kr/kor/life/post/almanac?year=2026",
+    "https://kind.krx.co.kr/external/dst/notice/11637/%5B%ED%95%9C%EA%B5%AD%EA%B1%B0%EB%9E%98%EC%86%8C%5D%202026%EB%85%84%20%EC%98%AC%EB%B9%BC%EB%AF%B8%EA%B3%B5%EC%8B%9C%20%EC%95%88%EB%82%B4.pdf",
+    "https://www.youtube.com/watch?v=igEIf6B-bjs",
+    "https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm",
     "https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027",
     "https://biz.sbs.co.kr/amp/article/20000353397"
   ],
   "2026": {
-    "holidays": ["2026-12-25", "2026-12-31"]
+    "holidays": [
+      "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-03-02",
+      "2026-05-01", "2026-05-05", "2026-05-25", "2026-06-03", "2026-07-17",
+      "2026-08-17", "2026-09-24", "2026-09-25", "2026-10-05", "2026-10-09",
+      "2026-12-25", "2026-12-31"
+    ]
   },
   "2027": {
     "holidays": [
