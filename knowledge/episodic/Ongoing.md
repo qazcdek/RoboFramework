@@ -3,6 +3,24 @@
 이 문서는 지금 진행 중인 작업의 상세 내역을 적는다. 작업을 시작하면 항목을 추가하고, 끝나면 항목을 [완료](Done.md)로 옮기고 이 문서에서 지운다. 기록 형식과 흐름은 [작업 관리 규칙](../procedural/TaskRule.md#4-작업-흐름)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다.
 
 
+## I114 Mac에서 XGBoost와 PyTorch를 함께 불러오는 엔진 시험의 작업자 중단 고치기
+
+- 시작일: 2026-12-29
+- 근거 문서: [XGBoost와 PyTorch를 한 프로세스에서 쓰지 않는다](../semantic/design/Engine.md#13-xgboost와-pytorch를-한-프로세스에서-쓰지-않는다)
+- 참고 자료: 없음
+- 관련 이슈: I112, I113
+
+### 계획
+- Mac의 XGBoost 시험을 PyTorch가 올라간 pytest 작업자와 분리한다. 단독과 병렬 실행에서 시험의 판정이 남는지 확인하고, 실제 Mac의 재현 두 건과 전체 시험에서 재확인한다.
+
+### 진행 기록
+- 2026-12-29: 앱 PR #16의 Mac 재현에서 PyTorch를 먼저 불러온 두 XGBoost 시험이 `DMatrix`에서 SIGABRT로 중단됨을 확인했다. 나머지 실패 두 건은 Git 아카이브와 Linux 마운트 목록이 없는 단위 시험(I113)으로 분리했다.
+- 2026-12-29: Mac에서 표시된 XGBoost 시험만 정확한 시험 ID로 새 Python 프로세스에서 실행하게 했다. Linux에서 Mac 분기를 켜고 병렬 실행해 매개변수, 실제 건너뜀, 일반 실패와 SIGABRT가 각각 부모 결과에 전달되는 것을 확인했다. 실제 Mac 전체 재시험은 남아 있다.
+
+### 변경 파일
+- `knowledge/semantic/design/Engine.md`, `tests/unit/roboframework/models/conftest.py`, `test_boosted_trees.py`, `test_calibration.py`, `test_devices.py`, `test_short_horizons.py`
+
+
 ## M7-T5 설치 패키지와 배포
 
 - 시작일: 2026-12-27

@@ -88,7 +88,7 @@ macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** 
 | 둘을 가져온 뒤 PyTorch만 스레드 하나로 계산 | 된다 |
 
 - 학습하는 순서, 스레드 수(1, 4), PyTorch의 장치(`cpu`, `mps`)를 바꾼 16가지 조합이 모두 죽었다. 스레드를 하나로 하는 것으로는 피할 수 없다.
-- 그래서 프로세스를 나눈다. **pytest는 테스트를 한 프로세스에서 돌리므로**, PyTorch를 가져오는 테스트와 XGBoost로 학습하는 테스트 가운데 한쪽은 새 프로세스에서 돌린다.
+- 그래서 프로세스를 나눈다. macOS에서는 XGBoost로 행렬을 만들거나 학습·예측하는 모델 시험에 `xgboost_process`를 붙인다. [모델 시험의 pytest 설정](../../../tests/unit/roboframework/models/conftest.py)은 표시한 시험의 전체 ID 하나를 새 파이썬으로 실행한다. 준비물과 매개변수는 자식 pytest가 다시 준비하고, 통과·건너뜀·실패와 프로세스 중단을 부모에 전한다. 여러 pytest 작업자로 나눠 돌릴 때도 각 XGBoost 시험은 PyTorch가 올라온 작업자 밖에서 돈다. Linux에서는 같은 시험을 기존 프로세스에서 돌린다.
 - 오류 메시지가 알려 주는 `KMP_DUPLICATE_LIB_OK=TRUE`는 쓰지 않는다. 메시지 스스로 죽거나 조용히 틀린 결과가 나올 수 있다고 적는다.
 - 프로세스를 시작하기 전에 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib`를 주면 OpenMP가 하나만 올라와 둘 다 학습됐다. 설정을 빠뜨리면 다시 죽고 PyTorch가 시험한 것과 다른 OpenMP를 쓰게 되므로 기본으로 삼지 않는다.
 - Linux에서는 확인하지 않았다. 같은 규칙을 지킨다.

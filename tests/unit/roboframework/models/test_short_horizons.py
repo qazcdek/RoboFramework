@@ -214,7 +214,7 @@ class TestShortExperiments:
     """
 
     @pytest.mark.parametrize("horizon", [1, 5])
-    @pytest.mark.parametrize("architecture", [LINEAR, TREES])
+    @pytest.mark.parametrize("architecture", [LINEAR, pytest.param(TREES, marks=pytest.mark.xgboost_process)])
     @pytest.mark.parametrize("is_calibrated", [False, True])
     def test_training_uses_every_answer_inside_the_period_and_nothing_after(
         self,
