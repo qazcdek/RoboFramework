@@ -712,9 +712,16 @@ describe("진짜 Electron", () => {
       expect(changed.status, changed.stderr).toBe(0);
     };
     await expectSafety("정상");
+    const accounts = await page.eval<{ kind: string }>("window.roboframework.loadAccounts()");
+    expect(["supported", "legacy"]).toContain(accounts.kind);
     changeHalt("halt");
     await expectSafety("긴급 정지 켜짐");
-    expect(await page.eval<string>("document.querySelector('[data-test=halted-note]').textContent")).toContain("roboframework.risk resume");
+    const badge = await page.eval<string>("document.querySelector('[data-test=halted-note]').textContent");
+    if (accounts.kind === "supported") {
+      expect(badge.trim()).toBe("엔진 정지 파일 있음");
+    } else {
+      expect(badge).toContain("roboframework.risk resume");
+    }
     changeHalt("resume");
     await expectSafety("정상");
     expect(await page.eval<boolean>("!!document.querySelector('[data-test=halted-note]')")).toBe(false);
