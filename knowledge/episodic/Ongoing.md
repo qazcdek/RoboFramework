@@ -3,28 +3,6 @@
 이 문서는 지금 진행 중인 작업의 상세 내역을 적는다. 작업을 시작하면 항목을 추가하고, 끝나면 항목을 [완료](Done.md)로 옮기고 이 문서에서 지운다. 기록 형식과 흐름은 [작업 관리 규칙](../procedural/TaskRule.md#4-작업-흐름)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다.
 
 
-## I114 Mac에서 XGBoost와 PyTorch를 함께 불러오는 엔진 시험의 작업자 중단 고치기
-
-- 시작일: 2026-12-29
-- 근거 문서: [XGBoost와 PyTorch를 한 프로세스에서 쓰지 않는다](../semantic/design/Engine.md#13-xgboost와-pytorch를-한-프로세스에서-쓰지-않는다)
-- 참고 자료: 없음
-- 관련 이슈: I112, I113
-
-### 계획
-- Mac의 XGBoost 시험을 PyTorch가 올라간 pytest 작업자와 분리한다. 단독과 병렬 실행에서 시험의 판정이 남는지 확인하고, 실제 Mac의 재현 두 건과 전체 시험에서 재확인한다.
-
-### 진행 기록
-- 2026-12-29: 앱 PR #16의 Mac 재현에서 PyTorch를 먼저 불러온 두 XGBoost 시험이 `DMatrix`에서 SIGABRT로 중단됨을 확인했다. 나머지 실패 두 건은 Git 아카이브와 Linux 마운트 목록이 없는 단위 시험(I113)으로 분리했다.
-- 2026-12-29: Mac에서 표시된 XGBoost 시험만 정확한 시험 ID로 새 Python 프로세스에서 실행하게 했다. Linux에서 Mac 분기를 켜고 병렬 실행해 매개변수, 실제 건너뜀, 일반 실패와 SIGABRT가 각각 부모 결과에 전달되는 것을 확인했다. 실제 Mac 전체 재시험은 남아 있다.
-- 2026-12-29: 앱 `3c5ad4b`의 실제 Mac에서 기존 XGBoost 재현 두 건과 I113 시험이 모두 통과했다. 전체 시험은 11,544건 통과, 1건 실패, 473건 건너뜀으로 끝났다. 남은 실패는 공통 모델 부품 검사의 `boosted_trees` 행이었다. PyTorch를 먼저 가져온 단독 실행에서도 SIGABRT로 재현됐다.
-- 2026-12-29: 부품 검사의 `boosted_trees` 매개변수에 기존 격리를 적용했다. Linux에서 Mac 분기를 켜 같은 시험 ID를 PyTorch가 올라간 병렬 작업자에서 실행하고, 인접한 세 선형 모델 시험은 원래 작업자에서 실행되는 것을 확인했다.
-- 2026-12-29: Linux의 모델 단위 시험 1,189건 통과, 기존 건너뜀 2건을 확인했다. 실제 `DMatrix`를 만든 시험 19건에 모두 Mac 격리 표시가 있었다. 독립 평가에서는 Mac 분기를 켠 병렬 실행으로 기본 부품 31건을 모두 통과했고 XGBoost 행만 자식에서 돌았다.
-
-### 변경 파일
-- `knowledge/semantic/design/Engine.md`, `tests/unit/roboframework/models/conftest.py`, `test_boosted_trees.py`, `test_calibration.py`, `test_devices.py`, `test_short_horizons.py`
-- `tests/unit/roboframework/models/test_part_checks.py`
-
-
 ## M7-T5 설치 패키지와 배포
 
 - 시작일: 2026-12-27
