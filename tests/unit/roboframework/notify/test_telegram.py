@@ -534,9 +534,10 @@ def test_poll_parses_auto_with_its_words_and_drops_other_chats(
         ("fills", "FiLLs", "fills", ("오늘", "ABC"), "fill"),
         ("paper_fills", "PaPeR_FiLLs", "fills", ("오늘", "ABC"), "paper_fill"),
         ("paper_portfolio", "PaPeR_PoRtFoLiO", "paper_portfolio", ("02",), "portfolio"),
+        ("live_portfolio", "LiVe_PoRtFoLiO", "live_portfolio", ("02",), "portfolio"),
     ],
 )
-def test_poll_parses_paper_account_commands_only_from_new_messages_in_the_allowed_chat(
+def test_poll_parses_account_commands_only_from_new_messages_in_the_allowed_chat(
     make_bot: Callable[..., TelegramBot],
     fake: FakeTelegram,
     name: str,
@@ -2163,7 +2164,9 @@ def test_extra_events_carry_their_fields_and_drop_bad_shapes(
         ({"extra_commands": ("/agents",)}, ValueError),
         *[
             ({"extra_commands": (name,)}, ValueError)
-            for name in ("halt", "resume", "status", "auto", "fills", "paper_fills", "paper_portfolio", "help", "start")
+            for name in (
+                "halt", "resume", "status", "auto", "fills", "paper_fills", "paper_portfolio", "live_portfolio", "help", "start"
+            )
         ],
     ],
 )

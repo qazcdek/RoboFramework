@@ -48,6 +48,8 @@ _STOP_NOTE = "도는 회차가 있으면 끝나기를 기다려요. 멈춘 뒤 �
 _ITEMS_LIMIT = 100
 _WATCH_EVERY = timedelta(minutes=1)
 HELP_LINES = (
+    "실전투자 조회\n"
+    "/live_portfolio [쪽 번호] · 마지막으로 저장된 보유 종목명과 조회 시각\n"
     "계좌가 둘이에요. /halt 와 /auto off 는 두 계좌 모두에 들어요.\n"
     "/resume 모의, /auto off 모의, /auto off 실전 처럼 계좌를 적을 수 있어요.\n"
     "실전의 긴급 정지를 풀거나 자동 투자를 켜는 것은 컴퓨터에서만 돼요."

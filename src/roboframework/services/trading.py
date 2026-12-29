@@ -633,6 +633,11 @@ class TradingLoop:
             else None
         )
         self._background = background if background is not None else _run_in_thread
+        self._live_portfolio = None
+        if settings.account == LIVE:
+            from roboframework.services.portfolio_snapshot import LivePortfolioWriter
+
+            self._live_portfolio = LivePortfolioWriter(settings.trading_dir, settings.telegram_dir)
         self._checking = threading.Event()
         self._fills_running = threading.Event()
         self._early_fills_no_order: date | None = None
@@ -684,6 +689,11 @@ class TradingLoop:
                 self._live_requests.tick()
             except Exception as error:  # noqa: BLE001 - 단추의 실패가 매매 고리를 멈추면 안 된다(13.15).
                 _LOG.error("the live requests failed: %s", type(error).__name__)
+        if self._live_portfolio is not None:
+            try:
+                self._live_portfolio.tick(local, self._background)
+            except Exception as error:  # noqa: BLE001 - 보유 조회의 실패가 매매 고리를 멈추면 안 된다(14.9).
+                _LOG.error("cannot check the live portfolio: %s", type(error).__name__)
         if local.time() < TARGETS_TIME:
             self._refresh_paper_fills(local)
             return

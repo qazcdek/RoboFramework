@@ -722,6 +722,32 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
     assert _volumes(moved_keys["telegram"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE"]
 
 
+def test_portfolio_names_overlay_mounts_only_the_master_in_telegram(tmp_path: Path) -> None:
+    """마스터가 없는 기본 구성에 영향을 주지 않고 봇에만 읽기 전용으로 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    env = _folders(tmp_path)
+    for name in ("targets", "trading", "risk", "telegram"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    env.update(ROBOFRAMEWORK_RESEARCH_SETTINGS=str(tmp_path / "research.json"), TELEGRAM_CHAT_ID="1")
+    master = tmp_path / "data" / "marketdata" / "master_file"
+    before = compose_config(TRADING_FILE, env)
+    assert not master.exists() and "ROBOFRAMEWORK_DATA_DIR" not in before["telegram"]["environment"]
+    assert "/data/marketdata/master_file" not in _volumes(before["telegram"])
+
+    master.mkdir(parents=True)
+    overlay = DEPLOY / "compose.trading.portfolio-names.yaml"
+    after = compose_config(TRADING_FILE, env, overlay)
+    assert after["targets"] == before["targets"] and after["trading"] == before["trading"]
+    mounted = "/data/marketdata/master_file"
+    assert _volumes(after["telegram"]) == {**_volumes(before["telegram"]), mounted: (str(master), True)}
+    (volume,) = (volume for volume in after["telegram"]["volumes"] if volume["target"] == mounted)
+    assert volume["bind"] == {"create_host_path": False}
+    assert after["telegram"]["environment"] == {**before["telegram"]["environment"], "ROBOFRAMEWORK_DATA_DIR": "/data"}
+
+
 def test_policy_pointer_overlay_mounts_only_the_live_folder(tmp_path: Path) -> None:
     """13.7.5절: 덧붙임 구성은 목표와 매매 컨테이너에만 live 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 바꾼다. `.env`에
     폴더를 적고 덧붙임 구성을 하나라도 빼먹으면 목표 서비스의 시작 검사가 까닭과 함께 거절한다.

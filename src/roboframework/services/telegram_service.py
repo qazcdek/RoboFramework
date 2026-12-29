@@ -13,7 +13,7 @@ import stat
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
-from roboframework.services.order_preview import LIST_LAST_LINES
+from roboframework.services.order_preview import LIST_LAST_LINES, read_names
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
@@ -87,7 +87,7 @@ PIECE_LIMIT = 3500
 HELP_TEXT = (
     "쓸 수 있는 명령\n"
     "모의투자 조회\n"
-    "/paper_portfolio [쪽 번호] · 마지막으로 저장된 보유 종목과 조회 시각\n"
+    "/paper_portfolio [쪽 번호] · 마지막으로 저장된 보유 종목명과 조회 시각\n"
     "/paper_fills · 오늘 모의 주문의 체결 확인\n"
     "기존 /fills도 같은 모의 체결 조회입니다.\n\n"
     "계좌 상태·제어\n"
@@ -103,6 +103,7 @@ HELP_TEXT = (
 _HALT_COMMANDS = ("halt", "paper_halt")
 _RESUME_COMMANDS = ("resume", "paper_resume")
 _PORTFOLIO_PAGE_SIZE = 20
+_PORTFOLIO_NAME_LIMIT = 60
 _PORTFOLIO_SYMBOL = re.compile(r"[0-9A-Z]{6}")
 _PORTFOLIO_QUANTITY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 AUTO_HANDED = "[자동 투자] 요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다."
@@ -341,6 +342,7 @@ class BotLoop:
         *,
         clock: Callable[[], datetime] | None = None,
         trading_dir: Path | None = None,
+        data_dir: Path | None = None,
         monotonic: Callable[[], float] | None = None,
         feedback: "FeedbackDesk | None" = None,
         agents: "AgentsDesk | None" = None,
@@ -377,6 +379,7 @@ class BotLoop:
         self._unresolved: "list[tuple[ConfirmationAnswer, object, str | None, bool]]" = []
         # 계좌 폴더(읽기 전용). 있으면 /status에 회원 로그인 확인의 상태를 붙인다(13.9).
         self._trading_dir = trading_dir
+        self._data_dir = data_dir
         self._folder = folder
         self._run_module = run_module
         self._stop = stop
@@ -1071,8 +1074,8 @@ class BotLoop:
             return self.answer_auto(args, sent_at=sent_at)
         if name == "fills":
             return self._answer_fills(args, sent_at)
-        if name == "paper_portfolio":
-            return self._answer_paper_portfolio(args)
+        if name in ("paper_portfolio", "live_portfolio"):
+            return self._answer_portfolio(name, args)
         text = HELP_TEXT
         if self._live is not None:
             from roboframework.services.telegram_live import HELP_LINES as LIVE_HELP_LINES
@@ -1101,15 +1104,38 @@ class BotLoop:
             return "[모의매매] 체결 확인을 요청했어요. 확인 결과를 따로 알려드릴게요."
         return "[모의매매] 체결 확인 요청을 이미 받았어요."
 
-    def _answer_paper_portfolio(self, args: tuple[str, ...]) -> str:
-        """앱이 읽는 모의 계좌 조회에서 보유 코드와 수량만 한 쪽 보여준다."""
+    def _answer_portfolio(self, command: str, args: tuple[str, ...]) -> str:
+        """마지막으로 저장한 보유를 계좌별로 읽고 종목명과 수량을 보여준다."""
+        paper = command == "paper_portfolio"
+        name = "[모의매매]" if paper else "[실전매매]"
+        page_text = args[0] if args else "1"
+        if len(args) > 1 or re.fullmatch(r"[0-9]{1,9}", page_text) is None or (page := int(page_text)) < 1:
+            return f"{name} /{command} 또는 /{command} 2처럼 양의 쪽 번호 하나를 보내세요."
+        if paper:
+            return self._answer_paper_portfolio(page)
+
+        from roboframework.services.portfolio_snapshot import read_live_portfolio
+
+        if self._live is None:
+            return f"{name} 실전 텔레그램 창구가 설정되지 않아 보유 종목을 확인할 수 없어요."
+        broken = f"{name} 실전 계좌의 보유 종목을 읽지 못했어요."
+        try:
+            if not self._live.ready():
+                return broken
+            snapshot = read_live_portfolio(self._live.folder.folder)
+        except (OSError, ValueError, RecursionError):
+            return broken
+        if snapshot is None:
+            return f"{name} 저장된 실전 계좌 조회 기록이 아직 없어요."
+        rows = [(row.symbol, row.quantity) for row in snapshot.positions]
+        return self._show_portfolio(command, name, snapshot.as_of.astimezone(_KST), rows, page)
+
+    def _answer_paper_portfolio(self, page: int) -> str:
+        """앱이 읽는 로컬 계좌 기록에서 모의 조회만 가져온다."""
         from roboframework.api import reading
         from roboframework.trading.accounts import AccountPaths
 
         name = "[모의매매]"
-        page_text = args[0] if args else "1"
-        if len(args) > 1 or re.fullmatch(r"[0-9]{1,9}", page_text) is None or (page := int(page_text)) < 1:
-            return f"{name} /paper_portfolio 또는 /paper_portfolio 2처럼 양의 쪽 번호 하나를 보내세요."
         account_only = f"{name} 보유 종목은 모의 계좌에서만 확인할 수 있어요."
         if (self._account or "").strip() not in ("", "paper"):
             return account_only
@@ -1129,32 +1155,40 @@ class BotLoop:
             if account["mode"] != "paper":
                 return account_only
             at = datetime.fromisoformat(account["as_of"]).astimezone(_KST)
+            rows = [(row["symbol"], row["quantity"]) for row in account["positions"]]
         except FileNotFoundError:
             return missing
         except (reading.BrokenData, OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
             return broken
+        return self._show_portfolio("paper_portfolio", name, at, rows, page)
 
+    def _show_portfolio(
+        self, command: str, name: str, at: datetime, positions: Sequence[tuple[str, str]], page: int
+    ) -> str:
+        """코드 순으로 페이지를 나누고, 확인된 종목명과 수량을 적는다."""
         head = f"{name} 보유 종목\n조회 기준 {at:%Y-%m-%d %H:%M:%S} (한국 시각)"
-        positions = account["positions"]
         pages = max(1, (len(positions) + _PORTFOLIO_PAGE_SIZE - 1) // _PORTFOLIO_PAGE_SIZE)
         if page > pages:
             return f"{head}\n{page}쪽은 없어요. 1~{pages}쪽 중에서 골라 보내세요."
         if not positions:
             return f"{head}\n보유 종목이 없어요."
         start = (page - 1) * _PORTFOLIO_PAGE_SIZE
+        names = read_names(self._data_dir, at.date())
         lines = [head, f"{page}/{pages}쪽 · 총 {len(positions)}종목"]
         unreadable = 0
-        for position in positions[start : start + _PORTFOLIO_PAGE_SIZE]:
-            code, quantity = position["symbol"], position["quantity"]
-            if (_PORTFOLIO_SYMBOL.fullmatch(code) is not None and len(quantity) <= 32
-                    and _PORTFOLIO_QUANTITY.fullmatch(quantity) is not None):
-                lines.append(f"{code}  {quantity}주")
-            else:
+        for code, quantity in positions[start : start + _PORTFOLIO_PAGE_SIZE]:
+            if not (
+                _PORTFOLIO_SYMBOL.fullmatch(code) and len(quantity) <= 32 and _PORTFOLIO_QUANTITY.fullmatch(quantity)
+            ):
                 unreadable += 1
+                continue
+            label = names.get(code)
+            shown = label[:_PORTFOLIO_NAME_LIMIT] if label and label.isprintable() else code
+            lines.append(f"{shown}  {quantity}주")
         if unreadable:
             lines.append(f"이 쪽의 보유 항목 {unreadable}개는 읽지 못했어요.")
         if page < pages:
-            lines.append(f"다음 쪽 /paper_portfolio {page + 1}")
+            lines.append(f"다음 쪽 /{command} {page + 1}")
         return "\n".join(lines)
 
     def _untold_halt(self) -> str | None:

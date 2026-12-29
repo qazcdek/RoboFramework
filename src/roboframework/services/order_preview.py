@@ -7,8 +7,10 @@
 
 import io
 import json
+import lzma
 import re
 import zipfile
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -262,7 +264,7 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
     names: dict[str, str] = {}
-    if data_dir is None or not data_dir.is_dir():
+    if data_dir is None:
         return names
     store = MasterFileStore(data_dir)
     for file, tail in _MASTER_TAILS.items():
@@ -273,7 +275,9 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
                 continue
             with zipfile.ZipFile(io.BytesIO(stored.content)) as archive:
                 text = archive.read(file).decode("cp949")
-        except (StorageError, OSError, ValueError, KeyError, zipfile.BadZipFile):
+        except (
+            StorageError, OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile, lzma.LZMAError, zlib.error
+        ):
             continue
         for line in text.splitlines():
             if len(line) > tail + _NAME_START:
