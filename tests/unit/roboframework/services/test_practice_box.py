@@ -559,11 +559,12 @@ def test_row_records_the_fault_window_in_both_files(
     assert problems == (["requests: 1, not 0"] if bad_request else [])
 
 
-def test_the_made_up_root_is_one_the_box_takes(tmp_path: Path) -> None:
+def test_the_made_up_root_is_one_the_box_takes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """지어낸 자료와 받아들인 뒤의 자리가 든 뿌리를 막이 받는다. 쓰다 만 시세의 폴더는 남지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
     """
+    monkeypatch.setattr(practice_box, "_read_mounts", lambda: [(Path("/"), "8:1", Path("/"))])
     library = tmp_path / "library"
     library.write_bytes(b"made up")
     root = tmp_path / "root"
