@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -39,11 +39,11 @@ def at(hour: int, minute: int = 0, second: int = 0, day: date = DAY) -> datetime
     return datetime.combine(day, time(hour, minute, second), KR.timezone)
 
 
-def trade(symbol: str, received: datetime) -> TradeTick:
+def trade(symbol: str, received: datetime, *, exchange_at: datetime | None = None) -> TradeTick:
     """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     return TradeTick(
         symbol=symbol,
-        at=received,
+        at=received if exchange_at is None else exchange_at,
         received_at=received,
         price=Decimal("100.5"),
         change=Decimal("-1.5"),
@@ -495,6 +495,56 @@ def test_a_session_and_channel_that_stops_before_the_close_blocks(tmp_path: Path
     # 세션의 다른 종목이 끝까지 왔으면 종목 하나의 조용함은 막지 않는다.
     one = judge(tmp_path / "one", errors={}, stops={("trade", "000660"): at(11)})
     assert one.blocking == ()
+
+
+@pytest.mark.parametrize(
+    ("close_hour", "seconds_before_close", "stopped"),
+    [(15, 805, True), (15, 31, True), (15, 30, False), (16, 31, True), (16, 30, False)],
+)
+def test_closing_trade_uses_exchange_time_in_its_own_session(
+    tmp_path: Path, close_hour: int, seconds_before_close: int, stopped: bool
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    close = at(close_hour, 30)
+    received = at(close_hour, 39, 59)
+    exchange_at = close - timedelta(seconds=seconds_before_close)
+    RealtimeStore(tmp_path).append(
+        KR, DAY,
+        [trade("005930", received, exchange_at=exchange_at), trade("000660", close), trade("035420", close)],
+    )
+    selections = tuple(s for s in SELECTIONS if s.channel == "trade")
+    finished = at(close_hour, 40)
+    log(tmp_path, selections=selections, rows={"trade": 3}, finished_at=finished, saved_at=finished)
+
+    summary = summarize_realtime_day(tmp_path, KR, DAY)
+
+    assert summary.blocking == (("stopped=1",) if stopped else ())
+    live = next(session for session in summary.sessions if session.session == "LIVE")
+    assert live.last_received == received
+    note = f"stopped: LIVE trade last {received:%H:%M:%S} (no closing trade received)"
+    assert (note in summary.notes) == stopped
+
+
+@pytest.mark.parametrize("error", ["AUTH", "UNKNOWN"])
+def test_old_trade_received_after_gap_does_not_prove_recovery(tmp_path: Path, error: str) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    store = RealtimeStore(tmp_path)
+    store.append(KR, DAY, [trade("005930", at(15, 30))])
+    store.merge_day(KR, DAY)
+    store.append(KR, DAY, [trade("005930", at(15, 39), exchange_at=at(15, 16))])
+    selections = tuple(s for s in SELECTIONS if s.channel == "trade" and s.session == "LIVE")
+    if error == "UNKNOWN":
+        selections += (RealtimeSelection(session="LIVE", channel="trade", key="035420", reason="turnover"),)
+        gaps = (gap("LIVE", at(15, 33), None, "REJECTED trade 035420"),)
+    else:
+        gaps = (gap("LIVE", at(15, 33), at(15, 34)),)
+    log(tmp_path, selections=selections, rows={"trade": 2}, errors={error: 1}, gaps=gaps)
+
+    assert summarize_realtime_day(tmp_path, KR, DAY).blocking == (f"{error}=1",)
+
+    store.append(KR, DAY, [trade("005930", at(15, 39, 30), exchange_at=at(15, 30, 1))])
+
+    assert summarize_realtime_day(tmp_path, KR, DAY).deploy_ok
 
 
 @pytest.mark.parametrize(
