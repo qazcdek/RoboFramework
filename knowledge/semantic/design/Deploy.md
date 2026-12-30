@@ -1482,7 +1482,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 ### 13.7 목표 서비스
 
-목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키와 위험 관리, 계좌의 내용, 텔레그램을 모른다. 정하면 계좌의 이름만 안다(13.7.6).
+목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키, 위험 관리, 계좌 장부, 텔레그램은 붙이지 않는다. 정하면 계좌의 이름을 알고(13.7.6), 모의 보유 분석을 켜면 별도 종목 코드 파일만 읽는다(13.7.7).
 
 [TargetsServiceSettings](../../../src/roboframework/services/targets.py#TargetsServiceSettings)`.from_env(environ)`가 읽는다. 틀리면 변수 이름을 담은 `ValueError`이고 `run targets`는 `2`로 끝난다.
 
@@ -1686,6 +1686,14 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
   - `current.json`이 아직 없어도 뜬다. 그날은 `no_policy`로 실패하고 까닭을 결과 파일에 적는다.
   - 목표 파일의 `pointer.kind`(`policy`, `rule`, `cash`)가 없거나, 현금이라면서 종목이 있거나, 현금이 아닌데 1층이 없으면 `failed`다.
 - **`live`인 매매 서비스가 뜨기 앞에 보는 것**은 13.15.1에 있다. 걸리면 까닭을 로그에 남기고 `2`로 끝난다. 알림을 두는 고리보다 앞이라 **텔레그램으로는 알리지 않는다.** 아침에 승인 요청이 오지 않으면 `docker compose … ps`의 `Restarting`과 로그를 본다.
+
+#### 13.7.7 모의 보유 종목의 분석 자료
+
+모의 전용 [덧붙임 구성](../../../deploy/compose.trading.paper-holdings.yaml)으로 보유 분석을 켜면 매매 서비스가 장 마감 체결 적기 뒤 모의 계좌를 한 번 읽어 국내 주식의 종목 코드와 조회 시각만 담은 `paper_holdings.json`을 `<모의 계좌 폴더>/service/paper-holdings`에 바꿔 넣는다. 도입할 때 진짜 하위 폴더를 미리 만들고 매매 서비스의 사용자에게 읽기와 쓰기를 준다. 해당 경로가 다른 폴더나 링크를 가리키지 않는지 확인한다. 실제 장부, 키, 보유 수량, 평가액은 목표 서비스와 공유하지 않는다. 조회·저장에 실패한 보유 자료는 그날의 정산 결과와 별도로 기록한다.
+
+덧붙임 구성의 두 서비스는 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`에 컨테이너 안 경로를 받는다. 목표 서비스는 `<모의 계좌 폴더>/service/paper-holdings`만 읽기 전용으로 붙이고 `--paper-holdings-file`에 이 파일을 준다. 자료를 비교하는 시각은 목표의 기준 종가일이다. 기준 종가일 모의 조회를 읽을 수 없으면 분석에 사유를 남기고 평소대로 목표를 만든다. 같은 날의 기존 목표는 그대로 쓰며 그 파일을 다시 만들지 않는다. [보유 종목 추가 예측](Experiments.md#567-모의-보유-종목의-추가-예측)
+
+[보유 자료 모듈](../../../src/roboframework/trading/paper_holdings.py)은 [조회 시각과 종목 코드](../../../src/roboframework/trading/paper_holdings.py#PaperHoldings), [파일 위치 설정](../../../src/roboframework/trading/paper_holdings.py#paper_holdings_path), [저장](../../../src/roboframework/trading/paper_holdings.py#publish_paper_holdings), [읽기](../../../src/roboframework/trading/paper_holdings.py#read_paper_holdings)를 맡는다. [증권사 응답 시험](../../../tests/unit/roboframework/broker/test_kis.py#test_paper_export_requires_explicit_empty_positions)은 온전한 빈 보유 목록과 응답 누락을 가른다. [명령 시험](../../../tests/unit/roboframework/trading/test_cli.py)은 보유 코드와 조회 시각만 저장하는지, 다른 계좌·경로를 거부하는지, 잘못된 파일이나 링크를 읽지 않는지 본다.
 
 ### 13.8 투자 이력 올리기
 

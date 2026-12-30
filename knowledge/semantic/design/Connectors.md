@@ -530,6 +530,7 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
   - `available`은 `nrcvb_buy_amt`(미수 없는 매수 금액)다. 미수를 쓰지 않는다. 매수가능조회는 `PDNO`와 `ORD_UNPR`를 비우고 `ORD_DVSN=00`, `CMA_EVLU_AMT_ICLD_YN=N`, `OVRS_ICLD_YN=N`으로 부른다. 공식 문서는 이때 수량 없이 금액만 온다고 적었다.
 - `_get_positions`: 주식잔고조회를 끝까지 넘겨 `output1`의 행마다 [Position](#51-주문과-계좌-타입)을 만든다. 종목은 `instrument_for(pdno)`, 수량은 `hldg_qty`, 평균가는 `pchs_avg_pric`다. 보유 수량이 0인 행(당일 전량 매도한 종목이 며칠 남는다고 공식 문서에 적혀 있다)은 뺀다. 같은 종목이 여러 행으로 오면(공식 문서의 예는 현금과 자기융자를 따로 보인다) 수량을 더하고 평균가는 수량으로 가중한 평균이다. 수량이 더해 0이 되는 일은 없다고 본다(매도 포지션이 없다).
   - 조회 인자: `AFHR_FLPR_YN=N`, `OFL_YN=`(빈 값), `INQR_DVSN=02`(종목별), `UNPR_DVSN=01`, `FUND_STTL_ICLD_YN=N`, `FNCG_AMT_AUTO_RDPT_YN=N`, `PRCS_DVSN=00`(전일 매매 포함).
+  - [모의 보유 종목 내보내기](Deploy.md#1377-모의-보유-종목의-분석-자료)는 [get_positions_for_export](../../../src/roboframework/broker/kis.py#KisPaperBroker.get_positions_for_export)로 같은 조회를 한다. 명시적인 빈 `output1` 배열은 빈 보유로 받고, `output1`이 빠졌거나 끝까지 읽었는지 확인할 수 없으면 `MALFORMED`다. 주문 엔진의 보유 조회는 기존 응답 규칙을 따른다.
 - `_get_open_orders`: 오늘(시계의 한국 날짜)의 주식일별주문체결조회를 끝까지 넘겨 아직 체결될 수 있는 주문만 돌려준다.
   - 조회 인자: `INQR_STRT_DT`와 `INQR_END_DT`는 오늘, `SLL_BUY_DVSN_CD=00`, `PDNO`·`ORD_GNO_BRNO`·`ODNO`는 빈 값, `CCLD_DVSN=00`(전체), `INQR_DVSN=00`, `INQR_DVSN_1`은 빈 값, `INQR_DVSN_3=00`, `EXCG_ID_DVSN_CD=KRX`.
   - `orgn_odno`(원주문번호)가 있는 행은 정정·취소 주문 자체이므로 주문으로 세지 않는다. 그 결과는 원주문 행의 수량에 나타난다.

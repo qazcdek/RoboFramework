@@ -24,8 +24,8 @@ from roboframework.backtest import (
     TrainingHistory,
     make_live_targets,
 )
-from roboframework.backtest.predictions import refuse_tool_columns
-from roboframework.market import Currency, Instrument, require_aware
+from roboframework.backtest.predictions import PredictedDay, refuse_tool_columns
+from roboframework.market import AssetClass, Currency, Instrument, Market, require_aware
 from roboframework.models import (
     Experiment,
     TargetWeights,
@@ -34,6 +34,7 @@ from roboframework.models import (
 )
 from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 from roboframework.storage.files import StorageError
+from roboframework.trading.paper_holdings import read_paper_holdings
 
 from .allocation import AllocationSetting, is_allocation_document
 from .exploration_slot import AccountDays, AccountDaysBook, ExplorationBook
@@ -468,6 +469,7 @@ def make_daily_targets(
     account: str | None = None,
     live_pointer: str | os.PathLike[str] | None = None,
     live_ledger: str | os.PathLike[str] | None = None,
+    paper_holdings_file: Path | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
@@ -478,6 +480,7 @@ def make_daily_targets(
     account(paper, live)를 주면 어느 계좌의 목표인지 파일에 적는다.
     live_pointer(실전의 폴더)를 주면 그 가리키는 파일만으로 실전 계좌의 목표를 만든다. live_ledger(실전 장부의 폴더)가 꼭 있어야 한다.
     live_ledger를 주면 모의도 장부의 마지막 length 줄을 따른다.
+    paper_holdings_file은 모의 보유 종목을 목표와 별도의 예측으로 남긴다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
@@ -485,6 +488,8 @@ def make_daily_targets(
     """
     if account is not None and account not in ACCOUNTS:
         raise ValueError(f"the account must be one of {', '.join(ACCOUNTS)}, got {account!r}")
+    if paper_holdings_file is not None and (account == _LIVE or live_pointer is not None):
+        raise ValueError("paper holdings can only be used for paper targets")
     ledger, live = None, None
     if live_pointer is not None:
         if cash_only or account not in (None, _LIVE) or any(
@@ -595,9 +600,12 @@ def make_daily_targets(
         if ledger.problem is not None:
             named["ledger"] = "unknown"
     if cash_only:
+        close_day = _calendar_close(day, list(index_days(day)), close, calendar)
         document = _cash_document(
-            day, _calendar_close(day, list(index_days(day)), close, calendar), settings, _created(clock)
+            day, close_day, settings, _created(clock)
         )
+        if paper_holdings_file is not None:
+            document["held_predictions"] = _HeldStocks(close_day, "model_disabled").report(None)
         document |= named
         book.write(day, document)
         return document
@@ -628,6 +636,7 @@ def make_daily_targets(
         _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close, calendar)
+    holdings = None if paper_holdings_file is None else _read_held_stocks(paper_holdings_file, close_day)
     if policy is None:
         work = partial(
             _make_in_process,
@@ -637,6 +646,7 @@ def make_daily_targets(
             experiment_to_json(chosen.experiment),
             settings.to_json(),
             lengths,
+            holdings,
         )
     else:
         work = partial(
@@ -654,6 +664,7 @@ def make_daily_targets(
             trial_count=journal.count(),
             models_dir=None if models_dir is None else str(models_dir),
             lengths=lengths,
+            holdings=holdings,
         )
     outcome = _run_process(work)
     if isinstance(outcome, TargetsRefused):
@@ -993,6 +1004,46 @@ def _calendar_close(
     return find_close_day(day, index_days, [found] if found else [], close, calendar=calendar)
 
 
+@dataclass(frozen=True, slots=True)
+class _HeldStocks:
+    close_day: date
+    status: str
+    as_of: datetime | None = None
+    stocks: tuple[Instrument, ...] = ()
+
+    def report(self, forecast: PredictedDay | None) -> dict[str, object]:
+        scores = {} if forecast is None else forecast.predictions
+        status = "forecast_failed" if self.stocks and forecast is None else self.status
+        missing = "supplemental_prediction_error" if status == "forecast_failed" else "no_close_or_features"
+        return {
+            "status": status,
+            "close_day": self.close_day.isoformat(),
+            "as_of": None if self.as_of is None else self.as_of.isoformat(),
+            "universe": "base_plus_held",
+            "stocks": [
+                {"symbol": item.symbol, "status": "predicted", "prediction": scores[item]}
+                if item in scores else {"symbol": item.symbol, "status": "unavailable", "reason": missing}
+                for item in self.stocks
+            ],
+        }
+
+
+def _read_held_stocks(path: Path, close_day: date) -> _HeldStocks:
+    try:
+        snapshot = read_paper_holdings(path)
+    except (OSError, ValueError):
+        return _HeldStocks(close_day, "invalid")
+    if snapshot is None:
+        return _HeldStocks(close_day, "unavailable")
+    if snapshot.as_of.astimezone(Market.KR.timezone).date() != close_day:
+        return _HeldStocks(close_day, "stale", as_of=snapshot.as_of)
+    instruments = tuple(
+        Instrument(market=Market.KR, asset_class=AssetClass.STOCK, symbol=symbol)
+        for symbol in snapshot.stocks
+    )
+    return _HeldStocks(close_day, "ok", snapshot.as_of, instruments)
+
+
 def _make_in_process(
     load_data: LoadQuotes,
     day: date,
@@ -1000,6 +1051,7 @@ def _make_in_process(
     experiment: str,
     settings: str,
     lengths: _Lengths | None = None,
+    holdings: _HeldStocks | None = None,
 ) -> dict[str, object] | TargetsRefused:
     """시세를 열어 그날 원주가가 있는지 보고 목표를 낸다. 읽기 전용 매핑은 넘길 수 없어 글로 바꾼다."""
     try:
@@ -1015,8 +1067,12 @@ def _make_in_process(
                 experiment=experiment_from_json(experiment),
                 settings=research,
                 history=history,
+                held_stocks=() if holdings is None else holdings.stocks,
             )
-            return _live_parts(found), found.predictions
+            parts = _live_parts(found)
+            if holdings is not None:
+                parts["held_predictions"] = holdings.report(found.held_predictions)
+            return parts, found.predictions
 
         return _with_lengths(data, close_day, research, lengths, make)
     except TargetsRefused as refused:
@@ -1038,6 +1094,7 @@ def _allocate_in_process(
     trial_count: int,
     models_dir: str | None,
     lengths: _Lengths | None = None,
+    holdings: _HeldStocks | None = None,
 ) -> dict[str, object] | TargetsRefused:
     """정책을 읽고 시세를 열어 굴린 뒤 그날의 목표를 글로 낸다. 정책이나 입력이 없으면 거부를 돌려준다."""
     chosen = AllocationSetting.from_document(json.loads(setting))
@@ -1065,8 +1122,12 @@ def _allocate_in_process(
                 trial_count=trial_count,
                 models_dir=models_dir,
                 history=history,
+                held_stocks=() if holdings is None else holdings.stocks,
             )
-            return _allocation_parts(found, chosen), found.predictions
+            parts = _allocation_parts(found, chosen)
+            if holdings is not None:
+                parts["held_predictions"] = holdings.report(found.held_predictions)
+            return parts, found.predictions
 
         return _with_lengths(data, close_day, research, lengths, make)
     except TargetsRefused as refused:

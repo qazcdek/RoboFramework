@@ -39,6 +39,7 @@ from roboframework.trading.session_keeper import (
 )
 from roboframework.trading.open_broker import open_broker
 from roboframework.trading.owner import OwnerError, check_owner
+from roboframework.trading.paper_holdings import paper_holdings_path, publish_paper_holdings
 from roboframework.trading.prices import MarketView, StalePricesError, read_market
 from roboframework.trading.results import (
     EXIT_OK,
@@ -96,6 +97,22 @@ def main(
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
+        if args.command == "paper-holdings":
+            if account is not AccountMode.PAPER:
+                raise WrongAccountError("holdings export is only for the paper account")
+            output = paper_holdings_path(env)
+            if output is None or Path(args.output) != output:
+                raise _UsageError("--output must be the configured paper_holdings.json path")
+            if (foreign := foreign_folder(paths, account)) is not None:
+                raise WrongAccountError(foreign)
+            market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
+            broker = open_broker(paths, market, env) if broker_factory is None else broker_factory(paths, market)
+            try:
+                publish_paper_holdings(output, broker, clock=now)
+            except OSError as error:
+                print(f"stopped: cannot publish paper holdings: {type(error).__name__}", file=sys.stderr)
+                return EXIT_STOPPED
+            return EXIT_OK
         if account is AccountMode.LIVE and args.command == "auto" and args.action == "on":
             return live_commands.turn_on(paths, args.reason, env, now)
         live = access = None
@@ -226,6 +243,8 @@ def _build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the journal state without calling the broker")
     fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
     fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
+    holdings = commands.add_parser("paper-holdings", help="publish the paper account's held stock symbols")
+    holdings.add_argument("--output", required=True, help="the configured paper_holdings.json path")
     compare = commands.add_parser("compare", help="compare the journal's fills with the backtest fill model")
     period = compare.add_mutually_exclusive_group(required=True)
     period.add_argument("--date", help="exchange date YYYY-MM-DD: one row per order")

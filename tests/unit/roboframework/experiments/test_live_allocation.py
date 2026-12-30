@@ -364,15 +364,17 @@ def test_the_decision_is_the_one_of_run_allocation(world: World, settings: Resea
     """allocation_parts의 굴리기와 결정이 같은 명세로 다음 날까지 굴린 run_allocation의 것과 같다.
 
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
     """
     chosen = choose_policy(world.allocations, world.trial(_setting()))
     close = date(2024, 8, 30)
     data = StoredDailyMarketData(world.data_dir, end=close + timedelta(days=1))
+    held = next(iter(data.quotes(close)))
     made = experiment()
     found = allocation_parts(
         data=data, close_day=close, experiment=made, experiment_id=made.id, settings=settings,
         setting=chosen.setting, rule=load_policy(chosen.files, chosen.setting), roll_start=ROLL,
-        retrain_days=10, trial_count=1,
+        retrain_days=10, trial_count=1, held_stocks=(held,),
     )  # fmt: skip
     from roboframework.backtest import predict_forward
 
@@ -392,6 +394,8 @@ def test_the_decision_is_the_one_of_run_allocation(world: World, settings: Resea
     assert found.day.lines == later.lines[:-1]
     assert [item.decision for item in found.day.decisions] == [item.decision for item in later.decisions]
     assert found.day.decided and later.decisions[-1].day == close
+    assert found.held_predictions is not None and set(found.held_predictions.predictions) == {held}
+    assert all(found.predictions.on(day) == forward.predictions.on(day) for day in found.predictions.days)
 
 
 def test_command_and_environment(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

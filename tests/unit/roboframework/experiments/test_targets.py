@@ -238,6 +238,60 @@ class TestMakeDailyTargets:
         assert json.loads(book.path(DAY).read_text(encoding="utf-8")) == document
         assert journal.count() == 1
 
+    def test_held_predictions_preserve_the_goal_and_report_missing_names(
+        self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable
+    ) -> None:
+        """보유 예측에서는 빠진 보유도 보이고, 기존 주문 목표와 승인용 파일은 그대로다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        journal = ExperimentJournal(tmp_path / "journal")
+        _add(journal, settings, experiment(), 0.3)
+        base_book = TargetsBook(tmp_path / "base")
+        book = TargetsBook(tmp_path / "with-holdings")
+        source = tmp_path / "paper_holdings.json"
+        at = "2024-09-01T16:07:00+09:00"
+        arguments = dict(
+            journal=journal, settings=settings, day=DAY,
+            load_data=functools.partial(_stored_quotes, data_dir),
+            index_days=lambda day: _days(date(2024, 8, 1), date(2024, 9, 1)),
+            clock=lambda: datetime(2024, 9, 1, 23, tzinfo=UTC), calendar=_EveryDay(),
+        )
+        base = make_daily_targets(**arguments, book=base_book)
+        scored = base["predictions"]["days"]["2024-09-01"][0]["symbol"]
+        source.write_text(json.dumps({"version": 1, "account": "paper", "as_of": at, "stocks": [scored, "999999"]}))
+        document = make_daily_targets(**arguments, book=book, paper_holdings_file=source)
+        held = document["held_predictions"]
+        assert (held["status"], held["close_day"], held["as_of"], held["universe"]) == (
+            "ok", "2024-09-01", at, "base_plus_held",
+        )
+        assert held["stocks"][0]["symbol"] == scored
+        assert held["stocks"][0]["status"] == "predicted" and isinstance(held["stocks"][0]["prediction"], float)
+        assert held["stocks"][1] == {"symbol": "999999", "status": "unavailable", "reason": "no_close_or_features"}
+        assert {name: value for name, value in document.items() if name != "held_predictions"} == base
+        assert "account" not in document
+        original = book.path(DAY).read_bytes()
+        source.write_text("unreadable")
+        assert make_daily_targets(**arguments, book=book, paper_holdings_file=source) == document
+        assert book.path(DAY).read_bytes() == original
+        with pytest.raises(ValueError, match="only be used for paper targets"):
+            make_daily_targets(**arguments, book=book, paper_holdings_file=source, account="live")
+
+    @pytest.mark.parametrize("case", ["unavailable", "invalid", "stale", "ok"])
+    def test_held_report_distinguishes_bad_input_and_empty_holdings(self, tmp_path: Path, case: str) -> None:
+        """빈 스냅샷과 잘못되거나 지난 스냅샷을 구별하며, 실패를 보유 0종목으로 보지 않는다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        source = tmp_path / "paper_holdings.json"
+        close_day = date(2024, 9, 1)
+        if case != "unavailable":
+            as_of = "2024-09-02T00:05:00+09:00" if case == "stale" else "2024-09-01T16:07:00+09:00"
+            account = "live" if case == "invalid" else "paper"
+            source.write_text(json.dumps({"version": 1, "account": account, "as_of": as_of, "stocks": []}))
+        report = targets._read_held_stocks(source, close_day).report(None)
+        assert report["status"] == case and report["stocks"] == []
+
     def test_refusals_write_no_file(
         self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable
     ) -> None:

@@ -4,7 +4,7 @@
 """
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date
 from os import PathLike
@@ -24,8 +24,10 @@ from roboframework.backtest import (
     run_benchmark,
 )
 from roboframework.backtest.model_strategy import find_choice_day
+from roboframework.backtest.predictions import PredictedDay
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
 from roboframework.backtest.validation import make_schedule
+from roboframework.market import Instrument
 from roboframework.models import AllocationInputs, AllocationRule, Experiment, load_experiment_model
 from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
@@ -76,6 +78,7 @@ class LiveAllocation:
     accounts: AccountDays | None = None
     # 후보가 있는데 두 계좌를 견주지 못한 까닭. 목표는 그대로 낸다.
     accounts_problem: str | None = None
+    held_predictions: PredictedDay | None = None
 
 
 def policy_fingerprint(files: Mapping[str, bytes]) -> str:
@@ -136,12 +139,15 @@ def allocation_parts(
     trial_count: int,
     models_dir: str | PathLike[str] | None = None,
     history: TrainingHistory | None = None,
+    held_stocks: Sequence[Instrument] = (),
 ) -> LiveAllocation:
     """roll_start부터 워크포워드로 예측해 포트폴리오들을 굴리고, close_day 장 마감에 정책이나 규칙으로 정한다.
 
     history를 주면 예측의 모델이 그 시세의 첫날부터 모두 배운다.
+    held_stocks는 오늘의 분석용 예측에만 쓰고 굴리기에는 쓰지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
     """
     past = PastMarketData(data, close_day)
     trading_days = list(past.trading_days())
@@ -164,6 +170,7 @@ def allocation_parts(
             retrain_days=retrain_days,
             models_dir=models_dir,
             history=history,
+            held_stocks=held_stocks,
         )
     except ValueError as error:
         raise InputsUnavailable(str(error)) from error
@@ -239,6 +246,7 @@ def allocation_parts(
         missing_inputs=missing_inputs(day.last_decision.inputs),
         accounts=accounts,
         accounts_problem=accounts_problem,
+        held_predictions=forward.held_predictions,
     )
 
 

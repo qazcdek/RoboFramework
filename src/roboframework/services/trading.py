@@ -74,6 +74,7 @@ from roboframework.services.telegram_folder import (
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 from roboframework.trading.journal import JournalError, OrderJournal
+from roboframework.trading.paper_holdings import PAPER_HOLDINGS_DIR_ENV, paper_holdings_path
 from roboframework.trading.split import parent_order_id
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -107,6 +108,7 @@ AFTER_CLOSE_RETRY = timedelta(minutes=30)
 AFTER_CLOSE_ATTEMPTS = 4
 AFTER_CLOSE_END = time(22, 0)
 FILLS_TIMEOUT = 120.0
+_PAPER_HOLDINGS_TIMEOUT = 20.0
 SYNC_TIMEOUT = 300.0
 SIGN_IN_HINT = "run sign-in first"
 SIGN_IN_COMMAND = (
@@ -244,6 +246,7 @@ class TradingServiceSettings:
     bundle_records: Any = None
     # 계좌의 이름. None이면 모의로 본다(13.7.6). 실전은 from_env가 뜨면 안 되는 까닭을 모두 본다(13.15.1).
     account: str | None = None
+    paper_holdings_file: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -264,8 +267,11 @@ class TradingServiceSettings:
             bundle_settle=(settles := _bundle_settle(environ)),
             bundle_records=_bundle_records(environ) if settles else None,
             account=chosen_account(environ),
+            paper_holdings_file=paper_holdings_path(environ),
         )
         if settings.account == LIVE:
+            if settings.paper_holdings_file is not None:
+                raise ValueError(f"{PAPER_HOLDINGS_DIR_ENV} is only for the paper account")
             from roboframework.services.trading_live import live_problems
 
             if problems := live_problems(settings, environ, datetime.now(UTC)):
@@ -1900,6 +1906,9 @@ class TradingLoop:
                 is_wrong = fills.code == 1 and fills.last_error_line.startswith(_WRONG_FILLS)
                 why = _WRONG_FILLS_TEXT if is_wrong else _command_failure(fills, is_live=self._is_live)
                 failures.append(f"체결 적기: {why}")
+        output = self._settings.paper_holdings_file
+        if not self._is_live and output is not None and step.get("fills") == 0 and "holdings" not in step:
+            self._publish_paper_holdings(day, output, step)
         final = False
         alias = self._settings.sync_alias
         if alias is not None and self._session is not None and "session" not in step:
@@ -1938,6 +1947,23 @@ class TradingLoop:
             self._after_close_failed(state, step, attempts)
             return
         self._save_step(day, step)
+
+    def _publish_paper_holdings(self, day: date, output: Path, step: dict[str, Any]) -> None:
+        """체결 적기가 끝난 날 한 번 시도한다. 조회가 안 되어도 저녁 정산은 이어 간다."""
+        step["holdings"] = "attempted"
+        try:
+            # 정산 중에 다시 띄워도 같은 날 보유를 두 번 읽지 않는다.
+            self._save_step(day, step)
+            result = self._run_module(
+                "roboframework.trading", ["paper-holdings", "--output", str(output)], _PAPER_HOLDINGS_TIMEOUT, True
+            )
+        except Exception as error:  # noqa: BLE001 - 보유 자료의 실패와 체결·이력의 실패를 나눈다.
+            step["holdings"] = "failed"
+            _LOG.warning("cannot publish paper holdings of %s: %s", day, type(error).__name__)
+            return
+        step["holdings"] = "done" if result.code == 0 else "failed"
+        if result.code != 0:
+            _LOG.warning("paper holdings of %s ended with code %s", day, result.code)
 
     def _after_close_failed(self, state: TradingDayState, step: dict[str, Any], attempts: int) -> None:
         """그날 장 마감 뒤 단계를 실패로 적고 한 번만 알린다."""

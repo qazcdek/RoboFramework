@@ -4,6 +4,7 @@
 """
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -20,6 +21,7 @@ from roboframework.backtest import (
 )
 from roboframework.features import PartChoice
 from roboframework.market import Currency, Instrument
+from roboframework.models import ModelError
 
 
 class _Some(DailyMarketData):
@@ -58,6 +60,10 @@ class TestMakeLiveTargets:
     def test_later_quotes_change_nothing(
         self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
     ) -> None:
+        """오늘 보유의 추가 예측도 미래 시세 없이 내고, 원래 목표에는 더하지 않는다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
         prices = random_walk(25, 120, seed=4)
         close = 89
         # 결정하는 날 뒤의 시세를 크게 바꿔도 결과가 같아야 미래 정보가 들지 않은 것이다.
@@ -67,11 +73,22 @@ class TestMakeLiveTargets:
         }
         first = market_data(prices)
         second = market_data(changed)
-        one = self._call(first, close, experiment, settings)
-        two = self._call(second, close, experiment, settings)
+        ordinary = self._call(first, close, experiment, settings)
+        held = next(iter(prices))
+
+        def with_holdings(data: DailyMarketData) -> LiveTargets:
+            return make_live_targets(
+                data=data, close_day=data.trading_days()[close], experiment=experiment(),
+                settings=settings(tranche_count=4), held_stocks=(held,),
+            )
+
+        one, two = with_holdings(first), with_holdings(second)
         assert one.target == two.target
         assert one.predictions.fingerprint == two.predictions.fingerprint
         assert one.tranches == two.tranches
+        assert ordinary == replace(one, held_predictions=None)
+        assert one.held_predictions is not None and set(one.held_predictions.predictions) == {held}
+        assert one.held_predictions == two.held_predictions
         assert max(second.requested) <= second.days[close]
         assert one.close_day == first.days[close]
         assert one.target.as_of.date() == first.days[close]
@@ -99,6 +116,37 @@ class TestMakeLiveTargets:
             assert mean - Decimal("1E-12") < weight <= mean
         # 몫마다 연구 설정의 종목 수(3)까지 산다.
         assert all(len(item.target.weights) <= 3 for item in result.tranches)
+
+    def test_the_supplemental_forecast_can_fail_without_losing_the_target(
+        self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """보유 분석에서 복구할 수 있는 오류와 모델 실행을 중단할 오류를 구별한다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        prices = random_walk(25, 120, seed=14)
+        held = (next(iter(prices)),)
+        data = market_data(prices)
+        arguments = dict(data=data, close_day=data.days[100], experiment=experiment(), settings=settings())
+        expected = make_live_targets(**arguments)
+        failure: Exception = ModelError("supplemental inference failed")
+
+        def fail(*_: object) -> None:
+            raise failure
+
+        monkeypatch.setattr(validation, "predict_held_stocks", fail)
+        assert make_live_targets(**arguments, held_stocks=held) == expected
+        failure.__cause__ = ValueError("unsupported extra row")
+        assert make_live_targets(**arguments, held_stocks=held) == expected
+        failure = MemoryError("insufficient memory")
+        with pytest.raises(MemoryError, match="insufficient memory"):
+            make_live_targets(**arguments, held_stocks=held)
+        wrapped = ModelError("model implementation failed")
+        wrapped.__cause__ = failure
+        failure = wrapped
+        with pytest.raises(ModelError, match="model implementation failed"):
+            make_live_targets(**arguments, held_stocks=held)
 
     def test_the_full_history_only_changes_the_training_days(
         self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable,

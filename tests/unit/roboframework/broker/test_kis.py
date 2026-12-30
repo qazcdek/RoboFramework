@@ -402,8 +402,9 @@ def test_balances_without_summary_are_malformed(
     assert raised.value.kind is FailureKind.MALFORMED
 
 
+@pytest.mark.parametrize("export", [False, True], ids=["order-snapshot", "holdings-export"])
 def test_positions_merge_rows_skip_empty_and_follow_pages(
-    make_broker: Callable[..., KisPaperBroker], fake: FakeKis
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, export: bool,
 ) -> None:
     """보유는 여러 쪽을 끝까지 받고, 같은 종목은 합치며, 수량 0은 뺀다.
 
@@ -415,7 +416,9 @@ def test_positions_merge_rows_skip_empty_and_follow_pages(
         _json(first, tr_cont="M"),
         _json(_fixture("balance_page2.json"), tr_cont="D"),
     ]
-    positions = {p.instrument.symbol: p for p in make_broker().get_positions()}
+    broker = make_broker()
+    rows = broker.get_positions_for_export() if export else broker.get_positions()
+    positions = {p.instrument.symbol: p for p in rows}
     assert set(positions) == {"009150", "005930"}
     semco = positions["009150"]
     assert semco.quantity == Decimal(1660)
@@ -428,6 +431,39 @@ def test_positions_merge_rows_skip_empty_and_follow_pages(
     second = fake.params("VTTC8434R")[1]
     assert second["CTX_AREA_NK100"] == "NEXT-KEY"
     assert second["CTX_AREA_FK100"] == first["ctx_area_fk100"]
+
+
+def test_paper_export_requires_explicit_empty_positions(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, tmp_path: Path,
+) -> None:
+    """보유 내보내기는 읽지 못한 쪽을 빈 계좌로 남기지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#553-조회
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    from roboframework.trading.paper_holdings import publish_paper_holdings, read_paper_holdings
+
+    path = tmp_path / "paper_holdings.json"
+    broker = make_broker()
+    fake.responses["VTTC8434R"] = [_json({"rt_cd": "0"})]
+    assert broker.get_positions() == ()
+    with pytest.raises(KisBrokerError) as failure:
+        publish_paper_holdings(path, broker, clock=lambda: NOW)
+    assert failure.value.kind is FailureKind.MALFORMED
+    assert read_paper_holdings(path) is None
+
+    fake.responses["VTTC8434R"] = [_json({"rt_cd": "0", "output1": []}, tr_cont="M")]
+    with pytest.raises(KisBrokerError) as failure:
+        publish_paper_holdings(path, broker, clock=lambda: NOW)
+    assert failure.value.kind is FailureKind.MALFORMED
+    assert read_paper_holdings(path) is None
+
+    fake.responses["VTTC8434R"] = [_json({"rt_cd": "0", "output1": []})]
+    publish_paper_holdings(path, broker, clock=lambda: NOW)
+    saved = read_paper_holdings(path)
+    assert saved is not None and saved.stocks == ()
+    assert all(request.method == "GET" for request in fake.calls("VTTC8434R"))
+    assert len(fake.calls("VTTC8434R")) == 4
 
 
 def test_positions_use_instrument_for(

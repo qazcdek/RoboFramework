@@ -835,6 +835,14 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - **장부를 읽지 못하면** 실전은 `no_ledger`로 거절한다(4). 그날 파일이 있어도, 현금이어도 같다. 모의는 목표를 만들고 맨 바깥에 `ledger`(`"unknown"`)를 적으며 표준 오류로 알린다. 길이는 앞 목표의 것을 잇고, 앞 목표가 없으면 스스로 견준 기록만 따른다.
 - 끝맺지 않은 `planned`가 있어도 `length` 줄은 읽힌다. 그날 주문하지 않는 것은 주문 명령이 정한다.
 
+#### 5.6.7 모의 보유 종목의 추가 예측
+
+`targets --paper-holdings-file <파일>`을 주면 그날 쓰는 1층 모델로 거래대금 순위 밖의 보유 주식도 예측한다. [보유 종목 예측](../../../src/roboframework/backtest/predictions.py#predict_held_stocks)은 그날의 기본 종목군을 먼저 고르고, 그날 종가와 필요한 통계량이 있는 국내 보유 주식을 더한다. 순위 모델의 이 예측은 확장한 종목군에서 잰다. 결과에는 상태, 조회 시각, 예측일과 종목별 점수를 담는다. 자료가 부족해 예측하지 못한 보유 종목도 종목 코드와 함께 남긴다. 계좌 자료가 없거나 오래된 경우는 보유가 0종목인 경우와 구별한다.
+
+보유 분석용 결과는 목표 문서의 `held_predictions`에 넣는다. 이 값은 오늘 목표에 쓰는 모의 조회와 기준 종가일의 예측을 묶은 것이다. 저장 시세에서 국내 주식으로 확인할 수 없거나 종가·통계량을 구할 수 없는 코드는 예측 불가로 남는다. 과거 워크포워드 예측, 2층의 신규 매수 후보, 3층의 배분과 주문 목표는 기존 기본 종목군과 전략을 따른다. 이미 만들어진 목표를 돌려줄 때는 보유 자료를 다시 읽지 않는다.
+
+기본 목표의 [당일 계산](../../../src/roboframework/backtest/validation.py#make_live_targets)과 3층을 쓸 때의 [워크포워드](../../../src/roboframework/backtest/validation.py#predict_forward)는 그날 쓰는 모델을 다시 학습하지 않고 추가 보유 종목도 예측한다. [보유 종목군 시험](../../../tests/unit/roboframework/backtest/test_forward_predictions.py#TestPredictHeldStocks)과 [미래 시세 차단 시험](../../../tests/unit/roboframework/backtest/test_live_targets.py#TestMakeLiveTargets.test_later_quotes_change_nothing), [추가 계산 실패 시험](../../../tests/unit/roboframework/backtest/test_live_targets.py#TestMakeLiveTargets.test_the_supplemental_forecast_can_fail_without_losing_the_target)으로 기본 목표가 유지되는지 본다.
+
 ### 5.7 모델 관리 화면이 읽을 자료
 
 모델 관리 화면(M4-T4)이 읽을 자료를 시도 기록에서 **읽기만 해서** JSON으로 낸다. [roboframework.experiments.catalog](../../../src/roboframework/experiments/catalog.py)에 있다. 시도로 세지 않고, 시도 기록·순위·목표 파일·매매 설정을 고치지 않으며, 시세와 모델을 열지 않는다. 화면과 API는 다음 일이다.

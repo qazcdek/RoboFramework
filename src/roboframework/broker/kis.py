@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from roboframework.broker.client import AccountMode, BrokerError, Order, OrderStatus
+from roboframework.broker.client import AccountMode, BrokerError, Order, OrderStatus, Position
 from roboframework.broker.kis_account import (
     KST,
     ORDERS_PATH,
@@ -151,6 +151,14 @@ class KisPaperBroker(KisOrderAccount):
     def mode(self) -> AccountMode:
         """모의투자 주소에만 연결하므로 늘 PAPER다."""
         return AccountMode.PAPER
+
+    def get_positions_for_export(self) -> tuple[Position, ...]:
+        """빈 보유와 불완전한 응답을 가려 모의 보유 자료를 읽는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#553-조회
+        """
+        self._ensure_usable()
+        return self._get_positions(strict=True)
 
     def _get_open_orders(self) -> Iterable[Order]:
         return tuple(order for order, _ in self._today_orders() if order.status.is_open)
