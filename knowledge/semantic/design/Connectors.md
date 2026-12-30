@@ -32,7 +32,8 @@ src/roboframework/
 │   ├── kis_account.py     # 한국투자증권 계좌의 조회와 응답 읽기. 모의와 실전이 함께 씀(KisAccount)
 │   ├── kis.py             # 한국투자증권 모의투자 계좌 구현(KisPaperBroker)과 확인 명령
 │   ├── kis_orders.py      # 주문, 취소, 주문 기록. 모의와 실전이 함께 씀(KisOrderAccount, 5.5.11)
-│   └── kis_live.py        # 한국투자증권 실전 계좌 구현(KisLiveBroker, 5.6)과 주문의 자물쇠
+│   ├── kis_live.py        # 한국투자증권 실전 계좌 구현(KisLiveBroker, 5.6)과 주문의 자물쇠
+│   └── kis_us.py          # 한국투자증권 미국 모의 보유 조회
 ├── notify/
 │   ├── __init__.py
 │   ├── live.py            # 모의와 실전을 가르는 글과 버튼(8.7)
@@ -910,6 +911,17 @@ python fake_telegram.py (같은 인자) --port 443
 - 토큰을 1분에 한 번만 주는 제한, 초당 거래건수, 장이 끝난 뒤의 미체결 주문, 상한가로 잡는 시장가의 증거금은 흉내 내지 않는다. 앞의 둘은 `refuse`와 `rate_limit`으로 낸다.
 - 텔레그램은 두 곳에서 함께 받을 때의 409, MarkdownV2의 문법 오류를 흉내 내지 않는다. 실패의 글(`description`)도 추정이다.
 
+### 5.8 한국투자증권 미국 모의 보유 조회
+
+미국 주식의 매매 창구는 한국투자증권으로 한다(S83). 이 절은 미국 보유 화면과 해외 매매를 위한 첫 계좌 조회다(M7-T1). 일봉 연구 자료는 [FMP](#69-fmp-미국-일봉)를 쓴다. 근거는 [KIS 해외주식 잔고 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/inquire_balance/inquire_balance.py)와 [로컬 공식 명세](../../../reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx)의 해외주식 잔고 시트다.
+
+- [KisUsPaperHoldings](../../../src/roboframework/broker/kis_us.py#KisUsPaperHoldings)는 지정한 모의 계좌와 토큰 경로를 쓰는 읽기 전용 연결이다. `from_env(token_path=..., lookup=None)`에서 기존 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO`를 읽는다. 생성자에서는 `app_key`, `app_secret`, 8자리 `account_number`, 두 자리 `product_code`(기본 `01`), `token_path`를 받는다. 전송·시계·호출 간격과 대기는 가짜로 바꿀 수 있다. 사용할 때에는 조회용 토큰 파일의 자리를 별도로 지정한다.
+- 모의 도메인에서 접근 토큰 발급과 `GET VTTS3012R /uapi/overseas-stock/v1/trading/inquire-balance`만 허용한다. [US_PAPER_QUERIES](../../../src/roboframework/broker/kis_us.py#US_PAPER_QUERIES)에 해외 조회 한 줄을 둔다. 거래소 `NASD`, `NYSE`, `AMEX` 각각에 `TR_CRCY_CD=USD`로 조회한다. 첫 요청의 `CTX_AREA_FK200`·`CTX_AREA_NK200`은 공란이다. 응답 `F`·`M`이면 반환한 두 키와 `tr_cont=N`으로 이어가고 `D`·`E`일 때 그 거래소가 끝난다. 끝을 확인할 수 없거나 키가 비거나 반복되거나, 거래소 하나가 100쪽 안에 끝나지 않으면 조회 전체를 실패로 처리한다. FK200은 공란일 수 있다. 이 GET에만 기존 모의 계좌의 유한한 일시 오류 재시도를 적용한다.
+- `read_snapshot()`은 세 거래소를 모두 읽고 [KisUsHoldingsSnapshot](../../../src/roboframework/broker/kis_us.py#KisUsHoldingsSnapshot)의 `started_at`·`finished_at`(엔진의 UTC 조회 시작·완료 시각), `positions`를 돌려준다. 거래소·종목 코드 순서다. 공급원이 제공한 시세 기준 시각은 이 응답에 없다. 공식 명세상 미국 주간거래 시간대에는 API의 가격·평가금액이 HTS와 다를 수 있다. 잘못된 HTTP 상태와 누락된 `output1`은 실패다. 명시적으로 빈 목록을 받았을 때는 해당 거래소 보유가 없다.
+- [KisUsHolding](../../../src/roboframework/broker/kis_us.py#KisUsHolding)은 `symbol`(`ovrs_pdno`), `name`(`ovrs_item_name`), `exchange`(`ovrs_excg_cd`), `quantity`(`ovrs_cblc_qty`), USD `average_price_usd`(`pchs_avg_pric`), `price_usd`(`now_pric2`), `value_usd`(`ovrs_stck_evlu_amt`)를 담는다. 보유 수량은 Decimal로 읽고 명시적 0이면 목록에서 뺀다. 이름과 가격·평가액의 빈 값은 `None`으로 남긴다. 같은 거래소의 종목 중복, 다른 거래소·통화, 행의 틀린 수량·가격은 `KisBrokerError`의 `MALFORMED`다. 계좌 번호와 연속조회 키를 전송 로그와 오류에서 가린다. 통신 실패는 종류와 안전한 코드만 전달하고 공급원의 자유 문구는 전달하지 않는다. 결과에는 종목을 읽는 데 필요한 값만 담는다.
+- [체결기준현재잔고 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/inquire_present_balance/inquire_present_balance.py) 명세의 모의 응답은 `output3`만 제공한다. 통화 단위가 보장되지 않는 집계나 [매수가능금액](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/overseas_stock/inquire_psamount/inquire_psamount.py)을 USD 예수금으로 쓰지 않는다. 앱에서는 참조할 USD 예수금이나 원화 환산액이 없으면 조회 불가로 표시한다. 환율의 출처·기준 시각과 원화 환산은 M7-T2, 공개 앱 응답 연결은 앱 담당과 확인한 뒤에 한다.
+- 해외 주문 구현은 별도 검증을 거친다. [공식 주문 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/overseas_stock/overseas_stock_functions.py)의 미국 모의 매수·매도는 지정가 지원부터 확인한다. 실제 계좌 접근과 주문은 각각 기존 [실전 계좌 보호](#53-실전-계좌-보호)와 [실전 절차](EngineLive.md)를 따른다.
+
 ## 6. 시장 데이터 연결
 
 [roboframework.marketdata.source](../../../src/roboframework/marketdata/source.py)에 있다. 종목 정보, 일봉, 분봉을 국내와 미국 시장에서 함께 다룬다. 시세 조회에 증권사 API를 쓰는 구현도 이 클래스를 따로 상속하며, 주문 기능은 갖지 않는다.
@@ -1004,12 +1016,12 @@ python fake_telegram.py (같은 인자) --port 443
       | `HHPST074500C0` | `/uapi/domestic-stock/v1/quotations/daily-loan-trans` | 대차 거래 |
 
     - 실전 계좌의 조회([5.6.2](#562-조회와-주문의-표))는 `KisSession`의 하위 클래스가 `MARKET_QUERIES` 대신 자기 표를 쓴다. 표를 바꾸는 자리는 `broker/kis_live.py` 하나뿐임을 시험이 지킨다. **어떤 표를 쓰든 `KisSession`은 실전 환경에서 `GET`만 보낸다.** 아래의 규칙은 그 표로 똑같이 본다. 주문은 그 하위 클래스가 다른 표와 자물쇠로 따로 본다([5.6.6](#566-주문의-자물쇠)). 시세의 연결은 상수가 풀려도 주문을 보내지 못한다.
-    - 환경이 `LIVE`인데 `allowed`에 `MARKET_QUERIES`에 없는 줄이 있으면 만들기에서 `ValueError`다. `call`도 부를 때마다 환경이 `LIVE`면 `MARKET_QUERIES`에 있는지 다시 본다. 그래서 표를 넘기거나 만든 뒤에 표를 바꿔도 실전 연결을 넓힐 수 없다. 모의투자 계좌는 자기 표를 넘긴다([5.5.2](#552-모의만-부르기)).
+    - 환경이 `LIVE`인데 `allowed`에 `MARKET_QUERIES`에 없는 줄이 있으면 만들기에서 `ValueError`다. `call`도 부를 때마다 환경이 `LIVE`면 `MARKET_QUERIES`에 있는지 다시 본다. 그래서 표를 넘기거나 만든 뒤에 표를 바꿔도 실전 연결을 넓힐 수 없다. 국내 모의 계좌와 [미국 모의 보유 조회](#58-한국투자증권-미국-모의-보유-조회)는 각각 자기 표를 넘긴다([5.5.2](#552-모의만-부르기)).
     - **보내기 바로 앞에도 본다.** 표는 `call`이 보고, 그와 따로 연결의 가장 안쪽이 호출 간격을 기다린 뒤 주소를 한 번 더 본다. 주소는 자기 환경의 정해진 서버(방식, 서버, 포트까지 글자 그대로)로 시작해야 하고, 조회(`GET`)도 같다. 키와 토큰이 다른 서버로 가지 않게 하려는 것이다. 그 가운데 `GET`이 아닌 요청은 자기 환경의 토큰 발급(`POST /oauth2/tokenP`)과 모의 연결이 모의 주소로 보내는 것만 나간다. 나머지는 `not_allowed`다. 그래서 `call`을 거치지 않고 지어낸 실전 주문을 시세나 모의의 연결에 바로 넘겨도 나가지 않고, 이것은 주문의 상수가 풀려도 같다. 실전 계좌의 연결만 주문을 자물쇠로 따로 본다([5.6.6](#566-주문의-자물쇠)).
     - `src`에서 한국투자증권에 `POST`하는 자리는 토큰 발급, 실시간 접속키 발급, 모의와 실전의 주문뿐이다. 접속키 발급은 `KisSession`을 거치지 않고 자기 HTTP 함수로 보내므로 이 검사에 걸리지 않는다. 자리의 수를 시험이 지킨다.
     - 표를 거치지 않고 나가는 요청은 셋이다. 접근 토큰 발급(`POST /oauth2/tokenP`, `KisSession` 안에 주소가 정해짐), 실시간 접속키 발급(`POST /oauth2/Approval`, [6.4.3](#643-접속-등록-받기), 주소가 정해짐), 키를 쓰지 않는 마스터 파일([6.1.13](#6113-마스터-파일-원본), 다른 서버). 실시간 등록은 [6.4.1](#641-받는-시세와-받지-않는-것)의 세 시세만 되고 체결 통보는 없다. 휴장일은 한국투자증권에 묻지 않는다.
     - **실전 주문·정정·취소의 거래 코드는 `broker/kis_live.py` 하나에만 둔다.** 저장소의 다른 코드와 설정에는 없어야 한다(문서와 `reference/`는 뺀다). 시험이 지킨다.
-    - 거래 코드를 이어 만들면 글자로는 찾지 못한다. 그래서 주문을 보내려면 꼭 있어야 하는 것도 시험이 지킨다. `src`에서 한국투자증권의 주소(`koreainvestment.com`)를 적는 모듈은 `marketdata/kis.py`와 `marketdata/kis_realtime.py`뿐이고, 환경의 `domain`과 연결의 `http`를 쓰는 자리는 수까지 정해져 있다: `kis.py`의 `domain` 넷(`call`의 `GET`과 `POST`, 토큰, 보내기 앞의 검사)과 `http` 하나(마스터 파일), `kis_realtime.py`의 `domain` 하나(접속키), `broker/kis_live.py`의 `domain` 하나(보내기 앞에 주소를 견줌, [5.6.6](#566-주문의-자물쇠)). 자리를 더하면 시험을 함께 고쳐야 한다.
+    - 거래 코드를 이어 만들면 글자로는 찾지 못한다. 그래서 주문을 보내려면 꼭 있어야 하는 것도 시험이 지킨다. `src`에서 한국투자증권의 주소(`koreainvestment.com`)를 적는 모듈은 `marketdata/kis.py`와 `marketdata/kis_realtime.py`뿐이고, 환경의 `domain`과 연결의 `http`를 쓰는 자리는 수까지 정해져 있다: `kis.py`의 `domain` 넷(`call`의 `GET`과 `POST`, 토큰, 보내기 앞의 검사)과 `http` 하나(마스터 파일), `kis_realtime.py`의 `domain` 하나(접속키), `broker/kis_live.py`의 `domain` 하나(보내기 앞에 주소를 견줌, [5.6.6](#566-주문의-자물쇠)), `broker/kis_us.py`의 `domain` 하나(모의의 토큰 발급 주소를 견줌, [5.8](#58-한국투자증권-미국-모의-보유-조회)). 자리를 더하면 시험을 함께 고쳐야 한다.
   - `call(tr_id, path, *, method="GET", params=None, body=None, tr_cont="") -> KisReply`: 요청 하나를 보내고 성공한 응답을 돌려준다. `GET`은 `params`를 주소에 붙이고 `POST`는 `body`를 JSON 본문으로 보낸다. `tr_cont`가 비지 않으면 같은 이름의 요청 헤더로 보낸다(연속 조회). [KisReply](../../../src/roboframework/marketdata/kis.py#KisReply)는 `payload: dict[str, object]`와 응답 헤더의 `tr_cont: str`(없으면 빈 문자열), HTTP 상태 `status: int`다. `call`은 `rt_cd`가 `"0"`이면 상태를 가리지 않고 돌려주고, 엄격한 계좌 조회([5.5.9](#559-모의와-실전이-함께-쓰는-조회))가 상태를 본다. `repr(HttpRequest)`는 주소의 물음표 뒤를 `***`로 가린다(계좌 번호나 키가 들 수 있다).
   - `hide(text: str) -> str`: 앱키, 앱시크릿, 접근 토큰, `hidden`의 문자열을 `***`로 가린다.
   - `environment` 속성은 연결한 환경이다.
@@ -1017,7 +1029,7 @@ python fake_telegram.py (같은 인자) --port 443
 - 계좌 API의 `POST`도 같은 헤더에 JSON 본문을 보낸다. `hashkey` 헤더는 보내지 않는다([5.6.7](#567-확인하지-못한-것)).
 - 응답 본문은 JSON 객체여야 하고 `rt_cd`가 `"0"`이면 성공이다.
   - `msg_cd`가 `EGW00201`(초당 거래건수 초과)이면 `rate_limit_wait`만큼 기다렸다 같은 요청을 다시 보낸다. `max_rate_limit_retries`번(기본 0번) 다시 보내도 같으면 `KisApiError`를 낸다.
-  - 모의 계좌 연결의 [조회 세 줄](#552-모의만-부르기)은 `EGW00215`, 코드 없는 HTTP 429, 중지 코드가 없는 `TRANSIENT`도 같은 재시도 횟수에 포함한다. 이때 `rate_limit_wait`에 이번 요청의 재시도 번호를 곱해 기다린다.
+  - 국내 모의 계좌 연결의 [조회 세 줄](#552-모의만-부르기)과 [미국 모의 보유 조회](#58-한국투자증권-미국-모의-보유-조회)는 `EGW00215`, 코드 없는 HTTP 429, 중지 코드가 없는 `TRANSIENT`도 같은 재시도 횟수에 포함한다. 이때 `rate_limit_wait`에 이번 요청의 재시도 번호를 곱해 기다린다.
   - 그 밖의 실패는 [KisApiError](../../../src/roboframework/marketdata/kis.py#KisApiError)(`MarketDataError`의 하위 예외)다. `code` 속성에 응답 코드(`msg_cd`, 없으면 `None`)를 담고 메시지에는 거래 ID, 응답 코드, 응답 메시지(`msg1`)만 넣는다. 본문이 JSON 객체가 아니면 `code`가 `None`이고 메시지에 HTTP 상태를 넣는다. `kind`는 [6.3의 코드표](#한국투자증권-코드표)를 따른다.
   - 서버가 보낸 글(`msg1`, `error_description`)과 응답 코드에 앱키, 앱시크릿, 접근 토큰이 있으면 `***`로 가린다.
 
@@ -1977,6 +1989,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [broker/test_kis_live](../../../tests/unit/roboframework/broker/test_kis_live.py) | [5.6 실전 계좌](#56-한국투자증권-실전-계좌)와 [5.5.10 하루의 주문](#5510-하루의-주문을-모두-읽기): `allow_live`가 거짓이면 토큰도 받지 않음, 지금의 코드로 주문·취소는 아무것도 보내지 않음, 나간 조회가 허용 표와 같음, 표를 넓혀도 막힘, 같은 응답을 모의와 똑같이 읽음, 하루의 주문의 모든 상태·여러 쪽·0건, "모름"이 되는 꼴마다(모의와 실전), 정정된 주문, 비밀이 글·로그·자취에 없음, 키 이름, 다른 연결의 토큰 파일을 거절, 진짜 서버를 막는 [막기](../../../tests/unit/roboframework/broker/kis_guard.py). 가짜 HTTP만 쓴다. |
 | [broker/test_kis_live_orders](../../../tests/unit/roboframework/broker/test_kis_live_orders.py) | [5.6.6 주문의 자물쇠](#566-주문의-자물쇠)와 [5.6.5](#565-실전의-주문과-취소): 상수가 정확히 `True`가 아니거나 읽지 못하면 요청 0건, 환경 변수와 인자로 풀리지 않음, 상수를 바꾸는 코드가 `src`에 없음, 허가가 없음·예외·단계마다, 주문마다 다시 물음, 토큰을 받거나 기다리는 사이에 잠김, 연결을 바로 불러도 막힘, 꾸민 주소와 다른 서버로는 조회·주문·토큰 발급이 모두 나가지 않음, 표에 없는 요청과 모의 코드, 모의는 실전 코드를 보내지 않음, KRX인지 모르는 남의 주문, 모름인 주문은 한 번만. 상수는 시험 안에서만 풀고 가짜 HTTP만 쓴다. |
 | [rehearsal/test_practice_servers](../../../tests/rehearsal/test_practice_servers.py) | [5.7](#57-연습용-가짜-증권사와-가짜-텔레그램): 체결·일부 체결·미체결·거부·취소와 현금·보유, 지정가의 체결 값, 장부의 주문 번호와 체결의 짝, 열린 매수가 잡은 수수료, 고정 응답과 같은 칸, 같은 요청에 같은 답, 장부의 칸과 비밀 가림, 판정하는 코드가 장부를 읽음, 고장마다의 답과 계좌, 고장의 차례, 토큰의 나이와 다음 날 이어짐, 거절된 토큰이 또 올 때의 `AUTH`와 발급의 수, 다른 판의 상태 파일로는 시작하지 않음, 모르는 요청이면 멈춤, 이어서 시작, 틀린 설정과 진짜일 수 있는 키로는 시작하지 않음, 정한 때의 버튼과 글, 따로 뜬 두 서버에 우리 연결을 고치지 않고 붙여 조회부터 상수에 막힌 주문까지, 표준 라이브러리만 씀. 이 컴퓨터 안의 서버만 부른다 |
+| [broker/test_kis_us](../../../tests/unit/roboframework/broker/test_kis_us.py) | [미국 모의 보유 조회](#58-한국투자증권-미국-모의-보유-조회)의 거래소·통화·쪽 나눔, 빈 응답, 재시도, 비밀 가림과 모의 인증·조회 경계. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis_allowed](../../../tests/unit/roboframework/marketdata/test_kis_allowed.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격)의 허용 표: 공개 메서드를 모두 불러 나간 요청이 표와 정확히 같음(새 메서드를 더하면 시험에도 더해야 지나감), 표에 없는 코드·짝이 틀린 경로·`POST`는 토큰도 받지 않고 끝남, 실전 연결의 표를 넓힐 수 없음, 부를 때도 다시 봄, 예외의 코드, 모의 계좌의 표, `src`의 한국투자증권 경로와 거래 ID가 모두 표에 있음, 주소와 `domain`·`http`를 쓰는 자리가 정한 곳뿐임, 실전 주문 코드가 저장소 어디에도 없음. 조회도 자기 환경의 정해진 서버로만 감. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사, 요청 하나의 전체 한도(로컬 서버의 느린 머리글·느린 본문·압축 본문·정상, 늦게 이어진 연결로는 보내지 않음, 키가 글과 로그에 없음), 받는 중의 멈춤(느린 본문을 받는 프로세스가 SIGTERM에 곧 끝남, 이미 멈추는 중이면 보내지 않음, 요청은 한 번, 다 받은 답은 그대로), redirect를 따라가지 않음(로컬 서버 둘, 다섯 코드를 GET과 POST로, 둘째 서버가 요청을 받지 않음), 3xx는 `UNKNOWN`이고 Location이 글과 로그에 없음. 느린 로컬 서버(`llm/test_gemini`에도 같은 것이 있음)는 닫을 때 스스로 붙어 `accept`를 깨운다. 듣는 소켓의 `shutdown`에 기대지 않아 Linux와 macOS에서 모두 스레드가 곧 끝난다 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
