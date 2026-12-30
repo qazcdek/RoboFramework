@@ -309,33 +309,43 @@ class IntradayWatcher:
         if self._index_day is not None and self._index_day < day:
             self._index_closes, self._index_day = {}, None
 
-    def listen(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
+    def listen(
+        self, environment: KisEnvironment, event: RealtimeEvent, *, received_at: datetime | None = None
+    ) -> None:
         """RealtimeSessions의 듣는 쪽. 사건은 check()가 돌려준다."""
+        at = require_aware(event.at, "at")
+        received = require_aware(self._clock() if received_at is None else received_at, "received_at")
         with self._lock:
-            if not self._on_day(require_aware(event.at, "at")):
+            if not self._on_day(at):
                 return  # 감시기의 날이 아닌 관측은 한 번만 세고 넘긴다.
-            self._session_seen(environment, event.at)
+            self._session_seen(environment, at, received)
             if isinstance(event, Trade):
                 self._trade_sessions[event.symbol] = environment
         if isinstance(event, Trade):
-            self.observe_trade(event.symbol, event.at, event.price, event.change)
+            self.observe_trade(event.symbol, at, event.price, event.change, received_at=received)
             # None(모름)은 정상으로 보지 않지만 알리지도 않는다. 체결이 끊기면 SYMBOL_STALE이 알린다.
             if event.halted is True:
-                self.observe_halt(event.symbol, event.at, True)
+                self.observe_halt(event.symbol, at, True)
         elif isinstance(event, IndexTick):
-            self.observe_index(event.index.value, event.at, event.value)
+            self.observe_index(event.index.value, at, event.value, received_at=received)
         else:
             with self._lock:
-                self._seen(require_aware(event.at, "at"))
+                self._seen(at, received)
 
     def observe_trade(
-        self, symbol: str, at: datetime, price: Decimal, change: Decimal | None = None
+        self,
+        symbol: str,
+        at: datetime,
+        price: Decimal,
+        change: Decimal | None = None,
+        *,
+        received_at: datetime | None = None,
     ) -> None:
         """종목의 체결 하나를 본다."""
         at = require_aware(at, "at")
         _require_price(price, "price")
         with self._lock:
-            if not self._seen(at):
+            if not self._seen(at, received_at):
                 return
             stock = self._holdings.get(symbol)
             if stock is None:
@@ -383,12 +393,14 @@ class IntradayWatcher:
             if rules.limit_down and limit is not None and price <= limit:
                 self._once(WatchKind.LIMIT_DOWN, symbol, at, value=price, reference=limit)
 
-    def observe_index(self, index: str, at: datetime, value: Decimal) -> None:
+    def observe_index(
+        self, index: str, at: datetime, value: Decimal, *, received_at: datetime | None = None
+    ) -> None:
         """지수 값 하나를 본다."""
         at = require_aware(at, "at")
         _require_price(value, "value")
         with self._lock:
-            if not self._seen(at):
+            if not self._seen(at, received_at):
                 return
             close = self._index_closes.get(index) if self._index_day == self._day else None
             if close is None:
@@ -546,36 +558,38 @@ class IntradayWatcher:
             )
             self._emit(stale_key, stale_count + 1, event)
 
-    def _session_seen(self, environment: KisEnvironment, at: datetime) -> None:
-        if not self._on_day(at):
-            return
+    def _session_seen(self, environment: KisEnvironment, at: datetime, received_at: datetime) -> None:
         last = self._session_last.get(environment)
-        if last is None or at > last:
-            self._session_last[environment] = at
+        if last is not None and at <= last:
+            return
         key = environment.value
         stale_count = self._alerted.get(_key(WatchKind.SESSION_STALE, key), 0)
         resumed_key = _key(WatchKind.SESSION_RESUMED, key)
         resumed = self._alerted.get(resumed_key, 0)
-        if stale_count > resumed:
+        if stale_count > resumed and received_at - at < self._rules.session_stale_after:
             event = WatchEvent(kind=WatchKind.SESSION_RESUMED, key=key, at=at)
             self._emit(resumed_key, resumed + 1, event)
             self._session_back[environment] = at
+        self._session_last[environment] = at
 
-    def _seen(self, at: datetime) -> bool:
-        """사건 하나를 본다. 앞선 날짜의 것이면 아무것도 바꾸지 않고 False다."""
+    def _seen(self, at: datetime, received_at: datetime | None) -> bool:
+        """새 시세로 끊김을 풀 수 있는지 본다. 날짜가 다르면 가격도 보지 않는다."""
         if not self._on_day(at):
             return False
         last = self._last_event
-        if last is None or at > last:
-            self._last_event = at
+        if last is not None and at <= last:
+            return True
         stale_key = _key(WatchKind.FEED_STALE, _FEED)
         resumed_key = _key(WatchKind.FEED_RESUMED, _FEED)
         stale_count = self._alerted.get(stale_key, 0)
         resumed = self._alerted.get(resumed_key, 0)
         if stale_count > resumed:
-            resumed_event = WatchEvent(kind=WatchKind.FEED_RESUMED, key=_FEED, at=at)
-            self._emit(resumed_key, resumed + 1, resumed_event)
-            self._feed_back = at
+            received = require_aware(self._clock() if received_at is None else received_at, "received_at")
+            if received - at < self._rules.feed_stale_after:
+                resumed_event = WatchEvent(kind=WatchKind.FEED_RESUMED, key=_FEED, at=at)
+                self._emit(resumed_key, resumed + 1, resumed_event)
+                self._feed_back = at
+        self._last_event = at
         return True
 
     def _on_day(self, at: datetime) -> bool:

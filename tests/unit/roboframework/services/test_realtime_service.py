@@ -36,7 +36,7 @@ def _kst(day: date, hour: int, minute: int = 0) -> datetime:
 
 
 class FakeClient:
-    """아무 사건도 주지 않고, 받을 때마다 세상의 시계를 30분 넘기는 가짜 세션.
+    """아무 사건도 주지 않고, 받을 때마다 가짜 시계를 옮기는 세션.
 
     @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
     """
@@ -53,7 +53,7 @@ class FakeClient:
         self.subscribed.remove((channel, key))
 
     def receive(self, timeout: float = 1.0) -> tuple:
-        self.world.now += timedelta(minutes=30)
+        self.world.now += self.world.receive_step
         if self.world.stop_at is not None and self.world.now >= self.world.stop_at:
             self.world.stop.set()
         return ()
@@ -68,7 +68,7 @@ class World:
     @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
     """
 
-    def __init__(self, tmp_path: Path, *, telegram: bool = True) -> None:
+    def __init__(self, tmp_path: Path, *, telegram: bool = True, watch: bool = False) -> None:
         for name in ("data", "targets", "telegram"):
             (tmp_path / name).mkdir(exist_ok=True)
         holidays = tmp_path / "holidays.json"
@@ -79,10 +79,10 @@ class World:
             environments=(KisEnvironment.LIVE,),
             targets_dir=tmp_path / "targets",
             telegram_dir=tmp_path / "telegram" if telegram else None,
-            # 장중 감시는 따로 시험한다(아래 15.7). 끄면 옛 동작이다.
-            watch=False,
+            watch=watch,
         )
         self.now = _kst(DAY, 8)
+        self.receive_step = timedelta(minutes=30)
         self.stop = threading.Event()
         self.stop_at: datetime | None = None
         self.fail: Exception | None = None
@@ -100,8 +100,11 @@ class World:
 
         return RealtimeSessions(environments=self.settings.environments, make_client=make, clock=lambda: self.now, sleep=lambda _: None)
 
-    def _collector(self, sessions: RealtimeSessions, clock, sleep) -> "Recording":  # type: ignore[no-untyped-def]
-        return Recording(self, RealtimeQuoteCollector(sessions=sessions, data_dir=self.settings.data_dir, clock=clock, sleep=sleep))
+    def _collector(self, sessions: RealtimeSessions, clock, sleep, **watch) -> "Recording":  # type: ignore[no-untyped-def]
+        return Recording(
+            self,
+            RealtimeQuoteCollector(sessions=sessions, data_dir=self.settings.data_dir, clock=clock, sleep=sleep, **watch),
+        )
 
     def at(self, moment: datetime) -> None:
         self.now = moment
@@ -174,6 +177,25 @@ def test_late_opening_day_starts_30_minutes_before_the_open(tmp_path: Path) -> N
     assert world.calls == []
     world.at(_kst(LATE, 9, 30))
     assert [call[0] for call in world.calls] == [_kst(LATE, 9, 30)]
+
+
+@pytest.mark.parametrize(("day", "opening_hour"), [(DAY, 9), (LATE, 10)], ids=["regular", "late"])
+def test_intraday_feed_stale_waits_for_the_calendar_opening(
+    tmp_path: Path, day: date, opening_hour: int
+) -> None:
+    """개장 전부터 받아도 개장 유예와 무응답 시간이 모두 지난 뒤 처음 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#157-장중-감시-알림
+    """
+    world = World(tmp_path, watch=True)
+    world.receive_step = timedelta(minutes=1)
+    start = _kst(day, opening_hour) - timedelta(minutes=30)
+
+    world.at(start)
+
+    assert [call[0] for call in world.calls] == [start]
+    (alert,) = [text for text in world.texts() if "실시간 시세가" in text]
+    assert f"장중 알림 {opening_hour:02d}:07\n" in alert
 
 
 def test_stop_signal_pauses_the_day_and_a_restart_continues_it(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Protocol
 
-from roboframework.collector.intraday_watch import IntradayWatcher
+from roboframework.collector.intraday_watch import IntradayWatcher, WatchRules
 from roboframework.market import Instrument, Market, require_aware
 from roboframework.marketdata.kis import KisEnvironment
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
@@ -349,7 +349,8 @@ class RealtimeLoop:
             from roboframework.collector.intraday_watch import previous_index_closes
             from roboframework.services.order_preview import read_names
 
-            watcher = IntradayWatcher(data_dir=settings.data_dir, clock=self._now)
+            rules = WatchRules(session_open=opening.astimezone(_KST).time())
+            watcher = IntradayWatcher(data_dir=settings.data_dir, rules=rules, clock=self._now)
             status = self._make_status() if self._make_status is not None else None
             status_watch = IntradayStatusWatch(
                 watcher=watcher,

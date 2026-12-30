@@ -1379,7 +1379,7 @@ uv run python -m roboframework.storage.realtime_summary --data-dir <데이터 �
 - **지수의 전날 종가**: `set_index_closes`의 값만 쓴다. `IndexTick.change`의 부호는 아직 확인하지 않았기 때문이다(15.7).
 - **하한가**: `limit_downs`에 있으면 그 값이다. 없으면 기준가로 어림한다([estimate_limit_down](../../../src/roboframework/collector/intraday_watch.py#estimate_limit_down)`(reference) -> Decimal`). 기준가 × 0.7을 그 가격대의 호가 단위로 올림한 값이다(호가 단위: 2,000원 미만 1원, 5,000원 미만 5원, 2만 원 미만 10원, 5만 원 미만 50원, 20만 원 미만 100원, 50만 원 미만 500원, 그 위 1,000원. 2023-01-25부터의 주식 표). 어림이다. 레버리지 ETF처럼 가격제한폭이 30%가 아닌 종목이나 ETF의 호가 단위에는 맞지 않으므로, 정확히 하려면 부르는 쪽이 하한가(국내주식기간별시세 `output1`의 `stck_llam`, 15.8)를 넘긴다.
 - 단계 판정: 비율이 단계 이하인 단계 가운데 가장 깊은 것이 그 사건의 단계다. 단계는 만들 때 0보다 작은지 보고 깊어지는 차례로 정렬한다. 단계가 비었으면 그 규칙을 끈다.
-- 정규장: 시세 끊김(`FEED_STALE`, `SESSION_STALE`, `SYMBOL_STALE`)은 `session_open`(09:00)+`start_grace`(5분)부터 `session_close`(15:30)까지만 본다. 감시를 시작한 때(첫 `check`)가 그보다 늦으면 그때부터 잰다. 가격 규칙은 받은 체결이면 언제든 본다(동시호가의 예상 체결은 실시간 체결에 오지 않는다).
+- 정규장: 시세 끊김(`FEED_STALE`, `SESSION_STALE`, `SYMBOL_STALE`)은 거래일 달력의 `session_open`(보통 09:00)+`start_grace`(5분)부터 `session_close`(15:30)까지만 본다. 시세 수집을 개장 전에 시작해도 개장과 유예 시간은 달력으로 정한다. 감시를 시작한 때(첫 `check`)가 그보다 늦으면 그때부터 잰다. 가격 규칙은 받은 체결이면 언제든 본다(동시호가의 예상 체결은 실시간 체결에 오지 않는다).
 
 ### 15.3 사건 모양
 
@@ -1390,7 +1390,7 @@ uv run python -m roboframework.storage.realtime_summary --data-dir <데이터 �
 ### 15.4 중복 막기
 
 - 같은 날 같은 `(kind, key)`는 한 번만 알린다. 단계가 있는 종류는 그날 알린 가장 깊은 단계보다 더 깊은 단계로 가면 다시 알린다(예: -7% 다음 -15%). 값이 다시 올랐다가 같은 단계로 내려와도 다시 알리지 않는다.
-- `FEED_STALE`은 끊긴 구간마다 한 번, 다시 오면 `FEED_RESUMED` 한 번이다. `SESSION_STALE`과 `SESSION_RESUMED`도 세션마다 같다.
+- `FEED_STALE`은 끊긴 구간마다 한 번, 다시 오면 `FEED_RESUMED` 한 번이다. `SESSION_STALE`과 `SESSION_RESUMED`도 세션마다 같다. 끊김을 푸는 데는 수신 시점에서 해당 끊김 기준보다 최신인 거래소 시각을 가진 사건을 쓴다. 오래 밀려 도착했거나 더 먼저 발생한 사건은 복구로 알리지 않는다. 체결과 지수의 가격 규칙은 거래소 시각을 사용한다.
 - **알림은 두 번 가더라도 잃지 않는다**(사용자 결정 E1003).
   1. 규칙에 걸리면 사건을 [IntradayAlertLog](../../../src/roboframework/storage/intraday_alerts.py#IntradayAlertLog)(`marketdata/intraday_alert/<시장>/<연도>/<YYYY-MM-DD>.json`)에 열쇠의 수와 함께 **'아직 보내지 않음'으로 먼저 적고**(한 번의 바꿔치기 쓰기), 그다음 `check`가 돌려줄 목록에 넣는다.
   2. 부르는 쪽은 받은 사건을 텔레그램 보낼 함에 넣은 뒤 `acknowledge(events)`(사건이나 `event_id`의 목록)를 부른다. 그래야 '보냄'이 된다. 모르는 꼴의 번호는 `ValueError`다.
@@ -1408,8 +1408,8 @@ uv run python -m roboframework.storage.realtime_summary --data-dir <데이터 �
 ### 15.5 자료가 끊겼을 때
 
 - 받은 시세가 오래되었으면 값이 멀쩡해 보여도 정상으로 보지 않는다. `check(now) -> tuple[WatchEvent, ...]`을 자주(예: `poll`마다) 부른다. 이 메서드가 그때까지 관측에서 생긴 사건, 끊김 사건, 앞 실행이 확인받지 못한 사건(15.4)을 함께 돌려준다.
-- 시세 전체: 마지막 사건(어느 종류든)에서 `feed_stale_after`가 지나면 `FEED_STALE`(`since`가 마지막으로 받은 때)이다. 실전 세션의 지수는 장중 몇 초마다 오므로 2분 동안 아무것도 오지 않으면 끊긴 것으로 본다. 세션이 다시 붙어 사건이 오면 `FEED_RESUMED`다.
-- 세션 하나: `set_sessions`로 둘 이상의 세션을 받았으면, 다른 세션은 받는데 한 세션(예: 접속키가 거부된 모의)의 사건이 `session_stale_after`(10분) 동안 오지 않을 때 `SESSION_STALE`(`key`는 그 세션, `since`는 그 세션의 마지막 사건)이고, 그 세션의 사건이 다시 오면 `SESSION_RESUMED`다. 수집기가 그날 등록이 있는 세션으로 `set_sessions`를 부른다(13.6). 세션의 등록 종목이 10분 동안 체결도 호가도 없으면 잘못 알릴 수 있으나, 정규장의 등록 41개에서는 드물다.
+- 시세 전체: 마지막 사건(어느 종류든)의 거래소 시각에서 `feed_stale_after`가 지나면 `FEED_STALE`이다. `since`는 그 거래소 시각이다. 마지막 사건보다 새롭고 수신 시점까지의 지연이 기준보다 짧은 사건이 오면 `FEED_RESUMED`다.
+- 세션 하나: `set_sessions`로 둘 이상의 세션을 받았으면, 다른 세션은 받는데 한 세션(예: 접속키가 거부된 모의)의 마지막 거래소 시각에서 `session_stale_after`(10분)가 지날 때 `SESSION_STALE`이다. `key`는 그 세션, `since`는 그 세션의 마지막 거래소 시각이다. 그 세션에 마지막 것보다 새롭고 지연이 기준보다 짧은 사건이 오면 `SESSION_RESUMED`다. 수집기가 그날 등록이 있는 세션으로 `set_sessions`를 부른다(13.6). 세션의 등록 종목이 10분 동안 체결도 호가도 없으면 잘못 알릴 수 있으나, 정규장의 등록 41개에서는 드물다.
 - 종목 하나: 보유 종목의 체결이 `symbol_stale_after` 동안 없으면 `SYMBOL_STALE`이다. 거래정지일 수도, 등록되지 않았을 수도, 거래가 드문 종목일 수도 있으니 "확인할 수 없음"으로 알린다. 하루 한 번이다. 다만 까닭이 이미 다른 알림에 있으면 종목마다 또 내지 않는다.
   - 등록 거부: 그 종목의 체결 등록이 거부되었고(`observe_rejection`, `SUBSCRIPTION_REJECTED`의 `holdings`) 그 뒤로 체결이 오지 않았으면 내지 않는다. 거부 뒤 체결이 다시 오면 그 체결부터 잰다.
   - `FEED_STALE`이 열려 있으면(났고 아직 `FEED_RESUMED`가 나지 않음) 내지 않는다. 모든 세션이 2분 조용하면 같은 `check`에서 `FEED_STALE`이 먼저 나므로 종목 알림이 앞서지 않는다.

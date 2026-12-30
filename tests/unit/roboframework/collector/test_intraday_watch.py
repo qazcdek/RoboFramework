@@ -5,6 +5,7 @@
 
 import random
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -302,6 +303,70 @@ def test_feed_stale_and_resumed(tmp_path: Path) -> None:
     assert restarted.check(at(10, 0)) == ()
     restarted.observe_index("KOSPI", at(10, 1), D(2_500))
     assert kinds(restarted.check(at(10, 1))) == [(WatchKind.FEED_RESUMED, "feed")]
+
+
+@pytest.mark.parametrize("session_outage", [False, True], ids=["feed", "session"])
+def test_only_a_fresh_in_order_frame_recovers_an_outage(tmp_path: Path, session_outage: bool) -> None:
+    """지연·역순·다른 날짜의 관측은 끊김을 풀지 않는다. 급락 시각은 시세의 시각이다.
+
+    @doc: knowledge/semantic/design/Data.md#154-중복-막기
+    """
+    start = at(10)
+    clock = Moving(start)
+    w = watcher(tmp_path, clock, symbol_stale_after=timedelta(hours=3))
+    live, paper = KisEnvironment.LIVE, KisEnvironment.PAPER
+    w.set_sessions([live, paper] if session_outage else [live])
+    tick = IndexTick(
+        index=KisIndexSeries.KOSPI,
+        at=start,
+        value=D(2_500),
+        change=D(0),
+        cumulative_volume=D(1),
+        cumulative_amount=D(1),
+    )
+    threshold = w.rules.session_stale_after if session_outage else w.rules.feed_stale_after
+    expected_stale = (WatchKind.SESSION_STALE, "LIVE") if session_outage else (WatchKind.FEED_STALE, "feed")
+    expected_resumed = (
+        (WatchKind.SESSION_RESUMED, "LIVE") if session_outage else (WatchKind.FEED_RESUMED, "feed")
+    )
+
+    def check() -> tuple[WatchEvent, ...]:
+        events = w.check(clock.now)
+        w.acknowledge(events)
+        return events
+
+    w.listen(live, tick)
+    assert check() == ()
+    clock.now = start + threshold
+    if session_outage:
+        w.listen(paper, replace(tick, at=clock.now))
+    assert kinds(check()) == [expected_stale]
+
+    delayed = start + timedelta(minutes=1)
+    clock.now = delayed + threshold
+    if session_outage:
+        w.listen(paper, replace(tick, at=clock.now))
+    w.listen(live, replace(tick, at=delayed, value=D(2_425)))
+    (drop,) = check()
+    assert (drop.kind, drop.at) == (WatchKind.INDEX_DAY_DROP, delayed)
+
+    # 수신 시계가 뒤로 가도 이미 본 시세와 그보다 앞선 시세로는 복구하지 않는다.
+    clock.now = delayed
+    w.listen(live, replace(tick, at=delayed))
+    w.listen(live, replace(tick, at=delayed - timedelta(seconds=1)))
+    assert check() == ()
+
+    clock.now = delayed + threshold + timedelta(minutes=1)
+    if session_outage:
+        w.listen(paper, replace(tick, at=clock.now))
+    w.listen(live, replace(tick, at=clock.now - timedelta(days=1), value=D(1_000)))
+    w.listen(live, replace(tick, at=clock.now + timedelta(days=1), value=D(1_000)))
+    assert check() == ()
+    assert w.other_day == 2
+
+    w.listen(live, replace(tick, at=clock.now))
+    assert kinds(check()) == [expected_resumed]
+    assert check() == ()
 
 
 def test_one_quiet_session_is_alerted_once_and_not_with_feed_stale(tmp_path: Path) -> None:
