@@ -9,7 +9,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -304,16 +304,30 @@ def test_broker_errors(setup) -> None:
     assert len(broker.placed) == 2
 
 
-@pytest.mark.parametrize("refusals", [1, 4], ids=["recovers", "exhausted"])
-def test_paper_ledger_throttle_in_order_round(tmp_path: Path, refusals: int) -> None:
-    """모의 잔고 조회가 회복되면 한 번 주문하고 실패가 이어지면 주문 없이 끝낸다.
+@pytest.mark.parametrize(
+    ("refusals", "recovery", "recovery_status"),
+    [
+        pytest.param(1, None, None, id="recovers"),
+        pytest.param(4, "trade", RunStatus.DONE, id="one-approved-recovery"),
+        pytest.param(4, "throttled", RunStatus.BROKER_ERROR, id="recovery-throttled"),
+        pytest.param(4, "unknown", RunStatus.RECONCILE_STOPPED, id="unknown-day-order"),
+        pytest.param(4, "history-fails", RunStatus.BROKER_ERROR, id="history-read-failed"),
+    ],
+)
+def test_paper_ledger_throttle_in_order_round(
+    tmp_path: Path, refusals: int, recovery: str | None, recovery_status: RunStatus | None,
+) -> None:
+    """모의 잔고의 호출 제한과 첫 조회 실패 뒤 한 번의 지정 복구를 확인한다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
     @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
     balance = "VTTC8434R"
     calls: list[tuple[str, str]] = []
+    history_requests: list[int] = []
     open_orders: list[dict[str, str]] = []
+    history: list[dict[str, str]] = []
+    fail_history = False
     waits: list[float] = []
     refusals_left = 0
 
@@ -322,14 +336,14 @@ def test_paper_ledger_throttle_in_order_round(tmp_path: Path, refusals: int) -> 
 
     def fake_http(request: HttpRequest) -> HttpResponse:
         nonlocal refusals_left
-        path = urlsplit(request.url).path
+        url = urlsplit(request.url)
         tr_id = request.headers.get("tr_id", "")
         calls.append((request.method, tr_id))
-        if path == "/oauth2/tokenP":
+        if url.path == "/oauth2/tokenP":
             return reply({"access_token": "PAPER-FIXTURE-TOKEN", "expires_in": 86400})
         if tr_id == balance and refusals_left:
             refusals_left -= 1
-            return reply({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500)
+            return reply({"rt_cd": "1", "msg_cd": "EGW00215", "msg1": "rate limit exceeded"}, status=500)
         if tr_id == "VTTC0012U":
             body = json.loads(request.body or b"{}")
             assert request.method == "POST"
@@ -340,6 +354,13 @@ def test_paper_ledger_throttle_in_order_round(tmp_path: Path, refusals: int) -> 
             })
             return reply({"rt_cd": "0", "output": {"ODNO": "0000000001", "ORD_TMD": "090000"}})
         assert request.method == "GET"
+        query = parse_qs(url.query)
+        if tr_id == "VTTC0081R" and query.get("INQR_DVSN") == ["01"]:
+            assert query["INQR_STRT_DT"] == query["INQR_END_DT"] == ["20261224"]
+            history_requests.append(len(calls) - 1)
+            if fail_history:
+                return reply({"rt_cd": "1", "msg_cd": "EGW00000"}, status=500)
+            return reply({"rt_cd": "0", "output1": history, "output2": {"tot_ord_qty": str(len(history))}})
         payload = {
             balance: {"output1": [], "output2": [{"prvs_rcdl_excc_amt": "10000000"}]},
             "VTTC8908R": {"output": {"nrcvb_buy_amt": "10000000"}},
@@ -381,6 +402,65 @@ def test_paper_ledger_throttle_in_order_round(tmp_path: Path, refusals: int) -> 
     call_count = len(calls)
     assert runner.run_once(target=TARGET, prices=PRICES).status is RunStatus.ALREADY_RAN
     assert len(calls) == call_count and journal.records()[-1] == finished
+    assert history_requests == []
+
+    if recovery is None:
+        return
+    before = journal.records()
+    refusals_left = 4 if recovery == "throttled" else 0
+    fail_history = recovery == "history-fails"
+    if recovery == "unknown":
+        history.append({
+            "ord_dt": "20261224", "ord_tmd": "090000", "odno": "0000000099", "pdno": ALPHA.symbol,
+            "ord_qty": "1", "tot_ccld_qty": "1", "rmn_qty": "0", "rjct_qty": "0", "cncl_cfrm_qty": "0",
+            "cncl_yn": "N", "sll_buy_dvsn_cd": "02", "ord_dvsn_cd": "01",
+        })
+
+    retried = runner.run_once(target=TARGET, prices=PRICES, recover_paper_snapshot=True)
+
+    records = journal.records()
+    assert retried.status is recovery_status
+    assert retried.run_id == result.run_id == "2026-12-24-daily"
+    assert records[:len(before)] == before
+    start = records[len(before)]
+    assert start["type"] == "run_started" and start["run"] == result.run_id and start["recovered"] is True
+    assert len(history_requests) == int(recovery != "throttled")
+    posts = [index for index, call in enumerate(calls) if call == ("POST", "VTTC0012U")]
+    assert len(posts) == int(recovery == "trade")
+    if posts:
+        assert history_requests[0] < posts[0]
+        assert [order.request.client_order_id for order in retried.orders] == ["20261224-daily-001"]
+    assert _types(journal).count("submitting") == _types(journal).count("placed") == len(posts)
+    assert records[-1]["type"] == "run_finished"
+    assert records[-1]["status"] == retried.status.value and records[-1]["placed"] == len(posts)
+
+    call_count = len(calls)
+    assert runner.run_once(target=TARGET, prices=PRICES, recover_paper_snapshot=True).status is RunStatus.ALREADY_RAN
+    assert len(calls) == call_count and journal.records() == records
+
+
+@pytest.mark.parametrize("after_submit", [False, True], ids=["other-snapshot-error", "unconfirmed-submit"])
+def test_paper_snapshot_recovery_rejects_other_failures(setup, monkeypatch: pytest.MonkeyPatch, after_submit: bool) -> None:
+    """다른 첫 조회 오류와 접수 여부를 모르는 주문 뒤에는 복구하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    """
+    runner, broker, journal, _, _ = setup()
+    broker.fail_snapshot = not after_submit
+    broker.fail_place_at = 1 if after_submit else None
+    failed = runner.run_once(target=TARGET, prices=PRICES)
+    assert failed.status is (RunStatus.PLACE_FAILED if after_submit else RunStatus.BROKER_ERROR)
+    records = journal.records()
+    assert ("submitting" in _types(journal)) is after_submit
+    assert records[-1]["placed"] == 0
+
+    def unexpected_snapshot() -> None:
+        pytest.fail("a refused recovery must not query the broker")
+
+    monkeypatch.setattr(broker, "snapshot", unexpected_snapshot)
+    denied = runner.run_once(target=TARGET, prices=PRICES, recover_paper_snapshot=True)
+    assert denied.status is RunStatus.ALREADY_RAN
+    assert broker.placed == [] and journal.records() == records
 
 
 def test_live_account_is_refused(setup) -> None:

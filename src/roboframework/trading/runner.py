@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 _SEOUL = ZoneInfo("Asia/Seoul")
 _RUN_NAME = re.compile(r"[a-z0-9-]+")
 _ZERO = Decimal(0)
+_PAPER_LEDGER_LIMIT = "snapshot before: KisBrokerError: VTTC8434R failed: EGW00215"
 
 
 class RunStatus(enum.StrEnum):
@@ -292,11 +293,13 @@ class OrderRunner:
         dry_run: bool = False,
         adjust: OrderAdjust | None = None,
         targets_sha256: str | None = None,
+        recover_paper_snapshot: bool = False,
     ) -> RunResult:
         """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
 
         adjust가 있으면 자금 배분 뒤, 주문을 만들기 전에 매수를 줄이기만 한다(9.10).
         targets_sha256(목표 파일 전체의 해시)은 실전의 승인과 견주는 데만 쓴다(8.2).
+        모의 회차 복구는 운영자가 같은 날의 원래 승인과 목표를 확인한 때만 요청한다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
         """
@@ -309,6 +312,13 @@ class OrderRunner:
             raise TypeError(f"dry_run must be bool, got {type(dry_run).__name__}")
         if adjust is not None and not isinstance(adjust, OrderAdjust):
             raise TypeError(f"adjust must be OrderAdjust, got {type(adjust).__name__}")
+        if not isinstance(recover_paper_snapshot, bool):
+            raise TypeError("recover_paper_snapshot must be bool")
+        if recover_paper_snapshot and (
+            self._account is not AccountMode.PAPER or self._broker.mode is not AccountMode.PAPER
+            or run_name != "daily" or dry_run or adjust is not None
+        ):
+            raise ValueError("only the original paper daily order can recover its first snapshot")
         live = None
         if self._live is not None:
             if run_name != "daily" or adjust is not None:
@@ -321,7 +331,10 @@ class OrderRunner:
         try:
             with self._journal.lock():
                 self._dry_run = dry_run
-                result = self._guarded_run(target, checked, run_name, run_id, day, adjust, live)
+                if recover_paper_snapshot:
+                    result = self._locked_run(target, checked, run_name, run_id, day, None, None, recovering=True)
+                else:
+                    result = self._guarded_run(target, checked, run_name, run_id, day, adjust, live)
         except JournalLockedError as error:
             result = RunResult(status=RunStatus.LOCKED, message=str(error))
         finally:
@@ -381,9 +394,13 @@ class OrderRunner:
         day: date,
         adjust: OrderAdjust | None,
         live: "_LiveRun | None",
+        *,
+        recovering: bool = False,
     ) -> RunResult:
         try:
             view = self._journal.view()
+            if recovering and not self._paper_snapshot_failed_before_order(day, run_id):
+                return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="no recoverable paper snapshot")
         except JournalError as error:
             return RunResult(status=RunStatus.JOURNAL_ERROR, message=str(error))
         wrong = self._wrong_account(view)
@@ -394,7 +411,7 @@ class OrderRunner:
             wrong = live.guard.wrong_account()
             if wrong is not None:
                 return RunResult(status=RunStatus.WRONG_ACCOUNT, message=wrong)
-        if run_id in view.runs:
+        if run_id in view.runs and not recovering:
             return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="run already started")
         if live is not None:
             # 실전은 이름과 상관없이 하루 한 회차다. 시험 회차는 그 한 번에 들지 않는다.
@@ -428,10 +445,12 @@ class OrderRunner:
                 live.is_armed = live.guard.stop.arm(run_id, self._now(), is_ordering=True)
             except LivePermitError as error:
                 return RunResult(status=RunStatus.LIVE_REFUSED, message=f"live trading cannot be locked first: {error}")
+        if recovering:
+            release["recovered"] = True
         self._write("run_started", run=run_id, day=day.isoformat(), **release)
         progress = _Progress(run_id, live)
         try:
-            self._steps(progress, view, target, prices, run_name, day, adjust)
+            self._steps(progress, view, target, prices, run_name, day, adjust, recovering=recovering)
         except _Stop as stop:
             progress.status, progress.message = stop.status, stop.message
             self._write("error", run=run_id, error=stop.message)
@@ -442,6 +461,23 @@ class OrderRunner:
         self._write("run_finished", run=run_id, status=progress.status.value, placed=len(progress.orders))
         return progress.result()
 
+    def _paper_snapshot_failed_before_order(self, day: date, run_id: str) -> bool:
+        prefix = f"{day.isoformat()}-"
+        rows = [row for row in self._journal.records() if str(row.get("run", "")).startswith(prefix)]
+        if len(rows) != 4 or any(row.get("run") != run_id for row in rows):
+            return False
+        started, first_error, stopped, finished = rows
+        error = str(first_error.get("error", ""))
+        return (
+            started["type"] == "run_started" and started.get("day") == day.isoformat()
+            and "recovered" not in started
+            and first_error["type"] == "error"
+            and (error == _PAPER_LEDGER_LIMIT or error.startswith(f"{_PAPER_LEDGER_LIMIT} "))
+            and stopped["type"] == "error" and stopped.get("error") == "snapshot failed: KisBrokerError"
+            and finished["type"] == "run_finished" and finished.get("status") == RunStatus.BROKER_ERROR
+            and type(finished.get("placed")) is int and finished["placed"] == 0
+        )
+
     def _steps(
         self,
         progress: "_Progress",
@@ -451,6 +487,8 @@ class OrderRunner:
         run_name: str,
         day: date,
         adjust: OrderAdjust | None,
+        *,
+        recovering: bool = False,
     ) -> None:
         run_id = progress.run_id
         switch = None if self._auto_switch is None else self._auto_switch()
@@ -487,7 +525,7 @@ class OrderRunner:
         )
         if progress.issues:
             raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(progress.issues)} reconcile issues")
-        if self._account is AccountMode.LIVE:
+        if self._account is AccountMode.LIVE or recovering:
             self._check_day_orders(day)
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
