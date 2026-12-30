@@ -71,6 +71,7 @@
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
 | [포트폴리오 설계](semantic/design/Portfolio.md) | 예측을 종목과 비중으로 바꾸는 전략, 비용을 보는 매매, 강화학습이 읽을 포트폴리오 명세 | M2-T8 |
+| [3계층 모의투자 모델 방법론](semantic/design/ThreeLayerMethods.md) | 실제 운용 조합의 시점·입력·학습·자금 배분, 도식과 재현 절차 | M3-T12 |
 | [실험 실행기 설계](semantic/design/Experiments.md) | 모델 실험의 실행, 시도 기록, 명령 | M2-T5 |
 | [자기개선 순환(탐색 숙제) 설계](semantic/design/ExperimentsHomework.md) | 매주 알파·모델 탐색 숙제와 4주마다 숙제를 점검해 고치는 순환 | M2-T13 |
 | [시세 저장과 수집 설계](semantic/design/Data.md) | 분봉과 일봉의 Parquet 저장소, 수집 기록, 수집기 | M2-T2, M2-T3 |
