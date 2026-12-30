@@ -768,3 +768,19 @@
 
 ### 변경 파일
 - `deploy/market-days-kr.json`, `tests/unit/roboframework/services/test_market_days.py`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/Reference.md`, `reference/research/2026년KRX휴장일.md`, `knowledge/prospective/ResumePlan.md`
+
+
+## M7-T1 FMP 시장 데이터 연결과 미국 주식
+
+- 시작일: 2026-12-30
+- 근거 문서: [시장 데이터 연결 설계](../semantic/design/Connectors.md#6-시장-데이터-연결)
+- 참고 자료: reference/api/fmp/실제응답확인.md
+- 관련 이슈: 없음
+
+### 계획
+- 미국 주식·ETF의 종목 정보와 원주가·수정주가 일봉을 FMP Stable API로 받는다.
+- 가짜 응답으로 시각·가격 기준·실패를 검증하고 미국 일자별 자료의 완전성과 상장주식수, 실제 키 시험은 다음 단계로 기록한다.
+
+### 진행 기록
+- 2026-12-30: 작업을 시작했다.
+- 2026-12-30: 운영 담당의 별도 `m7-us-market`에서 FMP 종목 정보와 분할 수정 일봉·원주가 연결을 구현했다. 누락 없는 종목 확인을 위해 조회 전 미국 거래소, USD와 주식·ETF 종류를 확인한다. 뉴욕 자정과 5,000일 구간으로 요청을 나누고 가격의 종류를 보존한다. 가짜 FMP 시험 35건과 기존 국내·공통 시세 회귀를 포함한 574건을 통과했다. 사용자의 키나 운영 서비스에 연결하지 않았다. 실제 구독 범위와 시장 저장의 완전성은 다음 단계다.

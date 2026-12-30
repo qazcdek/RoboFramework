@@ -59,6 +59,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
     ├── dart_financials.py # DART 다중회사 주요계정의 값과 읽기(DartAccount, 6.6)
     ├── dart_xbrl.py       # DART 재무제표 원본(XBRL)의 일곱 계정 읽기(DartXbrlAccount, 6.7)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
+    ├── fmp.py             # FMP 미국 주식·ETF의 일봉(FmpMarketDataSource)
     └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
 
@@ -1940,6 +1941,17 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 
 - 확인 명령: `python -m roboframework.marketdata.dart company --corp-code <고유번호>`가 위의 칸을 찍는다.
 
+### 6.9 FMP 미국 일봉
+
+미국 주식·ETF의 종목 설명과 일봉은 [FmpMarketDataSource](../../../src/roboframework/marketdata/fmp.py#FmpMarketDataSource)에서 받는다(M7-T1). 근거는 FMP Stable API의 [종목 정보](https://site.financialmodelingprep.com/developer/docs/stable/profile-symbol), [원주가 일봉](https://site.financialmodelingprep.com/developer/docs/stable/historical-price-eod-non-split-adjusted), [분할 수정 일봉](https://site.financialmodelingprep.com/developer/docs/stable/historical-price-eod-full), [응답 예시](https://site.financialmodelingprep.com/how-to/fmp-historical-price-apis-from-light-charts-to-dividendadjusted-analysis), [기존 실제 응답 확인](../../../reference/api/fmp/실제응답확인.md)이다.
+
+- `FmpMarketDataSource(api_key, *, symbols=(), call_interval=timedelta(seconds=1), http=None, monotonic=None, sleep=None)`은 미국 시장과 일봉을 지원한다. `from_env(*, symbols=())`는 기존 키 읽기로 `FMP_API_KEY`를 갖는다. 종목 코드는 FMP에서 쓰는 영문 대문자·숫자와 점·붙임표를 그대로 준다. 종목 목록은 지정한 코드의 설명을 입력 순서대로 돌려준다. 비어 있으면 빈 결과다. 이 목록은 시험 범위이며 현재 전종목이나 과거 특정 시점의 종목군을 뜻하지 않는다.
+- `get_instrument(Market.US, symbol)`은 `GET /stable/profile`의 물은 코드 한 건을 읽는다. USD로 거래되고 `NASDAQ`, `NYSE`, `AMEX`, `NYSE ARCA`, `NYSEARCA`, `NYSE AMERICAN` 중 하나에 상장된 주식·ETF를 받는다. 발행사의 설립 국가와 상장 거래소를 구분한다. `isEtf`가 참이면 ETF, 거짓이면서 `isFund`가 거짓이면 주식이다. ETF 이외의 펀드는 제외하고, 폐지 전 자료를 읽을 수 있도록 현재 거래 여부를 종목 판정에 쓰지 않는다. 빈 목록 또는 프로필의 404는 `InstrumentNotFoundError`, 다른 코드·중복·틀린 필수 칸은 `MALFORMED`, 지원하지 않는 시장·통화·상품은 `UnsupportedRequestError`다.
+- `get_bars`는 `/stable/historical-price-eod/full`에서 액면 분할을 반영한 일봉을 받는다. `open`, `high`, `low`, `close`, `volume`을 읽는다. `get_raw_daily_bars(instrument, start, end)`는 `/stable/historical-price-eod/non-split-adjusted`에서 원주가를 받는다. 이 응답은 원주가에도 `adjOpen`, `adjHigh`, `adjLow`, `adjClose`, `volume`을 쓰므로 가격 기준은 요청 주소로 판단한다. 한쪽을 못 받으면 다른 쪽 가격으로 채우지 않는다. 두 메서드 모두 종목 설명의 상장시장·통화·상품 종류를 확인한다. 현금 배당을 가격에 미리 넣은 시계열은 배당 현금을 따로 기록하는 평가에 섞지 않도록 여기에서 쓰지 않는다.
+- 일봉 시각은 FMP의 `date`를 뉴욕 현지 자정으로 읽고, `start <= 봉의 시각 < end`에 맞는 날짜만 `from`·`to`로 요청한다. `to` 날짜는 포함한다. [FMP 요청당 5,000건 한도](https://site.financialmodelingprep.com/developer/docs)에 맞춰 달력 날짜 5,000일씩 겹침 없이 나누며 각 응답을 그 요청 구간 안에서 검사한다. 현지 자정이 범위에 하나도 없으면 HTTP를 부르지 않는다. 값은 `Decimal`로 읽고 일자 오름차순으로 돌려준다. 다른 종목, 중복 일자, 범위 밖 일자, 틀린 가격·수량이 하나라도 있으면 `MALFORMED`다. 빈 가격 목록은 빈 결과다. 이 시각은 일봉의 날짜 표시이며, 실제 종가 제공 시각과 미국 거래일·조기 마감 판정은 수집 단계에서 다룬다.
+- HTTP는 기존 [공통 전송과 호출 간격](#612-http와-호출-간격)을 쓴다. 고정 FMP HTTPS 주소에 GET과 `apikey`만 쓰고 리다이렉트는 따라가지 않는다. HTTP 402는 구독 접근 제한으로 `AUTH`와 코드 `402`를 준다. 그 밖의 HTTP 상태는 [6.3](#63-에러-종류)을 따른다. 응답 전체나 키를 오류나 로그에 넣지 않는다. 각 요청은 최대 한 번 보낸다.
+- 이 단계는 명시한 종목들의 조회 연결이다. 미국 일자별 원주가 저장에는 전종목 범위와 시점이 맞는 상장주식수 확인이 남아 있다. 일부 종목 조회를 완결된 시장 파일로 쓰지 않는다. 환전·평가액·해외 주문은 이 연결에서 계산하거나 실행하지 않는다.
+
 ## 7. 테스트
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 추상 클래스는 테스트 파일 안의 가짜 구현으로 약속(입력 검사, 결과 검사, 실전 계좌 보호)을 확인한다. 구현은 HTTP를 가짜로 바꿔 확인한다. 테스트는 외부 API와 실전 계좌를 부르지 않는다.
@@ -1960,6 +1972,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
 | [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다., 주문의 3xx는 결과를 모르는 실패로 다시 보내지 않고 기록하지 않음, 조회의 3xx는 성공이 아님. 주문과 취소의 시험은 실전 구현으로도 똑같이 돈다([5.5.11](#5511-모의와-실전이-함께-쓰는-주문)). 이상한 주문 기록(UTF-8이 아님, 너무 깊음)은 모의도 실전도 요청 0건으로 거절. |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
+| [marketdata/test_fmp](../../../tests/unit/roboframework/marketdata/test_fmp.py) | [6.9 FMP 미국 일봉](#69-fmp-미국-일봉)의 종목 확인, 원주가와 분할 수정 가격 구분, 뉴욕 날짜, 범위와 오류 처리. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
 | [broker/test_kis_live](../../../tests/unit/roboframework/broker/test_kis_live.py) | [5.6 실전 계좌](#56-한국투자증권-실전-계좌)와 [5.5.10 하루의 주문](#5510-하루의-주문을-모두-읽기): `allow_live`가 거짓이면 토큰도 받지 않음, 지금의 코드로 주문·취소는 아무것도 보내지 않음, 나간 조회가 허용 표와 같음, 표를 넓혀도 막힘, 같은 응답을 모의와 똑같이 읽음, 하루의 주문의 모든 상태·여러 쪽·0건, "모름"이 되는 꼴마다(모의와 실전), 정정된 주문, 비밀이 글·로그·자취에 없음, 키 이름, 다른 연결의 토큰 파일을 거절, 진짜 서버를 막는 [막기](../../../tests/unit/roboframework/broker/kis_guard.py). 가짜 HTTP만 쓴다. |
 | [broker/test_kis_live_orders](../../../tests/unit/roboframework/broker/test_kis_live_orders.py) | [5.6.6 주문의 자물쇠](#566-주문의-자물쇠)와 [5.6.5](#565-실전의-주문과-취소): 상수가 정확히 `True`가 아니거나 읽지 못하면 요청 0건, 환경 변수와 인자로 풀리지 않음, 상수를 바꾸는 코드가 `src`에 없음, 허가가 없음·예외·단계마다, 주문마다 다시 물음, 토큰을 받거나 기다리는 사이에 잠김, 연결을 바로 불러도 막힘, 꾸민 주소와 다른 서버로는 조회·주문·토큰 발급이 모두 나가지 않음, 표에 없는 요청과 모의 코드, 모의는 실전 코드를 보내지 않음, KRX인지 모르는 남의 주문, 모름인 주문은 한 번만. 상수는 시험 안에서만 풀고 가짜 HTTP만 쓴다. |
