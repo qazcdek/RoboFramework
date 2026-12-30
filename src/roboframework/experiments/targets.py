@@ -34,7 +34,6 @@ from roboframework.models import (
 )
 from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 from roboframework.storage.files import StorageError
-from roboframework.trading.paper_holdings import read_paper_holdings
 
 from .allocation import AllocationSetting, is_allocation_document
 from .exploration_slot import AccountDays, AccountDaysBook, ExplorationBook
@@ -1029,6 +1028,8 @@ class _HeldStocks:
 
 
 def _read_held_stocks(path: Path, close_day: date) -> _HeldStocks:
+    from roboframework.trading.paper_holdings import read_paper_holdings
+
     try:
         snapshot = read_paper_holdings(path)
     except (OSError, ValueError):
