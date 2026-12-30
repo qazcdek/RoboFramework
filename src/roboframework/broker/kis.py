@@ -29,7 +29,7 @@ from roboframework.broker.kis_account import (
 from roboframework.broker.kis_orders import DuplicateOrderError, JournalEntry, KisOrderAccount, KisOrderCodes
 from roboframework.market import Instrument, require_aware
 from roboframework.marketdata.http import HttpRequest, HttpResponse, require_callable
-from roboframework.marketdata.kis import KisEnvironment
+from roboframework.marketdata.kis import KisEnvironment, KisSession
 
 __all__ = [
     "PAPER_CALLS",
@@ -54,6 +54,12 @@ _ACCOUNT_NAME = "KIS_PAPER_ACCOUNT_NO"
 _DAY = re.compile(r"[0-9]{8}")
 
 
+class _PaperAccountSession(KisSession):
+    """읽기 전용 모의 계좌 조회의 일시 오류도 다시 시도한다."""
+
+    _recoverable_paper_queries = _QUERIES.calls
+
+
 class KisPaperBroker(KisOrderAccount):
     """한국투자증권 모의투자 계좌 하나. 조회, 주문, 취소를 모의 주소로만 보낸다.
 
@@ -65,6 +71,7 @@ class KisPaperBroker(KisOrderAccount):
     _order_codes = _ORDERS
     _environment = KisEnvironment.PAPER
     _allowed = PAPER_CALLS
+    _session_type = _PaperAccountSession
     _log = _LOG
     _balance_page = 20
     _orders_page = 15

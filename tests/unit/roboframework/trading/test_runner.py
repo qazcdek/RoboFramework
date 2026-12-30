@@ -6,15 +6,18 @@
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 from roboframework.allocation import KisCostModel, ZeroCostModel
 from roboframework.broker import AccountMode, CashBalance, OrderSide
+from roboframework.broker.kis import KisPaperBroker
 from roboframework.market import AssetClass, Currency, Instrument, Market
+from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.models import TargetWeights
 from roboframework.risk import RejectReason, RiskGate
 from roboframework.trading import IssueKind, OrderJournal, OrderRunner, RunStatus
@@ -299,6 +302,85 @@ def test_broker_errors(setup) -> None:
     later = runner.run_once(target=TARGET, prices=PRICES, run_name="later")
     assert later.status is RunStatus.DONE
     assert len(broker.placed) == 2
+
+
+@pytest.mark.parametrize("refusals", [1, 4], ids=["recovers", "exhausted"])
+def test_paper_ledger_throttle_in_order_round(tmp_path: Path, refusals: int) -> None:
+    """모의 잔고 조회가 회복되면 한 번 주문하고 실패가 이어지면 주문 없이 끝낸다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
+    """
+    balance = "VTTC8434R"
+    calls: list[tuple[str, str]] = []
+    open_orders: list[dict[str, str]] = []
+    waits: list[float] = []
+    refusals_left = 0
+
+    def reply(payload: dict, status: int = 200) -> HttpResponse:
+        return HttpResponse(status=status, body=json.dumps(payload).encode())
+
+    def fake_http(request: HttpRequest) -> HttpResponse:
+        nonlocal refusals_left
+        path = urlsplit(request.url).path
+        tr_id = request.headers.get("tr_id", "")
+        calls.append((request.method, tr_id))
+        if path == "/oauth2/tokenP":
+            return reply({"access_token": "PAPER-FIXTURE-TOKEN", "expires_in": 86400})
+        if tr_id == balance and refusals_left:
+            refusals_left -= 1
+            return reply({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500)
+        if tr_id == "VTTC0012U":
+            body = json.loads(request.body or b"{}")
+            assert request.method == "POST"
+            assert body["PDNO"] == ALPHA.symbol and body["ORD_DVSN"] == "01" and body["ORD_QTY"] == "300"
+            open_orders.append({
+                "ord_dt": "20261224", "ord_tmd": "090000", "odno": "0000000001", "pdno": body["PDNO"],
+                "ord_qty": body["ORD_QTY"], "tot_ccld_qty": "0", "rmn_qty": body["ORD_QTY"],
+            })
+            return reply({"rt_cd": "0", "output": {"ODNO": "0000000001", "ORD_TMD": "090000"}})
+        assert request.method == "GET"
+        payload = {
+            balance: {"output1": [], "output2": [{"prvs_rcdl_excc_amt": "10000000"}]},
+            "VTTC8908R": {"output": {"nrcvb_buy_amt": "10000000"}},
+            "VTTC0081R": {"output1": open_orders},
+        }[tr_id]
+        return reply({"rt_cd": "0", **payload})
+
+    broker = KisPaperBroker(
+        app_key="TEST-PAPER-KEY", app_secret="TEST-PAPER-SECRET", account_number="00000000",
+        token_path=tmp_path / "token.json", order_journal_path=tmp_path / "broker-orders.json",
+        http=fake_http, clock=Clock(), monotonic=lambda: 0.0, sleep=waits.append, call_interval=timedelta(0),
+    )
+    risk = tmp_path / "risk.toml"
+    risk.write_text('max_position_weight = "0.5"\n', encoding="utf-8")
+    journal = OrderJournal(tmp_path / "journal")
+    runner = OrderRunner(broker=broker, gate=RiskGate(risk), journal=journal, cost_model=ZeroCostModel(), clock=Clock())
+    runner.adopt(prices=PRICES)
+    calls.clear()
+    refusals_left = refusals
+
+    result = runner.run_once(target=TARGET, prices=PRICES)
+
+    expected_status = RunStatus.DONE if refusals == 1 else RunStatus.BROKER_ERROR
+    expected_count = int(refusals == 1)
+    assert result.status is expected_status
+    balance_attempts = refusals + expected_count
+    assert calls[:balance_attempts] == [("GET", balance)] * balance_attempts
+    if not expected_count:
+        assert len(calls) == balance_attempts
+    assert waits == list(range(1, min(refusals, 3) + 1))
+    assert [tr_id for method, tr_id in calls if method == "POST"] == ["VTTC0012U"] * expected_count
+    assert [order.request.client_order_id for order in result.orders] == ["20261224-daily-001"] * expected_count
+    assert _types(journal).count("submitting") == expected_count
+    assert _types(journal).count("placed") == expected_count
+    finished = journal.records()[-1]
+    assert finished["type"] == "run_finished"
+    assert finished["status"] == expected_status.value and finished["placed"] == expected_count
+
+    call_count = len(calls)
+    assert runner.run_once(target=TARGET, prices=PRICES).status is RunStatus.ALREADY_RAN
+    assert len(calls) == call_count and journal.records()[-1] == finished
 
 
 def test_live_account_is_refused(setup) -> None:

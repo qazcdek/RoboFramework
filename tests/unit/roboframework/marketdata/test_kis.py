@@ -460,6 +460,21 @@ def test_rate_limit_gives_up_after_retries(
     assert len(fake.api_requests("FHKST03010100")) == 3
 
 
+def test_market_data_does_not_inherit_paper_account_retries(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, timer: Timer,
+) -> None:
+    """모의 주소의 시세 조회도 모의 계좌의 원장 제한 재시도를 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500)]
+    source = make_source(environment=KisEnvironment.PAPER, call_interval=timedelta(0), max_rate_limit_retries=3)
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert raised.value.code == "EGW00215"
+    assert len(fake.api_requests("FHKST03010100")) == 1 and timer.sleeps == []
+
+
 @pytest.mark.parametrize(
     ("response", "code"),
     [
