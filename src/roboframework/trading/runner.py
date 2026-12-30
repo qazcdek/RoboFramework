@@ -25,7 +25,7 @@ from roboframework.broker import (
     OrderStatus,
     OrderType,
 )
-from roboframework.market import AssetClass, Currency, Instrument, require_decimal
+from roboframework.market import AssetClass, Currency, Instrument, Market, require_decimal
 from roboframework.models import TargetWeights
 from roboframework.risk import AccountState, RiskDecision, RiskGate
 from roboframework.trading.adjust import AdjustedTrades, OrderAdjust, adjust_trades
@@ -43,6 +43,7 @@ from roboframework.trading.records import (
     encode_state,
 )
 from roboframework.trading.split import is_unsplittable, split_sells
+from roboframework.trading.targets import HoldingsReview
 
 if TYPE_CHECKING:
     from roboframework.trading.live_guard import LiveGuard
@@ -102,6 +103,7 @@ class RunResult:
     cash: CashCheck | None = None
     # 이번에 조회한 모의 원화 D+2 예수금의 미수 금액.
     unpaid: Decimal = _ZERO
+    review_holdings: frozenset[str] = frozenset()
 
 
 # 실전이면 스스로 잠그는 끝(EngineLive.md 7.3).
@@ -294,6 +296,7 @@ class OrderRunner:
         adjust: OrderAdjust | None = None,
         targets_sha256: str | None = None,
         recover_paper_snapshot: bool = False,
+        holdings_review: HoldingsReview | None = None,
     ) -> RunResult:
         """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
 
@@ -312,6 +315,12 @@ class OrderRunner:
             raise TypeError(f"dry_run must be bool, got {type(dry_run).__name__}")
         if adjust is not None and not isinstance(adjust, OrderAdjust):
             raise TypeError(f"adjust must be OrderAdjust, got {type(adjust).__name__}")
+        if holdings_review is not None:
+            if not isinstance(holdings_review, HoldingsReview):
+                raise TypeError("holdings_review must be HoldingsReview")
+            if self._account is not AccountMode.PAPER:
+                raise ValueError("holdings review is only supported for paper orders")
+            holdings_review.check_weights(target)
         if not isinstance(recover_paper_snapshot, bool):
             raise TypeError("recover_paper_snapshot must be bool")
         if recover_paper_snapshot and (
@@ -331,8 +340,11 @@ class OrderRunner:
         try:
             with self._journal.lock():
                 self._dry_run = dry_run
-                if recover_paper_snapshot:
-                    result = self._locked_run(target, checked, run_name, run_id, day, None, None, recovering=True)
+                if live is None:
+                    result = self._locked_run(
+                        target, checked, run_name, run_id, day, adjust, None,
+                        recovering=recover_paper_snapshot, holdings_review=holdings_review,
+                    )
                 else:
                     result = self._guarded_run(target, checked, run_name, run_id, day, adjust, live)
         except JournalLockedError as error:
@@ -349,11 +361,9 @@ class OrderRunner:
         run_id: str,
         day: date,
         adjust: OrderAdjust | None,
-        live: "_LiveRun | None",
+        live: "_LiveRun",
     ) -> RunResult:
         """회차를 돌고, 실전의 진짜 회차에 이상이 있었으면 스스로 잠근다. 시험 회차는 잠그지 않는다."""
-        if live is None:
-            return self._locked_run(target, prices, run_name, run_id, day, adjust, live)
         if self._dry_run:
             result = self._locked_run(target, prices, run_name, run_id, day, adjust, live)
             locked = live.guard.stop.refusal()
@@ -396,6 +406,7 @@ class OrderRunner:
         live: "_LiveRun | None",
         *,
         recovering: bool = False,
+        holdings_review: HoldingsReview | None = None,
     ) -> RunResult:
         try:
             view = self._journal.view()
@@ -448,7 +459,7 @@ class OrderRunner:
         if recovering:
             release["recovered"] = True
         self._write("run_started", run=run_id, day=day.isoformat(), **release)
-        progress = _Progress(run_id, live)
+        progress = _Progress(run_id, live, holdings_review)
         try:
             self._steps(progress, view, target, prices, run_name, day, adjust, recovering=recovering)
         except _Stop as stop:
@@ -667,6 +678,11 @@ class OrderRunner:
         if progress.unpaid > 0:
             cash[Currency.KRW] = progress.unpaid.copy_negate()
         try:
+            kept: frozenset[Instrument] = frozenset()
+            if progress.holdings_review is not None:
+                target, kept, progress.review_holdings = _protect_paper_holdings(
+                    target, holdings, progress.holdings_review,
+                )
             allocation = allocate(
                 target=target,
                 holdings=holdings,
@@ -674,6 +690,7 @@ class OrderRunner:
                 prices=prices,
                 cost_model=self._cost_model.on(day),
                 skip_threshold=self._skip_threshold,
+                kept=kept,
             )
         except (TypeError, ValueError) as error:
             raise _Stop(RunStatus.ALLOCATION_ERROR, f"allocation: {error}") from None
@@ -687,6 +704,7 @@ class OrderRunner:
             ],
             total_cost=str(allocation.total_cost),
             unpaid=str(allocation.unpaid),
+            **({"review_holdings": sorted(progress.review_holdings)} if progress.review_holdings else {}),
         )
         trades: Mapping[Instrument, int] = allocation.trades
         if adjust is not None:
@@ -757,6 +775,27 @@ class OrderRunner:
         progress.orders.append(order)
 
 
+def _protect_paper_holdings(
+    target: TargetWeights, holdings: Mapping[Instrument, int], review: HoldingsReview,
+) -> tuple[TargetWeights, frozenset[Instrument], frozenset[str]]:
+    """시세·보유 자료의 검토가 필요한 국내 주식은 주문으로 바꾸지 않는다."""
+    stocks = {
+        instrument.symbol: instrument for instrument, quantity in holdings.items()
+        if quantity > 0 and instrument.market is Market.KR and instrument.asset_class is AssetClass.STOCK
+    }
+    kept = frozenset(stocks[symbol] for symbol in (stocks.keys() - review.known) | (stocks.keys() & review.review))
+    departed = {
+        instrument: weight for instrument, weight in target.weights.items()
+        if weight > 0 and instrument.market is Market.KR and instrument.asset_class is AssetClass.STOCK
+        and instrument.symbol in review.known and instrument.symbol not in stocks
+    }
+    if departed:
+        cash = dict(target.cash)
+        cash[Currency.KRW] = cash.get(Currency.KRW, _ZERO) + sum(departed.values(), _ZERO)
+        target = replace(target, weights={i: weight for i, weight in target.weights.items() if i not in departed}, cash=cash)
+    return target, kept, frozenset(instrument.symbol for instrument in kept.union(departed))
+
+
 def record_transfer(journal: OrderJournal, amount: Decimal, *, at: datetime, note: str = "") -> None:
     """입출금을 잠금 안에서 transfer 줄로 남긴다. 증권사를 부르지 않는다.
 
@@ -794,8 +833,9 @@ class _LiveRun:
 
 
 class _Progress:
-    def __init__(self, run_id: str, live: _LiveRun | None) -> None:
+    def __init__(self, run_id: str, live: _LiveRun | None, holdings_review: HoldingsReview | None) -> None:
         self.live = live
+        self.holdings_review = holdings_review
         self.run_id = run_id
         self.status = RunStatus.DONE
         self.message = ""
@@ -809,6 +849,7 @@ class _Progress:
         self.stopped: str | None = None
         self.cash: CashCheck | None = None
         self.unpaid = _ZERO
+        self.review_holdings: frozenset[str] = frozenset()
 
     def result(self) -> RunResult:
         return RunResult(
@@ -825,4 +866,5 @@ class _Progress:
             stopped=self.stopped,
             cash=self.cash,
             unpaid=self.unpaid,
+            review_holdings=self.review_holdings,
         )

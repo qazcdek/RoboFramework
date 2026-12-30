@@ -4,21 +4,24 @@
 """
 
 import json
+import stat
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from roboframework.broker import CashBalance
+from roboframework.broker import AccountMode, CashBalance
 from roboframework.experiments.targets import TargetsBook, _weights
 from roboframework.market import AssetClass, Bar, BarInterval, Currency, Instrument, Market
 from roboframework.models import TargetWeights
+from roboframework.services.trading import _copy_targets
 from roboframework.storage import RawDailyBarStore
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.cli import main
+from roboframework.trading.paper_holdings import PAPER_HOLDINGS_DIR_ENV, PAPER_HOLDINGS_FILE, read_paper_holdings
 from roboframework.trading.prices import StalePricesError, read_market
-from roboframework.trading.targets import SUM_TOLERANCE, TargetsError, load_targets
+from roboframework.trading.targets import SUM_TOLERANCE, TargetsError, load_target_file, load_targets
 
 NOW = datetime(2026, 12, 24, 0, 0, tzinfo=UTC)
 DAY = date(2026, 12, 23)
@@ -136,6 +139,93 @@ def test_account_paths(tmp_path: Path) -> None:
         AccountPaths(Path("relative"))
 
 
+def test_paper_holdings_publishes_only_codes_and_read_time(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """보유 조회를 한 번 하고 국내 주식 코드와 시각만 쓴다. 주문이나 장부는 건드리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    shared = tmp_path / "holdings"
+    shared.mkdir()
+    output = shared / PAPER_HOLDINGS_FILE
+    world["env"][PAPER_HOLDINGS_DIR_ENV] = str(shared)
+    broker = world["broker"]
+    broker.positions = {BETA: Decimal(2), FUND: Decimal(7), ALPHA: Decimal(1)}
+    positions = broker.get_positions
+    calls: list[str] = []
+
+    def read_positions():
+        calls.append("positions")
+        return positions()
+
+    monkeypatch.setattr(broker, "get_positions", read_positions)
+    assert world["run"]("paper-holdings", "--output", str(output)) == 0
+    assert calls == ["positions"] and broker.placed == []
+    assert not world["paths"].journal_file.exists()
+    assert not world["paths"].lock_file.exists()
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    snapshot = read_paper_holdings(output)
+    assert snapshot is not None and snapshot.as_of == NOW and snapshot.stocks == (ALPHA.symbol, BETA.symbol)
+    assert json.loads(output.read_text()) == {
+        "version": 1, "account": "paper", "as_of": NOW.isoformat(), "stocks": [ALPHA.symbol, BETA.symbol],
+    }
+
+
+@pytest.mark.parametrize("wrong", ["output", "environment", "folder", "broker"])
+def test_paper_holdings_refuses_a_wrong_destination_or_account(
+    world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str,
+) -> None:
+    """틀린 계좌 또는 전용 폴더 밖의 파일을 받으면 계좌를 조회하거나 보유 파일을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    shared = tmp_path / "holdings"
+    shared.mkdir()
+    output = shared / PAPER_HOLDINGS_FILE
+    world["env"][PAPER_HOLDINGS_DIR_ENV] = str(shared)
+    path = output
+    if wrong == "output":
+        path = tmp_path / PAPER_HOLDINGS_FILE
+    elif wrong == "environment":
+        world["env"]["ROBOFRAMEWORK_ACCOUNT"] = "live"
+    elif wrong == "folder":
+        world["paths"].folder.mkdir()
+        world["paths"].account_file.symlink_to(tmp_path / "missing-account")
+    else:
+        world["broker"].account_mode = AccountMode.LIVE
+    monkeypatch.setattr(world["broker"], "get_positions", lambda: pytest.fail("must not query holdings"))
+
+    assert world["run"]("paper-holdings", "--output", str(path)) == (2 if wrong == "output" else 1)
+    assert not output.exists() and not world["paths"].journal_file.exists()
+
+
+def test_read_paper_holdings_rejects_bad_records_and_links(tmp_path: Path) -> None:
+    """파일 없음, 확인된 빈 보유, 틀린 파일을 가린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    output = tmp_path / PAPER_HOLDINGS_FILE
+    assert read_paper_holdings(output) is None
+    valid = {"version": 1, "account": "paper", "as_of": NOW.isoformat(), "stocks": []}
+    output.write_text(json.dumps(valid))
+    snapshot = read_paper_holdings(output)
+    assert snapshot is not None and snapshot.stocks == ()
+    for invalid in ({"version": True}, {"account": "live"}, {"as_of": "2026-12-24T09:00:00"},
+                    {"stocks": [ALPHA.symbol, ALPHA.symbol]}, {"stocks": [BETA.symbol, ALPHA.symbol]},
+                    {"stocks": ["not a code"]}, {"quantity": "5"}):
+        output.write_text(json.dumps(valid | invalid))
+        with pytest.raises(ValueError):
+            read_paper_holdings(output)
+    output.write_text(json.dumps(valid).replace('"version": 1', '"version": 0, "version": 1'))
+    with pytest.raises(ValueError):
+        read_paper_holdings(output)
+    output.unlink()
+    redirected = tmp_path / "other-file"
+    redirected.write_text(json.dumps(valid))
+    output.symlink_to(redirected)
+    with pytest.raises(OSError):
+        read_paper_holdings(output)
+
+
 def test_read_market(tmp_path: Path) -> None:
     """마지막 원주가 종가와 주식·ETF를 읽고, 모르는 코드는 주식으로 본다. 오래되거나 없으면 멈춘다.
 
@@ -162,7 +252,8 @@ def test_read_market(tmp_path: Path) -> None:
     ("document", "match"),
     [
         (_daily([], "1", format="roboframework.other"), "format"),
-        (_daily([], "1", format_version=2), "format"),
+        (_daily([], "1", format_version=3), "format"),
+        (_daily([], "1", format_version=2), "paper account"),
         (_daily([], "1", format_version=True), "format"),
         ({"as_of": "2026-12-24T08:00:00+09:00", "weights": {"000001": "0.3"}, "cash": {"KRW": "0.7"}}, "format"),
         (_daily([], "1", day="2026-12-23"), "not for 2026-12-24"),
@@ -196,6 +287,81 @@ def test_bad_targets(tmp_path: Path, document: dict, match: str) -> None:
     path.write_text("{oops", encoding="utf-8")
     with pytest.raises(TargetsError):
         load_targets(path, market, day=ORDER_DAY)
+
+
+@pytest.mark.parametrize("changes", [
+    {"account": "live"},
+    {"format_version": 1},
+    {"holdings_review": None},
+    {"holdings_review": {"known": ["000002"], "review": ["000001"]}},
+    {"holdings_review": {"known": ["000002", "000002"], "review": []}},
+    {"holdings_review": {"known": ["000002"], "review": ["000002", "000002"]}},
+    {"holdings_review": {"known": ["00002"], "review": []}},
+    {"holdings_review": {"known": ["000001"], "review": ["000001"]}},
+])
+def test_bad_holdings_review_targets_are_refused_before_order(world, changes: dict) -> None:
+    """검토 계약이 깨지거나 검토 종목의 목표 비중이 있으면 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    assert world["run"]("adopt") == 0
+    document = _daily(
+        [_weight("000001", "0.3")], "0.7", format_version=2, account="paper",
+        holdings_review={"known": ["000002"], "review": []},
+    ) | changes
+    path = world["targets"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    market = read_market(world["data"], ORDER_DAY)
+    with pytest.raises(TargetsError):
+        load_target_file(path, market, day=ORDER_DAY)
+    before = world["paths"].journal_file.read_bytes()
+    assert world["run"]("run", "--targets", str(path)) == 2
+    assert world["broker"].placed == [] and world["paths"].journal_file.read_bytes() == before
+
+
+@pytest.mark.parametrize(("known", "review", "sell", "buy", "protected"), [
+    (["000002"], ["000002"], False, True, ["000002"]),
+    ([], [], False, True, ["000002"]),
+    (["000002"], [], True, True, []),
+    (["000001", "000002"], ["000002"], False, False, ["000001", "000002"]),
+])
+def test_paper_review_is_used_in_preview_and_order(world, tmp_path, known, review, sell, buy, protected) -> None:
+    """같은 사본에서 누락, 새 보유, 명시한 비중 0과 이미 판 종목을 구별한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    assert world["run"]("adopt") == 0
+    rows = [_weight("000001", "0.3")]
+    if sell:
+        rows.append(_weight("000002", "0"))
+    path = world["targets"]
+    path.write_text(json.dumps(_daily(
+        rows, "0.7", format_version=2, account="paper", holdings_review={"known": known, "review": review},
+    )), encoding="utf-8")
+    with pytest.raises(TargetsError, match="full target file"):
+        load_targets(path, read_market(world["data"], ORDER_DAY), day=ORDER_DAY)
+
+    copy = tmp_path / "approved-target.json"
+    digest = _copy_targets(path, copy)
+    assert digest is not None and load_target_file(copy, read_market(world["data"], ORDER_DAY), day=ORDER_DAY).sha256 == digest
+    path.write_text("{}", encoding="utf-8")
+    output = tmp_path / "preview.json"
+    args = ("run", "--targets", str(copy))
+    before = world["paths"].journal_file.read_bytes()
+    assert world["run"](*args, "--dry-run", "--preview-out", str(output)) == 0
+    assert world["broker"].placed == [] and world["paths"].journal_file.read_bytes() == before
+    preview = json.loads(output.read_text(encoding="utf-8"))
+    assert preview.get("review_holdings", []) == protected
+    assert preview["unfilled"] == []
+    expected = ([("000002", "sell", 100)] if sell else []) + ([("000001", "buy", 300)] if buy else [])
+    assert [(row["symbol"], row["side"], int(row["quantity"])) for row in preview["orders"]] == expected
+
+    assert world["run"](*args) == 0
+    assert [(request.instrument.symbol, request.side.value, int(request.quantity))
+            for request in world["broker"].placed] == expected
+    journal = [json.loads(line) for line in world["paths"].journal_file.read_text(encoding="utf-8").splitlines()]
+    (allocation,) = (row for row in journal if row["type"] == "allocation")
+    assert allocation.get("review_holdings", []) == protected
 
 
 def test_targets_read_daily_targets_file(tmp_path: Path) -> None:

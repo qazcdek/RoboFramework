@@ -437,6 +437,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 - 프로세스 죽이기는 `docker compose exec`로 컨테이너 안에서 init(PID 1)의 자식인 서비스 프로세스에 `kill -KILL`을 보낸다. `docker kill`은 사용자가 멈춘 것으로 다루어질 수 있어, 프로세스가 스스로 죽는 경우를 흉내 내지 못한다.
 - **실전 연습의 상자**(13.16)는 [test_practice_box](../../../tests/integration/test_practice_box.py)가 지어낸 시세, 목표, 받아들인 계좌로 본다. 막을 하나씩 꺼도 다음 막이 멈추고 그때마다 가짜 증권사의 장부가 비었는지, 같은 디스크의 폴더를 붙인 것을 아는지, 줄 넷이 돌아 `practice judge`의 코드가 읽는지 본다. 늦은 승인과 모르는 체결은 [test_each_repaired_row_passes_with_fake_services](../../../tests/integration/test_practice_box.py#test_each_repaired_row_passes_with_fake_services)에서 새 상자 하나씩으로 따로 확인한다. `RF_IT_FAKETIME`이 있어야 돌고, 줄 넷은 6분쯤 걸린다.
 - **실전 매매 서비스의 구성**(13.15.1)은 [test_live_trading](../../../tests/integration/test_live_trading.py)이 지어낸 폴더와 키로 본다. 이미지를 만들지 않고 시험용 이미지에 지금 코드를 붙인다. 밖으로 나가는 길이 없는 네트워크와 무작위 이름([Live](../../../tests/integration/test_live_trading.py#Live))만 쓰고, 시험마다 컨테이너, 네트워크, 볼륨이 남지 않았는지 본다.
+  - **배포 후보 자체**는 [동일 이미지 시험](../../../tests/integration/test_live_trading.py#test_trading_candidate_in_both_account_modes)으로 본다. 이미지 ID와 OCI 소스 리비전을 주면 네트워크를 끄고 그 이미지에 설치된 코드로 모의·실전 매매를 각각 띄운다. 호스트 소스를 붙이거나 주문 잠금을 풀지 않는다. 두 값 중 하나가 빠지거나 이미지가 없고, 실제 ID나 리비전이 다르면 실패한다. 실행 방법은 [13.15.3](#13153-모의-검증-이미지의-실전-반영-준비)에 있다.
   - 빈 변수마다 `config`가 실패함, 두 컨테이너가 `healthy`가 되고 정한 곳에만 쓰며 `0`으로 멈춤, 틀린 자리마다 `2`와 할 일.
   - 가짜 시계(13.15.2)의 하루: 가리키는 것이 없을 때, 스위치가 꺼졌을 때, 켜졌어도 허가가 없을 때 정한 글을 남기고 주문 없이 저녁까지 간다. `RF_IT_FAKETIME`이 없으면 건너뛴다.
 - **AI가 쓴 계산 코드로 열 만들기**([에이전트 설계 19.7](EngineAgents.md#197-합격한-부품으로-실제-계산하기))는 [test_tool_column](../../../tests/integration/test_tool_column.py)이 만들어 둔 샌드박스 이미지로 본다. 이미지를 만들지 않고, 없으면 건너뛴다. 시세는 [make_market](../../../tests/integration/test_tool_column.py#make_market)이 지어내고, 폴더와 시험의 컨테이너 앞말은 [Bench](../../../tests/integration/test_tool_column.py#Bench)가 맡는다. 나쁜 부품은 시험 안의 글로만 있고 상자 밖이면 첫 줄에서 멈춘다.
@@ -1482,7 +1483,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 ### 13.7 목표 서비스
 
-목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키와 위험 관리, 계좌의 내용, 텔레그램을 모른다. 정하면 계좌의 이름만 안다(13.7.6).
+목표 서비스는 거래일마다 07:30에 그날의 목표 파일을 만들어 목표 폴더에 두고, 결과를 결과 파일에 적는다. [TargetsLoop](../../../src/roboframework/services/targets.py#TargetsLoop)가 길어야 30초마다 시계를 본다. 키, 위험 관리, 계좌 장부, 텔레그램은 붙이지 않는다. 정하면 계좌의 이름을 알고(13.7.6), 모의 보유 분석을 켜면 별도 종목 코드 파일만 읽는다(13.7.7).
 
 [TargetsServiceSettings](../../../src/roboframework/services/targets.py#TargetsServiceSettings)`.from_env(environ)`가 읽는다. 틀리면 변수 이름을 담은 `ValueError`이고 `run targets`는 `2`로 끝난다.
 
@@ -1686,6 +1687,16 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
   - `current.json`이 아직 없어도 뜬다. 그날은 `no_policy`로 실패하고 까닭을 결과 파일에 적는다.
   - 목표 파일의 `pointer.kind`(`policy`, `rule`, `cash`)가 없거나, 현금이라면서 종목이 있거나, 현금이 아닌데 1층이 없으면 `failed`다.
 - **`live`인 매매 서비스가 뜨기 앞에 보는 것**은 13.15.1에 있다. 걸리면 까닭을 로그에 남기고 `2`로 끝난다. 알림을 두는 고리보다 앞이라 **텔레그램으로는 알리지 않는다.** 아침에 승인 요청이 오지 않으면 `docker compose … ps`의 `Restarting`과 로그를 본다.
+
+#### 13.7.7 모의 보유 종목의 분석 자료
+
+모의 전용 [덧붙임 구성](../../../deploy/compose.trading.paper-holdings.yaml)으로 보유 분석을 켜면 매매 서비스가 장 마감 체결 적기 뒤 모의 계좌를 한 번 읽어 국내 주식의 종목 코드와 조회 시각만 담은 `paper_holdings.json`을 `<모의 계좌 폴더>/service/paper-holdings`에 바꿔 넣는다. 도입할 때 진짜 하위 폴더를 미리 만들고 매매 서비스의 사용자에게 읽기와 쓰기를 준다. 해당 경로가 다른 폴더나 링크를 가리키지 않는지 확인한다. 실제 장부, 키, 보유 수량, 평가액은 목표 서비스와 공유하지 않는다. 조회·저장에 실패한 보유 자료는 그날의 정산 결과와 별도로 기록한다.
+
+덧붙임 구성의 두 서비스는 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`에 컨테이너 안 경로를 받는다. 목표 서비스는 `<모의 계좌 폴더>/service/paper-holdings`만 읽기 전용으로 붙이고 `--paper-holdings-file`에 이 파일을 준다. 자료를 비교하는 시각은 목표의 기준 종가일이다. 기준 종가일 모의 조회를 읽을 수 없으면 분석에 사유를 남기고 평소대로 목표를 만든다. 같은 날의 기존 목표는 그대로 쓰며 그 파일을 다시 만들지 않는다. [보유 종목 추가 예측](Experiments.md#567-모의-보유-종목의-추가-예측)
+
+`ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY=on`을 모의 목표 서비스에 따로 주면 `--apply-paper-holdings`를 더해 판 2의 주문 목표를 만든다. 기본값은 `off`다. 전용 보유 폴더와 유효한 3층 설정이 필요하고 기존 승인 사본은 보존한다. 새 판을 쓸 때는 매매 서비스가 판 2를 읽을 수 있는지 먼저 확인하고, 장 마감 보유 파일을 기준 종가일에 확보한 뒤 다음 회차에 적용한다. 읽을 수 있는 보유 파일이 없으면 그날 새 목표를 만들지 않는다.
+
+[보유 자료 모듈](../../../src/roboframework/trading/paper_holdings.py)은 [조회 시각과 종목 코드](../../../src/roboframework/trading/paper_holdings.py#PaperHoldings), [파일 위치 설정](../../../src/roboframework/trading/paper_holdings.py#paper_holdings_path), [저장](../../../src/roboframework/trading/paper_holdings.py#publish_paper_holdings), [읽기](../../../src/roboframework/trading/paper_holdings.py#read_paper_holdings)를 맡는다. [증권사 응답 시험](../../../tests/unit/roboframework/broker/test_kis.py#test_paper_export_requires_explicit_empty_positions)은 온전한 빈 보유 목록과 응답 누락을 가른다. [명령 시험](../../../tests/unit/roboframework/trading/test_cli.py)은 보유 코드와 조회 시각만 저장하는지, 다른 계좌·경로를 거부하는지, 잘못된 파일이나 링크를 읽지 않는지 본다.
 
 ### 13.8 투자 이력 올리기
 
@@ -2008,6 +2019,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **문제인 것**: 같은 곳, 한쪽이 다른 쪽의 안, 링크를 따라가면 같은 곳, 이름만 다른 같은 파일(하드 링크), 같은 폴더를 다른 자리에 붙인 것(bind mount, `/proc/self/mountinfo`로 봄), 실전의 자리 자신이나 그 안에 링크, 하드 링크, 다른 곳을 붙인 자리가 있는 것, 모의의 폴더와 함께 쓰는 폴더 안에서 실전의 자리로 이어진 링크나 붙인 자리, 두 구성의 이름이 같거나 실전의 이름이 우리의 다른 구성이나 실전 구성 파일의 이름과 맞지 않는 것.
 - **자격의 폴더**: 실전 매매 컨테이너에 통째로 붙는 여섯(13.15.1)이 데이터 폴더와 같거나 그것을 품으면 문제다. 데이터 폴더 안에 있는 것은 괜찮다.
 - **연습의 것**(13.16): 실전의 설정에 `LD_PRELOAD`, `SSL_CERT_…`, `FAKETIME…`, `ROBOFRAMEWORK_PRACTICE_…`가 있거나, 여기서 읽는 값이 `/practice`나 그 안이면 문제다.
+- **모의 보유 분석**(13.7.7)의 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`는 모의 컨테이너 안에서만 쓰는 경로다. 모의의 호스트 경로는 이미 검사하는 모의 계좌 폴더에서 정해진다. 실전의 보유 폴더 설정과 `ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY`를 켠 설정은 문제로 처리한다.
 - **그 밖의 문제**: 실전의 것이 빠졌거나, 없거나, 상대 경로이거나, 종류가 다르거나, 주인이 다르거나, 권한이 느슨한 것(폴더와 한도 파일은 남이 쓸 수 있음, 키 저장 파일과 열쇠 파일은 남이 읽을 수 있음). 실전의 자리의 부모 폴더 가운데 남이 바꿀 수 있는 것(주인이 이 사용자나 root가 아니거나, 남이 쓸 수 있고 sticky가 아님). 부모를 바꾸면 폴더를 통째로 갈아 끼울 수 있기 때문이다. `ROBOFRAMEWORK_ACCOUNT`가 실전은 `live`, 모의는 비었거나 `paper`가 아닌 것. 이름이 `KIS_LIVE_ORDER_`로 시작하는 변수가 있는 것. 모의의 설정에 적은 실전의 자리(13.13.1의 셋, 봇이 보는 14.9의 둘)가 실전의 설정과 다른 곳인 것. 두 환경 변수 파일이 같은 파일인 것.
 - **겹쳐도 되는 것 둘**: 실전 목표의 사본(`ROBOFRAMEWORK_LIVE_TARGETS_DIR`)은 실전 계좌 폴더의 `service/targets`여야 하고, 가리키는 파일의 폴더는 다시 학습 폴더(`ROBOFRAMEWORK_RETRAIN_DIR`)의 `live-account`([실전 절차 설계 4.1](EngineLive.md#41-정한-것), S77)여야 하고 그 안에 있어도 된다. 다시 학습 폴더의 `live`나 `work`, 다른 곳은 문제다. 두 설정 어디에도 다시 학습 폴더가 없으면 모름이다.
 - 모의 폴더의 느슨한 권한은 `알림`으로만 말하고 답을 바꾸지 않는다. 도는 모의 계좌의 폴더를 이 명령 때문에 고치게 하지 않는다.
@@ -2130,7 +2142,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
    ```
 
    첫 줄이 보이는 것이 지금 준 구성이다. `bot`에는 그것을 **모두 같은 차례로** 주고 마지막 하나만 더한다(위의 셋은 2026-12-27에 도는 것). 하나를 빠뜨리면 봇이 그 설정을 잃는다. 1분 뒤 `<실전 텔레그램 폴더>/bot_watch.json`이 있는지 보고, `docker ps`에서 매매와 목표의 뜬 때가 그대로인지 본다. 이 뒤로 모의를 새 이미지로 올릴 때(`up --build`)는 `live-telegram`까지 넷을 모두 준다. 그때 봇도 `:local`로 돌아온다. 되돌리려면 `ROBOFRAMEWORK_COLLECTION_IMAGE` 없이, 앞의 셋만 주고 같은 `up`을 한다.
-4. 실전의 이미지를 만들고 매매만 띄운다. 아래의 `config`가 먼저 통과해야 한다.
+4. 첫 설치에서 실전의 이미지를 만들고 매매만 띄운다. 아래의 `config`가 먼저 통과해야 한다. 모의에서 검증한 이미지를 반영할 때는 [13.15.3](#13153-모의-검증-이미지의-실전-반영-준비)의 같은 이미지를 쓴다.
 
    ```sh
    live="docker compose -p roboframework-trading-live --env-file <실전 파일> -f deploy/compose.trading-live.yaml"
@@ -2168,6 +2180,26 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **파일의 시각을 지금과 견주는 코드**는 연습에서 어긋난다. 서비스에서는 [halt_watch](../../../src/roboframework/services/halt_watch.py)가 때를 적지 않은 정지 파일(사람이 직접 만든 것)의 시각을 읽는 한 곳이다. 연습에서 그런 정지의 글에 적힌 때는 믿지 않는다. 다른 곳은 mtime이 바뀌었는지만 본다.
 - 앞으로 달릴 때 고리 하나(30초까지)를 건너뛰어 옮기면 그 사이의 일은 한꺼번에 온다. 07:30, 08:00, 09:00, 18:10의 조금 앞으로 옮기고 기다린다.
 - **띄울 이미지와 구성에는 넣지 않는다.** 시험([test_live_trading](../../../tests/integration/test_live_trading.py))이 `RF_IT_FAKETIME`이 가리키는 파일을 덧붙임 구성으로만 붙인다. 정하지 않으면 그 시험을 건너뛴다.
+
+#### 13.15.3 모의 검증 이미지의 실전 반영 준비
+
+모의 매매를 고칠 때 해당 태스크의 검증 기록에 실전에서도 달라져야 할 동작과 모의에만 머무는 동작을 적는다. 주문 전 읽기, 체결과 장부 처리처럼 양쪽에 필요한 동작은 해당 회귀 시험을 모의와 가짜 실전 연결에서 각각 확인한다. 이력 업로드, 모의 보유 파일, 모의 승인·복구와 같이 계좌별 설정이 다른 기능은 어느 쪽에서 쓰는지 적는다. 실전에서 필요한 동작이 모의 코드에만 들어 있다면 실전 쪽 구현과 시험을 할 일로 남긴다.
+
+1. GitHub 검사를 통과한 정확한 소스에서 서비스별 이미지를 한 번 만든다. `org.opencontainers.image.revision`에 전체 Git 커밋을 붙이고, 협업 기록에 서비스 이름·전체 이미지 ID·소스 커밋을 남긴다. 모의에서 검증한 공통 변경에는 재빌드 없이 같은 이미지 ID를 실전 후보로 쓴다. 모의가 쓰는 환경 파일, 키, 계좌 장부와 목표 파일은 실전 구성과 분리한다.
+2. 영향받는 기능의 모의 결과와 가짜 실전 회귀 결과를 마일스톤 PR의 검증에 남긴다. 매매 이미지는 아래 명령으로 설치된 후보 자체를 모의와 실전 전용 Compose에서 각각 확인한다. 가짜 폴더만 연결한 `network_mode: none`에서 `trading`만 띄운다. 컨테이너가 요청한 이미지 ID로 정상 시작하고 코드 잠금이 매수·매도·취소를 통신 전에 거절하는지 확인한다. 끝난 임시 프로젝트는 지운다. 이 검사는 기능별 회귀 시험과 함께 쓴다.
+
+   ```sh
+   ROBOFRAMEWORK_DOCKER_TESTS=1 \
+     RF_TRADING_CANDIDATE_IMAGE_ID=<sha256:로-시작하는-전체-이미지-ID> \
+     RF_TRADING_CANDIDATE_REVISION=<전체-Git-커밋> \
+     uv run pytest -q tests/integration/test_live_trading.py -k test_trading_candidate_in_both_account_modes
+   ```
+
+   모의와 실전 두 건이 모두 통과해야 후보가 된다. 후보 환경 변수 두 개가 모두 없으면 일반 통합 시험에서 이 두 건을 건너뛴다.
+
+3. 운영 반영을 요청할 때 같은 이미지 ID, 적용할 서비스, 모의·실전 시험 결과, 적용할 수 있는 장 마감 뒤 시각과 이전 이미지 ID를 한 번에 제시한다. 실전 매매를 처음 띄우거나 가동 서비스를 교체할 때 모두 [13.15.1](#13151-띄우기와-끄기)의 사용자 승인과 계좌·정지 경로 확인을 따른다. 이미 떠 있는 서비스는 승인받은 서비스만 `--no-deps --no-build --pull never`로 교체한다. 교체 직전 이미지 ID와 저장한 설정을 다시 확인하고, 교체 뒤 정상 상태와 이미지 ID, 정지 경로 및 다른 서비스 보존을 확인한다. 실패하면 이전 이미지로 해당 서비스만 되돌린다.
+
+이미지 검증은 운영 배포나 실전 주문의 승인과 별개다. 실제 주문 경로가 바뀌면 [실전 허가의 버전](EngineLive.md#32-허가-파일)에 따라 `LIVE_RELEASE`와 기존 허가의 영향을 확인한다. 주문 잠금, 승인된 목표, 모델·운용 정책과 계좌 설정을 바꾸는 일은 이미지 반영과 각각 구분한다.
 
 ### 13.16 실전 연습의 상자
 

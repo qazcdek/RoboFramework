@@ -22,6 +22,7 @@ from roboframework.risk.emergency import halt_state, read_halt_note
 from roboframework.trading.journal import JOURNAL_FILE_NAME, JournalError, view_records
 from roboframework.trading.prices import StalePricesError, read_market
 from roboframework.trading.records import decode_instrument, decode_snapshot
+from roboframework.trading.targets import TargetsError, validate_target_header
 
 _SEOUL = ZoneInfo("Asia/Seoul")
 _ZERO = Decimal(0)
@@ -215,9 +216,8 @@ def targets_latest(
     name = files[-1]
     try:
         document = json.loads((targets_dir / name).read_text(encoding="utf-8"))  # type: ignore[operator]
-        if document.get("format") != "roboframework.daily-targets" or document.get("format_version") != 1:
-            raise BrokenData(f"{name} is not roboframework.daily-targets version 1")
-        if account is not None and document.get("account") != account.value:
+        mode, _ = validate_target_header(document)
+        if account is not None and mode is not account:
             raise BrokenData(f"{name} belongs to another account")
         target = document["target"]
         weights = [
@@ -254,6 +254,8 @@ def targets_latest(
         }
     except BrokenData as error:
         return {**empty_targets(), "status": "broken", "problem": str(error)}
+    except TargetsError:
+        return {**empty_targets(), "status": "broken", "problem": f"{name} is not a valid roboframework.daily-targets file"}
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError, ArithmeticError,
             AttributeError, RecursionError) as error:
         return {**empty_targets(), "status": "broken", "problem": f"{name} cannot be read: {type(error).__name__}"}

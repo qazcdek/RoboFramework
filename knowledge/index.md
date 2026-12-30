@@ -46,6 +46,7 @@
 | [팀 규칙](procedural/TeamRule.md) | 리드·작업자·평가자 팀을 켰을 때의 구성, 범위, 보고·평가 형식, 수락과 반려, 커밋 |
 | [커밋 규칙](procedural/CommitRule.md) | 작업 ID 기준 커밋 단위·시점·메시지 형식, `commit-msg` hook |
 | [PR 규칙](procedural/PullRequestRule.md) | 쌓는 작업 브랜치, 커밋 후 push, PR 제목·본문, 번호 순서 merge commit, CI |
+| [전체 검사 규칙](procedural/CheckRule.md) | 전체 검사를 돌리는 때와 관련 시험만 돌리는 때 |
 | [협업 규칙](procedural/CollaborationRule.md) | 두 사람이 함께 개발할 때의 업무 분담, 고치는 곳, 브랜치와 PR, 번호 붙이기, 나누지 않는 것, 시작하는 방법 |
 
 ### 상세 설계

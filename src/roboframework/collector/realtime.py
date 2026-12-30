@@ -957,17 +957,17 @@ class RealtimeQuoteCollector:
             return
         if self._day is None or item.at.astimezone(_MARKET.timezone).date() != self._day:
             self._dropped += 1
-            self._watch(environment, event)
+            self._watch(environment, event, received)
             return
         self._buffer.append(item)
-        self._watch(environment, event)
+        self._watch(environment, event, received)
 
-    def _watch(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
+    def _watch(self, environment: KisEnvironment, event: RealtimeEvent, received_at: datetime) -> None:
         """감시기에 넘긴다. 감시기의 실패는 받기와 저장을 멈추지 않는다."""
         if self._watcher is None:
             return
         try:
-            self._watcher.listen(environment, event)
+            self._watcher.listen(environment, event, received_at=received_at)
         except Exception as error:
             _LOG.error("intraday watcher failed on an event: %r", error)
             self._watch_errors += 1

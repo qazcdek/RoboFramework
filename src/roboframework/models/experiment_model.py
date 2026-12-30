@@ -174,11 +174,13 @@ def compute_experiment_features(
     rates: Mapping[date, Decimal] | None = None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
     tool_columns: Mapping[str, ToolColumn] | None = None,
+    held_by_day: Mapping[date, Collection[Instrument]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """실험의 종목군과 통계량. 매매할 수 있는 실험이면 무위험 수익률도 넣는다.
 
     지수 종가를 쓰는 통계량이 있으면 indexes에 그 지수의 날짜별 종가가 있어야 한다. 격리에서 계산한 열을
     쓰는 실험이면 tool_columns에 그 열이 있어야 한다.
+    held_by_day를 주면 그날의 입력을 갖춘 보유 주식을 기본 종목군에 더한다.
 
     @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
     """
@@ -192,6 +194,7 @@ def compute_experiment_features(
         rates if experiment.is_tradable else None,
         indexes,
         tool_columns,
+        held_by_day=held_by_day,
     )
 
 
@@ -379,6 +382,8 @@ def _compute(
     rates: Mapping[date, Decimal] | None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
     tool_columns: Mapping[str, ToolColumn] | None = None,
+    *,
+    held_by_day: Mapping[date, Collection[Instrument]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     return compute_selected_features(
         trading_days,
@@ -390,6 +395,7 @@ def _compute(
         rates=rates,
         indexes=indexes,
         tool_columns=tool_columns,
+        held_by_day=held_by_day,
     )
 
 

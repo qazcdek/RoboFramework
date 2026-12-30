@@ -106,6 +106,7 @@ class FakeCommands:
         # 장 마감 뒤의 체결 적기와 올리기가 차례로 낼 결과. 마지막 것을 되풀이한다.
         self.fills = [CommandResult(0, "fills of the day: 1 written, 0 unchanged, 0 issues\n", "")]
         self.syncs = [CommandResult(0, "trading_runs: added 1, already there 0\n", "")]
+        self.holdings = CommandResult(0, "", "")
         self.sync_error: Exception | None = None
         # 회원 로그인 확인(13.9)의 결과.
         self.session = CommandResult(0, '{"status": "ok"}', "")
@@ -124,6 +125,10 @@ class FakeCommands:
         if args[0] == "check-session":
             assert interruptible and list(args) == ["check-session", "--json"]
             return self.session
+        if args[0] == "paper-holdings":
+            assert interruptible and self.settings.paper_holdings_file is not None
+            assert tuple(args) == ("paper-holdings", "--output", str(self.settings.paper_holdings_file))
+            return self.holdings
         if args[0] in ("fills", "sync"):
             assert interruptible
             if args[0] == "sync" and self.sync_error is not None:
@@ -172,6 +177,7 @@ class World:
         holidays: object = None,
         mode: str | None = "paper",
         alias: str | None = None,
+        paper_holdings_file: Path | None = None,
     ) -> None:
         folders = {}
         for name in ("trading", "data", "journal", "targets", "telegram"):
@@ -200,6 +206,7 @@ class World:
             holidays_file=holiday_file,
             approval_days=approval_days,
             sync_alias=alias,
+            paper_holdings_file=paper_holdings_file,
         )
         self.now = kst(DAY, 7)
         self.commands = FakeCommands(self.settings, lambda: self.now)
@@ -2207,6 +2214,53 @@ def test_after_close_retries_after_a_network_failure(tmp_path: Path) -> None:
     assert _after_close_calls(world)[2:] == [("sync", "--alias", "모의1")]
     assert world.days.read(DAY).after_close["status"] == "done"
     assert world.texts() == notices
+
+
+@pytest.mark.parametrize("export_code", [0, 1, None])
+def test_after_close_publishes_paper_holdings_once_without_blocking_sync(tmp_path: Path, export_code: int | None) -> None:
+    """체결이 끝난 뒤 한 번 보유를 맡기고, 보유의 실패와 이력의 재시도를 따로 기록한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    output = tmp_path / "holdings" / "paper_holdings.json"
+    world = World(tmp_path, approval_days=0, alias="모의1", paper_holdings_file=output)
+    world.commands.holdings = CommandResult(export_code, "", "")
+    world.commands.syncs = [NETWORK_DOWN, world.commands.syncs[0]]
+    _ordered_day(world)
+    world.at(kst(DAY, 15, 59))
+    assert "paper-holdings" not in world.commands.names()
+
+    start = len(world.commands.calls)
+    world.at(kst(DAY, 16))
+    assert world.commands.names()[start:] == ["fills", "paper-holdings", "check-session", "sync"]
+    step = world.days.read(DAY).after_close
+    status = "done" if export_code == 0 else "failed"
+    assert step["holdings"] == status and step["status"] == "pending"
+
+    world.at(kst(DAY, 16, 30))
+    assert world.commands.names()[start:] == ["fills", "paper-holdings", "check-session", "sync", "sync"]
+    step = world.days.read(DAY).after_close
+    assert step["holdings"] == status and step["status"] == "done"
+    assert step["fills"] == step["sync"] == 0
+
+
+def test_after_close_waits_for_successful_fills_before_reading_paper_holdings(tmp_path: Path) -> None:
+    """체결 기록이 실패한 시도에는 보유 조회를 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
+    """
+    world = World(tmp_path, approval_days=0, paper_holdings_file=tmp_path / "holdings" / "paper_holdings.json")
+    world.commands.fills = [CommandResult(1, "", "stopped: BrokerError: down\n"), world.commands.fills[0]]
+    _ordered_day(world)
+    start = len(world.commands.calls)
+
+    world.at(kst(DAY, 16))
+    assert world.commands.names()[start:] == ["fills"]
+    assert "holdings" not in world.days.read(DAY).after_close
+
+    world.at(kst(DAY, 16, 30))
+    assert world.commands.names()[start:] == ["fills", "fills", "paper-holdings"]
+    assert world.days.read(DAY).after_close["holdings"] == "done"
 
 
 def test_after_close_retries_the_fills_too(tmp_path: Path) -> None:

@@ -835,6 +835,18 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - **장부를 읽지 못하면** 실전은 `no_ledger`로 거절한다(4). 그날 파일이 있어도, 현금이어도 같다. 모의는 목표를 만들고 맨 바깥에 `ledger`(`"unknown"`)를 적으며 표준 오류로 알린다. 길이는 앞 목표의 것을 잇고, 앞 목표가 없으면 스스로 견준 기록만 따른다.
 - 끝맺지 않은 `planned`가 있어도 `length` 줄은 읽힌다. 그날 주문하지 않는 것은 주문 명령이 정한다.
 
+#### 5.6.7 모의 보유 종목의 추가 예측
+
+`targets --paper-holdings-file <파일>`을 주면 그날 쓰는 1층 모델로 거래대금 순위 밖의 보유 주식도 예측한다. [보유 종목 예측](../../../src/roboframework/backtest/predictions.py#predict_held_stocks)은 그날의 기본 종목군을 먼저 고르고, 그날 종가와 필요한 통계량이 있는 국내 보유 주식을 더한다. 순위 모델의 이 예측은 확장한 종목군에서 잰다. 결과에는 상태, 조회 시각, 예측일과 종목별 점수를 담는다. 자료가 부족해 예측하지 못한 보유 종목도 종목 코드와 함께 남긴다. 계좌 자료가 없거나 오래된 경우는 보유가 0종목인 경우와 구별한다.
+
+보유 분석용 결과는 목표 문서의 `held_predictions`에 넣는다. 이 값은 오늘 목표에 쓰는 모의 조회와 기준 종가일의 예측을 묶은 것이다. 저장 시세에서 국내 주식으로 확인할 수 없거나 종가·통계량을 구할 수 없는 코드는 예측 불가로 남는다. 과거 워크포워드 예측, 2층의 신규 매수 후보, 3층의 배분과 주문 목표는 기존 기본 종목군과 전략을 따른다. 이미 만들어진 목표를 돌려줄 때는 보유 자료를 다시 읽지 않는다.
+
+`--account paper`, `--apply-paper-holdings`, `--paper-holdings-file`을 함께 지정하면 모의 목표에 보유 판단을 적용한다. 기준 종가일에 읽은 보유 목록이 필요하다. 확인된 빈 목록을 허용한다. 전체 목록이나 이 날의 예측을 신뢰할 수 없으면 새 목표를 내지 않는다. 설정을 끄면 기존 판 1과 보고 전용 경로를 쓴다. 같은 모의 폴더의 지난 판 1·2는 함께 보존한다. 그날 파일이 이미 다른 판으로 만들어졌으면 새 설정으로 다시 만들려는 요청을 거절한다.
+
+기준 종가일에는 기본 종목군과 시세가 있는 보유를 같은 모델로 한 번에 예측한다. 같은 계산으로 나온 점수와 종목군을 예측 전략의 기준일 판단에 전달한다. 과거의 순환 계좌 기록과 전략별 운용 정책은 기존 계산을 잇는다. 전략별 판단은 기존 운용 비중으로 합치므로 예측 전략이 한 보유를 내보내도 다른 전략이 남긴 비중은 유지된다. 점수가 없는 보유의 양의 목표는 현금 비중으로 돌리고 검토 대상으로 기록한다. 그 결과를 모의 `account: "paper"`의 목표 파일 판 2로 쓰며, `holdings_review.known`에는 확인한 보유 코드 전체, `holdings_review.review`에는 예측 자료가 없는 보유 코드를 적는다. [주문 파일과 수량 보호](EngineTrading.md#93-목표-파일)
+
+기본 목표의 [당일 계산](../../../src/roboframework/backtest/validation.py#make_live_targets)과 3층을 쓸 때의 [워크포워드](../../../src/roboframework/backtest/validation.py#predict_forward)는 그날 쓰는 모델을 다시 학습하지 않고 추가 보유 종목도 예측한다. [보유 종목군 시험](../../../tests/unit/roboframework/backtest/test_forward_predictions.py#TestPredictHeldStocks)과 [미래 시세 차단 시험](../../../tests/unit/roboframework/backtest/test_live_targets.py#TestMakeLiveTargets.test_later_quotes_change_nothing), [추가 계산 실패 시험](../../../tests/unit/roboframework/backtest/test_live_targets.py#TestMakeLiveTargets.test_the_supplemental_forecast_can_fail_without_losing_the_target)으로 기본 목표가 유지되는지 본다.
+
 ### 5.7 모델 관리 화면이 읽을 자료
 
 모델 관리 화면(M4-T4)이 읽을 자료를 시도 기록에서 **읽기만 해서** JSON으로 낸다. [roboframework.experiments.catalog](../../../src/roboframework/experiments/catalog.py)에 있다. 시도로 세지 않고, 시도 기록·순위·목표 파일·매매 설정을 고치지 않으며, 시세와 모델을 열지 않는다. 화면과 API는 다음 일이다.

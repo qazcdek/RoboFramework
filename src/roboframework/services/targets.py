@@ -1,6 +1,6 @@
 """목표 서비스: 거래일 아침에 그날의 목표 파일을 만들고 결과를 결과 파일에 적는다.
 
-키, 위험 관리, 계좌, 텔레그램을 모른다. 매매 서비스는 결과 파일을 기다린다.
+키, 위험 관리, 계좌 장부, 텔레그램을 모른다. 설정하면 모의 보유 종목 코드만 읽는다.
 
 @doc: knowledge/semantic/design/Deploy.md#137-목표-서비스
 """
@@ -23,6 +23,7 @@ from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.runner import LOGGER_NAME
+from roboframework.trading.paper_holdings import PAPER_HOLDINGS_DIR_ENV, paper_holdings_path
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -47,6 +48,7 @@ ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
 MODELS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 ALLOCATION_START_ENV = "ROBOFRAMEWORK_ALLOCATION_START"
+PAPER_HOLDINGS_APPLY_ENV = "ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY"
 # 가리키는 파일(current.json)이 든 다시 학습의 live 폴더. 비면 끈다.
 # @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
 POLICY_POINTER_ENV = "ROBOFRAMEWORK_POLICY_POINTER"
@@ -113,6 +115,8 @@ class TargetsServiceSettings:
     account: str | None = None
     # 실전의 목표를 만드는 길. 실전일 때만 있다.
     live: "LiveTargetsSettings | None" = None
+    paper_holdings_file: Path | None = None
+    apply_paper_holdings: bool = False
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -128,6 +132,16 @@ class TargetsServiceSettings:
             else journal_dir.parent / "targets"
         )
         account = chosen_account(environ)
+        holdings = environ.get(PAPER_HOLDINGS_DIR_ENV, "").strip()
+        if holdings and account == LIVE:
+            raise ValueError(f"{PAPER_HOLDINGS_DIR_ENV} can only be used for paper targets")
+        apply_holdings = environ.get(PAPER_HOLDINGS_APPLY_ENV, "off").strip()
+        if apply_holdings not in ("on", "off"):
+            raise ValueError(f"{PAPER_HOLDINGS_APPLY_ENV} must be on or off")
+        if apply_holdings == "on" and (account == LIVE or not holdings):
+            raise ValueError(f"{PAPER_HOLDINGS_APPLY_ENV} requires {PAPER_HOLDINGS_DIR_ENV} and the paper account")
+        if apply_holdings == "on":
+            account = PAPER
         if account == LIVE and not raw_targets:
             raise ValueError(f"{TARGETS_DIR_ENV} is required; the default folder is of the {PAPER} account")
         live = LiveTargetsSettings.from_env(environ, targets_dir) if account == LIVE else None
@@ -144,6 +158,8 @@ class TargetsServiceSettings:
             full_history=FullHistorySettings.from_env(environ, attempt),
             account=account,
             live=live,
+            paper_holdings_file=paper_holdings_path(environ),
+            apply_paper_holdings=apply_holdings == "on",
         )
 
 
@@ -564,6 +580,10 @@ class TargetsLoop:
             args += ["--attempt", str(settings.attempt)]
         if settings.account is not None:
             args += ["--account", settings.account]
+        if settings.paper_holdings_file is not None:
+            args += ["--paper-holdings-file", str(settings.paper_holdings_file)]
+        if settings.apply_paper_holdings:
+            args += ["--apply-paper-holdings"]
         # 거부(no_attempt, no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
         if settings.allocation is not None:
             args += settings.allocation.args()

@@ -282,6 +282,24 @@ def test_missing_paper_places_are_unknown(world: World) -> None:
 
 
 @needs_mounts
+@pytest.mark.parametrize(("name", "value"), [
+    ("ROBOFRAMEWORK_PAPER_HOLDINGS_DIR", "/paper-holdings"), ("ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY", "on"),
+])
+def test_paper_holdings_export_setting_is_refused_for_live(world: World, name: str, value: str) -> None:
+    """보유 코드 교환에는 모의 컨테이너 안 경로만 쓰며 실전에는 적용할 수 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1314-두-계좌의-설정-확인live-check
+    """
+    world.paper[name] = value
+    assert world.check().state is State.PASSED
+    world.live[name] = value
+    result = world.check()
+    assert result.state is State.PROBLEM
+    assert any(name in detail for detail in result.problems)
+    assert all("/paper-holdings" not in detail for detail in result.problems)
+
+
+@needs_mounts
 def test_live_pointer_is_only_live_account(world: World) -> None:
     """실전의 가리키는 파일은 다시 학습 폴더의 live-account뿐이다. 다시 학습 폴더를 모르면 모름이다.
 

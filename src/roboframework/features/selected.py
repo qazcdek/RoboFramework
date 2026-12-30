@@ -4,7 +4,7 @@
 """
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import cast
@@ -40,11 +40,13 @@ def compute_selected_features(
     rates: Mapping[date, Decimal] | None = None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
     tool_columns: Mapping[str, ToolColumn] | None = None,
+    held_by_day: Mapping[date, Collection[Instrument]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """날마다 종목군을 고르고 고른 통계량을 계산한다. 하루의 키가 그날의 종목군이다.
 
     indexes는 지수 이름마다 날짜별 종가다. 고른 통계량이 밝힌 지수가 없으면 ValueError.
     tool_columns는 격리에서 계산한 열을 파일의 SHA-256마다 담은 것이다. 쓰는 열이나 그 열의 날이 없으면 ToolColumnError.
+    held_by_day의 주식은 기본 종목군에 더한다. 그날 종가와 필요한 통계량을 갖춘 주식만 더한다.
 
     @doc: knowledge/semantic/design/Features.md#82-종목군
     @doc: knowledge/semantic/design/Features.md#132-읽는-부품과-설정-파일
@@ -58,13 +60,14 @@ def compute_selected_features(
     }
     selection = _Selection(universe, features, tool_columns)
     selection.require_days(positions)
+    holdings = {} if held_by_day is None else held_by_day
     tracks = _stock_tracks(calendar, series)
     market = MarketTrack(
         [track for _, track in tracks], indexes=_aligned_indexes(calendar, features, indexes)
     )
     try:
         return {
-            day: selection.compute_day(tracks, day, position, risk_free[day])
+            day: selection.compute_day(tracks, day, position, risk_free[day], holdings.get(day, ()))
             for day, position in positions.items()
         }
     finally:
@@ -170,6 +173,7 @@ class _Selection:
         day: date,
         position: int,
         risk_free: Mapping[str, float],
+        held_stocks: Collection[Instrument],
     ) -> dict[Instrument, dict[str, FeatureValue]]:
         """그날의 종목군과 통계량."""
         size = self._rule.size(self._rule_params)
@@ -183,6 +187,14 @@ class _Selection:
                 chosen.append(track)
                 if len(chosen) == size:
                     break
+        if held_stocks:
+            additional = set(held_stocks).difference(rows)
+            for instrument, track in tracks:
+                if instrument in additional and track.aligned.closes[position] is not None:
+                    row = self._stock_row(instrument, track, day, position)
+                    if row is not None:
+                        rows[instrument] = row
+                        chosen.append(track)
         if not rows:
             return {}
         shared = {

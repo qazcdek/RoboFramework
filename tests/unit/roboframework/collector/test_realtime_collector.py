@@ -684,13 +684,51 @@ def test_collector_feeds_the_watcher_and_acknowledges(setup: Setup) -> None:
     assert "watch" not in record.errors
 
 
+def test_collector_passes_the_receipt_time_without_dropping_old_trades(setup: Setup) -> None:
+    """늦게 받은 급락 체결은 저장하고 알리되, 최근 체결이 도착할 때 복구를 알린다.
+
+    @doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법
+    """
+    watcher = IntradayWatcher(data_dir=setup.root, clock=lambda: at(15))
+    watcher.set_holdings(["000001"])
+    alerts: list[tuple[WatchEvent, ...]] = []
+    watching(setup, watcher, alerts)
+    setup.clock.now = at(15)
+    live = setup.clients[LIVE]
+    live.step = timedelta(minutes=1)
+    live.script.extend([
+        (trade("000001", at(15, 2)),),
+        (),
+        (),
+        (falling_trade("000001", at(15, 3)),),
+        (trade("000001", at(15, 6)),),
+    ])
+
+    record = setup.collector.collect_day(holdings=["000001"], end_at=time(15, 7))
+
+    trades = RealtimeStore(setup.root).read_trades(KR, DAY)
+    assert record.rows == {"trade": 3}
+    assert [(row.at, row.received_at) for row in trades] == [
+        (at(15, 2), at(15, 2)),
+        (at(15, 3), at(15, 5)),
+        (at(15, 6), at(15, 6)),
+    ]
+    assert [(event.kind, event.at) for batch in alerts for event in batch] == [
+        (WatchKind.FEED_STALE, at(15, 4)),
+        (WatchKind.STOCK_DAY_DROP, at(15, 3)),
+        (WatchKind.FEED_RESUMED, at(15, 6)),
+    ]
+
+
 class BrokenWatcher(IntradayWatcher):
     """듣기와 확인에서 늘 실패하는 감시기.
 
     @doc: knowledge/semantic/design/Data.md#10-테스트
     """
 
-    def listen(self, environment: KisEnvironment, event: object) -> None:  # type: ignore[override]
+    def listen(
+        self, environment: KisEnvironment, event: object, *, received_at: datetime | None = None
+    ) -> None:
         raise RuntimeError("broken listen")
 
     def check(self, now: datetime) -> tuple[WatchEvent, ...]:

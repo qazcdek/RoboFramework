@@ -92,6 +92,7 @@ def make_portfolio_strategies(
     strategy: PortfolioStrategy,
     *,
     is_calibrated: bool,
+    expanded_day: date | None = None,
 ) -> list[PortfolioModelStrategy]:
     """지금 정책과 같은 몫과 고르는 날로, 포트폴리오 전략이 고르는 몫들.
 
@@ -107,6 +108,7 @@ def make_portfolio_strategies(
                 is_calibrated=is_calibrated,
                 horizon_days=horizon_days,
                 rebalance_days=1,
+                expanded_day=expanded_day,
             )
         ]
     schedule = make_schedule(horizon_days, settings)
@@ -119,6 +121,7 @@ def make_portfolio_strategies(
             horizon_days=horizon_days,
             rebalance_days=horizon_days,
             offset=offset,
+            expanded_day=expanded_day,
         )
         for offset in schedule.offsets
     ]

@@ -14,7 +14,7 @@ from typing import Any
 
 from roboframework.allocation import CostModel, TradeSide
 from roboframework.broker import OrderSide
-from roboframework.market import AssetClass, Currency, Instrument
+from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.trading.cash_check import CashCheck
 from roboframework.trading.runner import RunResult
 from roboframework.trading.split import parent_order_id
@@ -44,6 +44,7 @@ def preview_record(
         return None
     costs = cost_model.on(day)
     weights = target.target.weights
+    review_holdings = getattr(result, "review_holdings", frozenset())
     cash_after = state.cash
     orders: list[dict[str, Any]] = []
     # 나눈 매도는 (나누기 앞의 이름, 통과)마다 한 항목으로 합친다(6.4).
@@ -100,7 +101,15 @@ def preview_record(
     )
     unfilled = []
     for instrument, weight in sorted(weights.items(), key=lambda item: item[0].symbol):
-        if weight <= 0 or allocation.target_shares.get(instrument, 0) > 0:
+        if (
+            weight <= 0
+            or allocation.target_shares.get(instrument, 0) > 0
+            or (
+                instrument.market is Market.KR
+                and instrument.asset_class is AssetClass.STOCK
+                and instrument.symbol in review_holdings
+            )
+        ):
             continue
         price = prices[instrument]
         allotted = weight * value
@@ -139,6 +148,7 @@ def preview_record(
             }
             for issue in result.issues
         ],
+        **({"review_holdings": sorted(review_holdings)} if review_holdings else {}),
         **({} if (cash := getattr(result, "cash", None)) is None else {"cash_check": _cash(cash)}),  # 칸이 없는 옛 결과도 받는다
     }
 

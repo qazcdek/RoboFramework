@@ -33,6 +33,8 @@ _RETRAIN = "ROBOFRAMEWORK_RETRAIN_DIR"
 _LIVE_ONLY = ("ROBOFRAMEWORK_LIVE_TRADING_DIR", "ROBOFRAMEWORK_LIVE_PERMIT_DIR")
 _LIVE_POINTER_NAME = "live-account"
 _ORDER_KEY_PREFIX = "KIS_LIVE_ORDER_"
+_PAPER_HOLDINGS_DIR = "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR"
+_PAPER_HOLDINGS_APPLY = "ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY"
 
 _TRADING, _RISK, _TARGETS, _TELEGRAM = "계좌 폴더", "한도와 긴급 정지의 폴더", "목표 폴더", "보낼 함과 답의 폴더"
 _HALT = "정지 파일의 폴더"
@@ -84,6 +86,9 @@ _IGNORED = {
     "ROBOFRAMEWORK_DOCKER_CLEANUP_LOG", "ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS",
     # 엔진 API가 표시할 한도 파일이다. 실전 매매의 한도는 별도로 확인한다.
     "ROBOFRAMEWORK_LIVE_RISK_SETTINGS",
+    # 모의 보유 분석의 컨테이너 안 경로. 호스트에서는 모의 계좌 폴더를 본다.
+    _PAPER_HOLDINGS_DIR,
+    _PAPER_HOLDINGS_APPLY,
 }  # fmt: skip
 KNOWN_NAMES = frozenset(
     {_ACCOUNT, _PROJECT, _KEY_FILE, _RISK_DIR, _RISK_FILE, _RISK_NAME, _COPIES, *_LIVE_ONLY, *_POINTS_TO_LIVE, *_SHARED, *_PAPER_STORES, *_IGNORED}
@@ -687,6 +692,10 @@ class _Comparison:
             report.problems.append(f"실전의 {_ACCOUNT}가 live가 아니다")
         if self._paper is not None and self._paper.get(_ACCOUNT) not in ("", "paper"):
             report.problems.append(f"모의의 {_ACCOUNT}가 paper가 아니다")
+        if self._live.get(_PAPER_HOLDINGS_DIR):
+            report.problems.append(f"실전의 설정에 모의에서만 쓰는 {_PAPER_HOLDINGS_DIR}가 있다. 지운다")
+        if self._live.get(_PAPER_HOLDINGS_APPLY) not in ("", "off"):
+            report.problems.append(f"실전의 설정에 모의에서만 쓰는 {_PAPER_HOLDINGS_APPLY}가 켜져 있다. 지운다")
         for settings, side in ((self._paper, "모의"), (self._live, "실전")):
             for name in sorted(settings.names if settings is not None else ()):
                 if name.startswith(_ORDER_KEY_PREFIX):

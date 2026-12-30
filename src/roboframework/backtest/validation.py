@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
 """
 
+import errno
 import hashlib
 import os
 import tempfile
@@ -20,6 +21,7 @@ from roboframework.models import (
     DeviceUse,
     Experiment,
     ExperimentModel,
+    ModelError,
     TargetWeights,
     TopEqualWeightPolicy,
     compute_experiment_future_returns,
@@ -45,6 +47,7 @@ from .predictions import (
     PredictedDay,
     PredictionTable,
     predict_days,
+    predict_held_stocks,
     refuse_tool_columns,
     require_tool_columns,
 )
@@ -300,6 +303,7 @@ class LiveTargets:
     predictions: PredictionTable
     tranches: tuple[TrancheTarget, ...]
     target: TargetWeights
+    held_predictions: PredictedDay | None = None
 
 
 def make_live_targets(
@@ -309,12 +313,15 @@ def make_live_targets(
     experiment: Experiment,
     settings: ResearchSettings,
     history: TrainingHistory | None = None,
+    held_stocks: Sequence[Instrument] = (),
 ) -> LiveTargets:
     """결정하는 날까지의 시세로 학습하고, 몫마다 고르는 날을 예측해 계좌의 목표 비중을 낸다.
 
     history를 주면 마지막 training_days일이 아니라 그 시세의 첫날부터 모두 배운다.
+    held_stocks는 close_day의 분석용 예측에만 더한다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
     """
     if not isinstance(experiment, Experiment):
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
@@ -342,7 +349,10 @@ def make_live_targets(
             model = _fit_all(history, experiment, _all_days(history, experiment, close_day), _LIVE_VERSION)
         save_experiment_model(model, folder)
         del model
-        table = _to_table(experiment, predict_days(load_experiment_model(folder), past, choice_days))
+        model = load_experiment_model(folder)
+        table = _to_table(experiment, predict_days(model, past, choice_days))
+        held_predictions = _held_prediction(model, past, close_day, held_stocks)
+        del model
     strategies = make_strategies(table, experiment.horizon_days, settings)
     tranches = []
     # make_strategies는 일정의 차례대로 몫마다 전략 하나를 만든다.
@@ -360,6 +370,7 @@ def make_live_targets(
         predictions=table,
         tranches=tuple(tranches),
         target=_average(past, [item.target for item in tranches]),
+        held_predictions=held_predictions,
     )
 
 
@@ -372,6 +383,8 @@ class ForwardPredictions:
 
     predictions: PredictionTable
     model_days: Mapping[date, date]
+    held_predictions: PredictedDay | None = None
+    expanded_close: PredictedDay | None = None
 
 
 def predict_forward(
@@ -383,12 +396,16 @@ def predict_forward(
     retrain_days: int = 20,
     models_dir: str | os.PathLike[str] | None = None,
     history: TrainingHistory | None = None,
+    held_stocks: Sequence[Instrument] = (),
+    apply_held_stocks: bool = False,
 ) -> ForwardPredictions:
     """first부터 last까지 날마다, 그날보다 정답까지의 날 이상 앞에서 끝난 학습으로 예측한다.
 
     history를 주면 구간마다 그 시세의 첫날부터 모두 배운다.
+    held_stocks는 last의 분석용 예측에만 더한다. apply_held_stocks면 그 계산의 전체 종목 예측도 돌려준다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
     """
     if not isinstance(experiment, Experiment):
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
@@ -407,6 +424,8 @@ def predict_forward(
         )
     predicted: dict[date, PredictedDay] = {}
     model_days: dict[date, date] = {}
+    held_predictions = None
+    expanded_close = None
     # 실험 ID는 씨앗을 빼므로, 모델 폴더는 씨앗까지 든 실험 파일의 내용으로 나눈다.
     key = hashlib.sha256(experiment_to_json(experiment).encode("utf-8")).hexdigest()[:16]
     with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
@@ -428,9 +447,47 @@ def predict_forward(
                 save_experiment_model(model, folder)
                 del model
             days = list(trading_days[block : block + retrain_days])
-            predicted |= predict_days(load_experiment_model(folder), past, days)
+            model = load_experiment_model(folder)
+            predicted |= predict_days(model, past, days)
+            if days[-1] == last:
+                if apply_held_stocks and held_stocks:
+                    expanded_close = predict_days(model, past, (last,), held_by_day={last: held_stocks})[last]
+                    held_predictions = PredictedDay(
+                        predictions={
+                            item: expanded_close.predictions[item]
+                            for item in held_stocks
+                            if item in expanded_close.predictions
+                        },
+                        risk_free=expanded_close.risk_free,
+                    )
+                else:
+                    held_predictions = _held_prediction(model, past, last, held_stocks)
+            del model
             model_days.update(dict.fromkeys(days, training[1]))
-    return ForwardPredictions(predictions=_to_table(experiment, predicted), model_days=model_days)
+    return ForwardPredictions(
+        predictions=_to_table(experiment, predicted),
+        model_days=model_days,
+        held_predictions=held_predictions,
+        expanded_close=expanded_close,
+    )
+
+
+def _held_prediction(
+    model: ExperimentModel, past: PastMarketData, day: date, held_stocks: Sequence[Instrument]
+) -> PredictedDay | None:
+    if not held_stocks:
+        return None
+    try:
+        return predict_held_stocks(model, past, day, held_stocks)
+    except (ArithmeticError, ModelError, OSError, ValueError) as error:
+        # 모델 호출은 메모리 부족 같은 실행 오류도 ModelError에 원인으로 담는다.
+        cause = error.__cause__ if isinstance(error, ModelError) else error
+        if cause is not None and not isinstance(cause, (ArithmeticError, OSError, ValueError)):
+            raise
+        if isinstance(cause, OSError) and cause.errno == errno.ENOMEM:
+            raise
+        # 추가 분석이 실패해도 이미 계산한 기본 예측은 쓸 수 있다.
+        return None
 
 
 def _average(past: PastMarketData, targets: Sequence[TargetWeights]) -> TargetWeights:

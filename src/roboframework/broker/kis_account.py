@@ -199,11 +199,11 @@ class KisAccount(BrokerClient):
             ),
         )
 
-    def _get_positions(self) -> Iterable[Position]:
+    def _get_positions(self, *, strict: bool | None = None) -> tuple[Position, ...]:
         # 대출일별 등으로 같은 종목이 여러 행이면 수량을 더하고 평균가는 수량으로 가중한다.
         holdings: dict[str, tuple[Decimal, Decimal]] = {}
         for payload in self._pages(
-            self._codes.balance, BALANCE_PATH, self._balance_params(), full_page=self._balance_page
+            self._codes.balance, BALANCE_PATH, self._balance_params(), full_page=self._balance_page, strict=strict
         ):
             for row in self._rows(payload, "output1"):
                 quantity = self._number(row, "hldg_qty")

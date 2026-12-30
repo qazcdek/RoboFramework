@@ -82,7 +82,7 @@ _CHANNEL_ORDER = ("trade", "order_book", "index")
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ChannelSummary:
-    """종목(지수) 하나의 한 종류의 줄 수, 처음과 마지막 받은 시각, 가장 긴 조용한 구간.
+    """종목(지수) 하나의 수신 통계와 마감 체결의 마지막 수신 시각.
 
     @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
     """
@@ -92,6 +92,7 @@ class ChannelSummary:
     last_received: datetime | None = None
     quiet_seconds: float | None = None
     quiet_from: datetime | None = None
+    last_closing_trade_received: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -260,17 +261,19 @@ def summarize_realtime_day(
     folder = day_path(data_dir, _KIND, market, day, "")
     zone = market.timezone
     window = _quiet_window(record, day, zone, quiet_from, quiet_to)
+    end = None if record is None else (record.finished_at or record.saved_at)
+    trade_cutoff = None if end is None else _expected_until(end, "trade", market)
     sessions_of = {} if record is None else {(s.channel, s.key): s for s in record.selections}
     stored_rows: dict[str, int] = {}
     found: dict[tuple[str, str], ChannelSummary] = {}
     for kind in KINDS:
         try:
-            keys, received = _load(folder, kind)
+            keys, received, exchange = _load(folder, kind)
         except StorageError as error:
             problems.append(str(error))
             continue
         stored_rows[kind] = len(received)
-        for key, summary in _per_key(keys, received, window).items():
+        for key, summary in _per_key(keys, received, window, exchange, trade_cutoff).items():
             found[(kind, key)] = summary
     empty = _empty_channel(window)
     entries = sorted({*sessions_of, *found}, key=lambda entry: (entry[1], entry[0]))
@@ -316,20 +319,25 @@ def summarize_realtime_day(
     if record is not None and record.finished_at is None and record.saved_at is not None:
         saved_age = (now - record.saved_at).total_seconds()
     last_rows = _last_rows(record, key_items)
-    explained, explanations = _explain(record, last_rows, market)
+    last_close_rows = _last_rows(record, key_items, closing_trades=True)
+    explained, explanations = _explain(record, last_close_rows, market)
     empty_channels = tuple(
         (session, kind)
         for (session, kind), last in last_rows.items()
         if kind in stored_rows and last is None
     )
-    stopped = tuple(
-        (session, kind, last)
-        for (session, kind), last in last_rows.items()
-        if last is not None
-        and record is not None
-        and record.finished_at is not None
-        and last < _expected_until(record.finished_at, kind, market)
-    )
+    stopped: list[str] = []
+    if record is not None and record.finished_at is not None:
+        for (session, kind), last in last_rows.items():
+            if last is None:
+                continue
+            cutoff = _expected_until(record.finished_at, kind, market)
+            last_close = last_close_rows[(session, kind)]
+            if last_close is None or last_close < cutoff:
+                note = f"stopped: {session} {kind} last {last.astimezone(zone):%H:%M:%S}"
+                if kind == "trade" and last >= cutoff:
+                    note += " (no closing trade received)"
+                stopped.append(note)
     blocking = _blocking(
         record, record_missing, problems, stored_rows, explained, bool(empty_channels), len(stopped)
     )
@@ -347,10 +355,7 @@ def summarize_realtime_day(
         blocking=blocking,
         notes=(
             *explanations,
-            *(
-                f"stopped: {session} {kind} last {last.astimezone(zone):%H:%M:%S}"
-                for session, kind, last in stopped
-            ),
+            *stopped,
             *_notes(record, stored_rows, key_items, gaps, rejections, silent, empty_channels),
         ),
         problems=tuple(problems),
@@ -511,8 +516,8 @@ def _clock_time(text: str) -> time:
     return datetime.strptime(text, "%H:%M").time()
 
 
-def _load(folder: Path, kind: str) -> tuple[list[str], Any]:
-    """그 종류의 모든 줄의 키와 받은 시각(마이크로초 배열)을 돌려준다.
+def _load(folder: Path, kind: str) -> tuple[list[str], Any, Any | None]:
+    """키와 받은 시각을, 체결이면 거래소 시각도 마이크로초 배열로 돌려준다.
 
     조각의 목록을 먼저 얻고 하루 파일을 읽는다. merge_day는 하루 파일을 바꿔 넣은 뒤에 조각을
     지우므로, 목록의 조각이 읽을 때 없으면 그 사이 합쳐진 것이라 처음부터 다시 읽는다.
@@ -521,6 +526,8 @@ def _load(folder: Path, kind: str) -> tuple[list[str], Any]:
 
     schema = _SCHEMAS[kind]
     columns = [_KEY_COLUMN[kind], "received_at", "part"]
+    if kind == "trade":
+        columns.append("at")
     target = folder / f"{kind}.parquet"
     for attempt in range(_READ_ATTEMPTS):
         parts = _parts(folder, kind)
@@ -540,11 +547,12 @@ def _load(folder: Path, kind: str) -> tuple[list[str], Any]:
                 continue
             raise
         if not tables:
-            return [], np.empty(0, dtype=np.int64)
+            return [], np.empty(0, dtype=np.int64), None
         table = pa.concat_tables(tables)
         keys = table[_KEY_COLUMN[kind]].to_pylist()
         received = table["received_at"].cast(pa.int64()).to_numpy()
-        return keys, received
+        exchange = table["at"].cast(pa.int64()).to_numpy() if kind == "trade" else None
+        return keys, received, exchange
     raise AssertionError("unreachable")
 
 
@@ -572,7 +580,11 @@ def _empty_channel(window: tuple[datetime, datetime, bool]) -> ChannelSummary:
 
 
 def _per_key(
-    keys: list[str], received: Any, window: tuple[datetime, datetime, bool]
+    keys: list[str],
+    received: Any,
+    window: tuple[datetime, datetime, bool],
+    exchange: Any | None,
+    trade_cutoff: datetime | None,
 ) -> dict[str, ChannelSummary]:
     import numpy as np
 
@@ -580,14 +592,17 @@ def _per_key(
         return {}
     start, end, edges = window
     low, high = _micros(start), _micros(end)
+    cutoff = None if trade_cutoff is None else _micros(trade_cutoff)
     names, codes = np.unique(np.array(keys, dtype=object), return_inverse=True)
     order = np.lexsort((received, codes))
     sorted_codes = codes[order]
     sorted_times = received[order]
+    closing_trades = exchange[order] >= cutoff if exchange is not None and cutoff is not None else None
     bounds = np.searchsorted(sorted_codes, np.arange(len(names) + 1))
     result: dict[str, ChannelSummary] = {}
     for index, name in enumerate(names):
-        times = sorted_times[bounds[index] : bounds[index + 1]]
+        group = slice(bounds[index], bounds[index + 1])
+        times = sorted_times[group]
         inside = times[(times >= low) & (times <= high)]
         points = inside
         if edges and high > low:
@@ -598,12 +613,18 @@ def _per_key(
             longest = int(np.argmax(steps))
             quiet_seconds = float(steps[longest]) / _MICRO
             quiet_from = _moment(int(points[longest]))
+        last_closing_trade_received = None
+        if closing_trades is not None:
+            closing_receipts = times[closing_trades[group]]
+            if len(closing_receipts):
+                last_closing_trade_received = _moment(int(closing_receipts[-1]))
         result[str(name)] = ChannelSummary(
             rows=len(times),
             first_received=_moment(int(times[0])),
             last_received=_moment(int(times[-1])),
             quiet_seconds=quiet_seconds,
             quiet_from=quiet_from,
+            last_closing_trade_received=last_closing_trade_received,
         )
     return result
 
@@ -672,9 +693,9 @@ def _sessions(
 
 
 def _last_rows(
-    record: RealtimeDayRecord | None, keys: tuple[KeySummary, ...]
+    record: RealtimeDayRecord | None, keys: tuple[KeySummary, ...], *, closing_trades: bool = False
 ) -> dict[tuple[str, str], datetime | None]:
-    """등록이 있는 (세션, 종류)마다 마지막 줄을 받은 시각. 줄이 없으면 None이다."""
+    """등록한 (세션, 종류)별 마지막 수신 시각. 판정용 체결은 마감 시세만 센다."""
     if record is None:
         return {}
     found: dict[tuple[str, str], datetime | None] = {
@@ -683,12 +704,11 @@ def _last_rows(
     for item in keys:
         for kind, channel in item.channels.items():
             entry = (item.session, kind)
-            if entry not in found or channel.last_received is None:
+            received = channel.last_closing_trade_received if closing_trades and kind == "trade" else channel.last_received
+            if entry not in found or received is None:
                 continue
             last = found[entry]
-            found[entry] = (
-                channel.last_received if last is None else max(last, channel.last_received)
-            )
+            found[entry] = received if last is None else max(last, received)
     return found
 
 
