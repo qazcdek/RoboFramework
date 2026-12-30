@@ -182,7 +182,11 @@ def create_app(
         if records is None:
             return _scoped({**reading.empty_account(), "status": "broken", "problem": problem}, mode)
         try:
-            return _scoped(reading.account(records, settings.data_dir, now(), names()), mode)
+            balance = reading.account(
+                records, settings.data_dir, now(), names(),
+                us_paper_folder=settings.trading_dir if mode == "paper" else None,
+            )
+            return _scoped(balance, mode)
         except reading.BrokenData as error:
             problem = "the live balance cannot be read" if mode == "live" else str(error)
             return _scoped({**reading.empty_account(), "status": "broken", "problem": problem}, mode)
