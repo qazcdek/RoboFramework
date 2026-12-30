@@ -1,6 +1,6 @@
 ---
 name: review
-description: 미뤄 둔 결정(knowledge/prospective/ReviewQueue.md의 검토 대기 항목)을 사용자와 하나씩 검토한다. 사용자가 $review로 부르거나 미룬 결정을 검토하자고 할 때 쓴다.
+description: 미뤄 둔 결정(knowledge/prospective/ReviewQueue.md의 검토 대기 항목)을 사용자와 하나씩 검토한다. 사용자가 $review(Codex) 또는 /review(Antigravity)로 부르거나 미룬 결정을 검토하자고 할 때 쓴다.
 ---
 
 모아 둔 검토 대기 항목을 사용자와 검토한다.

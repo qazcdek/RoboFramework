@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.0.0 projinit context",
+            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.1.0 projinit context",
             "timeout": 120
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.0.0 projinit check --hook post-edit --agent codex",
+            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.1.0 projinit check --hook post-edit --agent codex",
             "timeout": 60
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.0.0 projinit check --hook stop --agent codex",
+            "command": "cd \"$(git rev-parse --show-toplevel)\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v1.1.0 projinit check --hook stop --agent codex",
             "timeout": 180,
             "statusMessage": "검증 검사 실행 중"
           }
