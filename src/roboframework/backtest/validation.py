@@ -384,6 +384,7 @@ class ForwardPredictions:
     predictions: PredictionTable
     model_days: Mapping[date, date]
     held_predictions: PredictedDay | None = None
+    expanded_close: PredictedDay | None = None
 
 
 def predict_forward(
@@ -396,11 +397,12 @@ def predict_forward(
     models_dir: str | os.PathLike[str] | None = None,
     history: TrainingHistory | None = None,
     held_stocks: Sequence[Instrument] = (),
+    apply_held_stocks: bool = False,
 ) -> ForwardPredictions:
     """first부터 last까지 날마다, 그날보다 정답까지의 날 이상 앞에서 끝난 학습으로 예측한다.
 
     history를 주면 구간마다 그 시세의 첫날부터 모두 배운다.
-    held_stocks는 last의 분석용 예측에만 더한다.
+    held_stocks는 last의 분석용 예측에만 더한다. apply_held_stocks면 그 계산의 전체 종목 예측도 돌려준다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
@@ -423,6 +425,7 @@ def predict_forward(
     predicted: dict[date, PredictedDay] = {}
     model_days: dict[date, date] = {}
     held_predictions = None
+    expanded_close = None
     # 실험 ID는 씨앗을 빼므로, 모델 폴더는 씨앗까지 든 실험 파일의 내용으로 나눈다.
     key = hashlib.sha256(experiment_to_json(experiment).encode("utf-8")).hexdigest()[:16]
     with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
@@ -447,11 +450,25 @@ def predict_forward(
             model = load_experiment_model(folder)
             predicted |= predict_days(model, past, days)
             if days[-1] == last:
-                held_predictions = _held_prediction(model, past, last, held_stocks)
+                if apply_held_stocks and held_stocks:
+                    expanded_close = predict_days(model, past, (last,), held_by_day={last: held_stocks})[last]
+                    held_predictions = PredictedDay(
+                        predictions={
+                            item: expanded_close.predictions[item]
+                            for item in held_stocks
+                            if item in expanded_close.predictions
+                        },
+                        risk_free=expanded_close.risk_free,
+                    )
+                else:
+                    held_predictions = _held_prediction(model, past, last, held_stocks)
             del model
             model_days.update(dict.fromkeys(days, training[1]))
     return ForwardPredictions(
-        predictions=_to_table(experiment, predicted), model_days=model_days, held_predictions=held_predictions
+        predictions=_to_table(experiment, predicted),
+        model_days=model_days,
+        held_predictions=held_predictions,
+        expanded_close=expanded_close,
     )
 
 

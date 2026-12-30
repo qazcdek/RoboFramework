@@ -567,6 +567,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     targets.add_argument("--close", type=date.fromisoformat)
     targets.add_argument("--targets-dir", type=Path)
     targets.add_argument("--paper-holdings-file", type=Path, help="a saved paper stock list for supplemental forecasts")
+    targets.add_argument("--apply-paper-holdings", action="store_true", help="apply supplemental forecasts to a paper account's targets")
     targets.add_argument("--allocation", type=int)
     targets.add_argument(
         "--policy-pointer", type=Path,
@@ -1058,6 +1059,7 @@ def _targets(
             live_pointer=options.live,
             live_ledger=_environment(LIVE_LEDGER_VARIABLE, Path),
             paper_holdings_file=options.paper_holdings_file,
+            apply_paper_holdings=options.apply_paper_holdings,
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)

@@ -462,6 +462,7 @@ def _run(
             dry_run=args.dry_run,
             adjust=adjust,
             targets_sha256=target.sha256,
+            holdings_review=target.holdings_review,
         )
     else:
         # 증권사를 부르지 않고 주문 기록에도 남기지 않는다. 바른 목표가 오면 그날 다시 돌 수 있다.

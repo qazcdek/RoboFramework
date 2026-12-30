@@ -7,6 +7,7 @@ services:
   targets:
     environment:
       ROBOFRAMEWORK_PAPER_HOLDINGS_DIR: /paper-holdings
+      ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY: ${ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY:-off}
     volumes:
       - type: bind
         source: ${ROBOFRAMEWORK_TRADING_DIR:?set the trading folder}/service/paper-holdings

@@ -1,10 +1,11 @@
-"""연구 쪽이 낸 그날의 목표 파일(roboframework.daily-targets 판 1) 읽기.
+"""연구 쪽이 낸 그날의 목표 파일 읽기.
 
 @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
 """
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -17,7 +18,8 @@ from roboframework.models import TargetWeights
 from roboframework.trading.prices import MarketView
 
 _FORMAT = "roboframework.daily-targets"
-_FORMAT_VERSION = 1
+_SYMBOL = re.compile(r"[0-9A-Z]{6}")
+_MAX_REVIEW_STOCKS = 10_000
 # @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
 SUM_TOLERANCE = Decimal("0.0001")
 # 결정하는 날의 장 마감 시각을 목표의 기준 시각으로 쓴다.
@@ -30,6 +32,29 @@ class TargetsError(ValueError):
 
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HoldingsReview:
+    """기준 종가일에 확인한 모의 보유와 그중 예측 자료가 부족한 코드.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+
+    known: frozenset[str]
+    review: frozenset[str]
+
+    def check_weights(self, weights: TargetWeights) -> None:
+        """검토 대상 주식이 비중에 있으면 주문에 쓰기 전에 거절한다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+        """
+        if any(
+            instrument.market is Market.KR and instrument.asset_class is AssetClass.STOCK
+            and instrument.symbol in self.review
+            for instrument in weights.weights
+        ):
+            raise TargetsError("a review holding must not appear in target weights")
 
 
 def _share(value: object, name: str) -> Decimal:
@@ -61,6 +86,51 @@ def _account(document: dict) -> AccountMode | None:
         return AccountMode(document["account"])
     except ValueError:
         raise TargetsError(f"account must be paper or live, got {document['account']!r}") from None
+
+
+def _review_symbols(value: object, name: str) -> frozenset[str]:
+    if (not isinstance(value, list) or len(value) > _MAX_REVIEW_STOCKS
+            or any(not isinstance(symbol, str) or _SYMBOL.fullmatch(symbol) is None for symbol in value)):
+        raise TargetsError(f"holdings_review.{name} must be a list of stock symbols")
+    symbols = frozenset(value)
+    if len(symbols) != len(value):
+        raise TargetsError(f"holdings_review.{name} has duplicate symbols")
+    return symbols
+
+
+def validate_target_header(document: object) -> tuple[AccountMode | None, HoldingsReview | None]:
+    """목표의 판과 계좌 및 그 판의 보유 검토 자료를 확인한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    if not isinstance(document, dict):
+        raise TargetsError("targets must be a JSON object")
+    version = document.get("format_version")
+    if document.get("format") != _FORMAT or type(version) is not int or version not in (1, 2):
+        raise TargetsError(f"targets format must be {_FORMAT} version 1 or 2")
+    account = _account(document)
+    if version == 1:
+        if "holdings_review" in document:
+            raise TargetsError("holdings_review requires targets version 2")
+        return account, None
+    if account is not AccountMode.PAPER:
+        raise TargetsError("targets version 2 requires the paper account")
+    raw = document.get("holdings_review")
+    if not isinstance(raw, dict) or raw.keys() != {"known", "review"}:
+        raise TargetsError("targets version 2 requires holdings_review with known and review lists")
+    known = _review_symbols(raw["known"], "known")
+    review = _review_symbols(raw["review"], "review")
+    if not review <= known:
+        raise TargetsError("holdings_review.review must be a subset of known")
+    target = document.get("target")
+    rows = target.get("weights") if isinstance(target, dict) else None
+    if isinstance(rows, list) and any(
+        isinstance(row, dict) and row.get("market") == Market.KR.value and row.get("asset_class") == AssetClass.STOCK.value
+        and isinstance(symbol := row.get("symbol"), str) and symbol in review
+        for row in rows
+    ):
+        raise TargetsError("a review holding must not appear in target weights")
+    return account, HoldingsReview(known=known, review=review)
 
 
 def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
@@ -100,6 +170,7 @@ class TargetFile:
     cash: Decimal
     account: AccountMode | None = None
     sha256: str | None = None
+    holdings_review: HoldingsReview | None = None
 
     def is_for(self, account: AccountMode) -> bool:
         """그 계좌의 목표면 참. 칸이 없는 파일은 모의의 것이다.
@@ -114,7 +185,10 @@ def load_targets(path: Path, market: MarketView, *, day: date) -> TargetWeights:
 
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
-    return load_target_file(path, market, day=day).target
+    found = load_target_file(path, market, day=day)
+    if found.holdings_review is not None:
+        raise TargetsError("targets version 2 requires the full target file")
+    return found.target
 
 
 def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile:
@@ -131,14 +205,7 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
         raise TargetsError(f"targets {path} is not JSON") from None
     except RecursionError:
         raise TargetsError(f"targets {path} is nested too deeply") from None
-    if not isinstance(document, dict):
-        raise TargetsError("targets must be a JSON object")
-    found = (document.get("format"), document.get("format_version"))
-    if found != (_FORMAT, _FORMAT_VERSION) or isinstance(found[1], bool):
-        raise TargetsError(
-            f"targets format must be {_FORMAT} version {_FORMAT_VERSION}, "
-            f"got {found[0]!r} version {found[1]!r}"
-        )
+    account, holdings_review = validate_target_header(document)
     target_day = _day(document.get("day"), "day")
     if target_day != day:
         raise TargetsError(f"targets are for {target_day}, not for {day}")
@@ -171,6 +238,7 @@ def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile
         target=target_weights,
         attempt=attempt,
         cash=cash,
-        account=_account(document),
+        account=account,
         sha256=hashlib.sha256(content).hexdigest(),
+        holdings_review=holdings_review,
     )

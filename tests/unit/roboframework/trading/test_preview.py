@@ -114,6 +114,7 @@ def test_mixed_day_orders_unfilled_and_cash(world, capsys: pytest.CaptureFixture
     }
     assert record["equity"] == "10000000" and record["cash_before"] == "9000000"
     assert record["target_cash"] == "0.596"
+    assert "review_holdings" not in record
     assert record["orders"] == [
         {"symbol": "000002", "side": "sell", "quantity": "100", "price": "10000", "amount": "1000000",
          "held_before": "100", "target_weight": "0", "approved": True, "reasons": []},

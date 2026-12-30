@@ -48,6 +48,7 @@ ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
 MODELS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 ALLOCATION_START_ENV = "ROBOFRAMEWORK_ALLOCATION_START"
+PAPER_HOLDINGS_APPLY_ENV = "ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY"
 # 가리키는 파일(current.json)이 든 다시 학습의 live 폴더. 비면 끈다.
 # @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
 POLICY_POINTER_ENV = "ROBOFRAMEWORK_POLICY_POINTER"
@@ -115,6 +116,7 @@ class TargetsServiceSettings:
     # 실전의 목표를 만드는 길. 실전일 때만 있다.
     live: "LiveTargetsSettings | None" = None
     paper_holdings_file: Path | None = None
+    apply_paper_holdings: bool = False
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -133,6 +135,13 @@ class TargetsServiceSettings:
         holdings = environ.get(PAPER_HOLDINGS_DIR_ENV, "").strip()
         if holdings and account == LIVE:
             raise ValueError(f"{PAPER_HOLDINGS_DIR_ENV} can only be used for paper targets")
+        apply_holdings = environ.get(PAPER_HOLDINGS_APPLY_ENV, "off").strip()
+        if apply_holdings not in ("on", "off"):
+            raise ValueError(f"{PAPER_HOLDINGS_APPLY_ENV} must be on or off")
+        if apply_holdings == "on" and (account == LIVE or not holdings):
+            raise ValueError(f"{PAPER_HOLDINGS_APPLY_ENV} requires {PAPER_HOLDINGS_DIR_ENV} and the paper account")
+        if apply_holdings == "on":
+            account = PAPER
         if account == LIVE and not raw_targets:
             raise ValueError(f"{TARGETS_DIR_ENV} is required; the default folder is of the {PAPER} account")
         live = LiveTargetsSettings.from_env(environ, targets_dir) if account == LIVE else None
@@ -150,6 +159,7 @@ class TargetsServiceSettings:
             account=account,
             live=live,
             paper_holdings_file=paper_holdings_path(environ),
+            apply_paper_holdings=apply_holdings == "on",
         )
 
 
@@ -572,6 +582,8 @@ class TargetsLoop:
             args += ["--account", settings.account]
         if settings.paper_holdings_file is not None:
             args += ["--paper-holdings-file", str(settings.paper_holdings_file)]
+        if settings.apply_paper_holdings:
+            args += ["--apply-paper-holdings"]
         # 거부(no_attempt, no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
         if settings.allocation is not None:
             args += settings.allocation.args()

@@ -424,7 +424,7 @@ src/roboframework/trading/
 
 ### 9.3 목표 파일
 
-[load_target_file](../../../src/roboframework/trading/targets.py#load_target_file)`(path: Path, market: MarketView, *, day: date) -> `[TargetFile](../../../src/roboframework/trading/targets.py#TargetFile)는 연구 쪽이 낸 그날의 목표 파일, 곧 [실험 설계 5.6](Experiments.md#56-그날의-목표-비중)의 `roboframework.daily-targets` 판 1을 읽는다. `day`는 주문할 날(명령에서는 지금의 서울 날짜)이다. 파일은 실험 쪽의 `TargetsBook`이 `<목표 폴더>/<YYYY-MM-DD>.json`으로 둔다.
+[load_target_file](../../../src/roboframework/trading/targets.py#load_target_file)`(path: Path, market: MarketView, *, day: date) -> `[TargetFile](../../../src/roboframework/trading/targets.py#TargetFile)는 연구 쪽이 낸 그날의 목표 파일, 곧 [실험 설계 5.6](Experiments.md#56-그날의-목표-비중)의 `roboframework.daily-targets` 판 1과 모의 보유 판단용 판 2를 읽는다. `day`는 주문할 날(명령에서는 지금의 서울 날짜)이다. 파일은 실험 쪽의 `TargetsBook`이 `<목표 폴더>/<YYYY-MM-DD>.json`으로 둔다.
 
 ```json
 {
@@ -443,7 +443,7 @@ src/roboframework/trading/
 
 읽는 것은 아래뿐이다. 나머지 키(`attempt`, `tranches`, `predictions` 등)는 보지 않는다.
 
-- `format`이 `"roboframework.daily-targets"`이고 `format_version`이 `1`이어야 한다. 아니면 모양을 모르는 파일이므로 [TargetsError](../../../src/roboframework/trading/targets.py#TargetsError)(`ValueError`의 하위 예외)다.
+- `format`은 `"roboframework.daily-targets"`, `format_version`은 `1` 또는 `2`다. 모양을 모르는 파일은 [TargetsError](../../../src/roboframework/trading/targets.py#TargetsError)(`ValueError`의 하위 예외)다.
 - `day`가 주문할 날과 같아야 한다. 다르면 다른 날의 목표이므로 `TargetsError`다.
 - `account`는 이 목표를 받을 계좌다([실험 설계 5.6](Experiments.md#56-그날의-목표-비중)). 칸이 없거나 `paper`, `live`여야 하고 아니면 `TargetsError`다. 정한 계좌와 견주는 것은 [8.1](#81-정한-계좌)이다.
 - `target.weights[]`의 항목마다 `market`, `asset_class`, `symbol`, `weight`를 읽는다. 시장은 `KR`만 받는다. 종목은 저장 일봉에 있어야 하고(최근가가 있어야 하므로) 그 종류가 파일의 `asset_class`와 같아야 한다. 같은 종목이 두 번 나오면 틀린 것이다.
@@ -453,6 +453,10 @@ src/roboframework/trading/
 - `TargetWeights.as_of`는 `close_day`(결정하는 날)의 장 마감 15:30(서울)이다.
 - `TargetFile`은 `target: TargetWeights`, `attempt: int | None`(파일의 `attempt`, 정수가 아니면 `None`), `cash: Decimal`(파일에 적힌 현금 비중, 맞추기 전), `account: AccountMode | None`(파일의 `account`, 칸이 없으면 `None`), `sha256: str | None`(읽은 파일 전체의 SHA-256)이다. [load_targets](../../../src/roboframework/trading/targets.py#load_targets)`(path, market, *, day) -> TargetWeights`는 그 `target`만 돌려준다.
 - 파일을 읽을 수 없거나, JSON이 아니거나, 읽을 수 없을 만큼 깊거나, 모양·값이 틀리면 `TargetsError`다. 명령은 2로 끝난다([9.5](#95-종료-코드)).
+
+판 2는 명시적으로 `account: "paper"`와 `holdings_review`를 갖는다. [목표 파일 머리 검사](../../../src/roboframework/trading/targets.py#validate_target_header)가 종가일의 온전한 모의 보유 코드 목록 `known`과 그중 재검토할 코드 목록 `review`를 [보유 검토 자료](../../../src/roboframework/trading/targets.py#HoldingsReview)로 읽는다. 각 목록은 중복 없는 숫자·영문 대문자 6자리 코드다. 검토할 주식은 주문 비중에 들어갈 수 없으며 주문 엔진은 [검토 종목 비중 검사](../../../src/roboframework/trading/targets.py#HoldingsReview.check_weights)로 그 조건을 다시 확인한다. 판 1은 이 필드를 받을 수 없으며, 판 2는 비중만 돌려주는 `load_targets`에서 거절한다. 기존 엔진은 판 2의 버전에서 멈춘다.
+
+같은 목표 사본의 해시로 미리 보기와 주문을 연결한다. 모의 주문 엔진은 실행 시점 장부와 대조한 국내 주식에서 `review`에 들거나 `known`에 없던 보유를 찾아 배분의 `kept`로 전달한다. 이런 보유는 현재 수량을 유지한다. `known`에 있던 주식을 실행 시점 계좌가 이미 모두 팔았다면 그 종목의 목표 비중을 현금으로 돌리고 재매수를 건너뛴다. 자료가 충분한 보유의 명시적 비중 0은 전량 매도로 계산한다. 보유의 가격까지 없으면 기존 계좌 평가 검사에서 주문 전에 중단한다. 검토로 거래하지 않은 종목 코드는 배분 장부와 미리 보기의 `review_holdings`에 기록한다. [보유 판단에 쓰는 예측](Experiments.md#567-모의-보유-종목의-추가-예측)
 
 ### 9.4 명령
 

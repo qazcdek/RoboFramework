@@ -1694,6 +1694,8 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 덧붙임 구성의 두 서비스는 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`에 컨테이너 안 경로를 받는다. 목표 서비스는 `<모의 계좌 폴더>/service/paper-holdings`만 읽기 전용으로 붙이고 `--paper-holdings-file`에 이 파일을 준다. 자료를 비교하는 시각은 목표의 기준 종가일이다. 기준 종가일 모의 조회를 읽을 수 없으면 분석에 사유를 남기고 평소대로 목표를 만든다. 같은 날의 기존 목표는 그대로 쓰며 그 파일을 다시 만들지 않는다. [보유 종목 추가 예측](Experiments.md#567-모의-보유-종목의-추가-예측)
 
+`ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY=on`을 모의 목표 서비스에 따로 주면 `--apply-paper-holdings`를 더해 판 2의 주문 목표를 만든다. 기본값은 `off`다. 전용 보유 폴더와 유효한 3층 설정이 필요하고 기존 승인 사본은 보존한다. 새 판을 쓸 때는 매매 서비스가 판 2를 읽을 수 있는지 먼저 확인하고, 장 마감 보유 파일을 기준 종가일에 확보한 뒤 다음 회차에 적용한다. 읽을 수 있는 보유 파일이 없으면 그날 새 목표를 만들지 않는다.
+
 [보유 자료 모듈](../../../src/roboframework/trading/paper_holdings.py)은 [조회 시각과 종목 코드](../../../src/roboframework/trading/paper_holdings.py#PaperHoldings), [파일 위치 설정](../../../src/roboframework/trading/paper_holdings.py#paper_holdings_path), [저장](../../../src/roboframework/trading/paper_holdings.py#publish_paper_holdings), [읽기](../../../src/roboframework/trading/paper_holdings.py#read_paper_holdings)를 맡는다. [증권사 응답 시험](../../../tests/unit/roboframework/broker/test_kis.py#test_paper_export_requires_explicit_empty_positions)은 온전한 빈 보유 목록과 응답 누락을 가른다. [명령 시험](../../../tests/unit/roboframework/trading/test_cli.py)은 보유 코드와 조회 시각만 저장하는지, 다른 계좌·경로를 거부하는지, 잘못된 파일이나 링크를 읽지 않는지 본다.
 
 ### 13.8 투자 이력 올리기
@@ -2017,7 +2019,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **문제인 것**: 같은 곳, 한쪽이 다른 쪽의 안, 링크를 따라가면 같은 곳, 이름만 다른 같은 파일(하드 링크), 같은 폴더를 다른 자리에 붙인 것(bind mount, `/proc/self/mountinfo`로 봄), 실전의 자리 자신이나 그 안에 링크, 하드 링크, 다른 곳을 붙인 자리가 있는 것, 모의의 폴더와 함께 쓰는 폴더 안에서 실전의 자리로 이어진 링크나 붙인 자리, 두 구성의 이름이 같거나 실전의 이름이 우리의 다른 구성이나 실전 구성 파일의 이름과 맞지 않는 것.
 - **자격의 폴더**: 실전 매매 컨테이너에 통째로 붙는 여섯(13.15.1)이 데이터 폴더와 같거나 그것을 품으면 문제다. 데이터 폴더 안에 있는 것은 괜찮다.
 - **연습의 것**(13.16): 실전의 설정에 `LD_PRELOAD`, `SSL_CERT_…`, `FAKETIME…`, `ROBOFRAMEWORK_PRACTICE_…`가 있거나, 여기서 읽는 값이 `/practice`나 그 안이면 문제다.
-- **모의 보유 분석**(13.7.7)의 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`는 모의 컨테이너 안에서만 쓰는 경로다. 모의의 호스트 경로는 이미 검사하는 모의 계좌 폴더에서 정해진다. 실전에 이 변수를 설정하면 문제로 처리한다.
+- **모의 보유 분석**(13.7.7)의 `ROBOFRAMEWORK_PAPER_HOLDINGS_DIR`는 모의 컨테이너 안에서만 쓰는 경로다. 모의의 호스트 경로는 이미 검사하는 모의 계좌 폴더에서 정해진다. 실전의 보유 폴더 설정과 `ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY`를 켠 설정은 문제로 처리한다.
 - **그 밖의 문제**: 실전의 것이 빠졌거나, 없거나, 상대 경로이거나, 종류가 다르거나, 주인이 다르거나, 권한이 느슨한 것(폴더와 한도 파일은 남이 쓸 수 있음, 키 저장 파일과 열쇠 파일은 남이 읽을 수 있음). 실전의 자리의 부모 폴더 가운데 남이 바꿀 수 있는 것(주인이 이 사용자나 root가 아니거나, 남이 쓸 수 있고 sticky가 아님). 부모를 바꾸면 폴더를 통째로 갈아 끼울 수 있기 때문이다. `ROBOFRAMEWORK_ACCOUNT`가 실전은 `live`, 모의는 비었거나 `paper`가 아닌 것. 이름이 `KIS_LIVE_ORDER_`로 시작하는 변수가 있는 것. 모의의 설정에 적은 실전의 자리(13.13.1의 셋, 봇이 보는 14.9의 둘)가 실전의 설정과 다른 곳인 것. 두 환경 변수 파일이 같은 파일인 것.
 - **겹쳐도 되는 것 둘**: 실전 목표의 사본(`ROBOFRAMEWORK_LIVE_TARGETS_DIR`)은 실전 계좌 폴더의 `service/targets`여야 하고, 가리키는 파일의 폴더는 다시 학습 폴더(`ROBOFRAMEWORK_RETRAIN_DIR`)의 `live-account`([실전 절차 설계 4.1](EngineLive.md#41-정한-것), S77)여야 하고 그 안에 있어도 된다. 다시 학습 폴더의 `live`나 `work`, 다른 곳은 문제다. 두 설정 어디에도 다시 학습 폴더가 없으면 모름이다.
 - 모의 폴더의 느슨한 권한은 `알림`으로만 말하고 답을 바꾸지 않는다. 도는 모의 계좌의 폴더를 이 명령 때문에 고치게 하지 않는다.

@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from roboframework.api.reading import targets_latest
+from roboframework.broker import AccountMode
 from roboframework.market import Market
 from roboframework.storage import MasterFileStore
 from roboframework.trading import OrderJournal, RunStatus
@@ -172,6 +174,42 @@ def test_targets_latest_with_allocation(engine) -> None:
     assert [w["symbol"] for w in body["weights"]] == ["000001", "000002"]
     assert body["portfolios"] == [{"name": "momentum", "weight": "0.07"}, {"name": "value", "weight": "0.05"}]
     assert body["portfolio_cash"] == "0.88" and body["allocation_trial"] == 3
+
+
+def test_paper_targets_support_review_without_changing_the_response(engine) -> None:
+    """판 2의 보유 검토 정보는 검사하고, 응답에는 기존 목표 비중을 같은 모양으로 준다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#23-get-v1targetslatest
+    """
+    folder = engine["targets"]
+    _target_file(folder, "2026-12-24")
+    original = targets_latest(folder)
+
+    _target_file(folder, "2026-12-24", format_version=2, account="paper",
+                 holdings_review={"known": ["000001", "000003"], "review": ["000003"]})
+
+    assert original["status"] == "ok"
+    assert targets_latest(folder, account=AccountMode.PAPER) == original
+    assert targets_latest(folder) == original
+    assert targets_latest(folder, account=AccountMode.LIVE)["status"] == "broken"
+
+
+@pytest.mark.parametrize("extra", [
+    {"format_version": 2, "account": "paper"},
+    {"format_version": 2, "account": "live", "holdings_review": {"known": [], "review": []}},
+    {"format_version": 2, "account": "paper", "holdings_review": {"known": [], "review": ["000003"]}},
+    {"format_version": 2, "account": "paper", "holdings_review": {"known": ["000001"], "review": ["000001"]}},
+    {"format_version": 1, "account": "paper", "holdings_review": {"known": [], "review": []}},
+])
+def test_targets_latest_refuses_invalid_review(engine, extra: dict) -> None:
+    """판과 계좌, 보유 검토 정보가 맞지 않으면 깨진 목표로 보고한다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#23-get-v1targetslatest
+    """
+    _target_file(engine["targets"], "2026-12-24", **extra)
+    body = targets_latest(engine["targets"])
+    assert body["status"] == "broken"
+    assert "2026-12-24.json" in body["problem"]
 
 
 def test_broken_data(engine) -> None:

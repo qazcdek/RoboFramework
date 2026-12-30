@@ -77,6 +77,38 @@ def _written(tmp_path: Path, content: dict | str) -> Path:
     return path
 
 
+def test_reviewed_symbols_appear_in_approval_and_morning_list(tmp_path: Path) -> None:
+    """검토로 거래하지 않은 종목은 별도로 알리고 그대로 둔 보유를 단순한 비중 차이라고 말하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    path = _written(tmp_path, preview(
+        [], review_holdings=["000001", "000002", "000003", "000004", "000005", "00000A"],
+        cash_before="8000000", cash_after="8000000", target_cash="1",
+    ))
+    read = read_preview(path, DAY)
+    assert read.review_holdings == ("000001", "000002", "000003", "000004", "000005", "00000A")
+
+    names = {"000001": "가람"}
+    for message in (
+        summary_message(read, names, nth=1, total=3, expires_at=EXPIRES),
+        list_summary_message(read, names, order_at=EXPIRES),
+    ):
+        assert "검토 대기 종목: 6종목 (가람(000001), 000002, 000003, 000004, 000005 외 1)" in message
+        assert "목표보다 많아도 그대로 둔 보유: -2,000,000원" in message
+        assert "차이가 작아" not in message
+
+
+@pytest.mark.parametrize("symbols", ["000001", ["000001", "000001"], ["1234567"], ["00000?"], [None]])
+def test_invalid_reviewed_symbols_are_refused(tmp_path: Path, symbols: object) -> None:
+    """검토 종목 목록이 틀리면 불완전한 승인 요청을 만들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    with pytest.raises(PreviewError, match="review_holdings"):
+        read_preview(_written(tmp_path, preview([], review_holdings=symbols)), DAY)
+
+
 def master_zip(file: str, rows: dict[str, str], tail: int) -> bytes:
     """한국투자증권 마스터 파일 모양의 압축(코드 9자, 표준 코드 12자, 이름, 고정 길이 꼬리).
 

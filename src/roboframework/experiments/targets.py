@@ -69,6 +69,7 @@ type ReadIndexDays = Callable[[date], Sequence[date]]
 
 _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
+_HOLDINGS_FORMAT_VERSION = 2
 # 운용 정책의 목표에서 버리는 자리. make_live_targets와 같다.
 _STEP = Decimal("1E-12")
 # 정책 없이 쓸 수 있는 3층의 규칙. 견주어 고르지 않고 미리 정한 하나다.
@@ -420,10 +421,13 @@ class TargetsBook:
         if not path.is_file():
             raise ValueError(f"{path} is not a regular file")
         content = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(content, dict) or (
-            content.get("format"),
-            content.get("format_version"),
-        ) != (_FORMAT, _FORMAT_VERSION):
+        version = content.get("format_version") if isinstance(content, dict) else None
+        if (
+            type(version) is not int
+            or version not in (_FORMAT_VERSION, _HOLDINGS_FORMAT_VERSION)
+            or content.get("format") != _FORMAT
+            or (version == _HOLDINGS_FORMAT_VERSION and content.get("account") != "paper")
+        ):
             raise ValueError(f"{path} is not a daily targets file")
         return content
 
@@ -469,6 +473,7 @@ def make_daily_targets(
     live_pointer: str | os.PathLike[str] | None = None,
     live_ledger: str | os.PathLike[str] | None = None,
     paper_holdings_file: Path | None = None,
+    apply_paper_holdings: bool = False,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
@@ -479,16 +484,21 @@ def make_daily_targets(
     account(paper, live)를 주면 어느 계좌의 목표인지 파일에 적는다.
     live_pointer(실전의 폴더)를 주면 그 가리키는 파일만으로 실전 계좌의 목표를 만든다. live_ledger(실전 장부의 폴더)가 꼭 있어야 한다.
     live_ledger를 주면 모의도 장부의 마지막 length 줄을 따른다.
-    paper_holdings_file은 모의 보유 종목을 목표와 별도의 예측으로 남긴다.
+    paper_holdings_file은 모의 보유 종목을 별도로 예측한다. apply_paper_holdings는 그 예측을 목표에도 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
     @doc: knowledge/semantic/design/Experiments.md#566-실전-계좌의-목표
+    @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
     """
     if account is not None and account not in ACCOUNTS:
         raise ValueError(f"the account must be one of {', '.join(ACCOUNTS)}, got {account!r}")
     if paper_holdings_file is not None and (account == _LIVE or live_pointer is not None):
         raise ValueError("paper holdings can only be used for paper targets")
+    if apply_paper_holdings and (
+        account != "paper" or paper_holdings_file is None or cash_only or live_pointer is not None
+    ):
+        raise ValueError("applying paper holdings requires an explicit paper account, a holdings file, and a forecast")
     ledger, live = None, None
     if live_pointer is not None:
         if cash_only or account not in (None, _LIVE) or any(
@@ -542,6 +552,8 @@ def make_daily_targets(
     _require_own_folder(book, day, account or _UNNAMED)
     saved = book.read(day)
     if saved is not None:
+        if apply_paper_holdings != (saved["format_version"] == _HOLDINGS_FORMAT_VERSION):
+            raise ValueError(f"the saved targets of {day} were made with a different paper holdings mode")
         missing = [name for name in ("attempt", "settings_id", "close_day", "chosen_by") if name not in saved]
         if missing:
             raise ValueError(
@@ -633,9 +645,14 @@ def make_daily_targets(
             raise ValueError("an allocation attempt needs the allocation journal")
         policy = _explored(choose_policy(allocations, allocation, journal=journal, allows_equal_weight=True), allocations)
         _require_after_holdout(chosen.attempt, roll_start)
+    if apply_paper_holdings and policy is None:
+        raise TargetsRefused(RefusalReason.NO_POLICY, "applying paper holdings requires a layer 3 allocation")
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close, calendar)
     holdings = None if paper_holdings_file is None else _read_held_stocks(paper_holdings_file, close_day)
+    if apply_paper_holdings and (holdings is None or holdings.status != "ok"):
+        status = "unavailable" if holdings is None else holdings.status
+        raise TargetsRefused(RefusalReason.NO_INPUTS, f"paper holdings for {close_day} are {status}")
     if policy is None:
         work = partial(
             _make_in_process,
@@ -664,6 +681,7 @@ def make_daily_targets(
             models_dir=None if models_dir is None else str(models_dir),
             lengths=lengths,
             holdings=holdings,
+            apply_paper_holdings=apply_paper_holdings,
         )
     outcome = _run_process(work)
     if isinstance(outcome, TargetsRefused):
@@ -1096,6 +1114,7 @@ def _allocate_in_process(
     models_dir: str | None,
     lengths: _Lengths | None = None,
     holdings: _HeldStocks | None = None,
+    apply_paper_holdings: bool = False,
 ) -> dict[str, object] | TargetsRefused:
     """정책을 읽고 시세를 열어 굴린 뒤 그날의 목표를 글로 낸다. 정책이나 입력이 없으면 거부를 돌려준다."""
     chosen = AllocationSetting.from_document(json.loads(setting))
@@ -1124,10 +1143,22 @@ def _allocate_in_process(
                 models_dir=models_dir,
                 history=history,
                 held_stocks=() if holdings is None else holdings.stocks,
+                apply_held_stocks=apply_paper_holdings,
             )
-            parts = _allocation_parts(found, chosen)
+            review = frozenset()
+            if apply_paper_holdings:
+                assert holdings is not None
+                scores = {} if found.held_predictions is None else found.held_predictions.predictions
+                review = frozenset(item for item in holdings.stocks if item not in scores)
+            parts = _allocation_parts(found, chosen, review=review)
             if holdings is not None:
                 parts["held_predictions"] = holdings.report(found.held_predictions)
+                if apply_paper_holdings:
+                    parts["format_version"] = _HOLDINGS_FORMAT_VERSION
+                    parts["holdings_review"] = {
+                        "known": [item.symbol for item in holdings.stocks],
+                        "review": sorted(item.symbol for item in review),
+                    }
             return parts, found.predictions
 
         return _with_lengths(data, close_day, research, lengths, make)
@@ -1137,12 +1168,14 @@ def _allocate_in_process(
         return TargetsRefused(RefusalReason.NO_INPUTS, str(missing))
 
 
-def _allocation_parts(found: LiveAllocation, setting: AllocationSetting) -> dict[str, object]:
+def _allocation_parts(
+    found: LiveAllocation, setting: AllocationSetting, *, review: frozenset[Instrument] = frozenset()
+) -> dict[str, object]:
     result = found.day
     decision = result.last_decision.decision
     parts = {
         "close_day": found.close_day.isoformat(),
-        "target": _weights(_floored(result.target)),
+        "target": _weights(_floored(result.target, excluded=review)),
         "tranches": [
             {
                 "portfolio": name,
@@ -1180,10 +1213,12 @@ def _allocation_parts(found: LiveAllocation, setting: AllocationSetting) -> dict
     return parts
 
 
-def _floored(target: TargetWeights) -> TargetWeights:
+def _floored(target: TargetWeights, *, excluded: frozenset[Instrument] = frozenset()) -> TargetWeights:
     """비중의 10⁻¹²보다 작은 자리를 버리고 남은 것을 원화 현금에 둔다(make_live_targets와 같은 자리)."""
     weights = {
-        item: weight.quantize(_STEP, rounding=ROUND_FLOOR) for item, weight in target.weights.items()
+        item: weight.quantize(_STEP, rounding=ROUND_FLOOR)
+        for item, weight in target.weights.items()
+        if item not in excluded
     }
     weights = {item: weight for item, weight in weights.items() if weight > 0}
     return TargetWeights(

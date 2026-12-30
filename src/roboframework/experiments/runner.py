@@ -53,7 +53,7 @@ from roboframework.features import (
     read_tool_columns,
 )
 from roboframework.features.tool_columns import is_tool_column
-from roboframework.market import Market, require_aware
+from roboframework.market import Instrument, Market, require_aware
 from roboframework.models import (
     Architecture,
     DeviceError,
@@ -1137,18 +1137,31 @@ def make_allocation_specs(
     trial_count: int,
     model_days: dict[date, date] | None,
     answer_days: int,
+    expanded_close: tuple[date, Mapping[Instrument, float]] | None = None,
 ) -> list[PortfolioSpec]:
     """운용 설정의 포트폴리오마다 함께 굴릴 명세를 만든다. 운용 시도와 그날의 목표가 함께 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
+    expanded = None
+    if expanded_close is not None:
+        day, values = expanded_close
+        expanded = PredictionTable(
+            prediction_name=predictions.prediction_name,
+            days={**predictions.days, day: values},
+            order=None if predictions.order is None else {**predictions.order, day: values},
+        )
     specs = []
     for name, choice in setting.run_portfolios.items():
         strategy = choice.build(horizon_days)
+        if expanded is not None and expanded_close is not None and strategy.uses_forecast:
+            used, expanded_day = expanded, expanded_close[0]
+        else:
+            used, expanded_day = predictions, None
         specs.append(
             PortfolioSpec(
                 name=name,
-                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
+                make=partial(_make_portfolio, used, horizon_days, research, strategy, is_calibrated, expanded_day),
                 settings=dict(strategy.settings),
                 report={
                     "recipe": make_recipe(
@@ -1162,7 +1175,7 @@ def make_allocation_specs(
                 },
                 model_days=model_days,
                 answer_days=answer_days,
-                predictions=predictions.days if strategy.uses_forecast else None,
+                predictions=used.days if strategy.uses_forecast else None,
             )
         )
     return specs
@@ -1174,11 +1187,13 @@ def _make_portfolio(
     settings: ResearchSettings,
     strategy: object,
     is_calibrated: bool,
+    expanded_day: date | None,
     chosen: dict[str, object],
 ) -> list[object]:
     """하이퍼파라미터의 값으로 포트폴리오 하나의 몫들을 만든다."""
     return make_portfolio_strategies(
-        predictions, horizon_days, settings, strategy.with_settings(chosen), is_calibrated=is_calibrated
+        predictions, horizon_days, settings, strategy.with_settings(chosen),
+        is_calibrated=is_calibrated, expanded_day=expanded_day,
     )
 
 

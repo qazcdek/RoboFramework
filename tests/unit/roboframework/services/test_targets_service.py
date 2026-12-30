@@ -188,7 +188,8 @@ def test_settings_and_run_targets(tmp_path: Path) -> None:
     assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_MARKET_HOLIDAYS": ""}, stop=stop) == 2
 
 
-def test_paper_holdings_are_forwarded_to_the_target_command(tmp_path: Path) -> None:
+@pytest.mark.parametrize("apply", ["off", "on"])
+def test_paper_holdings_are_forwarded_to_the_target_command(tmp_path: Path, apply: str) -> None:
     """모의로 설정한 경우에만 전용 폴더의 파일을 목표 명령으로 넘긴다.
 
     @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
@@ -203,16 +204,23 @@ def test_paper_holdings_are_forwarded_to_the_target_command(tmp_path: Path) -> N
         "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(s.research_settings),
         "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(s.holidays_file),
         "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR": str(folder),
+        "ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY": apply,
     }
     setup.settings = TargetsServiceSettings.from_env(environ)
     assert setup.settings.paper_holdings_file == folder / "paper_holdings.json"
-    assert setup.settings.account is None
+    assert setup.settings.account == ("paper" if apply == "on" else None)
     setup.loop = TargetsLoop(setup.settings, setup._run, setup.stop, clock=lambda: setup.now)
     setup.at(_kst(DAY, 7, 30))
     args, _ = setup.calls[0]
     assert args[args.index("--paper-holdings-file") + 1] == str(folder / "paper_holdings.json")
+    assert ("--apply-paper-holdings" in args) is (apply == "on")
+    if apply == "on":
+        assert args[args.index("--account") + 1] == "paper"
     with pytest.raises(ValueError, match="only be used for paper targets"):
         TargetsServiceSettings.from_env({**environ, ACCOUNT_ENV: "live"})
+    with pytest.raises(ValueError, match="requires ROBOFRAMEWORK_PAPER_HOLDINGS_DIR"):
+        TargetsServiceSettings.from_env({**environ, "ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY": "on",
+                                         "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR": ""})
 
 
 def _allocated(tmp_path: Path, setup: Setup) -> dict[str, str]:

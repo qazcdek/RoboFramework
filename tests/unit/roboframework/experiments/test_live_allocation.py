@@ -22,8 +22,9 @@ from roboframework.backtest import (
     run_allocation,
     run_benchmark,
 )
-from roboframework.backtest import strategy_comparison
-from roboframework.experiments import live_allocation
+from roboframework.backtest import strategy_comparison, validation
+from roboframework.backtest.predictions import PredictedDay
+from roboframework.experiments import live_allocation, targets
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
@@ -48,6 +49,7 @@ from roboframework.experiments.targets import (
     choose_policy,
     make_daily_targets,
 )
+from roboframework.market import Currency
 from roboframework.models import MarketWideStrategy
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
@@ -311,6 +313,147 @@ class TestTargetsFromPolicy:
         assert plain == with_journal and "allocation" not in plain
         assert len(plain["tranches"]) == 5 and "portfolio" not in plain["tranches"][0]
 
+    def test_paper_holdings_change_only_the_close_day_forecast_decision(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """확장한 기준일 점수는 목표에 쓰고, 과거 기록과 기존 목표 파일은 보존한다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        close = BETWEEN_ORDER - timedelta(days=1)
+        data = StoredDailyMarketData(world.data_dir, end=close + timedelta(days=1))
+        base, review, strong, weak = sorted(data.quotes(close), key=lambda item: item.symbol)[:4]
+        source = world.folder / "paper_holdings.json"
+        known = sorted(item.symbol for item in (review, strong, weak))
+        source.write_text(json.dumps({
+            "version": 1, "account": "paper", "as_of": "2024-09-01T16:00:00+09:00", "stocks": known,
+        }))
+        expanded_days = []
+
+        def forecasts(model, past, days, *, held_by_day=None):
+            if held_by_day:
+                assert tuple(days) == (past.last_day,) == (close,)
+                assert set(held_by_day[close]) == {review, strong, weak}
+                expanded_days.extend(days)
+                return {close: PredictedDay(predictions={base: 0.02, strong: 0.6, weak: -0.8}, risk_free=0.0)}
+            return {
+                day: PredictedDay(predictions={base: 0.1, **({review: 0.25} if day < close else {})}, risk_free=0.0)
+                for day in days
+            }
+
+        outcomes = []
+        calculate = targets.allocation_parts
+
+        def capture(**arguments):
+            found = calculate(**arguments)
+            outcomes.append(found)
+            return found
+
+        monkeypatch.setattr(validation, "predict_days", forecasts)
+        monkeypatch.setattr(targets, "allocation_parts", capture)
+        number = world.trial(_setting())
+        old = world.make(BETWEEN_ORDER, number, account="paper")
+        options = {"account": "paper", "paper_holdings_file": source, "apply_paper_holdings": True}
+        with pytest.raises(ValueError, match="different paper holdings mode"):
+            world.make(BETWEEN_ORDER, number, **options)
+        new = world.make(BETWEEN_ORDER, number, book="held", **options)
+        before, after = outcomes
+        assert expanded_days == [close]
+        assert old["format_version"] == 1 and new["format_version"] == 2
+        assert new["holdings_review"] == {"known": known, "review": [review.symbol]}
+        assert old["predictions"] == new["predictions"]
+        assert before.day.lines == after.day.lines
+        assert tuple(item for item in before.day.decisions if item.day < close) == tuple(
+            item for item in after.day.decisions if item.day < close
+        )
+        assert after.day.portfolio_targets["low_volatility"] == before.day.portfolio_targets["low_volatility"]
+        assert after.day.portfolio_targets["market_wide"] == before.day.portfolio_targets["market_wide"]
+        assert strong in after.day.portfolio_targets["top"].weights
+        assert strong not in before.day.target.weights and strong in after.day.target.weights
+        assert weak not in after.day.target.weights
+        assert review in after.day.target.weights
+        assert {review.symbol, weak.symbol}.isdisjoint(item["symbol"] for item in new["target"]["weights"])
+        assert _total(new["target"]) == 1
+        assert Decimal(new["target"]["cash"]) >= after.day.target.cash[Currency.KRW] + after.day.target.weights[review]
+        source.unlink()
+        assert world.make(BETWEEN_ORDER, number, book="held", **options) == new
+        with pytest.raises(ValueError, match="different paper holdings mode"):
+            world.make(BETWEEN_ORDER, number, book="held", account="paper")
+
+    def test_missing_stale_and_empty_paper_holdings_are_distinct(self, world: World) -> None:
+        """모의 보유 파일이 없거나 오래되거나 깨지면 거절하고, 확인한 빈 목록은 허용한다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        source = world.folder / "paper_holdings.json"
+        number = world.trial(_setting())
+        options = {"account": "paper", "paper_holdings_file": source, "apply_paper_holdings": True}
+        for content, status in (
+            (None, "unavailable"),
+            ("{}", "invalid"),
+            ('{"version": 1, "account": "paper", "as_of": "2024-08-30T16:00:00+09:00", "stocks": []}', "stale"),
+        ):
+            if content is not None:
+                source.write_text(content)
+            with pytest.raises(TargetsRefused, match=status) as caught:
+                world.make(BETWEEN_ORDER, number, **options)
+            assert caught.value.reason is RefusalReason.NO_INPUTS
+            assert not (world.folder / "targets").exists()
+        source.write_text('{"version": 1, "account": "paper", "as_of": "2024-09-01T16:00:00+09:00", "stocks": []}')
+        with pytest.raises(TargetsRefused, match="requires a layer 3 allocation"):
+            world.make(BETWEEN_ORDER, None, **options)
+        with pytest.raises(ValueError, match="explicit paper account"):
+            world.make(BETWEEN_ORDER, number, **(options | {"account": None}))
+        document = world.make(BETWEEN_ORDER, number, **options)
+        assert document["holdings_review"] == {"known": [], "review": []}
+
+    def test_empty_expanded_forecast_cannot_fall_back_to_an_order_goal(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """확장 예측의 실패를 기존 목표로 이어서 주문할 수 없다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        source = world.folder / "paper_holdings.json"
+        source.write_text('{"version": 1, "account": "paper", "as_of": "2024-09-01T16:00:00+09:00", "stocks": ["0000AB"]}')
+        number = world.trial(_setting())
+        actual = validation.predict_days
+
+        def no_expansion(model, data, days, *, held_by_day=None):
+            if held_by_day:
+                return {days[-1]: PredictedDay(predictions={}, risk_free=None)}
+            return actual(model, data, days)
+
+        monkeypatch.setattr(validation, "predict_days", no_expansion)
+        with pytest.raises(TargetsRefused, match="expanded paper forecast .* is empty") as caught:
+            world.make(BETWEEN_ORDER, number, account="paper", paper_holdings_file=source, apply_paper_holdings=True)
+        assert caught.value.reason is RefusalReason.NO_INPUTS
+        assert not (world.folder / "targets").exists()
+
+    def test_paper_target_folder_preserves_legacy_files_during_enable_and_rollback(self, world: World) -> None:
+        """이름 없는 모의 목표 폴더로 새 판을 쓰거나 되돌려도 이전 목표를 보존한다.
+
+        @doc: knowledge/semantic/design/Experiments.md#567-모의-보유-종목의-추가-예측
+        """
+        source = world.folder / "paper_holdings.json"
+        source.write_text('{"version": 1, "account": "paper", "as_of": "2024-09-01T16:00:00+09:00", "stocks": []}')
+        book = TargetsBook(world.folder / "targets")
+        number = world.trial(_setting())
+        legacy = world.make(REBALANCE_ORDER, number)
+        legacy_bytes = book.path(REBALANCE_ORDER).read_bytes()
+        applied = world.make(BETWEEN_ORDER, number, account="paper", paper_holdings_file=source, apply_paper_holdings=True)
+        applied_bytes = book.path(BETWEEN_ORDER).read_bytes()
+        rolled_back = world.make(BETWEEN_ORDER + timedelta(days=1), number)
+        assert legacy["format_version"] == rolled_back["format_version"] == 1
+        assert "account" not in legacy and "account" not in rolled_back
+        assert applied["format_version"] == 2 and applied["account"] == "paper"
+        assert book.path(REBALANCE_ORDER).read_bytes() == legacy_bytes
+        assert book.path(BETWEEN_ORDER).read_bytes() == applied_bytes
+
+        book.write(REBALANCE_ORDER - timedelta(days=1), {**legacy, "account": "live"})
+        with pytest.raises(ValueError, match="for the account live, not paper"):
+            world.make(BETWEEN_ORDER + timedelta(days=2), number)
+
 
 class TestSimpleRule:
     """배운 정책 없이 포트폴리오마다 같은 몫을 주는 규칙의 운용 시도로 낸 목표.
@@ -422,6 +565,14 @@ def test_command_and_environment(world: World, monkeypatch: pytest.MonkeyPatch) 
     two = json.loads((world.folder / "two" / "2024-09-02.json").read_text(encoding="utf-8"))
     assert one["allocation"] == two["allocation"] and one["target"] == two["target"]
     assert (world.folder / "models").is_dir()
+    source = world.folder / "paper_holdings.json"
+    source.write_text('{"version": 1, "account": "paper", "as_of": "2024-09-01T16:00:00+09:00", "stocks": []}')
+    apply = ["--apply-paper-holdings", "--paper-holdings-file", str(source), "--account", "paper"]
+    output = world.folder / "v2"
+    assert main([*base, "--date", "2024-09-02", "--targets-dir", str(output), *apply]) == 0
+    v2 = json.loads((output / "2024-09-02.json").read_text(encoding="utf-8"))
+    assert v2["format_version"] == 2 and v2["holdings_review"] == {"known": [], "review": []}
+    assert v2["target"] == one["target"]
     monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "x")
     assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "three")]) == 2
     monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "99")

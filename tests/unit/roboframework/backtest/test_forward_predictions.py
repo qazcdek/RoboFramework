@@ -83,8 +83,16 @@ class TestPredictForward:
         ordinary, supplemental = validation.predict_days, validation.predict_held_stocks
         regular_blocks: list[tuple[ExperimentModel, date]] = []
         held_days: list[date] = []
+        expanded_days: list[date] = []
 
-        def watch_regular(model: ExperimentModel, past: PastMarketData, days: Sequence[date]) -> dict[date, PredictedDay]:
+        def watch_regular(
+            model: ExperimentModel, past: PastMarketData, days: Sequence[date], *, held_by_day=None
+        ) -> dict[date, PredictedDay]:
+            if held_by_day is not None:
+                assert tuple(days) == (past.last_day,)
+                assert held_by_day == {past.last_day: (held,)}
+                expanded_days.extend(days)
+                return ordinary(model, past, days, held_by_day=held_by_day)
             regular_blocks.append((model, days[-1]))
             return ordinary(model, past, days)
 
@@ -105,6 +113,14 @@ class TestPredictForward:
         assert first.model_days == again.model_days
         assert held_days == [days[125]]
         assert again.held_predictions is not None and set(again.held_predictions.predictions) == {held}
+        applied = predict_forward(
+            **arguments, retrain_days=10, models_dir=tmp_path, held_stocks=(held,), apply_held_stocks=True,
+        )
+        assert expanded_days == [days[125]] and held_days == [days[125]]
+        assert applied.model_days == again.model_days and applied.predictions == again.predictions
+        assert applied.held_predictions == again.held_predictions
+        assert applied.expanded_close is not None
+        assert applied.expanded_close.predictions[held] == again.held_predictions.predictions[held]
 
     def test_wrong_inputs(self, market_data: Callable, random_walk: Callable, experiment: Callable) -> None:
         data = market_data(random_walk(20, 150, seed=10))

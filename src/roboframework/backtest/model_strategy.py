@@ -134,6 +134,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         horizon_days: int,
         rebalance_days: int,
         offset: int = 0,
+        expanded_day: date | None = None,
     ) -> None:
         if not isinstance(predictions, PredictionTable):
             raise TypeError(
@@ -166,6 +167,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         self._horizon_days = horizon_days
         self._rebalance_days = rebalance_days
         self._offset = offset
+        self._expanded_day = expanded_day
 
     @property
     def strategy(self) -> PortfolioStrategy:
@@ -286,6 +288,8 @@ class PortfolioModelStrategy(HoldingStrategy):
             if names
             else None
         )
+        requested = tuple(instruments)
+        held_by_day = {past.last_day: requested} if past.last_day == self._expanded_day else None
         rows = compute_selected_features(
             trading_days,
             past.daily_series(window),
@@ -294,10 +298,11 @@ class PortfolioModelStrategy(HoldingStrategy):
             features=self._features,
             horizon_days=self._horizon_days,
             indexes=indexes,
+            held_by_day=held_by_day,
         )[past.last_day]
         return {
             item: {name: _plain_value(rows[item][name]) for name in self._feature_names}
-            for item in instruments
+            for item in requested
             if item in rows
         }
 

@@ -27,6 +27,7 @@ PREVIEW_VERSION = 1
 # 텔레그램 한 메시지는 4,096자다. 버튼과 머리줄의 자리를 남긴다.
 MESSAGE_LIMIT = 3500
 _CASH_WARNING = re.compile(r"현금이 기록보다 [1-9][0-9]{0,2}(?:,[0-9]{3})*원 (?:많음|적음)")
+_REVIEW_SYMBOL = re.compile(r"[0-9A-Z]{6}")
 TOP_ORDERS = 5
 UNFILLED_NAMES = 5
 # 요약에 하나씩 적는 막힌 주문과 문제의 수. 나머지는 "외 n건"이다.
@@ -153,6 +154,7 @@ class OrderPreview:
     issues: tuple[str, ...]
     cash_before: Decimal | None = None
     cash_warning: str | None = None
+    review_holdings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -232,6 +234,12 @@ def read_preview(path: Path, day: date) -> OrderPreview:
             f"미리 보기 형식이 {PREVIEW_FORMAT} v{PREVIEW_VERSION}이 아님: "
             f"{content.get('format')!r} v{content.get('format_version')!r}"
         )
+    review_holdings = _list(content, "review_holdings")
+    if (
+        any(not isinstance(symbol, str) or _REVIEW_SYMBOL.fullmatch(symbol) is None for symbol in review_holdings)
+        or len(set(review_holdings)) != len(review_holdings)
+    ):
+        raise PreviewError("미리 보기의 review_holdings에 잘못되거나 겹친 종목 코드가 있음")
     preview = OrderPreview(
         day=_day(content, "day"),
         price_day=_day(content, "price_day"),
@@ -244,6 +252,7 @@ def read_preview(path: Path, day: date) -> OrderPreview:
         unfilled=tuple(_unfilled(item) for item in _list(content, "unfilled")),
         issues=tuple(_issue(item) for item in _list(content, "issues")),
         cash_warning=_cash_warning(content.get("cash_check")),
+        review_holdings=tuple(review_holdings),
     )
     if preview.day != day:
         raise PreviewError(f"미리 보기의 날짜 {preview.day}가 {day}가 아님")
@@ -497,10 +506,14 @@ def _summary(
         f"{_percent(_share(preview.cash_after, equity))})",
         f"- {'목표' if method == CASH_NOTE else '모델이 정한'} 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
         f"- 못 사서 남은 돈: {_won(leftover)}",
-        *_kept_lines(kept),
+        *_kept_lines(kept, has_review=bool(preview.review_holdings)),
         *([f"- 위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: {_won(-unsold)}"] if unsold else []),
         f"- 그 밖({rest}, 주 단위 나머지, 수수료·세금 등): {_won(other)}",
     ]
+    if preview.review_holdings:
+        shown = ", ".join(_name(symbol, names) for symbol in preview.review_holdings[:UNFILLED_NAMES])
+        more = len(preview.review_holdings) - UNFILLED_NAMES
+        lines.append(f"검토 대기 종목: {len(preview.review_holdings)}종목 ({shown}{f' 외 {more}' if more > 0 else ''})")
     if preview.unfilled:
         weight = sum((item.target_weight for item in preview.unfilled), Decimal(0))
         ranked = sorted(preview.unfilled, key=lambda item: (-item.target_weight, item.symbol))
@@ -626,12 +639,14 @@ def _kept_over_target(preview: OrderPreview) -> Decimal:
     return held - preview.equity * (1 - preview.target_cash - weights)
 
 
-def _kept_lines(kept: Decimal) -> list[str]:
+def _kept_lines(kept: Decimal, *, has_review: bool) -> list[str]:
     if _rounded(kept) == 0:
         return []
-    if kept > 0:
-        return [f"- 목표보다 많지만 차이가 작아 그대로 둔 보유: {_won(-_rounded(kept))}"]
-    return [f"- 목표보다 적지만 차이가 작아 그대로 둔 보유: {_won(-_rounded(kept))}"]
+    if has_review:
+        direction = "많아도" if kept > 0 else "적어도"
+    else:
+        direction = "많지만 차이가 작아" if kept > 0 else "적지만 차이가 작아"
+    return [f"- 목표보다 {direction} 그대로 둔 보유: {_won(-_rounded(kept))}"]
 
 
 def _held_change(order: PreviewOrder) -> str:
