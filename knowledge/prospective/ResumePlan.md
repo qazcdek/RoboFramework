@@ -137,6 +137,7 @@
 | ProjInit 1.0.0 I109 | 공식 갱신으로 스테이징 검사와 Node 24 워크플로가 반영됐다. 갱신 PR 진단은 기본 브랜치의 워크플로와 PR 자동 생성 권한을 확인한다. |
 | ProjInit Codex 지원 I118 | v1.0.0 공식 갱신으로 Claude와 Codex를 함께 등록했다. Codex 훅 3종과 스킬 8개가 생성됐고, 다시 갱신할 때 바뀌는 파일이 없음을 확인했다. |
 | ProjInit 1.1.0 I119 | 공식 업그레이드로 훅과 CI를 갱신했다. Claude·Codex 등록, 팀, 마일스톤 PR, 질문 일괄 설정을 확인했다. Codex는 바뀐 훅을 `/hooks`에서 다시 신뢰해야 한다. |
+| ProjInit 1.2.0 I120 | 공식 업그레이드로 팀 평가 기준과 CI를 갱신했다. Codex의 Unix 훅 3종이 `projinit.toml`에 고정된 버전을 부르는 것을 확인했다. 에이전트 등록과 작업 설정은 유지했다. Codex에서 바뀐 훅을 다시 신뢰해야 한다. |
 | 모의 체결 갱신 I103 | `108985f8` [GitHub 검사 통과](https://github.com/qazcdek/RoboFramework/actions/runs/52205647023). 주문 완료 30분 뒤 자동 한 번과 텔레그램 `/fills`를 구현하고 12월 28일 모의 두 서비스에 배포했다. |
 | 모의 보유 종목 I104 | `85419fe8` [GitHub 검사 통과](https://github.com/qazcdek/RoboFramework/actions/runs/52231063961). 12월 28일 모의 텔레그램만 배포했다. `/paper_portfolio [쪽 번호]`는 마지막 저장 조회의 한국 시각, 보유 코드와 수량을 20종목씩 보여준다. `/paper_fills`는 모의 체결 갱신 명령이고 `/fills`도 같은 동작을 한다. `/status`, `/auto`, `/resume`, `/halt`는 기존 계좌 상태·제어 명령을 유지한다. |
 | 모의·실전 보유 종목명 I110 | `/paper_portfolio`와 `/live_portfolio`는 저장된 종목명·수량·조회 시각을 표시한다. 이름이 없으면 코드를 사용한다. 승인받은 `roboframework-collection:portfolio-names-1625117f`를 12월 29일 19:16에 모의 텔레그램에만 적용했다. 정상 상태를 확인했고 읽기 전용 종목 마스터에서 종목명 4,426개를 읽었다. 실전 조회는 실전 창구와 저장 조회 파일이 있어야 답하며 실전 주문 잠금을 유지한다. |
