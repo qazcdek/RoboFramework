@@ -42,6 +42,7 @@
 | [사건 기록 M1](episodic/Events-M1.md) | M1 진행 중에 생긴 사건 |
 | [사건 기록 M2](episodic/Events-M2.md) | M2 진행 중에 생긴 사건 |
 | [사건 기록 M3](episodic/Events-M3.md) | M3 진행 중에 생긴 사건 |
+| [사건 기록 M10](episodic/Events-M10.md) | M10 모델 고도화 진행 중의 사건 |
 | [팀 규칙](procedural/TeamRule.md) | 리드·작업자·평가자 팀을 켰을 때의 구성, 범위, 보고·평가 형식, 수락과 반려, 커밋 |
 | [커밋 규칙](procedural/CommitRule.md) | 작업 ID 기준 커밋 단위·시점·메시지 형식, `commit-msg` hook |
 | [PR 규칙](procedural/PullRequestRule.md) | 쌓는 작업 브랜치, 커밋 후 push, PR 제목·본문, 번호 순서 merge commit, CI |
@@ -70,6 +71,7 @@
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
 | [포트폴리오 설계](semantic/design/Portfolio.md) | 예측을 종목과 비중으로 바꾸는 전략, 비용을 보는 매매, 강화학습이 읽을 포트폴리오 명세 | M2-T8 |
+| [3계층 모의투자 모델 방법론](semantic/design/ThreeLayerMethods.md) | 실제 운용 조합의 시점·입력·학습·자금 배분, 도식과 재현 절차 | M3-T12 |
 | [실험 실행기 설계](semantic/design/Experiments.md) | 모델 실험의 실행, 시도 기록, 명령 | M2-T5 |
 | [자기개선 순환(탐색 숙제) 설계](semantic/design/ExperimentsHomework.md) | 매주 알파·모델 탐색 숙제와 4주마다 숙제를 점검해 고치는 순환 | M2-T13 |
 | [시세 저장과 수집 설계](semantic/design/Data.md) | 분봉과 일봉의 Parquet 저장소, 수집 기록, 수집기 | M2-T2, M2-T3 |

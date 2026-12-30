@@ -479,7 +479,7 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
 
 ### 5.5 한국투자증권 모의투자 계좌
 
-[KisPaperBroker](../../../src/roboframework/broker/kis.py#KisPaperBroker)는 한국투자증권 모의투자 계좌 하나에 연결하는 `BrokerClient`다. [roboframework.broker.kis](../../../src/roboframework/broker/kis.py)에 있다. 이 구현에는 실전 계좌로 가는 길을 두지 않고 `mode`는 늘 `PAPER`다. 실전 계좌는 다른 구현([5.6](#56-한국투자증권-실전-계좌))이 맡는다(S79). 조회와 응답 읽기([5.5.9](#559-모의와-실전이-함께-쓰는-조회)), 주문과 주문 기록([5.5.11](#5511-모의와-실전이-함께-쓰는-주문))은 둘이 함께 쓴다. 토큰, 호출 간격, 응답 검사, 다시 부르기는 시세 쪽의 [KisSession](#612-http와-호출-간격)을 모의 환경으로 만들어 그대로 쓴다.
+[KisPaperBroker](../../../src/roboframework/broker/kis.py#KisPaperBroker)는 한국투자증권 모의투자 계좌 하나에 연결하는 `BrokerClient`다. [roboframework.broker.kis](../../../src/roboframework/broker/kis.py)에 있다. 이 구현에는 실전 계좌로 가는 길을 두지 않고 `mode`는 늘 `PAPER`다. 실전 계좌는 다른 구현([5.6](#56-한국투자증권-실전-계좌))이 맡는다(S79). 조회와 응답 읽기([5.5.9](#559-모의와-실전이-함께-쓰는-조회)), 주문과 주문 기록([5.5.11](#5511-모의와-실전이-함께-쓰는-주문))은 둘이 함께 쓴다. 토큰, 호출 간격, 응답 검사, 다시 부르기는 시세 쪽의 [KisSession](#612-http와-호출-간격)을 바탕으로 하고, 모의 계좌의 연결은 아래 조회 세 개에 일시 오류 재시도를 더한다.
 
 #### 5.5.1 만들기
 
@@ -494,8 +494,8 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
 | `order_journal_path` | `str \| os.PathLike` | 없음 | 주문 기록 파일([5.5.5](#555-주문-기록과-client_order_id)) |
 | `instrument_for` | `Callable[[str], Instrument] \| None` | `None` | 잔고와 남이 낸 주문의 종목 코드를 `Instrument`로 바꾸는 함수. `None`이면 국내 주식(`STOCK`)으로 본다. 응답만으로는 주식과 ETF를 가를 수 없기 때문이다. |
 | `call_interval` | `timedelta \| None` | `None` | 호출 사이 최소 간격. `None`이면 1.1초(모의 한도 초당 1건) |
-| `rate_limit_wait` | `timedelta` | 1초 | `EGW00201` 뒤 다시 부르기 전에 기다리는 시간 |
-| `max_rate_limit_retries` | `int` | 3 | `EGW00201`로 같은 요청을 다시 보내는 최대 횟수 |
+| `rate_limit_wait` | `timedelta` | 1초 | 재시도 대기의 기준 시간. `EGW00201`은 매번 그대로 기다리고 모의 조회의 다른 재시도는 이 시간에 재시도 번호를 곱한다. |
+| `max_rate_limit_retries` | `int` | 3 | 요청 하나의 재시도 한도. `EGW00201`과 모의 조회의 다른 재시도가 같은 횟수를 쓴다. |
 | `http`, `clock`, `monotonic`, `sleep` | | `None` | [6.1.1](#611-만들기)과 같다. 테스트는 가짜를 넣는다. |
 
 - 타입이 틀리면 `TypeError`, 값이 틀리면 `ValueError`다. 키와 계좌 번호를 검사하는 예외 메시지에는 그 값을 넣지 않는다.
@@ -520,7 +520,8 @@ python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fa
 - 위 여섯 줄(방법, 거래 ID, 경로)이 이 구현의 허용 표 [PAPER_CALLS](../../../src/roboframework/broker/kis.py#PAPER_CALLS)이고 `KisSession`에 넘긴다. 표에 없는 요청은 HTTP를 부르기 전에 끝난다([6.1.2](#612-http와-호출-간격)). 시세의 표와 따로 둔다.
 - 테스트가 지킨다: 모듈 소스에 실전 거래 코드(`TTTC`)와 실전 주소, `KisEnvironment.LIVE`가 없고, 모든 공개 메서드의 요청이 모의 주소로 가며 토큰 말고는 거래 ID가 `V`로 시작한다.
 - 실패는 [KisBrokerError](../../../src/roboframework/broker/kis_account.py#KisBrokerError)(`BrokerError`의 하위 예외)다. 읽기 속성 `kind: FailureKind`([6.3](#63-에러-종류))와 `code: str | None`(응답 코드)를 갖는다. `KisSession`이 낸 `MarketDataError`를 같은 글, 종류, 코드로 바꿔 내고 원인 예외는 잇지 않는다. 증권사가 주문을 거부한 응답 코드는 6.3의 코드표에 없으면 `UNKNOWN`이고 코드는 그대로 담긴다.
-- 다시 부르기: `EGW00201`은 `max_rate_limit_retries`번까지, 거부된 토큰은 한 번 새로 받아 같은 요청을 다시 보낸다([6.1.2](#612-http와-호출-간격), [6.1.3](#613-접근-토큰)). 둘 다 게이트웨이가 요청을 받지 않은 것이라 주문도 다시 보내도 두 번 나가지 않는다. 연결 끊김이나 시간 초과(`TRANSIENT`)는 주문이 접수됐는지 알 수 없으므로 다시 보내지 않는다. 부르는 쪽은 `snapshot()`으로 맞춰 본 뒤에 다시 낸다([5.4](#54-다시-켜질-때-맞춰-보기)).
+- 공통 재시도: `EGW00201`은 `max_rate_limit_retries`번까지, 거부된 토큰은 한 번 새로 받아 같은 요청을 다시 보낸다([6.1.2](#612-http와-호출-간격), [6.1.3](#613-접근-토큰)). 두 경우는 게이트웨이에서 요청을 받기 전에 거부한 것으로 다룬다. 주문이나 취소에서 접수 여부가 불명확한 실패를 만나면 그대로 오류를 돌려주고 `snapshot()`으로 맞춰 본다([5.4](#54-다시-켜질-때-맞춰-보기)).
+- 모의 계좌 조회: 위 표의 `GET` 세 줄에서 원장 한도 초과(`EGW00215`), 증권사 응답 코드가 없는 HTTP 429, `TRANSIENT`로 분류된 실패를 다시 시도한다. 연결 끊김·시간 초과, 일시 오류로 분류되는 증권사 코드, 응답 코드가 없는 HTTP 5xx가 `TRANSIENT`에 들어간다. 중지 코드(`stopped`), 토큰 발급 한도, 권한·업무 거절, 리다이렉트, 정상 HTTP 상태의 깨진 응답은 그대로 실패한다. `EGW00201`과 합쳐 같은 요청에서 기본 최대 세 번만 다시 보내고, 추가 경로의 대기는 기본 1·2·3초다. 호출 간격을 매번 지킨다. 끝까지 조회를 마치지 못한 주문 회차는 계좌를 확인하지 못한 오류로 끝난다.
 
 #### 5.5.3 조회
 
@@ -973,7 +974,7 @@ python fake_telegram.py (같은 인자) --port 443
   - 키 숨기기: 예외의 글은 `hide`로 키를 가린 뒤 넣고, 원인 예외를 잇지 않는다. 종류가 `UNKNOWN`인 다른 예외는 글 없이 이름만 넣는다. 헤더 값이 틀렸다는 예외처럼 키가 가릴 수 없는 모양으로 바뀌어 들어 있을 수 있기 때문이다.
 - [http_failure_kind](../../../src/roboframework/marketdata/http.py#http_failure_kind)`(status: int) -> FailureKind`는 응답 코드가 없는 실패의 종류를 HTTP 상태로 정한다([6.3](#63-에러-종류)).
 - 다시 부르기와 기다림(누가 얼마나 쉬는가):
-  - 연결(`send_request`를 부르는 함수)은 실패한 요청을 한 번만 보내고 그 실패를 낸다. 스스로 다시 부르는 것은 정한 예외뿐이다: 한국투자증권의 초당 거래건수 초과(`EGW00201`, `rate_limit_wait`만큼 쉬고 `max_rate_limit_retries`번까지), LLM의 `retryable` 실패([4.3](#43-비용-한도)의 `max_retries`).
+  - 연결(`send_request`를 부르는 함수)은 실패를 부르는 쪽으로 돌려준다. 자체 재시도는 한국투자증권의 `EGW00201`과 모의 계좌 조회의 일시 오류([5.5.2](#552-모의만-부르기)), LLM의 `retryable` 실패([4.3](#43-비용-한도)의 `max_retries`)에 적용한다.
   - 수집기(일봉·공시 등 정해진 날을 받는 쪽)는 실패한 날을 정한 횟수만큼 다시 받고, 그 사이에 쉬는 시간도 수집기가 정한다. 연결은 이 횟수를 세지 않는다.
   - 실시간([6.4.3](#643-접속-등록-받기))은 접속키 발급, 접속, 받기·보내기가 어떤 까닭으로든(3xx, 4xx, 5xx, 모양이 틀린 200, 네트워크, 끊김) 실패하면 연결이 다음 시도 때 `retry_at`을 정해 기억한다. 기다림은 `reconnect_wait`에서 시작해 실패가 이어질 때마다 두 배로 늘고 `max_reconnect_wait`에서 멈춘다(기본 5, 10, 20, 40, 60초). 그때가 되기 전의 `receive(timeout)`은 외부를 부르지 않고 길어야 `timeout`초만 쉰 뒤 앞의 실패를 다시 낸다. 연결은 한 번에 `timeout`을 넘게 막지 않는다. 수집기는 `retry_at`까지 그 세션만 건너뛰고 다른 세션은 쉬지 않고 받으며, 자기 기다림을 따로 늘리지 않는다.
 - 호출 간격: 토큰 발급과 시세 조회 사이를 `call_interval` 이상 띄운다. 앞 호출을 보낸 뒤 그만큼 지나지 않았으면 남은 시간만큼 기다린다. 마스터 파일은 다른 서버에서 받으므로 간격을 두지 않는다.
@@ -1014,6 +1015,7 @@ python fake_telegram.py (같은 인자) --port 443
 - 계좌 API의 `POST`도 같은 헤더에 JSON 본문을 보낸다. `hashkey` 헤더는 보내지 않는다([5.6.7](#567-확인하지-못한-것)).
 - 응답 본문은 JSON 객체여야 하고 `rt_cd`가 `"0"`이면 성공이다.
   - `msg_cd`가 `EGW00201`(초당 거래건수 초과)이면 `rate_limit_wait`만큼 기다렸다 같은 요청을 다시 보낸다. `max_rate_limit_retries`번(기본 0번) 다시 보내도 같으면 `KisApiError`를 낸다.
+  - 모의 계좌 연결의 [조회 세 줄](#552-모의만-부르기)은 `EGW00215`, 코드 없는 HTTP 429, 중지 코드가 없는 `TRANSIENT`도 같은 재시도 횟수에 포함한다. 이때 `rate_limit_wait`에 이번 요청의 재시도 번호를 곱해 기다린다.
   - 그 밖의 실패는 [KisApiError](../../../src/roboframework/marketdata/kis.py#KisApiError)(`MarketDataError`의 하위 예외)다. `code` 속성에 응답 코드(`msg_cd`, 없으면 `None`)를 담고 메시지에는 거래 ID, 응답 코드, 응답 메시지(`msg1`)만 넣는다. 본문이 JSON 객체가 아니면 `code`가 `None`이고 메시지에 HTTP 상태를 넣는다. `kind`는 [6.3의 코드표](#한국투자증권-코드표)를 따른다.
   - 서버가 보낸 글(`msg1`, `error_description`)과 응답 코드에 앱키, 앱시크릿, 접근 토큰이 있으면 `***`로 가린다.
 

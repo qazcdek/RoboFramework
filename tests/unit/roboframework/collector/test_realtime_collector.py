@@ -6,6 +6,7 @@
 import json
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from itertools import pairwise
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+import roboframework.collector.realtime as realtime_collector
 from roboframework.collector import (
     IntradayWatcher,
     RealtimeQuoteCollector,
@@ -387,6 +389,169 @@ def test_collector_waits_for_the_open_flushes_and_merges_at_1540(setup: Setup) -
     # 끊을 때 등록을 거둔다. 세션은 닫지 않는다.
     assert live.subscriptions == [] and paper.subscriptions == []
     assert live.closed == 0
+
+
+@pytest.mark.parametrize(("busy", "quiet"), [(LIVE, None), (LIVE, PAPER), (PAPER, LIVE)])
+def test_receive_window_captures_asymmetric_traffic_without_backlog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    busy: KisEnvironment, quiet: KisEnvironment | None,
+) -> None:
+    """어느 쪽이 한가해도 상대 시세를 밀어내지 않고, 둘 다 조용해지면 예전 대기로 돌아간다.
+
+    @doc: knowledge/semantic/design/Data.md#136-수집기
+    """
+    start = at(15, 39, 27)
+    stop_sending = start + timedelta(seconds=30)
+    clock = Clock(start)
+    write_time = 0.0
+    waits: dict[KisEnvironment, list[tuple[datetime, float]]] = {LIVE: [], PAPER: []}
+    symbols = {LIVE: "000001", PAPER: "000002"}
+    monkeypatch.setattr(
+        realtime_collector, "_monotonic", lambda: (clock.now - start).total_seconds() + write_time
+    )
+
+    class PacedSocket:
+        def __init__(self, environment: KisEnvironment) -> None:
+            self.environment = environment
+            self.interval = timedelta(seconds=0.25 if environment is busy else 5)
+            self.next_at = start
+
+        def send_text(self, text: str) -> None:
+            pass
+
+        def receive_text(self, timeout: float) -> str | None:
+            waits[self.environment].append((clock.now, timeout))
+            deadline = clock.now + timedelta(seconds=timeout)
+            if self.next_at >= stop_sending or self.next_at > deadline:
+                clock.now = deadline
+                return None
+            event_at = self.next_at
+            clock.now = max(clock.now, event_at)
+            self.next_at += self.interval
+            values = ["0"] * 34
+            values[:4] = [symbols[self.environment], f"{event_at:%H%M%S}", "100", "2"]
+            values[13] = str((event_at - start) // self.interval + 1)
+            values[21], values[33] = "1", f"{event_at:%Y%m%d}"
+            return "0|H0STCNT0|001|" + "^".join(values)
+
+        def close(self) -> None:
+            pass
+
+    def make(*, environment: KisEnvironment, connect: Callable[..., Any]) -> KisRealtimeClient:
+        return KisRealtimeClient(
+            app_key="fake-app-key",
+            app_secret="fake-app-secret",
+            environment=environment,
+            http=lambda _: HttpResponse(status=200, body=b'{"approval_key":"fake-approval-key"}'),
+            connect=connect,
+            clock=clock,
+            monotonic=lambda: (clock.now - start).total_seconds(),
+            sleep=clock.sleep,
+        )
+
+    sessions = RealtimeSessions(
+        make_client=make,
+        connect=lambda url: PacedSocket(PAPER if "31000" in url else LIVE),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    collector = RealtimeQuoteCollector(
+        sessions=sessions, data_dir=tmp_path, clock=clock, flush_every=timedelta(seconds=12)
+    )
+    append = collector._store.append
+    write = collector._log.write
+
+    def append_with_time(*args: Any) -> int:
+        nonlocal write_time
+        write_time += 0.03
+        return append(*args)
+
+    def write_with_time(*args: Any) -> None:
+        nonlocal write_time
+        write_time += 0.02
+        write(*args)
+
+    monkeypatch.setattr(collector._store, "append", append_with_time)
+    monkeypatch.setattr(collector._log, "write", write_with_time)
+    with caplog.at_level("INFO", logger=realtime_collector.__name__):
+        holdings = [symbols[LIVE]] if quiet is None else list(symbols.values())
+        record = collector.collect_day(holdings=holdings, live_reserved=37)
+
+    prefix = "realtime receive window "
+    messages = [message for message in caplog.messages if message.startswith(prefix)]
+    assert len(messages) == 3
+    assert not any(word in message for message in messages for word in ("000001", "000002", "fake-", "H0STCNT0"))
+    windows = [json.loads(message.removeprefix(prefix)) for message in messages]
+    assert sum(window["stored_rows"] for window in windows) == record.rows["trade"]
+    assert [window["storage_ms"] for window in windows] == [50.0, 50.0, 30.0]
+    assert [window["started_at"] for window in windows[1:]] == [window["ended_at"] for window in windows[:-1]]
+    trades = RealtimeStore(tmp_path).read_trades(KR, DAY)
+    expected = {busy: 120} if quiet is None else {busy: 120, quiet: 6}
+    for environment, count in expected.items():
+        metrics = [window["sessions"][environment.value] for window in windows]
+        assert sum(item["text_messages"] for item in metrics) == count, environment
+        assert sum(item["event_age"]["trade"]["count"] for item in metrics) == count
+        assert max(item["event_age"]["trade"]["max_ms"] for item in metrics) <= (1_000 if environment is busy else 100)
+        assert [row.cumulative_volume for row in trades if row.symbol == symbols[environment]] == list(range(1, count + 1))
+    if quiet is None:
+        assert not waits[PAPER] and all(wait == 0.5 for _, wait in waits[LIVE])
+    else:
+        for environment, reads in waits.items():
+            assert all(0 < wait <= 0.5 for _, wait in reads)
+            assert any(wait == 0.01 for moment, wait in reads if start < moment < stop_sending), environment
+            assert any(wait == 0.5 for moment, wait in reads if moment >= stop_sending + timedelta(seconds=1)), environment
+
+
+def test_legacy_clients_keep_the_callers_wait_during_shared_traffic(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """한국투자증권 이외의 세션에는 시세가 들어와도 지정한 대기를 준다.
+
+    @doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기
+    """
+    waits: list[float] = []
+
+    def record(client: FakeClient) -> None:
+        receive = client.receive
+
+        def take(timeout: float) -> tuple[object, ...]:
+            waits.append(timeout)
+            return receive(timeout)
+
+        monkeypatch.setattr(client, "receive", take)
+
+    setup.clock.now = at(9)
+    for environment, client in setup.clients.items():
+        client.step = timedelta(milliseconds=10)
+        setup.sessions.assign("quotes", environment, [(TRADE, "000001")])
+        client.script.extend([(trade("000001", at(9)),)] * 2)
+        record(client)
+    results = [setup.sessions.poll(timeout=0.4) for _ in range(3)]
+    assert results == [0, 2, 2] and waits == [0.4] * 6
+
+
+@pytest.mark.parametrize("bad_at", [None, at(15, 39).replace(tzinfo=None)])
+def test_a_bad_event_time_does_not_stop_receiving_or_count_as_lag(
+    setup: Setup, caplog: pytest.LogCaptureFixture, bad_at: object
+) -> None:
+    """시각이 잘못된 시세는 이전과 같이 무효로 세고 다음 체결을 저장한다.
+
+    @doc: knowledge/semantic/design/Data.md#136-수집기
+    """
+    setup.clock.now = at(15, 39, 56)
+    live = setup.clients[LIVE]
+    live.step = timedelta(seconds=1)
+    valid = trade("000001", at(15, 39, 59))
+    live.script.extend([(replace(valid, at=bad_at),), (valid,)])
+    with caplog.at_level("INFO", logger=realtime_collector.__name__):
+        record = setup.collector.collect_day(holdings=["000001"])
+    assert record.errors == {"invalid": 1}
+    assert record.rows == {"trade": 1}
+    assert [item.at for item in RealtimeStore(setup.root).read_trades(KR, DAY)] == [valid.at]
+    prefix = "realtime receive window "
+    (message,) = (item for item in caplog.messages if item.startswith(prefix))
+    age = json.loads(message.removeprefix(prefix))["sessions"]["LIVE"]["event_age"]["trade"]
+    assert age == {"count": 1, "mean_ms": 0.0, "max_ms": 0.0}
 
 
 def test_collector_after_1540_does_nothing(setup: Setup) -> None:

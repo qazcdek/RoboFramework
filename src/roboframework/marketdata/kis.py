@@ -35,6 +35,7 @@ from roboframework.market import (
 from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import (
     LARGE_TOTAL_SECONDS,
+    STOPPED_CODE,
     HttpRequest,
     HttpResponse,
     http_failure_kind,
@@ -81,6 +82,7 @@ _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
 
 _RATE_LIMIT_CODE = "EGW00201"
+_LEDGER_RATE_LIMIT_CODE = "EGW00215"
 # 키나 권한 문제인 다른 AUTH 코드는 토큰을 새로 받아도 풀리지 않는다.
 _TOKEN_REJECTED_CODES = frozenset({"EGW00121", "EGW00122", "EGW00123"})
 # 설계의 코드표와 같다. 없는 코드는 UNKNOWN이다.
@@ -516,6 +518,8 @@ class KisSession:
 
     # 실전 환경에서 보낼 수 있는 요청의 끝. 실전 계좌 조회의 연결(broker/kis_live.py)만 다른 표로 바꾼다.
     _live_queries: ClassVar[frozenset[tuple[str, str, str]]] = MARKET_QUERIES
+    # 모의 계좌 연결만 기존 재시도 외의 일시 오류를 다시 조회한다.
+    _recoverable_paper_queries: ClassVar[frozenset[tuple[str, str, str]]] = frozenset()
 
     def __init__(
         self,
@@ -592,13 +596,17 @@ class KisSession:
         body: Mapping[str, str] | None = None,
         tr_cont: str = "",
     ) -> KisReply:
-        """허용 표에 있는 요청 하나를 보내고 성공한 응답을 돌려준다. 한도 초과와 거부된 토큰은 다시 보낸다."""
+        """허용 표의 요청을 보내고 성공 응답을 돌려준다. 정해진 실패만 다시 시도한다."""
         if method not in ("GET", "POST"):
             raise ValueError(f"method must be GET or POST, got {method!r}")
-        if not self._is_allowed((method, tr_id, path)):
+        asked = (method, tr_id, path)
+        if not self._is_allowed(asked):
             raise UnsupportedRequestError(
                 self.hide(f"{method} {tr_id} {path} is not an allowed KIS request"), code=NOT_ALLOWED_CODE
             )
+        recoverable_query = (
+            method == "GET" and self._environment is KisEnvironment.PAPER and asked in self._recoverable_paper_queries
+        )
         if method == "GET":
             url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params or {})}"
             data = None
@@ -623,27 +631,40 @@ class KisSession:
             if tr_cont:
                 headers["tr_cont"] = tr_cont
             self._log.debug("%s %s", tr_id, described)
-            response, payload = self._exchange(
-                HttpRequest(method=method, url=url, headers=headers, body=data), tr_id
+            code, status = None, None
+            try:
+                response, payload = self._exchange(
+                    HttpRequest(method=method, url=url, headers=headers, body=data), tr_id
+                )
+            except MarketDataError as error:
+                failure = error
+            else:
+                status = response.status
+                if isinstance(payload, dict):
+                    if payload.get("rt_cd") == "0":
+                        return KisReply(payload=payload, tr_cont=_reply_tr_cont(response), status=status)
+                    code = _text_or_none(payload.get("msg_cd"))
+                    # 토큰을 버리기 전에 응답에 든 값을 가린다.
+                    failure = self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
+                else:
+                    failure = KisApiError(
+                        f"{tr_id} returned HTTP {status} without a JSON object",
+                        kind=http_failure_kind(status),
+                    )
+            legacy_limit = code == _RATE_LIMIT_CODE
+            retry_query = recoverable_query and (
+                code == _LEDGER_RATE_LIMIT_CODE
+                or (code is None and status == 429)
+                or (failure.kind is FailureKind.TRANSIENT and failure.code != STOPPED_CODE)
             )
-            status = response.status
-            if not isinstance(payload, dict):
-                raise KisApiError(
-                    f"{tr_id} returned HTTP {status} without a JSON object",
-                    kind=http_failure_kind(status),
-                )
-            if payload.get("rt_cd") == "0":
-                return KisReply(payload=payload, tr_cont=_reply_tr_cont(response), status=status)
-            code = _text_or_none(payload.get("msg_cd"))
-            if code == _RATE_LIMIT_CODE and retries < self._max_rate_limit_retries:
+            if retries < self._max_rate_limit_retries and (legacy_limit or retry_query):
                 retries += 1
+                problem = "rate limited" if legacy_limit else "read failed temporarily"
                 self._log.warning(
-                    "%s rate limited, retry %d of %d", tr_id, retries, self._max_rate_limit_retries
+                    "%s %s, retry %d of %d", tr_id, problem, retries, self._max_rate_limit_retries
                 )
-                self._sleep(self._rate_limit_wait.total_seconds())
+                self._sleep(self._rate_limit_wait.total_seconds() * (1 if legacy_limit else retries))
                 continue
-            # 토큰을 버리면 메시지에서 가릴 수 없으므로 예외를 먼저 만든다.
-            error = self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
             if code in _TOKEN_REJECTED_CODES:
                 self._discard_token()
                 if not token_is_new:
@@ -651,7 +672,7 @@ class KisSession:
                     self._renew_token()
                     token_is_new = True
                     continue
-            raise error
+            raise failure
 
     def _is_allowed(self, asked: tuple[str, str, str]) -> bool:
         # 실전이면 만들 때 받은 표와 상관없이 다시 본다.

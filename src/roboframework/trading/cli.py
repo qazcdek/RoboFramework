@@ -450,7 +450,6 @@ def _run(
         if not target.is_for(account):
             # 묶음이 장부와 다른 것은 잠그지 않는다. 회차마다 다시 보고, 장부를 바꾼 날에는 보통 있는 일이다.
             result = _lock_wrong(result, live, now())
-    code = _finish_run(result, paths, market, at=now(), named=named)
     if preview is not None:
         record = preview_record(
             result,
@@ -464,9 +463,10 @@ def _run(
             try:
                 write_preview(preview, record)
             except OSError as error:
+                _print_result(result, EXIT_STOPPED, market, named)
                 print(f"error: cannot write preview {preview}: {type(error).__name__}", file=sys.stderr)
                 return EXIT_STOPPED
-    return code
+    return _finish_run(result, paths, market, at=now(), named=named)
 
 
 def _lock_wrong(result: RunResult, live: LiveGuard | None, at: datetime) -> RunResult:
@@ -495,6 +495,8 @@ def _finish_run(result: RunResult, paths: AccountPaths, market: MarketView, *, a
 def _print_result(result: RunResult, code: int, market: MarketView | None, named: AccountMode | None = None) -> None:
     label = " (dry run)" if result.dry_run else ""
     print(f"run {result.run_id}: {result.status.value}{label}, exit code {code}")
+    if (unpaid := getattr(result, "unpaid", 0)) > 0:
+        print(f"unpaid: {unpaid}")
     if market is not None:
         print(f"prices from {market.last_day}")
     if result.message:

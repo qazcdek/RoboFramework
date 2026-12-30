@@ -57,12 +57,13 @@ class FakeRest:
     @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, vary_unordered_pages: bool = False) -> None:
         self.tables: dict[str, list[dict]] = {name: [] for name in UNIQUE}
         self.requests: list[HttpRequest] = []
         self.fail: object = None
         self.before_post = None
         self.page = 1000
+        self.vary_unordered_pages = vary_unordered_pages
         self.old_fills = False
         # trading_runs.status의 SQL 제약. None이면 검사하지 않는다.
         self.run_statuses: set[str] | None = None
@@ -94,10 +95,16 @@ class FakeRest:
         limit, offset = int(query.pop("limit")), int(query.pop("offset"))
         assert limit == 1000
         columns = query.pop("select").split(",")
+        order = query.pop("order", None)
         rows = [
             row for row in self.tables[table]
             if all(str(row.get(name)) == value.removeprefix("eq.") for name, value in query.items())
         ]
+        if order is not None:
+            assert order == "id.asc"
+            rows.sort(key=lambda row: row["id"])
+        elif self.vary_unordered_pages and offset % 2:
+            rows.reverse()
         page = rows[offset : offset + min(limit, self.page)]
         return _ok([{c: row.get(c) for c in columns} for row in page])
 
@@ -240,6 +247,23 @@ def test_second_sync_adds_nothing_and_continues(account) -> None:
     later = sync_history(account["paths"], alias="paper", client=_client(rest))
     assert later.added["trading_runs"] == 1 and later.added["account_valuations"] == 1
     assert [r["run_id"] for r in rest.tables["trading_runs"]] == ["2026-12-24-daily", "2026-12-25-daily"]
+
+
+def test_second_sync_reads_existing_orders_in_the_same_order_on_every_page(account) -> None:
+    """정렬 없는 조회에서 스캔 순서가 바뀌어도 기존 주문을 놓치거나 다시 올리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#973-중복-없음
+    """
+    account["run"](DAY1)
+    rest = FakeRest(vary_unordered_pages=True)
+    rest.page = 1
+    sync_history(account["paths"], alias="paper", client=_client(rest))
+    rest.requests.clear()
+
+    result = sync_history(account["paths"], alias="paper", client=_client(rest))
+
+    assert result.existing["trading_orders"] == 2 and result.added["trading_orders"] == 0
+    assert all(request.method == "GET" for request in rest.requests)
 
 
 def test_unfinished_run_and_failed_order(account, broker_class) -> None:

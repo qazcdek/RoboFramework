@@ -340,7 +340,7 @@ def _source_files() -> list[Path]:
 
 
 def test_every_kis_code_and_path_in_src_is_listed() -> None:
-    """src의 모든 한국투자증권 거래 ID와 경로가 표에 있고, 연결을 만들거나 부르는 모듈은 둘뿐이다.
+    """src의 모든 한국투자증권 거래 ID와 경로가 표에 있고, 연결을 만들거나 부르는 자리가 정해져 있다.
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
@@ -349,6 +349,7 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
     paths = {path for _, _, path in table} | {"/oauth2/tokenP", "/oauth2/Approval"}
     # kis_flows의 _BASE처럼 '/'로 끝나는 앞부분은 표의 경로를 만드는 데 쓴다.
     found_codes, users, live_account, widened = set(), set(), set(), set()
+    recoverable_paper_queries = set()
     for path in _source_files():
         text = path.read_text(encoding="utf-8")
         name = path.relative_to(ROOT / "src" / "roboframework").as_posix()
@@ -361,8 +362,11 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
             live_account.add(name)
         if "_live_queries" in text:
             widened.add(name)
+        if "_recoverable_paper_queries" in text:
+            recoverable_paper_queries.add(name)
     assert found_codes == codes
-    assert users == {"marketdata/kis.py", "broker/kis_account.py", "broker/kis_live.py"}
+    assert users == {"marketdata/kis.py", "broker/kis_account.py", "broker/kis.py", "broker/kis_live.py"}
+    assert recoverable_paper_queries == {"marketdata/kis.py", "broker/kis.py"}
     # 실전 계좌의 거래 코드와, 실전 연결의 표를 바꾸는 자리는 실전 계좌의 모듈 하나뿐이다.
     assert live_account == {"broker/kis_live.py"}
     assert widened == {"marketdata/kis.py", "broker/kis_live.py"}

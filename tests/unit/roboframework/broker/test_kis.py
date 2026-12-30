@@ -8,7 +8,7 @@ import json
 import logging
 import stat
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -36,7 +36,7 @@ from roboframework.broker.kis import (
 )
 from roboframework.broker.kis_live import KisLiveBroker
 from roboframework.market import AssetClass, Instrument, Market, OptionRight
-from roboframework.marketdata.http import HttpRequest, HttpResponse
+from roboframework.marketdata.http import STOPPED_CODE, HttpRequest, HttpResponse
 from roboframework.marketdata.source import FailureKind, MarketDataError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -856,6 +856,155 @@ def test_rate_limit_is_retried_then_reported(
     assert raised.value.kind is FailureKind.RATE_LIMIT
     assert raised.value.code == "EGW00201"
     assert len(fake.calls("VTTC8908R")) == 3
+
+
+@pytest.mark.parametrize(
+    ("tr_id", "read"),
+    [
+        ("VTTC8434R", KisPaperBroker.get_positions),
+        ("VTTC8908R", KisPaperBroker.get_balances),
+        ("VTTC0081R", KisPaperBroker.get_open_orders),
+    ],
+)
+def test_paper_account_reads_recover_from_ledger_limit(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, sleeps: list[float],
+    tr_id: str, read: Callable[[KisPaperBroker], object],
+) -> None:
+    """원장 한도 뒤에는 같은 모의 계좌 조회를 다시 보내고 주문은 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    success = fake.responses[tr_id][0]
+    fake.responses[tr_id] = [_json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500), success]
+    assert read(make_broker(call_interval=timedelta(0)))
+    first, second = fake.calls(tr_id)
+    assert first == second and first.method == "GET"
+    assert sleeps == [1.0]
+    assert all(request.method == "GET" for request in fake.requests if "tr_id" in request.headers)
+
+
+@pytest.mark.parametrize(
+    ("failures", "expected_waits"),
+    [
+        ([_json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500)], [1.0, 2.0, 3.0]),
+        (
+            [
+                _json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500),
+                _json(RATE_LIMITED, status=500),
+                TimeoutError("timed out"),
+                _json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500),
+            ],
+            [1.0, 1.0, 3.0],
+        ),
+    ],
+    ids=["ledger-limit-only", "mixed-failures"],
+)
+def test_paper_read_failures_share_a_bounded_retry_budget(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, sleeps: list[float],
+    failures: list[HttpResponse | Exception], expected_waits: list[float],
+) -> None:
+    """다른 오류가 섞여도 한도를 공유하고 EGW00201은 기존 시간을 기다린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.responses["VTTC8908R"] = failures
+    with pytest.raises(KisBrokerError) as raised:
+        make_broker(call_interval=timedelta(0)).get_balances()
+    assert (raised.value.kind, raised.value.code) == (FailureKind.RATE_LIMIT, "EGW00215")
+    assert len(fake.calls("VTTC8908R")) == 4
+    assert sleeps == expected_waits
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionResetError("connection reset"),
+        TimeoutError("timed out"),
+        _json({"rt_cd": "1", "msg_cd": "EGW00202"}, status=500),
+        HttpResponse(status=503, body=b"temporarily unavailable"),
+        _json({"rt_cd": "1"}, status=429),
+    ],
+    ids=["connection-reset", "timeout", "gateway-code", "http-503", "http-429-without-code"],
+)
+def test_paper_account_read_recovers_from_temporary_failure(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, sleeps: list[float],
+    failure: HttpResponse | Exception,
+) -> None:
+    """모의 계좌 조회는 일시 오류와 코드 없는 HTTP 429 뒤 다시 시도한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.responses["VTTC8908R"].insert(0, failure)
+    assert make_broker(call_interval=timedelta(0)).get_balances()
+    assert len(fake.calls("VTTC8908R")) == 2 and sleeps == [1.0]
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind", "code"),
+    [
+        (MarketDataError("stopped", kind=FailureKind.TRANSIENT, code=STOPPED_CODE), FailureKind.TRANSIENT, STOPPED_CODE),
+        (_json({"rt_cd": "1", "msg_cd": "EGW00133"}, status=429), FailureKind.RATE_LIMIT, "EGW00133"),
+        (_json({"rt_cd": "1", "msg_cd": "EGW00206"}, status=500), FailureKind.AUTH, "EGW00206"),
+        (_json({"rt_cd": "1", "msg_cd": "EGW99999"}, status=503), FailureKind.UNKNOWN, "EGW99999"),
+        (HttpResponse(status=200, body=b"bad json"), FailureKind.MALFORMED, None),
+        (HttpResponse(status=302, body=b""), FailureKind.UNKNOWN, None),
+    ],
+    ids=["stopped", "token-quota", "auth", "unknown", "malformed", "redirect"],
+)
+def test_paper_account_read_does_not_retry_other_failures(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, sleeps: list[float],
+    failure: HttpResponse | Exception, kind: FailureKind, code: str | None,
+) -> None:
+    """중지와 일시 오류가 아닌 응답은 다시 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.responses["VTTC8908R"].insert(0, failure)
+    with pytest.raises(KisBrokerError) as raised:
+        make_broker(call_interval=timedelta(0)).get_balances()
+    assert (raised.value.kind, raised.value.code) == (kind, code)
+    assert len(fake.calls("VTTC8908R")) == 1 and sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("tr_id", "send"),
+    [("VTTC0012U", lambda b: b.place_order(_limit_buy())), ("VTTC0013U", lambda b: b.cancel_order("0001569157"))],
+    ids=["order", "cancel"],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [_json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500), HttpResponse(status=503, body=b"bad gateway")],
+    ids=["ledger-limit", "http-503"],
+)
+def test_paper_writes_do_not_inherit_read_retries(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, sleeps: list[float],
+    tr_id: str, send: Callable[[KisPaperBroker], object], failure: HttpResponse,
+) -> None:
+    """모의 주문과 취소는 조회의 재시도를 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.responses[tr_id].insert(0, failure)
+    with pytest.raises(KisBrokerError):
+        send(make_broker(call_interval=timedelta(0)))
+    assert len(fake.calls(tr_id)) == 1 and sleeps == []
+
+
+def test_live_read_does_not_inherit_paper_account_retries(fake: FakeKis, tmp_path: Path) -> None:
+    """실전 계좌의 조회는 모의 계좌의 원장 제한 재시도를 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.live = True
+    fake.responses["VTTC8434R"].insert(0, _json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500))
+    broker = KisLiveBroker(
+        allow_live=True, app_key=APP_KEY, app_secret=APP_SECRET, account_number=ACCOUNT,
+        token_path=tmp_path / "token.json", http=fake, clock=lambda: NOW,
+        call_interval=timedelta(0), max_rate_limit_retries=3,
+    )
+    with pytest.raises(KisBrokerError) as raised:
+        broker.get_balances()
+    assert raised.value.code == "EGW00215" and len(fake.calls("VTTC8434R")) == 1
 
 
 def test_rejected_token_is_renewed_once(

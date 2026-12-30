@@ -3,13 +3,15 @@
 @doc: knowledge/semantic/design/Data.md#13-실시간-호가체결지수
 """
 
+import json
 import logging
 import os
 import time as _time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic as _monotonic
 from typing import Protocol
 
 from roboframework.collector.intraday_watch import IntradayWatcher, WatchEvent
@@ -18,6 +20,7 @@ from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
+    KisRealtimeClient,
     OrderBook,
     RealtimeChannel,
     RealtimeEvent,
@@ -70,6 +73,48 @@ _BAD_REPORT_EVERY = timedelta(minutes=1)
 _MERGE_WITHIN = timedelta(seconds=3)
 # 무사히 받은 뒤 이만큼 실패 없이 지나야 이어진 실패가 끝난다(연결의 _ALIVE_RESET과 같다).
 _STREAK_RESET = timedelta(minutes=1)
+# 다른 세션의 다음 시세를 받도록, 시세가 오는 동안은 빈 연결을 짧게 기다린다.
+_ACTIVE_READ_WAIT = 0.01
+_RECENT_DATA = timedelta(seconds=1)
+
+
+@dataclass(slots=True)
+class _Timing:
+    count: int = 0
+    total: float = 0.0
+    maximum: float | None = None
+
+    def add(self, seconds: float) -> None:
+        self.count += 1
+        self.total += seconds
+        if self.maximum is None or seconds > self.maximum:
+            self.maximum = seconds
+
+    def as_ms(self) -> dict[str, int | float | None]:
+        return {
+            "count": self.count,
+            "mean_ms": round(self.total * 1000 / self.count, 1) if self.count else None,
+            "max_ms": round(self.maximum * 1000, 1) if self.maximum is not None else None,
+        }
+
+
+@dataclass(slots=True)
+class _SessionTiming:
+    receive: _Timing = field(default_factory=_Timing)
+    receive_errors: int = 0
+    socket_read: _Timing = field(default_factory=_Timing)
+    text_messages: int = 0
+    event_age: defaultdict[str, _Timing] = field(default_factory=lambda: defaultdict(_Timing))
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "receive": self.receive.as_ms(),
+            "receive_errors": self.receive_errors,
+            "socket_read": self.socket_read.as_ms(),
+            "text_messages": self.text_messages,
+            "empty_reads": self.socket_read.count - self.text_messages,
+            "event_age": {channel: timing.as_ms() for channel, timing in self.event_age.items()},
+        }
 
 
 class RealtimeClient(Protocol):
@@ -99,8 +144,6 @@ Listener = Callable[[KisEnvironment, RealtimeEvent], None]
 def _default_client(
     *, environment: KisEnvironment, connect: Callable[[str], WebSocketConnection]
 ) -> RealtimeClient:
-    from roboframework.marketdata.kis_realtime import KisRealtimeClient
-
     return KisRealtimeClient.from_env(environment=environment, connect=connect)
 
 
@@ -154,6 +197,7 @@ class RealtimeSessions:
         make = make_client if make_client is not None else _default_client
         inner = connect if connect is not None else _default_connect
         self._clients: dict[KisEnvironment, RealtimeClient] = {}
+        self._timing: defaultdict[KisEnvironment, _SessionTiming] = defaultdict(_SessionTiming)
         self._connects: Counter[KisEnvironment] = Counter()
         self._alive: dict[KisEnvironment, datetime] = {}
         self._open_gaps: dict[tuple[KisEnvironment, Scope], RealtimeGap] = {}
@@ -233,6 +277,23 @@ class RealtimeSessions:
         received = 0
         polled = False
         waits: list[datetime] = []
+        active = {environment for (_, environment), entries in self._owners.items() if entries}
+        short_wait = (
+            _ACTIVE_READ_WAIT
+            if len(active) > 1
+            and all(isinstance(self._clients[environment], KisRealtimeClient) for environment in active)
+            and isinstance(timeout, int | float) and not isinstance(timeout, bool)
+            and timeout > _ACTIVE_READ_WAIT
+            else None
+        )
+        recently_received = False
+        if short_wait is not None:
+            now = self._clock()
+            recently_received = any(
+                timedelta(0) <= now - last < _RECENT_DATA
+                for (environment, scope), last in self._last_data.items()
+                if environment in active and scope is None
+            )
         for environment, client in self._clients.items():
             if not self._active(environment):
                 continue
@@ -244,9 +305,16 @@ class RealtimeSessions:
                 waits.append(retry_at)
                 continue
             polled = True
+            timing = self._timing[environment]
+            read_wait = short_wait if short_wait is not None and (received or recently_received) else timeout
             try:
-                events = client.receive(timeout)
+                started = _monotonic()
+                try:
+                    events = client.receive(read_wait)
+                finally:
+                    timing.receive.add(_monotonic() - started)
             except MarketDataError as error:
+                timing.receive_errors += 1
                 self._failed(environment, client, error)
                 continue
             self._succeeded(environment)
@@ -278,6 +346,11 @@ class RealtimeSessions:
         """실패의 종류별 횟수."""
         return dict(self._errors)
 
+    def _take_timing(self) -> dict[str, dict[str, object]]:
+        values = {environment.value: timing.as_dict() for environment, timing in self._timing.items()}
+        self._timing.clear()
+        return values
+
     def close(self) -> None:
         """세션을 모두 닫고 열린 빈 구간을 끝낸다."""
         now = self._clock()
@@ -307,8 +380,12 @@ class RealtimeSessions:
     def _watch(
         self, environment: KisEnvironment, inner: Callable[[str], WebSocketConnection]
     ) -> Callable[[str], WebSocketConnection]:
-        def remember(text: str | None) -> None:
+        def remember(text: str | None, elapsed: float) -> None:
             self._last_text[environment] = _text_channel(text)
+            timing = self._timing[environment]
+            timing.socket_read.add(elapsed)
+            if text is not None:
+                timing.text_messages += 1
 
         def connect(url: str) -> WebSocketConnection:
             connection = inner(url)
@@ -457,12 +534,18 @@ class RealtimeSessions:
         if channel is None:
             return
         now = self._alive[environment]
+        name = _CHANNEL_NAMES[channel]
+        try:
+            age = (now - require_aware(event.at, "at")).total_seconds()
+        except (TypeError, ValueError):
+            pass  # 잘못된 시각의 시세도 듣는 쪽에 그대로 넘긴다.
+        else:
+            self._timing[environment].event_age[name].add(age)
         for key in ((environment, channel), (environment, None)):
             self._last_data[key] = now
             self._bad_since.pop(key, None)
             self._bad_last.pop(key, None)
         if self._open_gaps:
-            name = _CHANNEL_NAMES[channel]
             self._close_gap(environment, "MALFORMED", now)
             self._close_gap(environment, f"MALFORMED {name}", now)
             if self._rejected.get(environment):
@@ -560,9 +643,9 @@ class RealtimeSessions:
 
 
 class _TappedConnection:
-    """받은 글을 엿보는 웹소켓. 틀린 메시지의 채널을 알려고 쓴다."""
+    """웹소켓에서 받은 글과 읽기에 걸린 시간을 세션에 알린다."""
 
-    def __init__(self, inner: WebSocketConnection, on_text: Callable[[str | None], None]) -> None:
+    def __init__(self, inner: WebSocketConnection, on_text: Callable[[str | None, float], None]) -> None:
         self._inner = inner
         self._on_text = on_text
 
@@ -570,8 +653,9 @@ class _TappedConnection:
         self._inner.send_text(text)
 
     def receive_text(self, timeout: float) -> str | None:
+        started = _monotonic()
         text = self._inner.receive_text(timeout)
-        self._on_text(text)
+        self._on_text(text, _monotonic() - started)
         return text
 
     def close(self) -> None:
@@ -785,6 +869,7 @@ class RealtimeQuoteCollector:
         base = replace(base, selections=selections, saved_at=started)
         self._log.write(_MARKET, base)
         self._day, self._buffer, self._dropped, self._invalid = day, [], 0, 0
+        self._sessions._take_timing()
         self._sessions.add_listener(self._listen)
         rows: Counter[str] = Counter(base.rows)
         try:
@@ -800,13 +885,11 @@ class RealtimeQuoteCollector:
                 self._sessions.poll(self._poll_timeout)
                 self._forward_rejections()
                 if self._now() - last_flush >= self._flush_every:
-                    rows += self._flush(day)
-                    last_flush = self._now()
-                    self._log.write(_MARKET, self._record(base, rows, None))
+                    last_flush = self._checkpoint(base, rows, last_flush)
                 if self._now() - last_watch >= self._watch_every:
                     self._check_watch()
                     last_watch = self._now()
-            rows += self._flush(day)
+            self._checkpoint(base, rows, last_flush, final=True)
             self._check_watch()
         finally:
             self._sessions.remove_listener(self._listen)
@@ -933,6 +1016,28 @@ class RealtimeQuoteCollector:
         for item in items:
             counts[_item_kind(item)] += 1
         return counts
+
+    def _checkpoint(
+        self, base: RealtimeDayRecord, rows: Counter[str], since: datetime, *, final: bool = False
+    ) -> datetime:
+        started = _monotonic()
+        added = self._flush(base.day)
+        end = self._now()
+        rows += added
+        if not final:
+            self._log.write(_MARKET, self._record(base, rows, None))
+        storage_ms = round((_monotonic() - started) * 1000, 1)
+        sessions = self._sessions._take_timing()
+        if not final or sessions or added:
+            info = {
+                "started_at": since.isoformat(),
+                "ended_at": end.isoformat(),
+                "stored_rows": added.total(),
+                "storage_ms": storage_ms,
+                "sessions": sessions,
+            }
+            _LOG.info("realtime receive window %s", json.dumps(info, separators=(",", ":")))
+        return end
 
 
 def _entry(channel: RealtimeChannel, key: str | KisIndexSeries) -> Entry:

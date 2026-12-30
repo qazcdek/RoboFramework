@@ -295,6 +295,125 @@ def test_approved_day_makes_targets_asks_and_orders(tmp_path: Path) -> None:
     assert len(world.commands.calls) == 3
 
 
+@pytest.mark.parametrize(("approval_days", "preview_code"), [(3, 0), (0, 0), (3, 1), (0, 1)])
+def test_paper_settlement_debt_warns_without_approval_list_or_order(
+    tmp_path: Path, approval_days: int, preview_code: int,
+) -> None:
+    """미리 보기에서 모의 미수금을 확인하면 승인과 주문을 멈추고 한 번만 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    world.commands.dry_run = CommandResult(
+        preview_code, f"run {DAY}-daily: done (dry run), exit code {preview_code}\nunpaid: 1000\n",
+        "error: cannot write preview made-up.json: OSError\n" if preview_code else "",
+    )
+    for hour, minute in [(7, 30), (8, 0), (8, 5), (9, 1)]:
+        world.at(kst(DAY, hour, minute))
+
+    assert world.commands.names() == ["targets", "dry-run"]
+    assert not world.lists()
+    (notice,) = world.outbox()
+    assert notice["kind"] == "text" and "원화 미수금 1,000원" in notice["text"]
+    assert "매수·매도 주문을 내지 않았다" in notice["text"]
+    assert ("주문 미리 보기가 실패했다" in notice["text"]) == bool(preview_code)
+    state = world.days.read(DAY)
+    assert state.approval is None and state.confirmation == {"status": "failed", "detail": "paper_unpaid"}
+
+    world.trading_at(kst(DAY, 16))
+    assert world.commands.names()[-1] == "fills"
+    assert sum("미수금" in text for text in world.texts()) == 1
+
+
+@pytest.mark.parametrize("which", ["alias", "dedicated", "stale", "future"])
+def test_order_warning_reads_only_the_current_paper_debt_result(tmp_path: Path, which: str) -> None:
+    """미리 보기 뒤 미수금이 생겼을 때 현재 회차의 결과로만 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    command = world.loop._run_module
+
+    def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        result = command(module, args, timeout, interruptible)
+        if args[0] == "run" and "--dry-run" not in args:
+            path = world.settings.trading_dir / "last_result.json"
+            record = json.loads(path.read_text())
+            record.update(unpaid="1000", orders=[], decisions=[])
+            if which == "stale":
+                record["at"] = kst(DAY, 8).isoformat()
+            if which == "future":
+                record["at"] = kst(DAY, 9, 2).isoformat()
+            if which in {"dedicated", "future"}:
+                dedicated = path.parent / "results" / f"{DAY}-daily.json"
+                dedicated.parent.mkdir()
+                dedicated.write_text(json.dumps(record))
+            if which == "dedicated":
+                path.unlink()
+                return CommandResult(1, "", "last result alias write failed\n")
+            path.write_text(json.dumps(record))
+        return result
+
+    world.loop._run_module = run
+    world.trading_at(kst(DAY, 9, 1))
+    world.trading_at(kst(DAY, 9, 5))
+
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    observed = which in {"alias", "dedicated"}
+    assert sum("미수금" in text for text in world.texts()) == int(observed)
+    state = world.days.read(DAY)
+    assert state.order is not None and state.order["status"] == "done"
+    assert state.order.get("detail") == ("paper_unpaid" if observed else None)
+
+
+@pytest.mark.parametrize("stale_alias", [False, True])
+def test_restart_uses_the_saved_paper_debt_and_retries_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale_alias: bool,
+) -> None:
+    """미수 결과까지 적고 재시작한 날은 주문을 다시 부르지 않고 보낼 함에 알림을 남긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    started = kst(DAY, 9, 1)
+    world.days.write(replace(
+        world.days.read(DAY), approval="approved", order={"status": "started", "at": started.isoformat()},
+    ))
+    path = world.settings.trading_dir / "results" / f"{DAY}-daily.json"
+    path.parent.mkdir()
+    record = {
+        "at": started.isoformat(), "run_id": f"{DAY}-daily", "dry_run": False, "status": "done",
+        "exit_code": 0, "unpaid": "1000", "orders": [],
+    }
+    path.write_text(json.dumps(record))
+    if stale_alias:
+        alias = world.settings.trading_dir / "last_result.json"
+        alias.write_text(json.dumps(record | {"at": kst(DAY, 8).isoformat(), "unpaid": "9000"}))
+    post_text = world.loop._folder.post_text
+    attempts = 0
+
+    def post_once_writable(text: str, **offers: object) -> Path:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("made up outbox failure")
+        return post_text(text, **offers)
+
+    monkeypatch.setattr(world.loop._folder, "post_text", post_once_writable)
+    for minute in (2, 3, 4):
+        world.trading_at(kst(DAY, 9, minute))
+
+    assert world.commands.names() == ["targets", "dry-run"]
+    assert attempts == 2 and sum("원화 미수금 1,000원" in text for text in world.texts()) == 1
+    state = world.days.read(DAY)
+    assert state.order == {"status": "done", "exit_code": 0, "at": started.isoformat(), "detail": "paper_unpaid"}
+
+
 @pytest.mark.parametrize(("decision", "expired", "why"), [("rejected", False, "거절"), ("approved", True, "만료"), (None, False, "만료")])
 def test_no_approval_means_no_order(tmp_path: Path, decision: str | None, expired: bool, why: str) -> None:
     """거절, 만료 뒤의 답, 답 없음이면 주문하지 않고 알린다.

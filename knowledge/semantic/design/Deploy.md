@@ -1252,6 +1252,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - **명령 시간 한도**: 확인 요청(목표 서비스의 목표 명령도)은 건너뛰기 기준(개장 30분 뒤)까지, 주문은 10분이다. 넘으면 그 프로세스를 끝내고(`SIGTERM`, 10초 뒤 `SIGKILL`) 실패로 다룬다.
 - **멈춤 신호**: 확인 요청의 프로세스는 끝낸다. 주문 프로세스는 끝내지 않고 기다린다. 주문을 내는 중에 끊지 않기 위해서다(Compose의 `stop_grace_period`가 한도다). 다시 켜면 주문 단계를 다시 부르고, 같은 날 같은 회차가 두 번 나가지 않는 것은 주문 명령이 지킨다(주문 구성 요소 설계의 멱등).
 - **자동 투자가 꺼진 날**: 목표는 그대로 만들고, 확인 요청이나 주문 명령의 종료 코드 `4`로 그날을 끝내며, 고장으로 알리지 않는다(13.10).
+- **모의 원화 미수금이 확인된 날**: 주문 미리 보기에서 미수금을 확인하면 승인을 묻거나 아침 목록을 보내지 않고 그날 주문을 멈춘다. 주문 회차가 시작된 뒤 처음 확인해도 엔진은 새 매수·매도를 내지 않는다. 같은 회차의 금액과 까닭은 결과에 남기고 보낼 함에 경고를 넣는다. 주문 결과는 해당 회차의 파일을 먼저 보고, 그날의 회차가 시작된 때부터 현재까지의 결과만 쓴다. 결과를 쓴 뒤 매매 서비스가 멈췄으면 그 결과로 경고하고 회차를 다시 부르지 않는다. 장 마감 뒤 체결 적기와 이력 올리기는 평소처럼 진행한다.
 - 하루의 단계는 시각 순서대로만 한다. 07:30 전에 켜지면 기다리고, 07:30 뒤에 켜지면 목표 결과 파일부터 본다.
 
 ### 13.4 상태 파일
@@ -1264,17 +1265,17 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | `account` | 계좌의 이름(`paper`, `live`). **`ROBOFRAMEWORK_ACCOUNT`를 정한 서비스만 적는다.** 정하지 않은 지금의 모의는 이 칸 없이 앞과 바이트까지 같은 파일을 쓴다. 칸이 없는 파일은 모의의 것으로 읽는다(배포하는 날에 그날을 다시 시작하지 않게). 다른 계좌의 파일이면 깨진 파일과 같이 덮어쓰지 않고 그날 멈춘다. 그래서 이름을 적지 않은 모의의 파일도 실전 서비스가 제 것으로 읽지 않는다 |
 | `targets` | 목표 단계: `null`, `{"status": "done", "path", "copy", "at", "sha256"}`(`path`는 매매 컨테이너 안의 목표 파일 경로, `copy`는 계좌 폴더에 둔 그 사본 `<계좌 폴더>/service/targets/<날짜>.json`, `sha256`은 사본에 쓴 내용의 SHA-256), `{"status": "failed", "detail", "at"}` |
 | `approval_needed` | 그날 승인이 필요했는지(목표를 마칠 때 정함). `null`이거나 참·거짓이 아니어서 읽을 수 없으면 승인이 필요한 날로 본다(목록만 보내고 주문하는 길로 잘못 가지 않게) |
-| `confirmation` | `null`이나 `{"request_id", "sent_at", "expires_at"}`. 보내지 못했으면 `{"status": "failed", "detail"}`, 시험 회차가 자동 투자 꺼짐이면 `{"status": "auto_off"}`(13.10) |
+| `confirmation` | `null`이나 `{"request_id", "sent_at", "expires_at"}`. 보내지 못했으면 `{"status": "failed", "detail"}`, 시험 회차에서 모의 원화 미수금을 확인했으면 `{"status": "failed", "detail": "paper_unpaid"}`, 자동 투자 꺼짐이면 `{"status": "auto_off"}`(13.10) |
 | `approval` | `null`, `approved`, `rejected`, `expired`(만료 뒤 답이나 답 없음), `skipped`(피드백을 켠 목록 날에 쉬기로 함, 13.11) |
-| `order` | `null`, `{"status": "started", "at"}`, `{"status": "done", "exit_code", "at"}`, `{"status": "skipped", "detail"}`(`detail`은 승인 결과, `targets changed`, `targets_remade`(13.5.3), `no approved copy`, `auto_off`, `auto_off_unwritten`, `auto_request_unreadable`). **그날을 끝낸 까닭**이 자동 투자 꺼짐이면 `detail`이 `auto_off`다(`done`이면 `exit_code`가 `4`, 13.10) |
+| `order` | `null`, `{"status": "started", "at"}`, `{"status": "done", "exit_code", "at"}`, `{"status": "skipped", "detail"}`(`detail`은 승인 결과, `targets changed`, `targets_remade`(13.5.3), `no approved copy`, `auto_off`, `auto_off_unwritten`, `auto_request_unreadable`). **그날을 끝낸 까닭**이 자동 투자 꺼짐이면 `detail`이 `auto_off`다(`done`이면 `exit_code`가 `4`, 13.10). 주문 회차에서 모의 원화 미수금을 확인했으면 `done`에 `"detail": "paper_unpaid"`를 더한다 |
 | `after_close` | 장 마감 뒤 단계(13.8): `null`이나 `{"status": "pending"\|"done"\|"failed", "attempts", "at", "fills", "sync", "detail"}`. `fills`와 `sync`는 마지막 시도의 종료 코드(시간 초과는 `null`, 별칭이 없어 부르지 않았으면 `sync`가 `"off"`), `detail`은 실패의 까닭, `login`은 로그인이 풀려 멈췄을 때만 `true` |
 | `notices` | 그날 보낸 알림의 이름(같은 알림을 두 번 보내지 않으려고). 늦게 켜짐(`late`), 새 종가 기다림(`waiting_close`, 13.7.2), 자동 투자 꺼짐을 알림(`auto_off_told`, 13.10), 피드백(13.11)의 해석 없는 원래 안 확인(`feedback_not_read`, `feedback_no_service`)과 너무 늦은 알림(`feedback_too_late`). 목표가 오지 않은 날은 `targets`가 `failed`가 되므로 따로 적지 않는다. |
 | `requests` | 피드백을 켰을 때만(13.11): 매매 서비스가 글 뒤에 만든 버튼 메시지들 `[{"request_id", "kind": "revision"\|"confirm_original", "adjust_sha256"(바뀐 안만), "status": "queued"\|"put"\|"discarded", "seq"(그 안을 만든 해석 결과의 차례, 있으면), "reason"(해석 없이 넣은 원래 안 확인의 `not_read`·`no_service`)}]`. **비었으면 파일에 적지 않는다**(끈 판과 바이트까지 같게). 봇은 읽기만 한다(14.6.3) |
 
 - 확인 요청의 `request_id`는 `trade-<날짜>`, 아침 목록은 `list-<날짜>`다. 목표가 바뀌어 다시 물었으면 새 이름이다(13.5.3). 미리 보기 파일은 요청마다 따로 `<계좌 폴더>/service/previews/<날짜>-<request_id>.json`이다.
-- 아침 목록의 날(13.5.2)에 `confirmation`은 보냈으면 `{"kind": "order_list", "request_id": "list-<날짜>", "sent_at", "expires_at"}`, 만들지 못했으면 `{"status": "list_failed", "detail"}`, 개장이 지나 보내지 않았으면 `{"status": "skipped", "detail": "too late"}`다. 어느 것이든 그날을 멈추지 않고 주문 단계로 간다(`approval`은 `null`로 남는다).
+- 아침 목록의 날(13.5.2)에 `confirmation`은 보냈으면 `{"kind": "order_list", "request_id": "list-<날짜>", "sent_at", "expires_at"}`, 만들지 못했으면 `{"status": "list_failed", "detail"}`, 개장이 지나 보내지 않았으면 `{"status": "skipped", "detail": "too late"}`다. 이 세 상태는 주문 단계로 이어진다. 미리 보기에서 모의 원화 미수금을 확인해 `failed`와 `paper_unpaid`를 적으면 그날을 끝낸다. `approval`은 `null`로 남는다.
 - 사본이 없는 옛 상태 파일의 날은 주문하지 않으므로, 이 판으로 바꾸는 배포는 그날 목표를 받기 전(07:30 전)이나 주문을 마친 뒤에 한다.
-- 주문 단계는 부르기 전에 `started`를 적는다. 다시 켰을 때 `started`이면 다시 부른다(주문 명령이 멱등이다). 피드백을 켰으면 `started`에 정한 안(`plan`, `reason`, `request_id`, 바뀐 안이면 `adjust_sha256`)도 적어, 다시 켜졌을 때 같은 안으로만 부른다(13.11.3).
+- 주문 단계는 부르기 전에 `started`를 적는다. 다시 켰을 때 `started`이면 주문 명령의 멱등을 이용해 다시 부른다. 모의 계좌의 해당 회차에서 새 주문 없이 끝난 미수금 결과를 확인했으면(13.3), 경고를 보낼 함에 넣고 `done`과 `paper_unpaid`를 적어 그날을 끝낸다. `results/<날짜>-daily.json`을 먼저 보고 `last_result.json`은 해당 회차의 결과로 확인될 때 쓴다. 피드백을 켰으면 `started`에 정한 안(`plan`, `reason`, `request_id`, 바뀐 안이면 `adjust_sha256`)도 적어, 다시 켜졌을 때 같은 안으로만 부른다(13.11.3).
 - 모의의 장중 체결 확인을 맡기기 직전에만 `order.early_fills_at`에 시도 시각을 적고 디스크에 내린다(13.8). 재시작 때 이 칸이 있으면 같은 날 다시 맡기지 않는다. 이 칸은 체결 확인의 성공이나 주문 결과를 뜻하지 않는다. 재시작으로 주문 단계가 이미 마친 회차임을 확인했으면 `order.early_fills_from`에 주문 기록의 원래 완료 시각을 둔다. 원래 완료 시각을 모르면 주문 단계가 끝난 시각을 쓴다.
 - `order.detail`에는 피드백을 켰을 때 `feedback_skip`(쉬기, 3.4)과 `feedback_no_answer`(글을 보낸 날 답 없음), `feedback_unclear`(요청과 답의 상태를 확실히 알 수 없음), `adjust changed`(조정 파일이 바뀜)도 온다(13.11). 피드백을 끈 판은 `feedback_switched_off`(켠 판이 그날의 요청을 다루던 날, 13.11.4)를 쓴다. 켜거나 끈 판이 다른 판의 `started`를 만나면 `order_unconfirmed`(주문이 나갔는지 모름, 13.11.4)를 쓰고, 그때 `order.previous`에 만난 `started`를 그대로 둔다.
 - **옛 판과 섞일 때**: 옛 판의 `from_json`은 모르는 키(`requests`, `order`의 `plan` 등)를 넘기고, 다시 쓸 때 `requests`를 버린다(그러면 봇이 바뀐 안의 해시를 잃어 그 안의 승인으로는 주문하지 않는 쪽이다). 옛 판은 `approval: skipped`를 모르는 값으로 보아 그 상태 파일을 깨진 것으로 알리고 그날 멈춘다(주문하지 않음). 그래서 피드백을 켠 판에서 옛 판으로 되돌리는 것은 그날 08:00 전이나 주문 단계가 끝난 뒤에 한다(13.11.4).
@@ -1300,6 +1301,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 아침 목록(승인이 필요 없는 거래일, 08:00) | 주문 목록에 이어 버튼 없는 요약. 13.5.2 |
 | 아침 목록을 보내지 못한 채 주문함 | 주문 결과 알림의 첫 줄이 `[매매] <날짜> 아침 목록을 보내지 못한 채 주문했어요.`(낸 주문이 없으면 `[매매] <날짜> 아침 목록을 보내지 못했어요.`)이고(목록을 만들지 못했으면 다음 줄에 `까닭: <까닭>`, 늦음은 `개장이 지나 만들지 않음`이나 `개장이 지나 보내지 않음`), 그 뒤에 `주문 결과: …`부터 그대로 붙는다. 13.5.2 |
 | 승인 없음 | `[매매] <날짜> 승인이 없어(<거절\|만료>) 오늘은 주문하지 않았다.` |
+| 모의 원화 미수금 | `[모의매매] <날짜> 원화 미수금 <금액>원이 확인돼 오늘은 매수·매도 주문을 내지 않았다. 증권사 앱에서 D+2 예수금을 확인한다.` |
 | 주문 뒤 | `[매매] <날짜> 주문 결과: <status> (종료 코드 <n>)`와 `last_result.json`([주문 구성 요소 설계 9.6절](EngineTrading.md#96-회차-결과-파일))의 낸 주문(체결 상태), 위험 관리가 거부한 주문과 까닭, 맞춰 보기 문제, 메시지. 나눠 판 매도는 조각의 이름(`parent_order_id`)으로 묶어 종목마다 `주문 005930 sell 1300 (주문 13개로 나눔): filled 12, partially_filled 1` 한 줄이고, 그 아래에 `- 낸 기록이 없는 주문 <n>개, <a>주`(도중에 멈춰 내지 않았거나 답을 모름)와 `- 오늘 못 판 <b>주: <까닭>. 다음 거래일에 다시 셈해 이어 판다.`를 적는다. 한 조각도 들지 못한 큰 매도와 나눌 수 없는 매도(13.5.1)는 `오늘 못 판 <종목> sell <수>: …` 한 줄이다. 손실 한도로 막힌 매수가 있으면 주문 줄들 앞에 `하루 손실 한도에 닿아 오늘은 새로 사지 않았다. 매도는 막지 않는다. 오늘의 평가액을 적었으므로 더 잃지 않으면 다음 거래일에 풀린다.`(누적은 13.5.1의 경고와 같은 말)를 한 번 적는다. 긴급 정지나 스위치로 멈춘 날에는 `긴급 정지를 풀면`이나 `자동 투자를 다시 켜면`을 앞에 붙인다. 그 파일이 이번 회차의 것이 아니면(종료 코드 `2`, 멈춤 등으로 쓰지 않음) 표준 오류의 마지막 줄을 붙인다. |
 | 휴장일 파일 문제, 상태 파일이 깨짐, 늦게 켜짐 | `[매매] <날짜> …` 한 줄 |
 | 체결 적기나 올리기가 끝내 실패함(하루 한 번) | 13.8 |
