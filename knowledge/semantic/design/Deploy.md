@@ -437,6 +437,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 - 프로세스 죽이기는 `docker compose exec`로 컨테이너 안에서 init(PID 1)의 자식인 서비스 프로세스에 `kill -KILL`을 보낸다. `docker kill`은 사용자가 멈춘 것으로 다루어질 수 있어, 프로세스가 스스로 죽는 경우를 흉내 내지 못한다.
 - **실전 연습의 상자**(13.16)는 [test_practice_box](../../../tests/integration/test_practice_box.py)가 지어낸 시세, 목표, 받아들인 계좌로 본다. 막을 하나씩 꺼도 다음 막이 멈추고 그때마다 가짜 증권사의 장부가 비었는지, 같은 디스크의 폴더를 붙인 것을 아는지, 줄 넷이 돌아 `practice judge`의 코드가 읽는지 본다. 늦은 승인과 모르는 체결은 [test_each_repaired_row_passes_with_fake_services](../../../tests/integration/test_practice_box.py#test_each_repaired_row_passes_with_fake_services)에서 새 상자 하나씩으로 따로 확인한다. `RF_IT_FAKETIME`이 있어야 돌고, 줄 넷은 6분쯤 걸린다.
 - **실전 매매 서비스의 구성**(13.15.1)은 [test_live_trading](../../../tests/integration/test_live_trading.py)이 지어낸 폴더와 키로 본다. 이미지를 만들지 않고 시험용 이미지에 지금 코드를 붙인다. 밖으로 나가는 길이 없는 네트워크와 무작위 이름([Live](../../../tests/integration/test_live_trading.py#Live))만 쓰고, 시험마다 컨테이너, 네트워크, 볼륨이 남지 않았는지 본다.
+  - **배포 후보 자체**는 [동일 이미지 시험](../../../tests/integration/test_live_trading.py#test_trading_candidate_in_both_account_modes)으로 본다. 이미지 ID와 OCI 소스 리비전을 주면 네트워크를 끄고 그 이미지에 설치된 코드로 모의·실전 매매를 각각 띄운다. 호스트 소스를 붙이거나 주문 잠금을 풀지 않는다. 두 값 중 하나가 빠지거나 이미지가 없고, 실제 ID나 리비전이 다르면 실패한다. 실행 방법은 [13.15.3](#13153-모의-검증-이미지의-실전-반영-준비)에 있다.
   - 빈 변수마다 `config`가 실패함, 두 컨테이너가 `healthy`가 되고 정한 곳에만 쓰며 `0`으로 멈춤, 틀린 자리마다 `2`와 할 일.
   - 가짜 시계(13.15.2)의 하루: 가리키는 것이 없을 때, 스위치가 꺼졌을 때, 켜졌어도 허가가 없을 때 정한 글을 남기고 주문 없이 저녁까지 간다. `RF_IT_FAKETIME`이 없으면 건너뛴다.
 - **AI가 쓴 계산 코드로 열 만들기**([에이전트 설계 19.7](EngineAgents.md#197-합격한-부품으로-실제-계산하기))는 [test_tool_column](../../../tests/integration/test_tool_column.py)이 만들어 둔 샌드박스 이미지로 본다. 이미지를 만들지 않고, 없으면 건너뛴다. 시세는 [make_market](../../../tests/integration/test_tool_column.py#make_market)이 지어내고, 폴더와 시험의 컨테이너 앞말은 [Bench](../../../tests/integration/test_tool_column.py#Bench)가 맡는다. 나쁜 부품은 시험 안의 글로만 있고 상자 밖이면 첫 줄에서 멈춘다.
@@ -2139,7 +2140,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
    ```
 
    첫 줄이 보이는 것이 지금 준 구성이다. `bot`에는 그것을 **모두 같은 차례로** 주고 마지막 하나만 더한다(위의 셋은 2026-12-27에 도는 것). 하나를 빠뜨리면 봇이 그 설정을 잃는다. 1분 뒤 `<실전 텔레그램 폴더>/bot_watch.json`이 있는지 보고, `docker ps`에서 매매와 목표의 뜬 때가 그대로인지 본다. 이 뒤로 모의를 새 이미지로 올릴 때(`up --build`)는 `live-telegram`까지 넷을 모두 준다. 그때 봇도 `:local`로 돌아온다. 되돌리려면 `ROBOFRAMEWORK_COLLECTION_IMAGE` 없이, 앞의 셋만 주고 같은 `up`을 한다.
-4. 실전의 이미지를 만들고 매매만 띄운다. 아래의 `config`가 먼저 통과해야 한다.
+4. 첫 설치에서 실전의 이미지를 만들고 매매만 띄운다. 아래의 `config`가 먼저 통과해야 한다. 모의에서 검증한 이미지를 반영할 때는 [13.15.3](#13153-모의-검증-이미지의-실전-반영-준비)의 같은 이미지를 쓴다.
 
    ```sh
    live="docker compose -p roboframework-trading-live --env-file <실전 파일> -f deploy/compose.trading-live.yaml"
@@ -2177,6 +2178,26 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 - **파일의 시각을 지금과 견주는 코드**는 연습에서 어긋난다. 서비스에서는 [halt_watch](../../../src/roboframework/services/halt_watch.py)가 때를 적지 않은 정지 파일(사람이 직접 만든 것)의 시각을 읽는 한 곳이다. 연습에서 그런 정지의 글에 적힌 때는 믿지 않는다. 다른 곳은 mtime이 바뀌었는지만 본다.
 - 앞으로 달릴 때 고리 하나(30초까지)를 건너뛰어 옮기면 그 사이의 일은 한꺼번에 온다. 07:30, 08:00, 09:00, 18:10의 조금 앞으로 옮기고 기다린다.
 - **띄울 이미지와 구성에는 넣지 않는다.** 시험([test_live_trading](../../../tests/integration/test_live_trading.py))이 `RF_IT_FAKETIME`이 가리키는 파일을 덧붙임 구성으로만 붙인다. 정하지 않으면 그 시험을 건너뛴다.
+
+#### 13.15.3 모의 검증 이미지의 실전 반영 준비
+
+모의 매매를 고칠 때 해당 태스크의 검증 기록에 실전에서도 달라져야 할 동작과 모의에만 머무는 동작을 적는다. 주문 전 읽기, 체결과 장부 처리처럼 양쪽에 필요한 동작은 해당 회귀 시험을 모의와 가짜 실전 연결에서 각각 확인한다. 이력 업로드, 모의 보유 파일, 모의 승인·복구와 같이 계좌별 설정이 다른 기능은 어느 쪽에서 쓰는지 적는다. 실전에서 필요한 동작이 모의 코드에만 들어 있다면 실전 쪽 구현과 시험을 할 일로 남긴다.
+
+1. GitHub 검사를 통과한 정확한 소스에서 서비스별 이미지를 한 번 만든다. `org.opencontainers.image.revision`에 전체 Git 커밋을 붙이고, 협업 기록에 서비스 이름·전체 이미지 ID·소스 커밋을 남긴다. 모의에서 검증한 공통 변경에는 재빌드 없이 같은 이미지 ID를 실전 후보로 쓴다. 모의가 쓰는 환경 파일, 키, 계좌 장부와 목표 파일은 실전 구성과 분리한다.
+2. 영향받는 기능의 모의 결과와 가짜 실전 회귀 결과를 마일스톤 PR의 검증에 남긴다. 매매 이미지는 아래 명령으로 설치된 후보 자체를 모의와 실전 전용 Compose에서 각각 확인한다. 가짜 폴더만 연결한 `network_mode: none`에서 `trading`만 띄운다. 컨테이너가 요청한 이미지 ID로 정상 시작하고 코드 잠금이 매수·매도·취소를 통신 전에 거절하는지 확인한다. 끝난 임시 프로젝트는 지운다. 이 검사는 기능별 회귀 시험과 함께 쓴다.
+
+   ```sh
+   ROBOFRAMEWORK_DOCKER_TESTS=1 \
+     RF_TRADING_CANDIDATE_IMAGE_ID=<sha256:로-시작하는-전체-이미지-ID> \
+     RF_TRADING_CANDIDATE_REVISION=<전체-Git-커밋> \
+     uv run pytest -q tests/integration/test_live_trading.py -k test_trading_candidate_in_both_account_modes
+   ```
+
+   모의와 실전 두 건이 모두 통과해야 후보가 된다. 후보 환경 변수 두 개가 모두 없으면 일반 통합 시험에서 이 두 건을 건너뛴다.
+
+3. 운영 반영을 요청할 때 같은 이미지 ID, 적용할 서비스, 모의·실전 시험 결과, 적용할 수 있는 장 마감 뒤 시각과 이전 이미지 ID를 한 번에 제시한다. 실전 매매를 처음 띄우거나 가동 서비스를 교체할 때 모두 [13.15.1](#13151-띄우기와-끄기)의 사용자 승인과 계좌·정지 경로 확인을 따른다. 이미 떠 있는 서비스는 승인받은 서비스만 `--no-deps --no-build --pull never`로 교체한다. 교체 직전 이미지 ID와 저장한 설정을 다시 확인하고, 교체 뒤 정상 상태와 이미지 ID, 정지 경로 및 다른 서비스 보존을 확인한다. 실패하면 이전 이미지로 해당 서비스만 되돌린다.
+
+이미지 검증은 운영 배포나 실전 주문의 승인과 별개다. 실제 주문 경로가 바뀌면 [실전 허가의 버전](EngineLive.md#32-허가-파일)에 따라 `LIVE_RELEASE`와 기존 허가의 영향을 확인한다. 주문 잠금, 승인된 목표, 모델·운용 정책과 계좌 설정을 바꾸는 일은 이미지 반영과 각각 구분한다.
 
 ### 13.16 실전 연습의 상자
 

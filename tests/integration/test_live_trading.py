@@ -1,6 +1,7 @@
 """실전 매매 서비스의 구성을 지어낸 폴더와 키로 진짜 Docker에서 띄우고 멈춘다. 밖으로 나가는 길이 없는 네트워크만 쓴다.
 
-이미지는 만들지 않는다. 있는 시험용 이미지(`:it`)에 지금 코드를 읽기 전용으로 붙인다. 프로젝트의 이름은 무작위다.
+이미지는 만들지 않는다. 일반 시험은 시험용 이미지(`:it`)에 지금 코드를 읽기 전용으로 붙인다. 배포 후보 시험은
+이미지에 설치된 코드로만 두 계좌 구성을 확인한다. 프로젝트의 이름은 무작위다.
 가짜 시계의 시험은 `RF_IT_FAKETIME`이 libfaketime.so.1의 자리를 가리킬 때만 돈다. 띄울 이미지에는 넣지 않는다.
 
 @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
@@ -8,6 +9,7 @@
 
 import json
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -27,7 +29,7 @@ from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.live_guard import NO_PERMIT
 from roboframework.trading.live_ledger import open_ledger
 from roboframework.trading.live_permit import record_account
-from tests.integration.test_compose import TEST_IMAGES, _host_user, _project_name, run_docker
+from tests.integration.test_compose import TEST_IMAGES, TRADING_FILE, _host_user, _project_name, run_docker
 
 ROOT = Path(__file__).resolve().parents[2]
 LIVE_FILE = ROOT / "deploy" / "compose.trading-live.yaml"
@@ -173,6 +175,116 @@ def _until(what: Callable[[], object], seconds: float = 60) -> None:
     while not what():
         assert time.monotonic() < end, "it did not come in time"
         time.sleep(0.5)
+
+
+_CANDIDATE_PROBE = """
+import os
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import roboframework
+from roboframework.broker import OrderRequest, OrderSide, OrderType
+from roboframework.broker.kis_live import KisLiveBroker, LiveOrderRefusedError
+from roboframework.market import AssetClass, Instrument, Market
+from roboframework.services.trading import TradingServiceSettings
+from roboframework.trading.live_release import LIVE_ORDERS_RELEASED
+
+
+def reject_transport(request):
+    raise AssertionError("the locked broker must not call its transport")
+
+
+settings = TradingServiceSettings.from_env(os.environ)
+assert settings.account == ("live" if sys.argv[1] == "live" else None)
+assert settings.sync_alias is None and settings.paper_holdings_file is None
+assert Path(roboframework.__file__).is_relative_to("/opt/venv")
+assert LIVE_ORDERS_RELEASED is False
+if sys.argv[1] == "live":
+    keys = Path("/tmp/candidate-keys")
+    broker = KisLiveBroker(
+        app_key="PSlivekeyEXAMPLE0000000000000000000000",
+        app_secret="livesecretEXAMPLE+/0000000000000000000000000000",
+        account_number="61234567",
+        token_path=keys / "token.json",
+        order_journal_path=keys / "orders.json",
+        order_permit=lambda: "run",
+        allow_live=True,
+        http=reject_transport,
+    )
+    stock = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
+    locked = "live orders are not released in the code; the order was not sent"
+    for side in OrderSide.BUY, OrderSide.SELL:
+        try:
+            broker.place_order(OrderRequest(instrument=stock, side=side, quantity=Decimal(1),
+                                           order_type=OrderType.MARKET, client_order_id="fake-order"))
+        except LiveOrderRefusedError as error:
+            assert str(error) == locked
+        else:
+            raise AssertionError("expected order refusal")
+    try:
+        broker.cancel_order("0000000001")
+    except LiveOrderRefusedError as error:
+        assert str(error) == locked
+    else:
+        raise AssertionError("expected cancellation refusal")
+    assert not keys.exists()
+"""
+
+
+@pytest.mark.parametrize("account", ["paper", "live"])
+def test_trading_candidate_in_both_account_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, account: str,
+) -> None:
+    """같은 배포 후보의 설치 코드로 모의·실전 매매 구성을 격리해 확인한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13153-모의-검증-이미지의-실전-반영-준비
+    """
+    image = os.environ.get("RF_TRADING_CANDIDATE_IMAGE_ID", "")
+    revision = os.environ.get("RF_TRADING_CANDIDATE_REVISION", "")
+    if not image and not revision:
+        pytest.skip("set RF_TRADING_CANDIDATE_IMAGE_ID and RF_TRADING_CANDIDATE_REVISION to test the release")
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", image), "use a full local image ID"
+    assert re.fullmatch(r"[0-9a-f]{40}", revision), "use a full Git revision"
+    for name in tuple(os.environ):
+        if name.startswith(("COMPOSE_", "ROBOFRAMEWORK_", "KIS_", "SUPABASE_", "TELEGRAM_")):
+            monkeypatch.delenv(name)
+    built, = json.loads(run_docker("image", "inspect", image).stdout)
+    assert built["Id"] == image
+    assert built["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
+
+    made = Live(tmp_path)
+    made.overlay.write_text(json.dumps({"services": {"trading": {
+        "network_mode": "none", "restart": "no", "environment": {"HOME": "/tmp/fake-home"},
+    }}}))
+    if account == "live":
+        made.env["ROBOFRAMEWORK_LIVE_COLLECTION_IMAGE"] = image
+        made.watch()
+    else:
+        made.file = made.file.with_name(TRADING_FILE.name)
+        made.file.write_bytes(TRADING_FILE.read_bytes())
+        paper_dir = tmp_path / "paper-account"
+        paper_dir.mkdir()
+        made.env |= {
+            "ROBOFRAMEWORK_COLLECTION_IMAGE": image, "ROBOFRAMEWORK_TRADING_DIR": str(paper_dir),
+            "KIS_PAPER_APP_KEY": "PSpaperkeyEXAMPLE000000000000000000000",
+            "KIS_PAPER_APP_SECRET": "papersecretEXAMPLE+/000000000000000000000",
+            "KIS_PAPER_ACCOUNT_NO": "50012345", "TELEGRAM_CHAT_ID": "1",
+        }
+    try:
+        service = json.loads(made.compose("config", "--format", "json").stdout)["services"]["trading"]
+        assert service["image"] == image and service["network_mode"] == "none"
+        root = tmp_path.resolve()
+        assert all(Path(mount["source"]).resolve().is_relative_to(root) for mount in service["volumes"])
+        made.compose("up", "--no-deps", "--no-build", "--pull", "never", "--detach", "--wait", "--wait-timeout", "60", "trading")
+        found = made.inspect("trading")
+        assert found["Image"] == image and found["HostConfig"]["NetworkMode"] == "none"
+        assert found["State"]["Health"]["Status"] == "healthy"
+        assert all(Path(mount["Source"]).resolve().is_relative_to(root) for mount in found["Mounts"] if mount["Type"] == "bind")
+        made.compose("exec", "-T", "trading", "python", "-c", _CANDIDATE_PROBE, account)
+    finally:
+        made.compose("down", "--remove-orphans", "--volumes", "--timeout", "20", check=False)
+        assert made.leftovers() == []
 
 
 def test_the_config_refuses_an_unset_live_place(live: Live) -> None:
