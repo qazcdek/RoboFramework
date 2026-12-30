@@ -16,7 +16,7 @@ import pytest
 
 from roboframework.notify.telegram import TelegramBot, TelegramError, TelegramMaybeSent
 from roboframework.risk.emergency import halt, resume
-from roboframework.services import cli, halt_watch
+from roboframework.services import cli, halt_watch, telegram_folder
 from roboframework.services.halt_watch import SEEN_FILE_NAME, HaltWatch
 from tests.unit.roboframework.services.test_telegram_live import CHAT, NOW
 from tests.unit.roboframework.services.test_telegram_live import World as LiveWorld
@@ -471,8 +471,6 @@ def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
 
     @doc: knowledge/semantic/design/Deploy.md#1411-긴급-정지의-켜짐과-풀림을-알리기
     """
-    from roboframework.services import telegram_folder
-
     start = NOW.replace(hour=0) + timedelta(minutes=minutes_from_midnight)
     world.now = start
     # 버리는 때를 셀 때는 파일 이름을 읽으므로 보낼 함에도 같은 시계를 쓴다.
@@ -513,10 +511,13 @@ def test_a_halt_text_that_may_have_arrived_does_not_repeat_forever(
 
 
 def _slowed_to_a_day(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[list[float], list[str], Any]:
-    """보내기만 이틀 막혀 하루마다로 늦춘 정지의 글. 정지의 글이 간 때들, 막힌 글들, 시각을 옮겨 한 고리 도는 함수를 준다."""
-    halt(world.halt_file, reason="desktop", now=NOW)
+    """자정 직후부터 보내기가 막혀 하루마다로 늦춘 정지의 글을 만든다."""
+    start = NOW + timedelta(hours=16, minutes=5)  # 한국 시각 00:05
+    world.now, world.seconds = start, 0.0
+    monkeypatch.setattr(telegram_folder, "time", SimpleNamespace(time_ns=lambda: int(world.now.timestamp()) * 10**9))
+    halt(world.halt_file, reason="desktop", now=start)
     world.loop.halt_round()
-    start, arrived, blocked = datetime.now(UTC), [], ["켜졌어요", "막힌"]
+    arrived, blocked = [], ["켜졌어요", "막힌"]
 
     def send(text: str, **more: Any) -> None:
         if "켜졌어요" in text:
@@ -532,8 +533,11 @@ def _slowed_to_a_day(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[lis
 
     for minutes in range(0, 48 * 60, 6):
         at(minutes * 60.0)
-    (tries,) = world.loop._tries.values()
-    assert tries.not_before is not None and tries.not_before > world.seconds + 7200  # 아직 한참 남았다
+        (tries,) = world.loop._tries.values()
+        if tries.day_slowed_at is not None:
+            break
+    assert tries.day_slowed_at == world.seconds
+    assert tries.not_before == world.seconds + timedelta(days=1).total_seconds()
     return arrived, blocked, at
 
 
