@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { AttemptDetail, AttemptItem, AttemptList, CurrentModels, ModelKind, ModelResult, ModelSource } from "../main/contract";
+import type { AttemptSort, AttemptSortColumn } from "./models";
 import {
   currentView,
   earlyDataLines,
@@ -15,6 +16,8 @@ import {
   modelFailure,
   modelLabel,
   multipleTestingLine,
+  nextAttemptSort,
+  sortAttempts,
   referenceRows,
   returnLine,
   rewardLine,
@@ -37,6 +40,17 @@ const kind = ref<ModelKind>("prediction");
 const list = ref<ModelResult<AttemptList> | null>(null);
 const detail = ref<ModelResult<AttemptDetail> | null>(null);
 const selected = ref<number | null>(null);
+const sort = ref<AttemptSort | null>(null);
+const COLUMNS: Array<{ column: AttemptSortColumn; label: string; numeric?: boolean }> = [
+  { column: "number", label: "번호", numeric: true },
+  { column: "kind", label: "종류" },
+  { column: "model", label: "모델" },
+  { column: "created_at", label: "날짜" },
+  { column: "status", label: "상태" },
+  { column: "score", label: "성적" },
+  { column: "return", label: "수익률(비교 기간)" },
+  { column: "holdout", label: "최종 시험 구간" },
+];
 // 늦게 온 옛 응답을 버리려고 읽기마다 번호를 매긴다.
 let currentSeq = 0;
 let listSeq = 0;
@@ -47,6 +61,7 @@ const now = computed(() => (current.value?.data ? currentView(current.value.data
 const folds = computed(() => (detail.value?.data ? foldRows(detail.value.data) : []));
 // 배열이 아니거나 null인 항목은 건너뛰고 그 수를 알린다.
 const attempts = computed(() => readableItems<AttemptItem>(list.value?.data?.attempts));
+const rows = computed(() => sortAttempts(attempts.value.items, sort.value));
 const foldsSkipped = computed(() => readableItems(detail.value?.data?.folds).skipped);
 const references = computed(() => referenceRows(detail.value?.data?.references));
 
@@ -90,6 +105,7 @@ async function choose(next: ModelKind): Promise<void> {
     return;
   }
   kind.value = next;
+  sort.value = null;
   detailSeq += 1;
   selected.value = null;
   detail.value = null;
@@ -111,6 +127,14 @@ async function open(number: number): Promise<void> {
     detail.value = result;
     engine.reportFailure(result.failure?.code);
   }
+}
+
+function sortBy(column: AttemptSortColumn): void {
+  sort.value = nextAttemptSort(sort.value, column);
+}
+
+function ariaSort(column: AttemptSortColumn): "ascending" | "descending" | "none" {
+  return sort.value?.column === column ? sort.value.direction : "none";
 }
 
 function disconnect(): void {
@@ -186,11 +210,17 @@ onUnmounted(disconnect);
       <p v-if="unreadNote(attempts.skipped)" class="small warn" data-test="models-list-unread">{{ unreadNote(attempts.skipped) }}</p>
       <table data-test="models-list">
         <thead>
-          <tr><th class="num">번호</th><th>종류</th><th>모델</th><th>날짜</th><th>상태</th><th>성적</th><th>수익률(비교 기간)</th><th>최종 시험 구간</th></tr>
+          <tr>
+            <th v-for="col in COLUMNS" :key="col.column" :class="{ num: col.numeric }" :aria-sort="ariaSort(col.column)" :data-test="`models-head-${col.column}`">
+              <button type="button" class="models-sort" :data-test="`models-sort-${col.column}`" @click="sortBy(col.column)">
+                {{ col.label }}<span class="models-sort__mark" aria-hidden="true">{{ ariaSort(col.column) === "ascending" ? " ▲" : ariaSort(col.column) === "descending" ? " ▼" : "" }}</span>
+              </button>
+            </th>
+          </tr>
         </thead>
         <tbody>
           <tr
-            v-for="item in attempts.items"
+            v-for="item in rows"
             :key="item.number"
             class="models-row"
             :class="{ 'models-row--selected': selected === item.number, 'models-row--bad': item.status === 'broken' || item.status === 'failed' }"
@@ -332,6 +362,19 @@ onUnmounted(disconnect);
 }
 .models-row {
   cursor: pointer;
+}
+.models-sort {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+.models-sort__mark {
+  white-space: pre;
 }
 .models-early {
   display: block;

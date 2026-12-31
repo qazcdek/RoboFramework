@@ -4,7 +4,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ModelSource } from "../../../../src/desktop/main/contract";
+import type { AttemptItem, ModelSource } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 import App from "../../../../src/desktop/renderer/App.vue";
 import ModelsPanel from "../../../../src/desktop/renderer/ModelsPanel.vue";
@@ -111,8 +111,10 @@ describe("ModelsPanel", () => {
 
   it("모델을 바꾸는 단추는 없고 바꾸는 방법을 글로 적는다", async () => {
     const wrapper = await panel(createSampleSource());
-    const buttons = wrapper.findAll("button:not([aria-label])").map((node) => node.text());
+    const buttons = wrapper.findAll("button:not([aria-label]):not(.models-sort)").map((node) => node.text());
     expect(buttons).toEqual(["예측 시도", "운용 시도"]);
+    // 정렬 단추는 화면의 차례만 바꾼다.
+    expect(wrapper.findAll("button.models-sort").map((node) => node.text())).toEqual(["번호", "종류", "모델", "날짜", "상태", "성적", "수익률(비교 기간)", "최종 시험 구간"]);
     expect(wrapper.findAll("button[aria-label]").every((node) => node.attributes("aria-label")?.endsWith("자세히 보기"))).toBe(true);
     expect(wrapper.get("[data-test=models-how]").text()).toContain("ROBOFRAMEWORK_ALLOCATION_TRIAL");
   });
@@ -181,6 +183,99 @@ describe("ModelsPanel", () => {
     expect(wrapper.find("[data-test=models-row-3]").exists()).toBe(true);
     expect(wrapper.find("[data-test=models-row-33]").exists()).toBe(false);
     expect(wrapper.get("[data-test=models-current-failure]").text()).toContain("엔진의 답을 읽을 수 없다");
+  });
+});
+
+describe("시도 목록의 칸 정렬", () => {
+  const period = { start: "2023-01-02", end: "2025-05-22", after_costs: true, benchmark: { name: "kospi", value: 0.08 } };
+  function experiment(number: number, sharpe: number | null, total: number | null, created_at: string | null): AttemptItem {
+    return {
+      number,
+      status: "succeeded",
+      kind: "experiment",
+      model: { architecture: "ridge", target: "r5" },
+      created_at,
+      holdout_seen: false,
+      validation: { adjusted_sharpe: sharpe, sample_count: 10, total_return: total === null ? null : { ...period, value: total } },
+    };
+  }
+  const items: AttemptItem[] = [
+    experiment(5, 0.4, 0.1, "2026-12-20T00:00:00Z"),
+    { number: 2, status: "failed", kind: "experiment", model: { architecture: "cnn", target: "r5" }, created_at: "2026-12-21T00:00:00Z", error: "ValueError: x", validation: { adjusted_sharpe: 9 } },
+    experiment(3, 0.9, 0.3, "2026-12-19T00:00:00Z"),
+    { number: 4, status: "broken", error: "JSONDecodeError" },
+    experiment(1, 0.4, null, null),
+  ];
+  function source(): ModelSource {
+    const sample = createSampleSource();
+    return {
+      ...sample,
+      listAttempts: async (kind) => {
+        if (kind === "allocation") return sample.listAttempts(kind);
+        return { data: { kind: "prediction", attempt_count: 5, broken_count: 1, attempts: items }, failure: null };
+      },
+    };
+  }
+  function order(wrapper: Awaited<ReturnType<typeof panel>>): number[] {
+    return wrapper.findAll("[data-test=models-list] tbody tr").map((row) => Number(row.attributes("data-test")?.replace("models-row-", "")));
+  }
+
+  it("누를 때마다 오름, 내림, 엔진의 차례로 바꾸고 aria-sort와 기호로 알린다", async () => {
+    const wrapper = await panel(source());
+    expect(order(wrapper)).toEqual([5, 2, 3, 4, 1]);
+    expect(wrapper.get("[data-test=models-head-score]").attributes("aria-sort")).toBe("none");
+
+    await wrapper.get("[data-test=models-sort-score]").trigger("click");
+    // 같은 성적(5, 1)은 번호 차례, 실패와 깨진 기록은 맨 아래.
+    expect(order(wrapper)).toEqual([1, 5, 3, 2, 4]);
+    expect(wrapper.get("[data-test=models-head-score]").attributes("aria-sort")).toBe("ascending");
+    expect(wrapper.get("[data-test=models-head-number]").attributes("aria-sort")).toBe("none");
+    expect(wrapper.get("[data-test=models-sort-score]").text()).toBe("성적 ▲");
+
+    await wrapper.get("[data-test=models-sort-score]").trigger("click");
+    expect(order(wrapper)).toEqual([3, 1, 5, 2, 4]);
+    expect(wrapper.get("[data-test=models-head-score]").attributes("aria-sort")).toBe("descending");
+    expect(wrapper.get("[data-test=models-sort-score]").text()).toBe("성적 ▼");
+
+    await wrapper.get("[data-test=models-sort-score]").trigger("click");
+    expect(order(wrapper)).toEqual([5, 2, 3, 4, 1]);
+    expect(wrapper.get("[data-test=models-head-score]").attributes("aria-sort")).toBe("none");
+    expect(wrapper.get("[data-test=models-sort-score]").text()).toBe("성적");
+  });
+
+  it("칸마다 원래 값으로 견주고 값이 없는 시도는 두 방향 모두 맨 아래다", async () => {
+    const wrapper = await panel(source());
+    await wrapper.get("[data-test=models-sort-number]").trigger("click");
+    expect(order(wrapper)).toEqual([1, 2, 3, 4, 5]);
+    await wrapper.get("[data-test=models-sort-number]").trigger("click");
+    expect(order(wrapper)).toEqual([5, 4, 3, 2, 1]);
+
+    await wrapper.get("[data-test=models-sort-created_at]").trigger("click");
+    expect(order(wrapper)).toEqual([3, 5, 2, 1, 4]);
+    await wrapper.get("[data-test=models-sort-created_at]").trigger("click");
+    expect(order(wrapper)).toEqual([2, 5, 3, 1, 4]);
+
+    await wrapper.get("[data-test=models-sort-return]").trigger("click");
+    expect(order(wrapper)).toEqual([5, 3, 1, 2, 4]);
+    await wrapper.get("[data-test=models-sort-return]").trigger("click");
+    expect(order(wrapper)).toEqual([3, 5, 1, 2, 4]);
+
+    await wrapper.get("[data-test=models-sort-status]").trigger("click");
+    // 깨진 기록, 성공, 실패(가나다 차례).
+    expect(order(wrapper)).toEqual([4, 1, 3, 5, 2]);
+  });
+
+  it("정렬해도 고른 시도와 자세히가 그대로고, 탭을 바꾸면 정렬을 푼다", async () => {
+    const wrapper = await panel(source());
+    await wrapper.get("[data-test=models-row-3]").trigger("click");
+    await flushPromises();
+    await wrapper.get("[data-test=models-sort-number]").trigger("click");
+    expect(wrapper.get("[data-test=models-row-3]").classes()).toContain("models-row--selected");
+    expect(wrapper.find("[data-test=models-detail]").exists()).toBe(true);
+
+    await wrapper.get("[data-test=models-kind-allocation]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=models-head-number]").attributes("aria-sort")).toBe("none");
   });
 });
 

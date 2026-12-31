@@ -546,6 +546,25 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 수익률(비교 기간) | [itemReturn](../../../src/desktop/renderer/models.ts#itemReturn): 비교 기간(`validation`)의 비용을 뺀 `total_return`(전략은 `strategy.total_return`). 칸 이름에 "비교 기간"을 적는다. 자세히의 검증 구간 전체와 다를 수 있기 때문이다 |
 | 최종 시험 구간 | [holdoutLabel](../../../src/desktop/renderer/models.ts#holdoutLabel): 본 적 있음, 없음, 모름(`null`). 운용·전략 시도는 홀드아웃을 열지 않으므로 "예측 N번이 최종 시험 구간을 본 적 있음"처럼 빌려 온 예측을 적는다 |
 
+**칸 정렬**(I124). 여덟 칸의 머리마다 정렬 단추가 있다. 화면에서만 차례를 바꾸고 엔진에 다시 묻지 않는다.
+
+- 단추를 누를 때마다 그 칸이 오름차순 → 내림차순 → 정렬 없음(엔진이 준 차례)으로 바뀐다. 다른 칸의 단추를 누르면 그 칸의 오름차순부터 시작한다. 차례는 [nextAttemptSort](../../../src/desktop/renderer/models.ts#nextAttemptSort)가 정한다.
+- 정렬하는 칸은 단추 글 뒤에 `▲`(오름) 또는 `▼`(내림)를 붙이고, 그 칸 머리의 `aria-sort`를 `ascending` 또는 `descending`으로 둔다. 다른 칸은 `none`이다. 기호는 읽어 주지 않는다(`aria-hidden`).
+- 견주는 값은 [attemptSortKey](../../../src/desktop/renderer/models.ts#attemptSortKey)가 정한다([AttemptSortColumn](../../../src/desktop/renderer/models.ts#AttemptSortColumn)). 숫자와 시각은 화면 글이 아니라 원래 값으로 견준다.
+
+| 칸 | 견주는 값 |
+| --- | --- |
+| 번호 | `number` |
+| 날짜 | `created_at`의 시각 |
+| 성적 | 실험·합친 것은 `validation.adjusted_sharpe`, 전략은 `validation.strategy.adjusted_sharpe`, 운용은 `validation.net_return`의 하루 평균. 종류가 섞여도 이 값들을 그대로 한 줄로 견준다. 예측 탭의 실험·합친 것·전략은 모두 조정 샤프이고, 운용 탭은 운용 시도뿐이다 |
+| 수익률(비교 기간) | 수익률 칸에 숫자가 보이는 시도의 `total_return` 값(전략은 `strategy.total_return`). 시도마다 비교 기간이 다를 수 있으며, 기간은 칸의 글에 그대로 보인다 |
+| 종류, 모델, 상태, 최종 시험 구간 | 칸에 보이는 우리말 글을 `localeCompare(…, "ko")`로 |
+
+- 값이 없는 시도는 오름차순과 내림차순 모두 맨 아래에 둔다. 값이 없는 경우는 칸에 숫자나 글이 보이지 않는 경우와 같다: 깨진 기록과 실패한 시도의 성적·수익률, 깨진 기록의 모델·최종 시험 구간, 운용 시도의 수익률, 화면이 숫자를 숨긴 수익률(기간이나 견준 지수를 모름), 시각이 없거나 읽을 수 없는 날짜. 화면이 숨긴 숫자로 차례를 정하면 보이지 않는 값이 차례로 드러나기 때문이다.
+- 값이 같은 시도끼리와 값이 없는 시도끼리는 방향과 상관없이 번호가 작은 것부터 둔다([sortAttempts](../../../src/desktop/renderer/models.ts#sortAttempts)).
+- 정렬해도 고른 시도와 자세히는 그대로다. 줄을 번호로 찾기 때문이다.
+- 탭을 바꾸면 정렬 없음으로 돌아간다. 두 탭의 성적이 다른 값(조정 샤프와 하루 평균 수익률)이기 때문이다. 엔진 연결이 끊겼다 돌아와 목록을 다시 읽을 때는 정렬을 그대로 둔다.
+
 **숫자 쓰기.** 음수는 늘 빼기 글자 `−`를 쓴다(수익률은 [formatRate](../../../src/desktop/renderer/models.ts#formatRate), 샤프·정보 비율·상관은 [formatNumber](../../../src/desktop/renderer/models.ts#formatNumber)). 최대 낙폭은 엔진이 크기(양수)로 주든 음수로 주든 [formatDrawdown](../../../src/desktop/renderer/models.ts#formatDrawdown)이 `−14.6%`로 쓴다. 좋은 값처럼 보이지 않게 하기 위해서다. 회전율, 비중, 비용은 방향이 없어 [formatShare](../../../src/desktop/renderer/models.ts#formatShare)가 `+` 없이 쓴다.
 
 **수익률의 한 줄**([returnLine](../../../src/desktop/renderer/models.ts#returnLine)): `+11.8% (2023-01-02~2025-05-22, 비용 뺌) · 같은 기간 KOSPI +8.3%`. 비용은 `after_costs`로 "비용 뺌", "비용 빼기 전", "비용 모름". `benchmark.already_subtracted`가 참인 것(운용 시도의 `net_return`)은 `비용과 무위험 수익률을 뺀 하루 평균 +0.034% ± 0.012% (2023-01-02~2025-05-22)`로 보이고, 비교 지수를 모른다고 숨기지 않는다(기간이 없으면 `validation`의 `start`, `end`로 채운다). 그 밖에 견준 지수의 값이 `null`이면 `같은 기간 KOSPI 모름(<why>)`이라고 적는다. **기간(`start`, `end`)이나 `benchmark`가 없으면 숫자를 보이지 않고** "수익률을 보이지 않음(기간이나 견준 지수를 모름)"이라고 적는다. 값이 없으면 `—`다.
