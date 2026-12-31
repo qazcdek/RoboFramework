@@ -196,11 +196,18 @@ describe("모의와 실전 계좌", () => {
 
   it("파일이 같아도 500의 계좌별 정지 결과 중 실패를 성공으로 표시하지 않는다", async () => {
     const matched = { status: "same", code: null };
+    let paperHalted = false;
     const { wrapper, fetch } = await mounted((path) => {
-      if (path === "/v1/safety/stop") return reply({
-        error: { code: "stop_live_not_applied", message: "실전을 멈추지 못했다." },
-        accounts: { paper: { stopped: true, already_halted: false, code: null }, live: { stopped: false, already_halted: null, code: "stop_live_not_applied" } },
-      }, 500);
+      if (path === "/v1/safety/stop") {
+        paperHalted = true;
+        return reply({
+          error: { code: "stop_live_not_applied", message: "실전을 멈추지 못했다." },
+          accounts: { paper: { stopped: true, already_halted: false, code: null }, live: { stopped: false, already_halted: null, code: "stop_live_not_applied" } },
+        }, 500);
+      }
+      if (path === "/v1/accounts/paper/safety") return reply({
+        ...sampleDashboard().safety, account: "paper", halted: paperHalted,
+      });
       if (path === "/v1/engine-check") return reply({
         status: "same", reason: null, findings: [], checked_at: "2027-03-05T00:00:02Z",
         accounts: { paper: { halt: matched, auto_trading: matched }, live: { halt: matched, auto_trading: matched } },
@@ -217,6 +224,48 @@ describe("모의와 실전 계좌", () => {
     expect(results.get("[data-test=account-result-live]").text()).toContain("같은 파일");
     expect(results.get("[data-test=account-result-live]").text()).toContain("/halt");
     expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/v1/safety/stop"))).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("양쪽 정지 뒤 실전만 외부에서 풀면 실전 성공을 걷고 모의 성공을 유지한다", async () => {
+    const matched = { status: "same", code: null };
+    const stopped = { stopped: true, already_halted: false, code: null };
+    let liveHalted = true;
+    const { wrapper } = await mounted((path) => {
+      if (path === "/v1/safety/stop") return reply({
+        stopped: true, already_halted: false, accounts: { paper: stopped, live: stopped },
+      });
+      if (path === "/v1/engine-check") return reply({
+        status: "same", reason: null, findings: [], checked_at: "2027-03-05T00:00:02Z",
+        accounts: { paper: { halt: matched, auto_trading: matched }, live: { halt: matched, auto_trading: matched } },
+      });
+      if (path === "/v1/accounts/paper/safety") return reply({
+        ...sampleDashboard().safety, account: "paper", halted: true,
+      });
+      if (path === "/v1/accounts/live/safety") return reply({
+        ...sampleDashboard().safety, account: "live", halted: liveHalted,
+      });
+      return undefined;
+    });
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    const results = wrapper.get("[data-test=account-stop-results]");
+    const paper = results.get("[data-test=account-result-paper]");
+    const live = results.get("[data-test=account-result-live]");
+    expect(paper.text()).toContain("정지 확인");
+    expect(live.text()).toContain("정지 확인");
+    expect(live.text()).not.toContain("/halt");
+
+    liveHalted = false;
+    await wrapper.get("[data-test=account-live]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=safety]").text()).toContain("긴급 정지 꺼짐");
+    expect(live.text()).not.toContain("정지 확인");
+    expect(live.text()).toContain("정지 해제 확인");
+    expect(live.text()).toContain("/halt");
+    expect(paper.text()).toContain("정지 확인");
+    expect(paper.text()).not.toContain("/halt");
     wrapper.unmount();
   });
 

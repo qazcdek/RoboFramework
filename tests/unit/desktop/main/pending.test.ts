@@ -260,6 +260,63 @@ describe("보내는 중 닫기", () => {
     expect(await tracker.settled(20)).toEqual([]);
   });
 
+  it.each([false, null])("이전 모의 정지 성공 뒤 창을 닫으면 이번 실전 정지 %s 결과를 알린다", async (stopped) => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({ stopTrading: (_reason: string) => stops.shift()! }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    const pending = source.stopTrading("이번 양쪽 정지");
+    expect(window.tryClose()).toBe(false);
+    current.resolve({
+      ...STOPPED,
+      outcome: stopped === false ? "not_stopped" : "maybe",
+      stopped: false,
+      accounts: {
+        paper: { stopped: true, already_halted: true, code: null },
+        live: { stopped, already_halted: null, code: stopped === false ? "stop_live_not_applied" : "stop_live_unknown" },
+      },
+    });
+    await pending;
+    await Promise.resolve();
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain("실전 계좌");
+    expect(message).toContain(stopped === false ? "긴급 정지가 걸리지 않았습니다" : "긴급 정지가 걸렸는지 확인하지 못했습니다");
+    expect(message).toContain("/halt");
+    expect(message).not.toContain("모의 계좌");
+  });
+
+  it("실전 설정을 읽은 뒤 정지 응답이 끊기면 이전 모의 성공과 무관하게 실전 경고를 낸다", async () => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({
+      stopTrading: (_reason: string) => stops.shift()!,
+      loadAccounts: async () => ({
+        kind: "supported" as const,
+        accounts: [{ account: "live" as const, setup: "ready" as const, missing: [] }],
+      }),
+    }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    await source.loadAccounts();
+    const pending = source.stopTrading("이번 양쪽 정지");
+    expect(window.tryClose()).toBe(false);
+    current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    await pending;
+    await Promise.resolve();
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+  });
+
   it("성공 뒤에 보낸 읽기가 정지 안 됨이면 앞의 성공을 잊고, 먼저 보낸 읽기·모름·실패면 잊지 않는다", async () => {
     const read = (safety: unknown) => ({ source: "engine", fetchedAt: "x", data: safety === null ? null : { safety }, failure: null });
     const free = read({ settings_ok: true, halted: false });

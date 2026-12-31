@@ -164,6 +164,7 @@ const confirming = ref(false);
 const reason = ref("");
 const stopping = ref(false);
 const stopResult = ref<StopResult | null>(null);
+const stopReadback = ref<AccountOutcomes<boolean>>({});
 const settingsEpoch = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 const engine = ref<EngineStatus | null>(null);
@@ -506,6 +507,7 @@ async function load(refreshAuto = true): Promise<void> {
   if (refreshAuto) {
     autoRefresh.value += 1;
   }
+  const stopAtRead = stopResult.value;
   let result;
   let ipcFailed = false;
   try {
@@ -541,7 +543,13 @@ async function load(refreshAuto = true): Promise<void> {
     }
   }
   safetyCurrent.value = !engineUnavailable.value && engineConnected.value && version === connectionVersion && state.value.failure === null;
-  if (dualStop.value || result.failure !== null || stopResult.value === null || (installed !== null && !currentStop.value)) {
+  if (result.failure !== null || stopResult.value === null || (installed !== null && !currentStop.value)) {
+    return;
+  }
+  if (dualStop.value) {
+    if (requested !== undefined && !stopping.value && stopAtRead === stopResult.value && halted.value !== null) {
+      stopReadback.value = { ...stopReadback.value, [requested]: halted.value };
+    }
     return;
   }
   // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.
@@ -633,6 +641,7 @@ async function confirmStop(): Promise<void> {
     confirming.value = false;
   }
   stopResult.value = response;
+  stopReadback.value = {};
   if (response.accounts !== undefined) dualStop.value = true;
   await Promise.all([load(), installed === null && !dualStop.value ? recheckAfterStop() : undefined]);
 }
@@ -767,7 +776,7 @@ onUnmounted(() => {
       </nav>
     </div>
 
-    <AccountSafetyResults v-if="dualStop && stopResult" :stop="stopResult" :reach="stopFromPrevious ? null : accountReach" :previous="stopFromPrevious" />
+    <AccountSafetyResults v-if="dualStop && stopResult" :stop="stopResult" :reach="stopFromPrevious ? null : accountReach" :reread="stopReadback" :previous="stopFromPrevious" />
     <AccountSafetyResults v-if="offResult" :off="offResult" :reach="offFromPrevious ? null : accountReach" :reread="offReadback" :previous="offFromPrevious" />
     <LiveTodayPanel v-if="scoped === 'live' && liveSelectable && !installedLocked" v-show="page === 'account'"
       :today="liveToday" :received-at="todayReceivedAt" @expiry="checkApprovalExpiry" />

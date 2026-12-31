@@ -213,7 +213,7 @@ interface SlowEngine {
   close: () => void;
 }
 
-function slowEngine(token: string, delayMs: number, fails: boolean): Promise<SlowEngine> {
+function slowEngine(token: string, delayMs: number, fails: boolean, liveStop?: false | null): Promise<SlowEngine> {
   return new Promise((done, fail) => {
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const server = createHttpServer((request, response) => {
@@ -231,18 +231,30 @@ function slowEngine(token: string, delayMs: number, fails: boolean): Promise<Slo
         return;
       }
       engine.stops += 1;
+      const earlierPaperStop = liveStop !== undefined && engine.stops === 1;
       const timer = setTimeout(() => {
         timers.delete(timer);
         if (response.destroyed) {
           return;
         }
         response.once("finish", () => (engine.answered += 1));
+        if (liveStop !== undefined && !earlierPaperStop) {
+          const code = liveStop === false ? "stop_live_not_applied" : "stop_live_unknown";
+          reply(500, {
+            error: { code, message: "e2e" },
+            accounts: {
+              paper: { stopped: true, already_halted: true, code: null },
+              live: { stopped: liveStop, already_halted: null, code },
+            },
+          });
+          return;
+        }
         if (fails) {
           reply(500, { error: { code: "stop_not_applied", message: "e2e" } });
           return;
         }
         reply(200, { stopped: true, already_halted: false, halt: { halted_at: "2026-01-02T03:04:05+00:00", reason: "desktop: e2e" } });
-      }, delayMs);
+      }, earlierPaperStop ? 0 : delayMs);
       timers.add(timer);
     });
     const engine: SlowEngine = {
@@ -404,12 +416,12 @@ interface SlowRun {
 }
 
 // 답을 늦추는 가짜 엔진에 붙여 앱을 띄우고(앱은 엔진을 띄우지 않는다) 긴급 정지를 보낸다. 요청이 엔진에 닿은 뒤 돌려준다.
-async function stopOnSlowEngine(delayMs: number, fails = false): Promise<SlowRun> {
+async function stopOnSlowEngine(delayMs: number, fails = false, liveStop?: false | null): Promise<SlowRun> {
   const dir = tempDir();
   const token = "e2e-token-not-real";
   const tokenFile = join(dir, "token");
   writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
-  const engine = await slowEngine(token, delayMs, fails);
+  const engine = await slowEngine(token, delayMs, fails, liveStop);
   closers.push(engine.close);
   // 시험 전용 uv: 어떤 명령도 돌리지 않는다(저장소의 .env를 읽는 engine-api를 부르지 않는다).
   const shim = join(dir, "bin", "uv");
@@ -437,9 +449,13 @@ async function stopOnSlowEngine(delayMs: number, fails = false): Promise<SlowRun
   const main = await Page.open(target.webSocketDebuggerUrl);
   closers.push(() => main.close());
   expect((await page.eval<{ phase: string }>("window.roboframework.engineStatus()")).phase).toBe("external");
+  if (liveStop !== undefined) {
+    const earlier = await page.eval<{ outcome: string }>("window.roboframework.stopTrading('earlier paper stop')");
+    expect(earlier.outcome).toBe("stopped");
+  }
   const sent = Date.now();
   await page.eval<boolean>("void window.roboframework.stopTrading('e2e').catch(() => undefined), true");
-  await until(() => engine.stops === 1, 5000, "긴급 정지가 엔진에 닿음");
+  await until(() => engine.stops === (liveStop === undefined ? 1 : 2), 5000, "긴급 정지가 엔진에 닿음");
   return {
     app,
     page,
@@ -515,6 +531,21 @@ describe("보내는 중 닫기(진짜 Electron, 답을 늦추는 가짜 엔진)"
     expect(engine.answered).toBe(1);
     expect(count(stderr(), "긴급 정지가 걸리지 않았다.")).toBe(1);
     expect(stderr()).not.toContain(STOP_WARNING);
+    expect([app.exitCode, app.signalCode]).toEqual([0, null]);
+  });
+
+  it.each([false, null] as const)("이전 모의 정지 성공 뒤 실전 정지 %s 경고를 남기고 닫힌다", async (liveStop) => {
+    const { app, page, engine, stderr, pressClose, detach } = await stopOnSlowEngine(1500, false, liveStop);
+    expect(engine.answered).toBe(1);
+    await pressClose();
+    detach();
+    expect(page.closed).toBe(false);
+    await waitForWindowClose(app, page);
+    expect(engine.answered).toBe(2);
+    expect(count(stderr(), "실전 계좌의 긴급 정지")).toBe(1);
+    expect(stderr()).toContain(liveStop === false ? "긴급 정지가 걸리지 않았습니다" : "긴급 정지가 걸렸는지 확인하지 못했습니다");
+    expect(stderr()).toContain("/halt");
+    expect(stderr()).not.toContain("모의 계좌의 긴급 정지");
     expect([app.exitCode, app.signalCode]).toEqual([0, null]);
   });
 

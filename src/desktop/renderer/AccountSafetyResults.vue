@@ -25,10 +25,15 @@ function result(account: TradingAccount): boolean | null {
 function resultLabel(account: TradingAccount): string {
   const value = result(account);
   if (props.stop) {
+    if (released(account)) return "정지 해제 확인";
     if (value === true) return props.stop.accounts?.[account]?.already_halted ? "이미 정지 중" : "정지 확인";
     return value === false ? "정지 요청 실패" : "정지 여부 모름";
   }
   return value === false ? "꺼짐 확인" : value === true ? "아직 켜짐" : "자동 투자 상태 모름";
+}
+
+function released(account: TradingAccount): boolean {
+  return props.stop !== undefined && !props.previous && result(account) === true && props.reread?.[account] === false;
 }
 
 function sharedLabel(account: TradingAccount): string {
@@ -39,7 +44,7 @@ function sharedLabel(account: TradingAccount): string {
 function needsFallback(account: TradingAccount): boolean {
   const expected = props.stop !== undefined;
   const kind = expected ? "halt" : "auto_trading";
-  return props.previous || result(account) !== expected || props.reach?.accounts[account]?.[kind]?.status !== "same";
+  return props.previous || released(account) || result(account) !== expected || props.reach?.accounts[account]?.[kind]?.status !== "same";
 }
 </script>
 
