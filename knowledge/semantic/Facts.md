@@ -343,3 +343,7 @@
   - 등록일: 2026-12-31
   - 근거: M7-T4
   - 상태: 유효
+- S86 결정: KIS_APP_KEY와 KIS_APP_SECRET는 시세 조회뿐 아니라 실전 계좌 조회와 실전 거래용 키로도 함께 사용한다(secrets-trading-live.json의 KIS_LIVE_ORDER_APP_KEY·KIS_LIVE_ORDER_APP_SECRET로 복사 보관). S79의 '시세용 실전 키는 시세 조회에만 쓴다' 부분만 이 결정으로 대체하며, 허가 기간 조회·실전 주문 금지·키와 계좌번호 비공개 원칙은 그대로 유지한다
+  - 등록일: 2026-12-31
+  - 근거: M7-T4
+  - 상태: 유효

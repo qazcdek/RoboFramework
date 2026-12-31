@@ -49,9 +49,12 @@ def _order_count(play: Play) -> int:
 def _check_next_day_no_order(play: Play) -> bool:
     if len(play.days) < 2:
         return False
+    day = play.days[1]
     before = _order_count(play)
     play.permit(PermitLevel.ASK)
-    _run_day(play)
+    play.place_targets(day)
+    play.clock(day, time(7, 30))
+    play.ordered(day)
     after = _order_count(play)
     return after == before and play.lock() is not None
 

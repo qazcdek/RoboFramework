@@ -897,3 +897,17 @@ def test_steps_on_covers_every_round_b_only_row_and_validates_faults(
     assert practice_steps_on.STEPS_ON["barrier_1_file"].play(play) == {"stopped": True}
     assert practice_steps_on.STEPS_ON["barrier_2_mark"].play(play) == {"stopped": True}
     assert practice_steps_on.STEPS_ON["barrier_3_release"].play(play) == {"stopped": True}
+
+    # make_plan이 나 바퀴 단계의 days를 실제로 반영하는지 확인한다.
+    from roboframework.services.market_days import MarketCalendar
+
+    calendar = MarketCalendar(ROOT / "deploy" / "market-days-kr.json")
+    plan = practice_rows.make_plan(
+        calendar,
+        ["order_rejected", "order_cut", "run_changed_bundle"],
+        AT,
+        steps=practice_steps_on.STEPS_ON,
+    )
+    assert len(plan["order_rejected"]) == 2
+    assert len(plan["order_cut"]) == 2
+    assert len(plan["run_changed_bundle"]) == 3

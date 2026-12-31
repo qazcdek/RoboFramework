@@ -343,17 +343,24 @@ STEPS_ON: dict[str, Step] = {}
 # ---- 바퀴 --------------------------------------------------------------------------------
 
 
-def make_plan(calendar: MarketCalendar, names: Sequence[str], at: datetime) -> dict[str, list[date]]:
+def make_plan(
+    calendar: MarketCalendar,
+    names: Sequence[str],
+    at: datetime,
+    *,
+    steps: Mapping[str, Step] | None = None,
+) -> dict[str, list[date]]:
     """줄마다 쓸 날. names의 차례대로 겹치지 않게 준다(앞 줄에 이어 도는 줄만 같은 날). 07:00을 지나 시작하면 다음 날부터다.
 
     @doc: knowledge/semantic/design/Deploy.md#13161-줄을-돌리는-틀
     """
+    pool = STEPS if steps is None else steps
     local = at.astimezone(SEOUL)
     day = local.date() if local.time() < _START else local.date() + timedelta(days=1)
     plan: dict[str, list[date]] = {}
     before: list[date] = []
     for name in names:
-        step = STEPS.get(name)
+        step = pool.get(name)
         if step is not None and step.is_same_day and before:
             plan[name] = before[-1:]
             continue
@@ -398,9 +405,9 @@ def start(
         return
     holidays = box.root / "holidays.json"
     calendar = MarketCalendar(holidays if holidays.exists() else Path(__file__).resolve().parents[1] / "market-days-kr.json")
-    # 준 차례가 있으면 그대로다. 판정은 줄의 이름만 보고 차례는 보지 않는다.
-    plan = make_plan(calendar, table if wanted is None else list(dict.fromkeys(wanted)), at)
     pool = _steps_for(round_)
+    # 준 차례가 있으면 그대로다. 판정은 줄의 이름만 보고 차례는 보지 않는다.
+    plan = make_plan(calendar, table if wanted is None else list(dict.fromkeys(wanted)), at, steps=pool)
     faults: dict[str, list[Mapping[str, Any]]] = {"kis": [], "telegram": []}
     for name, days in plan.items():
         for server, items in (pool[name].faults(days) if name in pool else {}).items():

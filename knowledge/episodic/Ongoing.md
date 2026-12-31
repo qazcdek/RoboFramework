@@ -680,6 +680,7 @@
 - 2026-12-31: 나 바퀴 전용 19개 줄(`deploy/practice/steps_on.py`)을 등록하고 `rows.py`/`box.py`에 `--round on` 실행 경로를 연결했다. 막 1~3·`FakeKis` 고장 모양 검증을 포함해 관련 시험 344건 통과. 터미널 전용 명령(`rollback`, `leave_*`)은 거짓 통과 없이 `PersonTurn`으로 멈춘다. 실제 코드의 `LIVE_ORDERS_RELEASED = False`는 그대로다.
 - 2026-12-31: `KIS_APP_KEY`·`KIS_APP_SECRET`을 `secrets-trading-live.json`에 복사 보관(E3279)하고 읽기 전용 실전 조회(`TTTC8434R` 국내 0건/0원, `CTRP6504R` 해외 0건·USD 예수금 존재)를 확인했다. 초기 자금 계획(원화 약 500만 원, 달러 약 5,000달러)을 기록했다(E3280).
 - 2026-12-31: 격리 Docker 바퀴 `나` 실행(`m3-f24e5bda`)에서 `barrier_1~3`·`first_order`(매수 5건 체결, 저녁 `fills` 0문제)·`order_rejected`·`order_cut`·`fills_over`(잠김·유지)를 확인했다. `order_dead` 실행 중 제출 응답은 정상이나 `get_day_orders`에서 `REJECTED`로 내려온 자기 주문이 잠기지 않던 실제 엔진 결함을 발견해 `runner.py`의 `_check_day_orders`를 고치고 회귀 시험을 추가했다. `steps_on.py`의 `order_rejected` 고장(`refuse`)과 다음 날 무주문 집계(`order-cash`)도 바로잡았다.
+- 2026-12-31: 수정 커밋(`1856ac66`)으로 격리용 이미지(`roboframework-collection:m7-roundb-1856ac66`, 운영 미적용)를 빌드해 바퀴 `나`를 재검증했다. `order_dead`가 `lock: "done"`(`rejected by the broker`)으로 잠겼고, `rows.py`의 `make_plan`이 `STEPS_ON`의 `days`를 반영하도록 고치고 `_check_next_day_no_order`를 `days[1]`로 옮긴 뒤 `order_rejected`(`order_rejected`, `no_order_next_day: true`)와 `order_cut`(`order_cut`, `no_order_next_day: true`, `unknown_order_seen: true`) 모두 통과했다. 통합 실전 키 결정은 앱 담당 파일(`Desktop.md`)을 건드리지 않고 `S86`으로 추가했다.
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)
