@@ -64,6 +64,7 @@ export function pickBridge(
       params.get("keys"),
       params.get("scoreboard"),
       params.get("candidates"),
+      params.get("accounts"),
     );
   }
   return null;

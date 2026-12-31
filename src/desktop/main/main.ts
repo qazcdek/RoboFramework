@@ -24,6 +24,7 @@ const sample = options.sample
     undefined, null, null, null, null, null, null,
     process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_SCOREBOARD,
     process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_CANDIDATES,
+    process.env.ROBOFRAMEWORK_DESKTOP_SAMPLE_ACCOUNTS,
   )
   : null;
 const engine =
@@ -72,6 +73,7 @@ if (source !== null) {
     fillCompare: source,
     launcher: sample ?? launcher ?? undefined,
     installed: installBridge,
+    installedConnection: connected?.getInstalledConnection,
     ...(options.screenshotPath === null ? {} : { screenshotPath: options.screenshotPath }),
   });
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 체결 견줌 화면: 모의 매매의 실제 체결과 백테스트의 가정을 하루와 한 달로 본다. 읽기만 하고 바꾸는 단추는 없다.
+// 체결 견줌 화면: 선택한 계좌의 체결과 백테스트의 가정을 하루와 한 달로 본다. 읽기만 하고 바꾸는 단추는 없다.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { FillCompareDay, FillCompareMonth, FillCompareResult, FillCompareSource } from "../main/contract";
@@ -8,7 +8,7 @@ import { useEngineConnection } from "./engineConnection";
 import { dayView, FILL_INTRO, fillFailureText, isAbsentFeature, MOCK_SERVER_NOTE, monthView } from "./fillCompare";
 
 // shownFailure: 위의 연결 실패 알림에 이미 보이는 글. 같은 글은 다시 쓰지 않는다(5.6).
-const props = withDefaults(defineProps<{ source: FillCompareSource; shownFailure?: string | null }>(), { shownFailure: null });
+const props = withDefaults(defineProps<{ source: FillCompareSource; shownFailure?: string | null; live?: boolean }>(), { shownFailure: null });
 
 const dayInput = ref("");
 const monthInput = ref("");
@@ -19,7 +19,7 @@ let daySeq = 0;
 let monthSeq = 0;
 const engine = useEngineConnection(disconnect, reload);
 
-const dayShown = computed(() => (day.value?.data ? dayView(day.value.data) : null));
+const dayShown = computed(() => (day.value?.data ? dayView(day.value.data, props.live) : null));
 const monthShown = computed(() => (month.value?.data ? monthView(month.value.data) : null));
 const sample = computed(() => day.value?.source === "sample" || month.value?.source === "sample");
 const dayFailure = computed(() =>
@@ -94,11 +94,11 @@ onUnmounted(disconnect);
 <template>
   <section class="panel fills" data-test="fills">
     <h2>
-      체결 견줌
+      {{ live ? "실전 체결 견줌" : "체결 견줌" }}
       <span v-if="sample" class="fills-sample" data-test="fills-sample">예시 자료</span>
     </h2>
-    <p class="small">{{ FILL_INTRO }}</p>
-    <p class="fills-mock" data-test="fills-mock-note">{{ MOCK_SERVER_NOTE }}</p>
+    <p class="small">{{ live ? "실전 계좌의 기록된 체결을 당일 시가 근처에서 체결된다는 백테스트 가정과 견줍니다." : FILL_INTRO }}</p>
+    <p v-if="!live" class="fills-mock" data-test="fills-mock-note">{{ MOCK_SERVER_NOTE }}</p>
 
     <div class="fills-block" data-test="fills-day">
       <div class="fills-head">

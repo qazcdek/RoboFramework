@@ -1,6 +1,7 @@
 // 엔진 없이 화면을 보이는 예시 자료다. EngineApi.md 2절의 예시를 바탕으로 했다. 파일을 쓰지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
 
+import type { AccountReachReport, AccountsResult, LiveToday, TradingAccount } from "./accounts.js";
 import type {
   AutoTradingChange,
   AutoTradingResponse,
@@ -294,6 +295,7 @@ export function createSampleSource(
   keyScene: string | null = null,
   scoreboardScene: string | null = null,
   candidatesScene: string | null = null,
+  accountScene: string | null = null,
 ): DashboardSource &
   AuthSource &
   KeySource &
@@ -315,25 +317,102 @@ export function createSampleSource(
     },
   );
   const keys = sampleKeys(now, keyScene);
+  const dual = accountScene !== null;
+  const liveSetup = accountScene === "not-given" ? "not_given" : accountScene === "partial" ? "partial" : "ready";
+  let liveHalt: { halted_at: string; reason: string } | null = null;
+  let liveEnabled: boolean | null = accountScene === "unknown" || liveSetup !== "ready" ? null : true;
+  const auto = sampleAutoTrading(autoScene ?? (dual ? "off" : null), now);
+  const together = liveSetup !== "not_given";
+  const folderStatus = { status: "same", code: null } as const;
   return {
     ...auth,
     ...keys,
     ...sampleModels(),
     ...sampleCandidates(candidatesScene),
     ...sampleLauncher(engineScene, now),
-    ...sampleAutoTrading(autoScene, now),
+    ...auto,
     ...sampleDockerCleanup(cleanupScene, now),
     ...sampleAgents(agentScene, now),
     ...sampleScoreboard(scoreboardScene),
     ...sampleFillCompare(fillScene),
-    async loadDashboard(): Promise<DashboardResult> {
-      return { source: "sample", fetchedAt: now().toISOString(), data: sampleDashboard(halt), failure: null };
+    ...(dual ? {
+      async loadAccounts(): Promise<AccountsResult> {
+        return { kind: "supported", accounts: [
+          { account: "paper", setup: "ready", missing: [] },
+          { account: "live", setup: liveSetup, missing: liveSetup === "partial" ? ["ROBOFRAMEWORK_LIVE_TRADING_DIR"] : [] },
+        ] };
+      },
+      async loadAccountHalted(account: TradingAccount): Promise<boolean | null> {
+        if (account === "paper") return halt !== null;
+        return accountScene === "unknown" || liveSetup !== "ready" ? null : liveHalt !== null;
+      },
+      async loadLiveToday(): Promise<LiveToday> {
+        const asOf = now();
+        const unknown = accountScene === "unknown" || liveSetup !== "ready";
+        const locked = accountScene === "locked";
+        return {
+          account: "live", day: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(asOf),
+          as_of: asOf.toISOString(), status: unknown ? "broken" : "ok", problem: unknown ? "예시 계좌 자료를 읽을 수 없습니다." : null,
+          question: { state: unknown ? null : "waiting", asked_at: asOf.toISOString(), expires_at: unknown ? null : new Date(asOf.getTime() + 15 * 60000).toISOString() },
+          order: { state: unknown ? null : "not_yet", detail: null },
+          lock: { state: unknown ? null : locked ? "locked" : accountScene === "running" ? "running" : "open", since: locked ? asOf.toISOString() : null, cause: locked ? "unreadable" : null, message: null },
+          permit: { state: "valid", level: "ask", from: "2027-02-25", until: "2027-04-10", max_account_value: "3600000" },
+        };
+      },
+      async loadAccountReach(): Promise<AccountReachReport> {
+        const live = liveSetup === "ready" ? folderStatus : { status: "unknown" as const, code: null };
+        return { status: live.status, accounts: { paper: { halt: folderStatus, auto_trading: folderStatus }, live: { halt: live, auto_trading: live } } };
+      },
+      async loadAutoTrading(account?: TradingAccount): Promise<AutoTradingResult> {
+        return account === "live"
+          ? { state: { enabled: liveEnabled, changed_at: null, changed_by: null, reason: null, problem: liveEnabled === null ? "예시 스위치를 읽을 수 없습니다." : null }, failure: null }
+          : auto.loadAutoTrading();
+      },
+      async setAutoTrading(enabled: boolean, reason: string): Promise<AutoTradingChange> {
+        const result = await auto.setAutoTrading(enabled, reason);
+        if (result.outcome !== "changed" || !together) return result;
+        if (!enabled && liveSetup === "ready") liveEnabled = false;
+        return {
+          ...result, outcome: !enabled && liveEnabled !== false ? "unknown" : "changed",
+          accounts: {
+            paper: { enabled: result.state?.enabled ?? null, code: null },
+            live: { enabled: liveEnabled, code: liveEnabled === null ? "account_not_configured" : null },
+          },
+        };
+      },
+    } : {}),
+    async loadDashboard(account?: TradingAccount): Promise<DashboardResult> {
+      const data = sampleDashboard(account === "live" ? liveHalt : halt);
+      if (account === "live") {
+        data.account.mode = "live";
+        if (accountScene === "unknown" || liveSetup !== "ready") {
+          Object.assign(data.account, { status: "broken", equity: null, cash: null, available_cash: null, holdings_value: null, positions: [] });
+          Object.assign(data.safety, { status: "broken", halted: null, halt: null, settings_ok: false, limits: null, used: null });
+          Object.assign(data.targets, { status: "broken", weights: [], cash: null, portfolios: [] });
+          Object.assign(data.history, { status: "broken", days: [], transfers: [], baseline_equity: null });
+          Object.assign(data.orders, { status: "broken", orders: [] });
+        }
+      }
+      return { source: "sample", fetchedAt: now().toISOString(), data, failure: null };
     },
     async stopTrading(reason: string): Promise<StopResult> {
       const already = halt !== null;
       if (halt === null) {
         const trimmed = reason.trim();
         halt = { halted_at: now().toISOString(), reason: trimmed === "" ? "desktop" : `desktop: ${trimmed}` };
+      }
+      const liveAlready = liveHalt !== null;
+      if (dual && liveSetup === "ready" && liveHalt === null) liveHalt = halt;
+      if (dual && together) {
+        const stopped = liveHalt !== null;
+        return {
+          outcome: stopped ? "stopped" : "maybe", stopped, alreadyHalted: already && liveAlready,
+          haltedAt: halt.halted_at, message: "예시 자료라 실제로 정지하지 않았다.",
+          accounts: {
+            paper: { stopped: true, already_halted: already, code: null },
+            live: { stopped: stopped ? true : null, already_halted: stopped ? liveAlready : null, code: stopped ? null : "stop_live_unknown" },
+          },
+        };
       }
       return { outcome: "stopped", stopped: true, alreadyHalted: already, haltedAt: halt.halted_at, message: "예시 자료라 실제로 정지하지 않았다." };
     },

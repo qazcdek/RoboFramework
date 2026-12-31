@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
-import type { AutoTradingResult, DashboardSource, EngineStatus, StopResult } from "../main/contract";
+import type { AccountEntry, AccountOutcomes, AccountReachReport, LiveToday, TradingAccount } from "../main/accounts";
+import type { AutoTradingChange, AutoTradingResult, DashboardSource, EngineStatus, StopResult } from "../main/contract";
 import type { EngineFolders, InstalledBridge, InstalledStatus, ReleaseStatus } from "../main/installedTypes";
 import AuthPanel from "./AuthPanel.vue";
+import AccountSafetyResults from "./AccountSafetyResults.vue";
+import LiveTodayPanel from "./LiveTodayPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
 import AgentsPanel from "./AgentsPanel.vue";
@@ -79,6 +82,40 @@ const launcher = installed === null ? pickLauncher(bridge) : null;
 const autoTrading = pickAutoTrading(bridge);
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
+const accounts = ref<AccountEntry[] | null>(null);
+const accountsError = ref<string | null>(null);
+const selected = ref<TradingAccount>("paper");
+const scoped = computed(() => accounts.value === null ? undefined : selected.value);
+const liveEntry = computed(() => accounts.value?.find((entry) => entry.account === "live"));
+const liveSelectable = computed(() => liveEntry.value?.setup === "ready" || liveEntry.value?.setup === "partial");
+const liveToday = ref<LiveToday | null>(null);
+const todayReceivedAt = ref(0);
+const approvalElapsed = ref(false);
+const accountReach = ref<AccountReachReport | null>(null);
+const dualStop = ref(false);
+const confirmingOff = ref(false);
+const turningOff = ref(false);
+const offResult = ref<AutoTradingChange | null>(null);
+const offReadback = ref<AccountOutcomes<boolean | null>>({});
+const offCredentials = ref<number | null>(null);
+const offSettingsEpoch = ref(0);
+let offTurn = 0;
+const scopedAutoTrading = computed(() => {
+  const account = scoped.value;
+  return autoTrading === null || account === undefined ? autoTrading : {
+    loadAutoTrading: () => autoTrading.loadAutoTrading(account),
+    setAutoTrading: (enabled: boolean, reason: string) => account === "paper" && enabled
+      ? autoTrading.setAutoTrading(true, reason)
+      : Promise.resolve({ outcome: "refused" as const, state: null, code: "bad_request", message: "이 화면에서는 이 계좌의 자동 투자를 바꾸지 않습니다." }),
+  };
+});
+const scopedFillCompare = computed(() => {
+  const account = scoped.value;
+  return fillCompare === null || account === undefined ? fillCompare : {
+    loadFillDay: (day: string | null) => fillCompare.loadFillDay(day, account),
+    loadFillMonth: (month: string | null) => fillCompare.loadFillMonth(month, account),
+  };
+});
 // 메뉴(5.6): 계좌, 회원 계정, 키, 모델. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
 type Page = "account" | "auth" | "keys" | "models" | "candidates" | "fills" | "agents" | "cleanup" | "setup";
 const pages: Array<{ id: Page; label: string }> = [
@@ -127,6 +164,7 @@ const confirming = ref(false);
 const reason = ref("");
 const stopping = ref(false);
 const stopResult = ref<StopResult | null>(null);
+const stopReadback = ref<AccountOutcomes<boolean>>({});
 const settingsEpoch = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 const engine = ref<EngineStatus | null>(null);
@@ -161,6 +199,8 @@ const currentStop = computed(() => {
   return id != null && id === installedStatus.value?.health.credentialsId && !stopFromPrevious.value;
 });
 const installedStopFolders = computed(() => currentStop.value && !installedLocked.value ? folders.value : "unknown");
+const offFromPrevious = computed(() => offSettingsEpoch.value !== settingsEpoch.value ||
+  (offCredentials.value !== null && lastCredentialsId.value !== null && offCredentials.value < lastCredentialsId.value));
 const release = ref<ReleaseStatus | null>(null);
 const checkingRelease = ref(false);
 const safetyCurrent = ref(false);
@@ -179,38 +219,54 @@ function disconnect(): void {
   if (engineConnected.value) {
     connectionVersion += 1;
     engineConnected.value = false;
+    if (offResult.value !== null) offReadback.value = { paper: null, live: null };
+    if (accounts.value !== null) resetFolders();
   }
   safetyCurrent.value = false;
+  liveToday.value = null;
 }
 
 function resetFolders(): void {
   folderSeq += 1;
   folderStarted = false;
   folders.value = "unknown";
+  accountReach.value = null;
 }
 
 async function loadFolders(): Promise<void> {
-  const connectionId = installedStatus.value?.health.connectionId;
-  if (installed === null || installedLocked.value || connectionId == null) {
-    return;
-  }
-  const notBefore = currentStop.value ? stopResult.value?.folderCheckNotBefore ?? null : undefined;
+  const id = installedStatus.value?.health.connectionId;
+  const detailed = accounts.value !== null && bridge?.loadAccountReach !== undefined;
+  if (installed !== null ? installedLocked.value || id == null : !detailed) return;
+  const afterStop = currentStop.value || (installed === null && dualStop.value && stopResult.value !== null);
+  const notBefore = afterStop ? stopResult.value?.folderCheckNotBefore ?? null : undefined;
   const seq = ++folderSeq;
   folderStarted = true;
   folders.value = "checking";
-  const result = await installed.folders(connectionId, notBefore).catch(() => "unknown" as const);
-  if (seq === folderSeq) {
-    folders.value = result;
+  accountReach.value = null;
+  if (detailed) {
+    const result = await bridge.loadAccountReach!(notBefore).catch(() => null);
+    if (seq === folderSeq && !unmounted) {
+      accountReach.value = result;
+      folders.value = result?.status ?? "unknown";
+    }
+  } else if (installed !== null && id != null) {
+    const result = await installed.folders(id, notBefore).catch(() => "unknown" as const);
+    if (seq === folderSeq && !unmounted) folders.value = result;
   }
 }
 
 async function changeInstalled(action: () => Promise<unknown>, failed: string): Promise<void> {
-  if (installedBusy.value || stopping.value) {
+  if (installedBusy.value || stopping.value || turningOff.value) {
     return;
   }
   installedBusy.value = true;
   const epoch = ++settingsEpoch.value;
   installedStatus.value = null;
+  accounts.value = null;
+  accountsError.value = null;
+  selected.value = "paper";
+  autoResult.value = null;
+  confirmCancelOff();
   installedError.value = "";
   loadSeq += 1;
   resetFolders();
@@ -336,7 +392,7 @@ async function recheckAfterStop(): Promise<void> {
 
 const data = computed(() => state.value.data);
 const account = computed(() => data.value?.account ?? null);
-const banner = computed(() => modeBanner(account.value?.mode ?? null));
+const banner = computed(() => modeBanner(scoped.value ?? account.value?.mode ?? null));
 const change = computed(() => todayChange(account.value, data.value?.history ?? null, props.now()));
 const cash = computed(() => cashWeight(account.value));
 const chart = computed(() => equityChart(data.value?.history ?? null, 760, 200));
@@ -345,7 +401,7 @@ const hoveredPoint = computed(() => (hovered.value === null ? null : (chart.valu
 const gaps = computed(() => weightGaps(data.value?.targets ?? null, account.value));
 const orders = computed(() => orderRows(data.value?.orders.orders ?? []));
 const freshSafety = computed(() => safetyCurrent.value ? data.value?.safety ?? null : null);
-const safety = computed(() => safetySummary(freshSafety.value));
+const safety = computed(() => safetySummary(freshSafety.value, scoped.value === "live"));
 const safetyUnknown = computed(() => (installedLocked.value || engineUnavailable.value || !state.value.loading) && (safety.value === null || safety.value.state === "unknown"));
 const halted = computed(() => safety.value?.state === "halted" ? true : safety.value?.state === "running" ? false : null);
 const engineHaltedAfterStopFailure = computed(() => currentStop.value && stopResult.value?.outcome === "not_stopped" && halted.value === true);
@@ -363,7 +419,7 @@ function weightOf(value: string | null): string {
 
 function statusNote(status: string | undefined, problem: string | null | undefined): string | null {
   if (status === "empty") {
-    return "자료 없음";
+    return scoped.value === "live" ? "아직 자료 없음" : "자료 없음";
   }
   if (status === "broken") {
     return `자료를 읽을 수 없음: ${problem ?? "까닭 모름"}`;
@@ -391,6 +447,11 @@ async function load(refreshAuto = true): Promise<void> {
     installedStatus.value = status;
     const credentialsId = status?.health.credentialsId;
     if (credentialsId != null && (lastCredentialsId.value === null || credentialsId > lastCredentialsId.value)) {
+      if (lastCredentialsId.value !== null) {
+        accounts.value = null;
+        selected.value = "paper";
+        autoResult.value = null;
+      }
       lastCredentialsId.value = credentialsId;
     }
     const id = status?.health.connectionId ?? null;
@@ -407,18 +468,72 @@ async function load(refreshAuto = true): Promise<void> {
       return;
     }
     installedError.value = "";
-    if (!folderStarted && !stopping.value) {
-      void loadFolders();
+  }
+  if (bridge.loadAccounts) {
+    const result = await bridge.loadAccounts().catch(() => ({ kind: "unknown" as const, message: "계좌 목록을 확인하지 못했습니다." }));
+    if (seq !== loadSeq || unmounted) return;
+    accountsError.value = result.kind === "unknown" ? result.message : null;
+    if (result.kind === "supported") {
+      if (accounts.value === null) resetFolders();
+      accounts.value = result.accounts;
+      if (selected.value === "live" && !liveSelectable.value) {
+        state.value = { ...initialState(), loading: false };
+        autoResult.value = null;
+        liveToday.value = null;
+        safetyCurrent.value = false;
+        if (!folderStarted && !stopping.value) void loadFolders();
+        return;
+      }
+    } else if (result.kind === "legacy" && accounts.value !== null) {
+      accounts.value = null;
+      selected.value = "paper";
+      state.value = initialState();
+      liveToday.value = null;
+      autoResult.value = null;
+      resetFolders();
     }
   }
+  if (!folderStarted && !stopping.value && (installed !== null || accounts.value !== null)) void loadFolders();
+  const requested = scoped.value;
   const version = connectionVersion;
+  if (requested === "live" && bridge.loadLiveToday) {
+    void bridge.loadLiveToday().catch(() => null).then((result) => {
+      if (seq !== loadSeq || version !== connectionVersion || scoped.value !== requested || unmounted) return;
+      todayReceivedAt.value = performance.now();
+      liveToday.value = result?.account === "live" ? result : null;
+      approvalElapsed.value = liveToday.value?.question.state === "waiting" &&
+        Date.parse(liveToday.value.question.expires_at ?? "") <= Date.parse(liveToday.value.as_of ?? "");
+    });
+  }
   if (refreshAuto) {
     autoRefresh.value += 1;
+    if (autoTrading !== null && offResult.value !== null && !turningOff.value && !offFromPrevious.value) {
+      const turn = offTurn;
+      for (const account of ["paper", "live"] as const) {
+        void autoTrading.loadAutoTrading(account).catch(() => null).then((reread) => {
+          if (seq !== loadSeq || version !== connectionVersion || turn !== offTurn || offFromPrevious.value || unmounted) return;
+          offReadback.value = { ...offReadback.value, [account]: reread?.state?.enabled ?? null };
+        });
+      }
+    }
+  }
+  const stopAtRead = stopResult.value;
+  const recordStopReadback = (account: TradingAccount, halted: boolean | null): void => {
+    if (seq !== loadSeq || version !== connectionVersion || unmounted || engineUnavailable.value ||
+        !dualStop.value || stopAtRead === null || stopAtRead !== stopResult.value || stopping.value ||
+        (installed !== null && !currentStop.value) || halted === null) return;
+    stopReadback.value = { ...stopReadback.value, [account]: halted };
+  };
+  if (requested !== undefined && liveSelectable.value && bridge.loadAccountHalted) {
+    const other = requested === "paper" ? "live" : "paper";
+    if (!stopping.value && stopAtRead?.accounts?.[other]?.stopped === true && (installed === null || currentStop.value)) {
+      void bridge.loadAccountHalted(other).catch(() => null).then((halted) => recordStopReadback(other, halted));
+    }
   }
   let result;
   let ipcFailed = false;
   try {
-    result = await bridge.loadDashboard();
+    result = await (requested === undefined ? bridge.loadDashboard() : bridge.loadDashboard(requested));
   } catch {
     ipcFailed = true;
     result = {
@@ -428,7 +543,7 @@ async function load(refreshAuto = true): Promise<void> {
       failure: { kind: "bad_response" as const, message: "주 프로세스에서 자료를 받지 못했다." },
     };
   }
-  if (seq !== loadSeq) {
+  if (seq !== loadSeq || scoped.value !== requested || unmounted) {
     // 그 사이에 더 새 읽기를 시작했다. 이 답은 옛 것이므로 버린다.
     return;
   }
@@ -453,6 +568,10 @@ async function load(refreshAuto = true): Promise<void> {
   if (result.failure !== null || stopResult.value === null || (installed !== null && !currentStop.value)) {
     return;
   }
+  if (dualStop.value) {
+    if (requested !== undefined) recordStopReadback(requested, halted.value);
+    return;
+  }
   // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.
   if (stopResult.value.outcome === "stopped" && halted.value === false) {
     stopResult.value = null;
@@ -462,6 +581,46 @@ async function load(refreshAuto = true): Promise<void> {
   else if (installed === null && stopResult.value.outcome !== "stopped" && halted.value === true) {
     stopResult.value = null;
   }
+}
+
+function selectAccount(account: TradingAccount): void {
+  if (account === selected.value || (account === "live" && !liveSelectable.value)) return;
+  selected.value = account;
+  state.value = initialState();
+  hovered.value = null;
+  liveToday.value = null;
+  approvalElapsed.value = false;
+  autoResult.value = null;
+  safetyCurrent.value = false;
+  void load();
+}
+
+function checkApprovalExpiry(): void {
+  approvalElapsed.value = true;
+  void load(false);
+}
+
+function confirmCancelOff(): void {
+  if (!turningOff.value) confirmingOff.value = false;
+}
+
+async function turnOffBoth(): Promise<void> {
+  if (autoTrading === null || turningOff.value || installedLocked.value || engineUnavailable.value) return;
+  turningOff.value = true;
+  offSettingsEpoch.value = settingsEpoch.value;
+  offCredentials.value = lastCredentialsId.value;
+  offReadback.value = {};
+  offTurn += 1;
+  try {
+    offResult.value = await autoTrading.setAutoTrading(false, "");
+  } catch {
+    offResult.value = { outcome: "unknown", state: null, code: null, message: null };
+  } finally {
+    turningOff.value = false;
+    confirmingOff.value = false;
+  }
+  if (!offFromPrevious.value && !stopping.value) resetFolders();
+  void load();
 }
 
 function refresh(): void {
@@ -475,8 +634,9 @@ async function confirmStop(): Promise<void> {
     return;
   }
   stopping.value = true;
+  dualStop.value = accounts.value !== null;
   stopReach.value = null;
-  if (installed !== null) {
+  if (installed !== null || dualStop.value) {
     resetFolders();
   }
   let response: StopResult;
@@ -495,7 +655,9 @@ async function confirmStop(): Promise<void> {
     confirming.value = false;
   }
   stopResult.value = response;
-  await Promise.all([load(), installed === null ? recheckAfterStop() : undefined]);
+  stopReadback.value = {};
+  if (response.accounts !== undefined) dualStop.value = true;
+  await Promise.all([load(), installed === null && !dualStop.value ? recheckAfterStop() : undefined]);
 }
 
 function cancelStop(): void {
@@ -549,7 +711,7 @@ onUnmounted(() => {
     <div ref="topBar" class="top">
       <header class="banner" :class="`banner--${banner.tone}`" data-test="banner">
         <div class="banner__mode">
-          <span data-test="mode">{{ banner.label }}</span>
+          <span data-test="mode">{{ scoped === "live" ? "실전 계좌 · 실제 돈" : scoped === "paper" ? "모의 계좌" : banner.label }}</span>
           <span v-if="state.source === 'sample'" class="banner__sample" data-test="sample">예시 자료</span>
         </div>
         <div class="banner__meta">
@@ -557,27 +719,41 @@ onUnmounted(() => {
           <button type="button" class="ghost" data-test="refresh" :disabled="bridge === null" @click="refresh">새로 고침</button>
           <template v-if="bridge !== null">
             <span v-if="safety?.emergencyHalted" class="halted-badge" data-test="halted-note">
-              긴급 정지 중 — 해제는 <code>python -m roboframework.risk resume</code>
+              {{ scoped === undefined ? "긴급 정지 중" : "엔진 정지 파일 있음" }}<template v-if="scoped === undefined"> — 해제는 <code>python -m roboframework.risk resume</code></template>
             </span>
             <span v-if="safetyUnknown" class="safety-unknown" data-test="safety-unknown">정지 여부 모름</span>
-            <button v-if="!safety?.emergencyHalted && !confirming" type="button" class="danger" data-test="stop-button" @click="confirming = true">긴급 정지</button>
+            <button v-if="(accounts || !safety?.emergencyHalted) && !confirming" type="button" class="danger" data-test="stop-button" @click="confirming = true">긴급 정지</button>
+            <button v-if="accounts && autoTrading" type="button" class="ghost" :disabled="turningOff || installedLocked || engineUnavailable" data-test="all-auto-off" @click="confirmingOff = true">자동 투자 끄기</button>
           </template>
         </div>
       </header>
-      <section v-if="bridge !== null && (confirming || stopResult || stopReach)" class="stop" data-test="stop">
+      <div v-if="accounts" class="account-picker" role="group" aria-label="조회 계좌">
+        <button type="button" :aria-pressed="selected === 'paper'" data-test="account-paper" @click="selectAccount('paper')">모의</button>
+        <button type="button" :aria-pressed="selected === 'live'" :disabled="!liveSelectable" :aria-describedby="liveEntry?.setup === 'not_given' ? 'live-not-given' : undefined" data-test="account-live" @click="selectAccount('live')">
+          실전<span v-if="liveEntry?.setup === 'partial'"> · 일부 설정 누락</span>
+        </button>
+        <span v-if="liveEntry?.setup === 'not_given'" id="live-not-given" data-test="live-not-given">이 엔진은 실전을 모릅니다.</span>
+      </div>
+      <p v-if="accountsError" class="notice notice--warn" role="status">{{ accountsError }}</p>
+      <section v-if="confirmingOff" class="stop" data-test="all-off-confirm">
+        <p><strong>두 계좌 모두 자동 투자를 끌까요?</strong> 다음 매매 회차부터 새 주문을 쉽니다. 이미 낸 주문은 취소되지 않습니다.</p>
+        <button type="button" :disabled="turningOff || installedLocked || engineUnavailable" data-test="confirm-all-off" @click="turnOffBoth">두 계좌 모두 끄기</button>
+        <button type="button" :disabled="turningOff" @click="confirmCancelOff">취소</button>
+      </section>
+      <section v-if="bridge !== null && (confirming || (!dualStop && (stopResult || stopReach)))" class="stop" data-test="stop">
         <div v-if="confirming" class="confirm" data-test="stop-confirm">
-          <p><strong>정말 정지할까요?</strong> 정지하면 엔진이 새 주문을 내지 않는다. 이미 낸 주문은 증권사 앱에서 확인한다.</p>
+          <p><strong>{{ accounts && liveEntry?.setup !== 'not_given' ? "두 계좌 모두 긴급 정지할까요?" : "정말 정지할까요?" }}</strong> 정지하면 엔진이 새 주문을 내지 않는다. 이미 낸 주문은 증권사 앱에서 확인한다.</p>
           <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="stop-reason" />
           <button type="button" class="danger" data-test="stop-confirm-button" :disabled="stopping" @click="confirmStop">정말 정지한다</button>
           <button type="button" class="plain" data-test="stop-cancel" :disabled="stopping" @click="cancelStop">취소</button>
         </div>
-        <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
+        <p v-if="stopResult && !dualStop" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
           <span v-if="stopFromPrevious">이전 연결의 정지 요청 응답. </span><span v-else-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ engineHaltedAfterStopFailure ? '엔진은 정지 상태입니다.' : stopOutcomeLine(stopResult) }}
         </p>
-        <p v-if="installed !== null && stopResult && stopResult.outcome !== 'stopped' && !engineHaltedAfterStopFailure" class="stop-reach stop-reach--danger">
+        <p v-if="!dualStop && installed !== null && stopResult && stopResult.outcome !== 'stopped' && !engineHaltedAfterStopFailure" class="stop-reach stop-reach--danger">
           정지되지 않았을 수 있음. 텔레그램에서 <code>/halt</code>를 보내세요.
         </p>
-        <p v-if="installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
+        <p v-if="!dualStop && installed !== null && stopResult" class="stop-reach" data-test="installed-stop-reach">
           <template v-if="installedStopFolders === 'same'">엔진 API와 매매 서비스가 같은 폴더를 씁니다.</template>
           <template v-else>
             <span v-if="installedStopFolders === 'different'">매매 서비스와 다른 폴더를 씁니다. </span>
@@ -587,7 +763,7 @@ onUnmounted(() => {
             매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.
           </template>
         </p>
-        <p v-if="stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
+        <p v-if="!dualStop && stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
       </section>
       <EngineBanner
         v-if="engine !== null && page !== 'setup'"
@@ -609,9 +785,15 @@ onUnmounted(() => {
           @click="page = item.id"
         >
           {{ item.label }}
+          <span v-if="item.id === 'account' && scoped === 'live' && liveToday?.question.state === 'waiting' && !approvalElapsed" class="approval-badge">승인 대기</span>
         </button>
       </nav>
     </div>
+
+    <AccountSafetyResults v-if="dualStop && stopResult" :stop="stopResult" :reach="stopFromPrevious ? null : accountReach" :reread="stopReadback" :previous="stopFromPrevious" />
+    <AccountSafetyResults v-if="offResult" :off="offResult" :reach="offFromPrevious ? null : accountReach" :reread="offReadback" :previous="offFromPrevious" />
+    <LiveTodayPanel v-if="scoped === 'live' && liveSelectable && !installedLocked" v-show="page === 'account'"
+      :today="liveToday" :received-at="todayReceivedAt" @expiry="checkApprovalExpiry" />
 
     <p v-if="bridge === null" class="notice" data-test="no-bridge">
       주 프로세스와 연결되지 않았다. 앱으로 켜거나, 브라우저라면 주소에 <code>?sample=1</code>을 붙인다.
@@ -646,12 +828,12 @@ onUnmounted(() => {
         <article class="card" data-test="equity">
           <h2>총액</h2>
           <template v-if="account?.status === 'ok'">
-            <p class="big">{{ formatWon(account.equity) }}</p>
+            <p class="big">{{ scoped === 'live' && account.equity == null ? "총액 모름" : formatWon(account.equity) }}</p>
             <p class="small">계좌 조회 {{ formatKst(account.as_of) }} · 가격 {{ account.prices_as_of ?? "—" }}</p>
             <p v-if="account.problem" class="small warn">{{ account.problem }}</p>
           </template>
           <p v-else class="muted" data-test="account-note">
-            {{ statusNote(account?.status, account?.problem) }}<span v-if="account?.status === 'empty'"> — 계좌를 받아들인 적이 없다</span>
+            {{ statusNote(account?.status, account?.problem) }}<span v-if="account?.status === 'empty' && scoped !== 'live'"> — 계좌를 받아들인 적이 없다</span>
           </p>
         </article>
         <article class="card" data-test="change">
@@ -664,8 +846,8 @@ onUnmounted(() => {
         </article>
         <article class="card" data-test="cash">
           <h2>현금 비중</h2>
-          <p class="big">{{ formatPercent(cash, 1) }}</p>
-          <p class="small">현금 {{ formatWon(account?.cash ?? null) }}</p>
+          <p class="big">{{ scoped === 'live' && cash === null ? "모름" : formatPercent(cash, 1) }}</p>
+          <p class="small">현금 {{ scoped === 'live' && account?.cash == null ? "모름" : formatWon(account?.cash ?? null) }}</p>
         </article>
         <article
           class="card"
@@ -679,7 +861,7 @@ onUnmounted(() => {
             <p v-if="safety.usageLine" class="small" data-test="usage">{{ safety.usageLine }}</p>
           </template>
           <p v-else class="big">정지 여부 모름</p>
-          <p v-if="autoTrading !== null" class="small" data-test="safety-auto">{{ autoTradingLabel(autoResult) }}</p>
+          <p v-if="autoTrading !== null" class="small" data-test="safety-auto">{{ autoTradingLabel(autoResult, scoped !== undefined) }}</p>
           <p v-if="freshSafety" class="small">{{ formatKst(freshSafety.as_of) }}</p>
         </article>
       </section>
@@ -689,10 +871,12 @@ onUnmounted(() => {
 
     <!-- 자동 투자 칸은 계좌 화면 밖에 두고 숨기기만 한다(5.6). 자리는 요약 칸 바로 아래 그대로다. -->
     <AutoTradingPanel
-      v-if="autoTrading !== null && accountOpened && (installed !== null || data)"
+      v-if="scopedAutoTrading !== null && accountOpened && (installed !== null || data || (scoped === 'live' && liveSelectable))"
       v-show="page === 'account' && ((!installedLocked && data !== null) || (installedLocked && autoResult?.state != null))"
-      :key="settingsEpoch"
-      :source="autoTrading"
+      :key="`${settingsEpoch}:${scoped ?? 'legacy'}`"
+      :source="scopedAutoTrading"
+      :paper-enable-only="scoped === 'paper'"
+      :read-only="scoped === 'live'"
       :halted="halted"
       :refresh-key="autoRefresh"
       :active="page === 'account'"
@@ -807,7 +991,7 @@ onUnmounted(() => {
     <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" :shown-failure="state.failure?.message ?? null" />
     <ModelCandidatesPanel v-if="loadModelCandidates !== null && page === 'candidates'" :load="loadModelCandidates" />
-    <FillComparePanel v-if="fillCompare !== null && page === 'fills'" :source="fillCompare" :shown-failure="state.failure?.message ?? null" />
+    <FillComparePanel v-if="scopedFillCompare !== null && page === 'fills' && (scoped !== 'live' || liveSelectable)" :key="scoped ?? 'legacy'" :live="scoped === 'live'" :source="scopedFillCompare" :shown-failure="state.failure?.message ?? null" />
     <AgentsPanel
       v-if="agents !== null && agentsOpened"
       v-show="page === 'agents'"
@@ -1110,4 +1294,9 @@ button {
   flex: 1;
   padding: 6px;
 }
+.account-picker { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; padding: .45rem 0; }
+.account-picker button { border: 1px solid #8394ad; border-radius: .4rem; padding: .35rem .7rem; background: #fff; color: #233044; }
+.account-picker button[aria-pressed="true"] { background: #263955; color: #fff; }
+.account-picker button:disabled { opacity: .65; }
+.approval-badge { padding-inline: .3rem; color: #6c3b00; background: #fff0cc; border-radius: .35rem; }
 </style>

@@ -5,8 +5,9 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 
+import { isTradingAccount, type AccountEntry, type AccountOutcomes, type AccountReachReport, type AccountsResult, type FileReach, type LiveToday, type TradingAccount } from "./accounts.js";
 import { parseAgentScoreboard } from "./agentScoreboard.js";
-import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
+import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledConnection, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
 import { parseModelCandidates } from "./modelCandidates.js";
 import type {
   AgentCardItem,
@@ -71,6 +72,53 @@ const PATHS: Record<keyof DashboardData, string> = {
   safety: "/v1/safety",
 };
 const STATUSES = new Set(["ok", "empty", "broken"]);
+
+function accountPath(account: TradingAccount | undefined, path: string): string {
+  return account === undefined ? `/v1/${path}` : `/v1/accounts/${account}/${path}`;
+}
+
+function matchesAccount(body: unknown, status: number, account?: TradingAccount): boolean {
+  if (account === undefined) return true;
+  if (isRecord(body) && Object.hasOwn(body, "account")) return body.account === account;
+  if (status === 500 && isRecord(body) && isRecord(body.error) && body.error.code === "internal") return true;
+  return status !== 200 && status !== 409 && status !== 500 && status !== 503;
+}
+
+function accountOutcomes<T>(body: unknown, parse: (row: Record<string, unknown>) => T): AccountOutcomes<T> | undefined {
+  if (!isRecord(body) || !Object.hasOwn(body, "accounts")) return undefined;
+  const result: AccountOutcomes<T> = {};
+  if (isRecord(body.accounts)) {
+    for (const account of ["paper", "live"] as const) {
+      const row = body.accounts[account];
+      if (isRecord(row)) result[account] = parse(row);
+    }
+  }
+  return result;
+}
+
+function booleanOrNull(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function fileReach(value: unknown): FileReach {
+  const status = isRecord(value) ? value.status : null;
+  return {
+    status: status === "same" || status === "different" ? status : "unknown",
+    code: isRecord(value) ? textOrNull(value.code) : null,
+  };
+}
+
+function unavailableDashboard(): DashboardData {
+  const missing = { status: "broken", as_of: null, problem: "계좌 자료를 읽을 수 없습니다." } as const;
+  return {
+    account: { ...missing, mode: null, equity: null, cash: null, available_cash: null, holdings_value: null, prices_as_of: null, positions: [] },
+    targets: { ...missing, day: null, close_day: null, attempt: null, weights: [], cash: null, portfolios: [], portfolio_cash: null, allocation_trial: null },
+    orders: { ...missing, orders: [] },
+    history: { ...missing, baseline_equity: null, days: [], transfers: [] },
+    safety: { ...missing, halted: null, halt: null, settings_ok: false, today: null, limits: null, used: null },
+  };
+}
+
 
 // 정지가 켜지지 않은 것이 확실한 오류 코드와 덧붙일 안내(EngineApi.md 2.7, 3.2).
 // 여기 없는 코드(예전 `stop_failed`, `internal` 포함)는 정지되지 않았을 수 있다고 본다.
@@ -194,6 +242,7 @@ export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
 ): DashboardSource & AuthSource & KeySource & ModelSource & ModelCandidatesSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource & {
+  getInstalledConnection(): InstalledConnection | null;
   loadInstalledHealth(): Promise<InstalledHealth>;
   loadEngineFolders(connectionId: number, notBefore?: number | null): Promise<EngineFolders>;
 } {
@@ -297,6 +346,10 @@ export function createEngineSource(
       if (response.status === 401) {
         throw new Failure("unauthorized", MESSAGES.unauthorized, true);
       }
+      if (response.status === 404 && path === "/v1/accounts") {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 404, body: null, date: null };
+      }
       let body: unknown;
       try {
         body = await Promise.race([response.json() as Promise<unknown>, expired]);
@@ -362,7 +415,7 @@ export function createEngineSource(
     init: RequestInit = {},
     limitMs = timeoutMs,
     impl: typeof fetch = fetchImpl,
-    stopRequest?: { credentialsId: number | null },
+    observeCredentials?: (id: number) => void,
   ) {
     const settings = installedSettings?.();
     const target = settings === undefined ? base : parseBase(settings.endpoint);
@@ -375,11 +428,12 @@ export function createEngineSource(
     let sent = false;
     try {
       const { secret } = await token(settings);
+      if (installedSettings?.() !== settings) {
+        throw new Failure("unreachable", DROPPED, false);
+      }
       if (settings !== undefined && !isStop) {
-        if (installedSettings?.() !== settings) {
-          throw new Failure("unreachable", DROPPED, false);
-        }
         current = checkHealth(target, settings, secret);
+        observeCredentials?.(identifyCredentials(settings, secret));
         if (init.method !== undefined && init.method !== "GET" && !current.confirmed) {
           throw new Failure("not_configured", "시작 화면에서 엔진 API 연결과 호환 여부를 확인한다.", false);
         }
@@ -391,8 +445,8 @@ export function createEngineSource(
       if (installedSettings?.() !== settings || (current !== null && current !== session)) {
         throw new Failure("unreachable", DROPPED, false);
       }
-      if (settings !== undefined && stopRequest !== undefined) {
-        stopRequest.credentialsId = identifyCredentials(settings, secret);
+      if (settings !== undefined && isStop) {
+        observeCredentials?.(identifyCredentials(settings, secret));
         if (session !== null && (session.settings !== settings || session.token !== secret)) session = null;
       }
       const requestConnectionId = session !== null && session.settings === settings && session.token === secret ? session.id : null;
@@ -414,9 +468,9 @@ export function createEngineSource(
     }
   }
 
-  async function read(path: string): Promise<unknown> {
+  async function read(path: string, account?: TradingAccount): Promise<unknown> {
     const { status, body } = await call(path);
-    if (status !== 200 || !isRecord(body) || !STATUSES.has(String(body.status))) {
+    if (status !== 200 || !isRecord(body) || !matchesAccount(body, status, account) || !STATUSES.has(String(body.status))) {
       throw new Failure("bad_response", `${MESSAGES.bad_response} (${path}, HTTP ${status})`, true);
     }
     return body;
@@ -524,7 +578,7 @@ export function createEngineSource(
   }
 
   // 체결 견줌의 읽기(4.14). 200이면 모양을 보고, 아니면 엔진의 code나 연결 실패의 종류.
-  async function fillRead<T>(path: string, shape: (body: unknown) => T | null): Promise<FillCompareResult<T>> {
+  async function fillRead<T>(path: string, shape: (body: unknown) => T | null, account?: TradingAccount): Promise<FillCompareResult<T>> {
     let status: number;
     let body: unknown;
     try {
@@ -532,6 +586,9 @@ export function createEngineSource(
     } catch (error) {
       const failure = toFailure(error);
       return { source: "engine", data: null, failure: { code: failure.kind, message: failure.message } };
+    }
+    if (!matchesAccount(body, status, account)) {
+      return { source: "engine", data: null, failure: { code: "bad_response", message: MESSAGES.bad_response } };
     }
     if (status === 200) {
       const data = shape(body);
@@ -601,15 +658,96 @@ export function createEngineSource(
     };
   }
 
+  async function checkFolders(expected?: number, notBefore?: number | null): Promise<AccountReachReport> {
+    const unknown = { status: "unknown", accounts: {} } as const;
+    if (notBefore === null || (expected !== undefined && session?.id !== expected)) return unknown;
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { status, body, connectionId } = await call("/v1/engine-check", {}, engineCheckTimeoutMs);
+        if ((expected !== undefined && connectionId !== expected) || status !== 200 || !isRecord(body)) return unknown;
+        if (notBefore !== undefined) {
+          const checkedAt = engineTimestamp(body.checked_at);
+          if (checkedAt === null) return unknown;
+          if (checkedAt < notBefore) continue;
+        }
+        const statusValue = body.status === "different" ? "different"
+          : body.status === "same" && body.reason === null && Array.isArray(body.findings) && body.findings.length === 0
+            ? "same" : "unknown";
+        const accounts = accountOutcomes(body, (row) => ({ halt: fileReach(row.halt), auto_trading: fileReach(row.auto_trading) }));
+        if (accounts !== undefined) return { status: statusValue, accounts };
+        // 계좌별 칸이 없는 응답은 모의의 정지 파일만 확인한다. 실전 설정 누락은 모의의 근거가 아니다.
+        const paperStatus = body.reason === "live_not_given" ? "unknown" : statusValue;
+        return { status: statusValue, accounts: { paper: { halt: { status: paperStatus, code: null }, auto_trading: fileReach(null) } } };
+      }
+    } catch {
+      // 확인 경로가 닿지 않아도 정지 요청의 결과는 따로 남는다.
+    }
+    return unknown;
+  }
+
   return {
-    loadFillDay(day: string | null): Promise<FillCompareResult<FillCompareDay>> {
-      const query = day === null ? "" : `?date=${encodeURIComponent(day)}`;
-      return fillRead(`/v1/fill-compare/day${query}`, fillCompareDay);
+    getInstalledConnection(): InstalledConnection | null {
+      const settings = installedSettings?.();
+      return settings === undefined ? null : { settings, credentialsId: credentials?.id ?? null };
     },
 
-    loadFillMonth(month: string | null): Promise<FillCompareResult<FillCompareMonth>> {
+    async loadAccounts(observeCredentials?: (id: number) => void): Promise<AccountsResult> {
+      try {
+        const { status, body } = await call("/v1/accounts", {}, timeoutMs, fetchImpl, observeCredentials);
+        if (status === 404) return { kind: "legacy" };
+        if (status === 200 && isRecord(body) && Array.isArray(body.accounts)) {
+          const accounts: AccountEntry[] = [];
+          for (const row of body.accounts) {
+            if (isRecord(row) && isTradingAccount(row.account) &&
+                (row.setup === "ready" || row.setup === "partial" || row.setup === "not_given") &&
+                Array.isArray(row.missing) && !accounts.some((item) => item.account === row.account)) {
+              accounts.push({
+                account: row.account, setup: row.setup,
+                missing: row.missing.filter((value): value is string => typeof value === "string" && /^ROBOFRAMEWORK_[A-Z_]+$/.test(value)),
+              });
+            }
+          }
+          if (accounts.length === 2) return { kind: "supported", accounts };
+        }
+      } catch {
+        // 연결의 다른 조회와 계좌 목록의 결과를 합치지 않는다.
+      }
+      return { kind: "unknown", message: "계좌 목록을 확인하지 못했습니다." };
+    },
+
+    async loadAccountHalted(account: TradingAccount): Promise<boolean | null> {
+      try {
+        const safety = await read(accountPath(account, "safety"), account) as DashboardData["safety"];
+        if (safety.status === "empty" || (account === "paper" && safety.settings_ok !== true)) return null;
+        return booleanOrNull(safety.halted);
+      } catch {
+        return null;
+      }
+    },
+
+    async loadLiveToday(): Promise<LiveToday | null> {
+      try {
+        const { status, body } = await call("/v1/accounts/live/today");
+        return status === 200 && isRecord(body) && body.account === "live" && STATUSES.has(String(body.status)) &&
+          typeof body.day === "string" && isRecord(body.question) && isRecord(body.order) && isRecord(body.lock) && isRecord(body.permit)
+          ? body as unknown as LiveToday : null;
+      } catch {
+        return null;
+      }
+    },
+
+    loadAccountReach(notBefore?: number | null): Promise<AccountReachReport> {
+      return checkFolders(session?.id, notBefore);
+    },
+
+    loadFillDay(day: string | null, account?: TradingAccount): Promise<FillCompareResult<FillCompareDay>> {
+      const query = day === null ? "" : `?date=${encodeURIComponent(day)}`;
+      return fillRead(accountPath(account, `fill-compare/day${query}`), fillCompareDay, account);
+    },
+
+    loadFillMonth(month: string | null, account?: TradingAccount): Promise<FillCompareResult<FillCompareMonth>> {
       const query = month === null ? "" : `?month=${encodeURIComponent(month)}`;
-      return fillRead(`/v1/fill-compare/month${query}`, fillCompareMonth);
+      return fillRead(accountPath(account, `fill-compare/month${query}`), fillCompareMonth, account);
     },
 
     loadAgentStatus(): Promise<AgentResult<AgentStatus>> {
@@ -706,24 +844,7 @@ export function createEngineSource(
     },
 
     async loadEngineFolders(expected: number, notBefore?: number | null): Promise<EngineFolders> {
-      if (notBefore === null || session?.id !== expected) return "unknown";
-      try {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const { status, body, connectionId } = await call("/v1/engine-check", {}, engineCheckTimeoutMs);
-          if (connectionId !== expected || status !== 200 || !isRecord(body)) return "unknown";
-          if (notBefore !== undefined) {
-            const checkedAt = engineTimestamp(body.checked_at);
-            if (checkedAt === null) return "unknown";
-            if (checkedAt < notBefore) continue;
-          }
-          if (body.status === "different") return "different";
-          return body.status === "same" && body.reason === null && Array.isArray(body.findings) && body.findings.length === 0
-            ? "same" : "unknown";
-        }
-      } catch {
-        // A folder check can fail on its own while the engine still answers.
-      }
-      return "unknown";
+      return (await checkFolders(expected, notBefore)).status;
     },
 
     async loadSession(): Promise<AuthSessionResult> {
@@ -754,17 +875,26 @@ export function createEngineSource(
       beginSafetyRead = begin;
     },
 
-    async loadDashboard(): Promise<DashboardResult> {
+    async loadDashboard(account?: TradingAccount): Promise<DashboardResult> {
       const fetchedAt = now().toISOString();
       const heard = beginSafetyRead?.();
       try {
         const keys = Object.keys(PATHS) as Array<keyof DashboardData>;
+        const missing = unavailableDashboard();
         const bodies = await Promise.all(keys.map(async (key) => {
-          const body = await read(PATHS[key]);
+          const path = accountPath(account, key === "account" ? "balance" : PATHS[key].slice(4));
+          let body;
+          try {
+            body = await read(account === undefined ? PATHS[key] : path, account);
+          } catch (error) {
+            const kind = toFailure(error).kind;
+            if (account === undefined || (kind !== "bad_response" && kind !== "timeout")) throw error;
+            return missing[key];
+          }
           if (key === "safety") {
             // 다른 읽기가 실패해도 안전 상태는 오는 대로 알린다(4.1).
             const safety = body as DashboardData["safety"];
-            heard?.(safety.settings_ok === true ? safety.halted : null);
+            heard?.(account === "live" || safety.settings_ok === true ? safety.halted : null);
           }
           return body;
         }));
@@ -775,17 +905,20 @@ export function createEngineSource(
       }
     },
 
-    async loadAutoTrading(): Promise<AutoTradingResult> {
+    async loadAutoTrading(account?: TradingAccount): Promise<AutoTradingResult> {
       let status: number;
       let body: unknown;
       try {
-        ({ status, body } = await call("/v1/auto-trading"));
+        ({ status, body } = await call(accountPath(account, "auto-trading")));
       } catch (error) {
         const failure = toFailure(error);
         return { state: null, failure: { code: failure.kind, message: failure.message } };
       }
+      if (!matchesAccount(body, status, account)) {
+        return { state: null, failure: { code: "bad_response", message: MESSAGES.bad_response } };
+      }
       if (status === 200) {
-        const state = autoTradingState(body);
+        const state = autoTradingState(body, account === "live");
         return state === null
           ? { state: null, failure: { code: "bad_response", message: MESSAGES.bad_response } }
           : { state, failure: null };
@@ -810,13 +943,21 @@ export function createEngineSource(
         const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
         return { outcome: certain ? "refused" : "unknown", state: null, code: failure.kind, message: failure.message };
       }
+      const accounts = accountOutcomes(body, (row) => ({ enabled: booleanOrNull(row.enabled), code: textOrNull(row.code) }));
+      const scoped = accounts === undefined ? {} : { accounts };
       if (status === 200) {
         const state = autoTradingState(body);
-        return state === null
-          ? { outcome: "unknown", state: null, code: "bad_response", message: MESSAGES.bad_response }
-          : { outcome: "changed", state, code: null, message: null };
+        const confirmed = state?.enabled === enabled &&
+          (enabled || accounts === undefined || (accounts.paper?.enabled === false && accounts.live?.enabled === false));
+        return confirmed
+          ? { outcome: "changed", state, code: null, message: null, ...scoped }
+          : { outcome: "unknown", state: null, code: "bad_response", message: MESSAGES.bad_response, ...scoped };
       }
       const { code, message } = engineError(body, status);
+      if (accounts !== undefined) {
+        const known = accounts.paper?.enabled != null && accounts.live?.enabled != null;
+        return { outcome: known ? "refused" : "unknown", state: null, code, message, accounts };
+      }
       // 엔진이 3.2 모양의 오류로 답하면 바꾸지 않았다. 모양이 아닌 HTTP 오류와 엔진 안의 오류(바꾸는 도중일 수 있음)는
       // 무엇을 했는지 모른다.
       return { outcome: code.startsWith("http_") || code === "internal" ? "unknown" : "refused", state: null, code, message };
@@ -880,7 +1021,7 @@ export function createEngineSource(
       return { outcome: code.startsWith("http_") ? "unknown" : "refused", startedAt: null, code, message };
     },
 
-    async stopTrading(reason: string): Promise<StopResult> {
+    async stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult> {
       const trimmed = reason.trim();
       let status: number;
       let body: unknown;
@@ -891,7 +1032,10 @@ export function createEngineSource(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: trimmed === "" ? undefined : JSON.stringify({ reason: trimmed }),
-        }, timeoutMs, fetchImpl, stopRequest));
+        }, timeoutMs, fetchImpl, (id) => {
+          stopRequest.credentialsId = id;
+          observeCredentials?.(id);
+        }));
       } catch (error) {
         const failure = toFailure(error);
         // 보내기 전에 실패했거나 엔진이 토큰을 거절했으면 정지되지 않은 것이 확실하다.
@@ -905,6 +1049,17 @@ export function createEngineSource(
         folderCheckNotBefore: pastDateSecond(date),
         ...stopRequest,
       };
+      const accounts = accountOutcomes(body, (row) => ({
+        stopped: booleanOrNull(row.stopped), already_halted: booleanOrNull(row.already_halted), code: textOrNull(row.code),
+      }));
+      const bothStopped = accounts?.paper?.stopped === true && accounts.live?.stopped === true;
+      if (accounts !== undefined && (status !== 200 || !bothStopped)) {
+        const known = accounts.paper?.stopped != null && accounts.live?.stopped != null;
+        return {
+          ...stopFailure(known && !bothStopped ? "not_stopped" : "maybe", null), ...installedFields,
+          accounts, folderCheckNotBefore: pastDateSecond(date),
+        };
+      }
       if (status === 200 && isRecord(body) && body.stopped === true) {
         const stop = body as unknown as StopResponse;
         const haltTime = stop.already_halted === false ? engineTimestamp(stop.halt?.halted_at) : null;
@@ -916,6 +1071,7 @@ export function createEngineSource(
           message: null,
           ...installedFields,
           ...(installedSettings !== undefined && haltTime !== null ? { folderCheckNotBefore: haltTime } : {}),
+          ...(accounts === undefined ? {} : { accounts, folderCheckNotBefore: pastDateSecond(date) }),
         };
       }
       const error = isRecord(body) && isRecord(body.error) ? body.error : null;
@@ -1019,13 +1175,13 @@ function textOrNull(value: unknown): string | null {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
-export function autoTradingState(body: unknown): AutoTradingResponse | null {
+export function autoTradingState(body: unknown, allowUnknown = false): AutoTradingResponse | null {
   // enabled가 참·거짓이 아니면 읽을 수 없는 답이다. 나머지 칸은 글이 아니면 null로 둔다.
-  if (!isRecord(body) || typeof body.enabled !== "boolean") {
+  if (!isRecord(body) || (typeof body.enabled !== "boolean" && !(allowUnknown && body.enabled === null))) {
     return null;
   }
   return {
-    enabled: body.enabled,
+    enabled: booleanOrNull(body.enabled),
     changed_at: textOrNull(body.changed_at),
     changed_by: textOrNull(body.changed_by),
     reason: textOrNull(body.reason),

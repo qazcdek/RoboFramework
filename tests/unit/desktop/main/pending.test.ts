@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { AccountsResult } from "../../../../src/desktop/main/accounts";
 import type { AutoTradingChange, KeyChangeResult, StopResult } from "../../../../src/desktop/main/contract";
 import {
   CLOSE_WAIT_MS,
@@ -182,6 +183,43 @@ describe("보내는 중 닫기", () => {
     expect(lines[2]).toContain("키는 바뀌지 않았다");
   });
 
+  it.each([true, null, false] as const)("전체 끄기 중 닫고 실전이 %s로 답하면 같은 계좌의 정지 경고와 끄기 상태를 각각 알린다", async (liveEnabled) => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const auto = deferred<AutoTradingChange>();
+    const stop = deferred<StopResult>();
+    const source = trackMoneySources({
+      setAutoTrading: (_enabled: boolean, _reason: string) => auto.promise,
+      stopTrading: (_reason: string) => stop.promise,
+    }, tracker);
+    const off = source.setAutoTrading(false, "");
+    const halt = source.stopTrading("");
+    expect(window.tryClose()).toBe(false);
+    auto.resolve({
+      outcome: liveEnabled === null ? "unknown" : liveEnabled ? "refused" : "changed",
+      state: null, code: null, message: null,
+      accounts: { paper: { enabled: false, code: null }, live: { enabled: liveEnabled, code: null } },
+    });
+    stop.resolve({
+      ...STOPPED, outcome: "maybe", stopped: false,
+      accounts: { paper: { stopped: true, already_halted: true, code: null }, live: { stopped: null, already_halted: null, code: null } },
+    });
+    await Promise.all([off, halt]);
+    await vi.waitFor(() => expect(window.closes).toBe(1));
+    expect(warn).toHaveBeenCalledOnce();
+    const lines = String(warn.mock.calls[0][0]).split("\n");
+    expect(lines[0]).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+    if (liveEnabled === false) {
+      expect(lines).toHaveLength(1);
+    } else {
+      expect(lines[1]).toContain("모의 계좌의 자동 투자가 꺼져 있습니다");
+      expect(lines[2]).toContain(liveEnabled === true ? "실전 계좌의 자동 투자가 켜져 있습니다" : "실전 계좌의 자동 투자가 꺼졌는지 확인하지 못했습니다");
+      expect(lines[2]).toContain("/auto off 실전");
+    }
+  });
+
   it("키에 확실하지 않은 것과 확실한 실패가 섞이면 순서와 상관없이 확실하지 않은 것 하나다", async () => {
     for (const codes of [["timeout", "bad_value"], ["bad_value", "timeout"]]) {
       const tracker = createPendingTracker();
@@ -258,6 +296,180 @@ describe("보내는 중 닫기", () => {
     await Promise.resolve();
     void tracker.track("stop", new Promise<StopResult>(() => undefined), stopOutcome);
     expect(await tracker.settled(20)).toEqual([]);
+  });
+
+  it.each([false, null])("이전 모의 정지 성공 뒤 창을 닫으면 이번 실전 정지 %s 결과를 알린다", async (stopped) => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({ stopTrading: (_reason: string) => stops.shift()! }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    const pending = source.stopTrading("이번 양쪽 정지");
+    expect(window.tryClose()).toBe(false);
+    current.resolve({
+      ...STOPPED,
+      outcome: stopped === false ? "not_stopped" : "maybe",
+      stopped: false,
+      accounts: {
+        paper: { stopped: true, already_halted: true, code: null },
+        live: { stopped, already_halted: null, code: stopped === false ? "stop_live_not_applied" : "stop_live_unknown" },
+      },
+    });
+    await pending;
+    await Promise.resolve();
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain("실전 계좌");
+    expect(message).toContain(stopped === false ? "긴급 정지가 걸리지 않았습니다" : "긴급 정지가 걸렸는지 확인하지 못했습니다");
+    expect(message).toContain("/halt");
+    expect(message).not.toContain("모의 계좌");
+  });
+
+  it("실전 설정을 읽은 뒤 정지 응답이 끊기면 이전 모의 성공과 무관하게 실전 경고를 낸다", async () => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({
+      stopTrading: (_reason: string) => stops.shift()!,
+      loadAccounts: async () => ({
+        kind: "supported" as const,
+        accounts: [{ account: "live" as const, setup: "ready" as const, missing: [] }],
+      }),
+    }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    await source.loadAccounts();
+    const pending = source.stopTrading("이번 양쪽 정지");
+    expect(window.tryClose()).toBe(false);
+    current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    await pending;
+    await Promise.resolve();
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+  });
+
+  it.each(["계좌 목록", "정지 응답"])("%s이 먼저 끝나도 다른 답을 기다려 실전 경고를 낸다", async (first) => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const directory = deferred<AccountsResult>();
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({
+      stopTrading: (_reason: string) => stops.shift()!,
+      loadAccounts: () => directory.promise,
+    }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    const earlyRead = first === "정지 응답" ? source.loadAccounts() : null;
+    const pending = source.stopTrading("이번 양쪽 정지");
+    const accounts = earlyRead ?? source.loadAccounts();
+    expect(window.tryClose()).toBe(false);
+    const replyAccounts = async () => {
+      directory.resolve({
+        kind: "supported",
+        accounts: [{ account: "live", setup: "ready", missing: [] }],
+      });
+      await accounts;
+    };
+    const replyStop = async () => {
+      current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+      await pending;
+    };
+    const results = first === "계좌 목록" ? [replyAccounts, replyStop] : [replyStop, replyAccounts];
+    await results[0]();
+    await new Promise((done) => setTimeout(done, 0));
+    const stillOpen = window.closes === 0;
+    await results[1]();
+    await vi.waitFor(() => expect(window.closes).toBe(1));
+
+    expect(stillOpen).toBe(true);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+  });
+
+  it("정지 응답 뒤 계좌 목록이 계속 오지 않으면 닫기 한도에서 실전 경고를 낸다", async () => {
+    vi.useFakeTimers();
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const directory = deferred<AccountsResult>();
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const source = trackMoneySources({
+      stopTrading: (_reason: string) => stops.shift()!,
+      loadAccounts: () => directory.promise,
+    }, tracker);
+    await source.stopTrading("이전 모의 정지");
+    void source.loadAccounts();
+    const pending = source.stopTrading("이번 양쪽 정지");
+    expect(window.tryClose()).toBe(false);
+    current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    await pending;
+    await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS - 1);
+    expect(window.closes).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+    directory.resolve({ kind: "legacy" });
+  });
+
+  it.each(["조회 전", "조회 중", "응답 시간 초과"])("새 주소에서 %s에도 이전 주소의 정지 성공으로 경고를 가리지 않는다", async (scenario) => {
+    vi.useFakeTimers();
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const directory = deferred<AccountsResult>();
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const formerEndpoint = "http://127.0.0.1:8731";
+    let settings = { endpoint: formerEndpoint, tokenFile: "/fake/token" };
+    const source = trackMoneySources({
+      stopTrading: (_reason: string, observeCredentials?: (id: number) => void) => {
+        observeCredentials?.(1);
+        return stops.shift()!;
+      },
+      loadAccounts: async (observeCredentials?: (id: number) => void): Promise<AccountsResult> => {
+        observeCredentials?.(1);
+        return settings.endpoint === formerEndpoint ? { kind: "legacy" } : directory.promise;
+      },
+    }, tracker, () => ({ settings, credentialsId: 1 }));
+
+    await source.loadAccounts();
+    await source.stopTrading("이전 엔진의 모의 정지");
+    settings = { ...settings, endpoint: "http://127.0.0.1:8732" };
+    const accounts = scenario === "조회 전" ? null : source.loadAccounts();
+    const pending = source.stopTrading("새 엔진의 정지");
+    expect(window.tryClose()).toBe(false);
+    if (scenario === "응답 시간 초과") {
+      await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS - 1);
+      expect(window.closes).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
+      current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+      await pending;
+      if (accounts !== null) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(window.closes).toBe(0);
+        directory.resolve({ kind: "supported", accounts: [{ account: "live", setup: "ready", missing: [] }] });
+        await accounts;
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+    expect(String(warn.mock.calls[0][0])).toContain("/halt");
   });
 
   it("성공 뒤에 보낸 읽기가 정지 안 됨이면 앞의 성공을 잊고, 먼저 보낸 읽기·모름·실패면 잊지 않는다", async () => {

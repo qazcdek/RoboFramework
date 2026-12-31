@@ -2,6 +2,7 @@
 // 엔진 응답의 타입은 EngineApi.md 2절의 응답 예시 그대로다.
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 
+import type { AccountAutoOutcome, AccountOutcomes, AccountReachReport, AccountsResult, AccountStopOutcome, LiveToday, TradingAccount } from "./accounts.js";
 import type { AgentScoreboard } from "./agentScoreboard.js";
 import type { ModelCandidates } from "./modelCandidates.js";
 
@@ -187,12 +188,18 @@ export interface StopResult {
   // 설치 앱의 응답에만 넣는 폴더 확인 기준 시각(Unix 마이크로초)과 요청에 쓴 접속 정보 번호다.
   folderCheckNotBefore?: number | null;
   credentialsId?: number | null;
+  accounts?: AccountOutcomes<AccountStopOutcome>;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export interface DashboardSource {
-  loadDashboard(): Promise<DashboardResult>;
-  stopTrading(reason: string): Promise<StopResult>;
+  loadDashboard(account?: TradingAccount): Promise<DashboardResult>;
+  // 설치 앱의 주 프로세스는 답을 기다리기 전, 읽은 토큰을 가리키는 번호를 받을 수 있다.
+  loadAccounts?(observeCredentials?: (id: number) => void): Promise<AccountsResult>;
+  loadAccountHalted?(account: TradingAccount): Promise<boolean | null>;
+  loadLiveToday?(): Promise<LiveToday | null>;
+  loadAccountReach?(notBefore?: number | null): Promise<AccountReachReport>;
+  stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult>;
   // 주 프로세스 안에서만 쓴다. 안전 상태를 읽기 시작할 때마다 begin()을 부르고, 돌려받은 함수에 읽은 `정지됨`을 준다.
   // 다른 읽기가 실패해 loadDashboard의 data가 null이어도 안전 상태를 듣기 위해서다(4.1).
   watchSafety?(begin: () => (halted: boolean | null) => void): void;
@@ -202,6 +209,10 @@ export interface DashboardSource {
 // @doc: knowledge/semantic/design/Desktop.md#3-주-프로세스와-화면의-나눔
 export const CHANNELS = {
   load: "dashboard:load",
+  accounts: "accounts:list",
+  accountHalted: "safety:account",
+  today: "accounts:today",
+  reach: "accounts:reach",
   stop: "safety:stop",
 } as const;
 
@@ -614,7 +625,7 @@ export const LAUNCH_CHANNELS = {
 
 // @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
 export interface AutoTradingResponse {
-  enabled: boolean;
+  enabled: boolean | null;
   changed_at: string | null;
   // "app" | "telegram" | "command" | null. 모르는 값도 그대로 둔다.
   changed_by: string | null;
@@ -636,11 +647,12 @@ export interface AutoTradingChange {
   state: AutoTradingResponse | null;
   code: string | null;
   message: string | null;
+  accounts?: AccountOutcomes<AccountAutoOutcome>;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
 export interface AutoTradingSource {
-  loadAutoTrading(): Promise<AutoTradingResult>;
+  loadAutoTrading(account?: TradingAccount): Promise<AutoTradingResult>;
   setAutoTrading(enabled: boolean, reason: string): Promise<AutoTradingChange>;
 }
 
@@ -1063,9 +1075,9 @@ export interface FillCompareResult<T> {
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
 export interface FillCompareSource {
   // day: YYYY-MM-DD이거나 null(엔진이 회차가 있는 가장 늦은 날을 고름).
-  loadFillDay(day: string | null): Promise<FillCompareResult<FillCompareDay>>;
+  loadFillDay(day: string | null, account?: TradingAccount): Promise<FillCompareResult<FillCompareDay>>;
   // month: YYYY-MM이거나 null(한국 시각의 이번 달).
-  loadFillMonth(month: string | null): Promise<FillCompareResult<FillCompareMonth>>;
+  loadFillMonth(month: string | null, account?: TradingAccount): Promise<FillCompareResult<FillCompareMonth>>;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌

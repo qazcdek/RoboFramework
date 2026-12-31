@@ -1,11 +1,15 @@
-// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 넷, 시작 화면의 함수 넷, 자동 투자의 함수 둘, Docker 정리의 함수 넷, 에이전트의 함수 여덟, 체결 견줌의 함수 둘만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
+// 샌드박스 preload는 화면에 정해진 IPC 함수만 내놓으며 다른 파일을 가져오지 않는다.
 // 채널 이름은 contract.ts의 CHANNELS와 같아야 한다(테스트가 본다). 토큰은 여기 오지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
 import electron = require("electron");
 
 electron.contextBridge.exposeInMainWorld("roboframework", {
-  loadDashboard: () => electron.ipcRenderer.invoke("dashboard:load"),
+  loadDashboard: (account?: string) => electron.ipcRenderer.invoke("dashboard:load", account),
+  loadAccounts: () => electron.ipcRenderer.invoke("accounts:list"),
+  loadAccountHalted: (account: string) => electron.ipcRenderer.invoke("safety:account", account),
+  loadLiveToday: () => electron.ipcRenderer.invoke("accounts:today"),
+  loadAccountReach: (notBefore?: number | null) => electron.ipcRenderer.invoke("accounts:reach", notBefore),
   stopTrading: (reason: string) => electron.ipcRenderer.invoke("safety:stop", reason),
   loadSession: () => electron.ipcRenderer.invoke("auth:session"),
   signIn: (email: string, password: string) => electron.ipcRenderer.invoke("auth:sign-in", email, password),
@@ -23,7 +27,7 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   startEngine: () => electron.ipcRenderer.invoke("engine:start"),
   recheckEngine: () => electron.ipcRenderer.invoke("engine:recheck"),
   checkSetup: () => electron.ipcRenderer.invoke("setup:check"),
-  loadAutoTrading: () => electron.ipcRenderer.invoke("auto-trading:load"),
+  loadAutoTrading: (account?: string) => electron.ipcRenderer.invoke("auto-trading:load", account),
   setAutoTrading: (enabled: boolean, reason: string) => electron.ipcRenderer.invoke("auto-trading:set", enabled, reason),
   loadDockerCleanup: () => electron.ipcRenderer.invoke("docker-cleanup:load"),
   previewDockerCleanup: () => electron.ipcRenderer.invoke("docker-cleanup:preview"),
@@ -38,8 +42,8 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   resumeAgents: () => electron.ipcRenderer.invoke("agents:resume"),
   openAgentLink: (url: string) => electron.ipcRenderer.invoke("agents:open-link", url),
   // 체결 견줌은 읽기만 한다. 날짜와 달은 주 프로세스가 다시 본다.
-  loadFillDay: (day: string | null) => electron.ipcRenderer.invoke("fill-compare:day", day),
-  loadFillMonth: (month: string | null) => electron.ipcRenderer.invoke("fill-compare:month", month),
+  loadFillDay: (day: string | null, account?: string) => electron.ipcRenderer.invoke("fill-compare:day", day, account),
+  loadFillMonth: (month: string | null, account?: string) => electron.ipcRenderer.invoke("fill-compare:month", month, account),
 });
 
 if (process.argv.includes("--roboframework-installed")) {

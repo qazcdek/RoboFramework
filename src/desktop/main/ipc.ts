@@ -1,10 +1,12 @@
-// 화면이 부르는 IPC 채널 둘을 등록한다. 화면에는 자료만 가고 토큰은 가지 않는다.
+// 화면이 부르는 IPC 채널을 등록한다. 화면에는 자료만 가고 토큰은 가지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
 import { normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
+
+import { isTradingAccount } from "./accounts.js";
 
 import {
   AGENT_CHANNELS,
@@ -108,12 +110,13 @@ export function registerDashboardHandlers(
 ): void {
   const fromApp = (event: IpcMainInvokeEvent): boolean => isAppPage(event.senderFrame?.url ?? "", appUrl);
 
-  ipcMain.handle(CHANNELS.load, async (event): Promise<DashboardResult> => {
+  ipcMain.handle(CHANNELS.load, async (event, account: unknown): Promise<DashboardResult> => {
     if (!fromApp(event)) {
       throw new Error("refused: not the app page");
     }
     try {
-      return await source.loadDashboard();
+      if (account !== undefined && !isTradingAccount(account)) throw new Error("refused: invalid trading account");
+      return await (account === undefined ? source.loadDashboard() : source.loadDashboard(account));
     } catch {
       return {
         source: "engine",
@@ -122,6 +125,27 @@ export function registerDashboardHandlers(
         failure: { kind: "bad_response", message: "자료를 읽다가 앱 안에서 오류가 났다." },
       };
     }
+  });
+
+  ipcMain.handle(CHANNELS.accounts, async (event) => {
+    if (!fromApp(event)) throw new Error("refused: not the app page");
+    return source.loadAccounts?.() ?? { kind: "legacy" };
+  });
+  ipcMain.handle(CHANNELS.accountHalted, async (event, account: unknown) => {
+    if (!fromApp(event)) throw new Error("refused: not the app page");
+    if (!isTradingAccount(account)) throw new Error("refused: invalid trading account");
+    return source.loadAccountHalted?.(account) ?? null;
+  });
+  ipcMain.handle(CHANNELS.today, async (event) => {
+    if (!fromApp(event)) throw new Error("refused: not the app page");
+    return source.loadLiveToday?.() ?? null;
+  });
+  ipcMain.handle(CHANNELS.reach, async (event, notBefore: unknown) => {
+    if (!fromApp(event)) throw new Error("refused: not the app page");
+    if (notBefore !== undefined && notBefore !== null && (typeof notBefore !== "number" || !Number.isSafeInteger(notBefore))) {
+      throw new Error("refused: invalid check time");
+    }
+    return source.loadAccountReach?.(notBefore) ?? { status: "unknown", accounts: {} };
   });
 
   ipcMain.handle(CHANNELS.stop, async (event, reason: unknown): Promise<StopResult> => {
@@ -345,20 +369,22 @@ export function registerFillCompareHandlers(ipcMain: Pick<IpcMain, "handle">, so
     }
   };
 
-  ipcMain.handle(FILL_COMPARE_CHANNELS.day, async (event, day: unknown) => {
+  ipcMain.handle(FILL_COMPARE_CHANNELS.day, async (event, day: unknown, account: unknown) => {
     guard(event);
+    if (account !== undefined && !isTradingAccount(account)) return fillRefused("bad_request", "계좌를 확인해 주세요.");
     if (day !== null && !isFillDay(day)) {
       return fillRefused("bad_request", "날짜는 YYYY-MM-DD 모양의 있는 날이어야 한다.");
     }
-    return safely(() => source.loadFillDay(day));
+    return safely(() => account === undefined ? source.loadFillDay(day) : source.loadFillDay(day, account));
   });
 
-  ipcMain.handle(FILL_COMPARE_CHANNELS.month, async (event, month: unknown) => {
+  ipcMain.handle(FILL_COMPARE_CHANNELS.month, async (event, month: unknown, account: unknown) => {
     guard(event);
+    if (account !== undefined && !isTradingAccount(account)) return fillRefused("bad_request", "계좌를 확인해 주세요.");
     if (month !== null && !isFillMonth(month)) {
       return fillRefused("bad_request", "달은 YYYY-MM 모양이어야 한다.");
     }
-    return safely(() => source.loadFillMonth(month));
+    return safely(() => account === undefined ? source.loadFillMonth(month) : source.loadFillMonth(month, account));
   });
 }
 
@@ -370,10 +396,13 @@ export function registerAutoTradingHandlers(ipcMain: Pick<IpcMain, "handle">, so
     }
   };
 
-  ipcMain.handle(AUTO_TRADING_CHANNELS.load, async (event): Promise<AutoTradingResult> => {
+  ipcMain.handle(AUTO_TRADING_CHANNELS.load, async (event, account: unknown): Promise<AutoTradingResult> => {
     guard(event);
+    if (account !== undefined && !isTradingAccount(account)) {
+      return { state: null, failure: { code: "bad_request", message: "계좌를 확인해 주세요." } };
+    }
     try {
-      return await source.loadAutoTrading();
+      return await (account === undefined ? source.loadAutoTrading() : source.loadAutoTrading(account));
     } catch {
       return { state: null, failure: { code: "bad_response", message: "자동 투자 상태를 읽다가 앱 안에서 오류가 났다." } };
     }

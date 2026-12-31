@@ -28,6 +28,8 @@ const props = withDefaults(defineProps<{
   installed?: boolean;
   locked?: boolean;
   credentialsId?: number | null;
+  paperEnableOnly?: boolean;
+  readOnly?: boolean;
 }>(), { active: true });
 const emit = defineEmits<{ state: [result: AutoTradingResult | null] }>();
 
@@ -48,7 +50,7 @@ const engine = useEngineConnection(disconnect, () => {
   if (props.active) void load();
 });
 
-const view = computed(() => autoTradingView(engine.connected.value || confirmedOn.value ? result.value : offline, props.halted));
+const view = computed(() => autoTradingView(engine.connected.value || confirmedOn.value ? result.value : offline, props.halted, props.readOnly));
 
 // 읽은 결과와, 그 결과가 화면에 쓰였는지(더 새 읽기가 없었는지).
 async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
@@ -135,7 +137,7 @@ function cancel(): void {
 }
 
 async function confirm(): Promise<void> {
-  if (asking.value === null || busy.value || props.locked) {
+  if (asking.value === null || busy.value || props.locked || props.readOnly) {
     return;
   }
   // "모름"이나 켜짐에서는 켜기를 보내지 않는다.
@@ -260,8 +262,8 @@ watch(
     <p v-for="line in view.warnings" :key="line" class="small auto__warn" data-test="auto-warning">{{ line }}</p>
 
     <div v-if="asking === null" class="auto__buttons">
-      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
-      <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
+      <button v-if="view.canTurnOff && !paperEnableOnly && !readOnly" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
+      <button v-if="view.canTurnOn && !readOnly" type="button" class="auto__button" :disabled="busy || locked" data-test="auto-on" @click="ask('on')">{{ paperEnableOnly ? "모의 자동 투자 켜기" : "자동 투자 켜기" }}</button>
       <button type="button" class="plain" :disabled="busy || locked" data-test="auto-reload" @click="load">다시 읽기</button>
     </div>
     <div v-else class="auto__confirm" data-test="auto-confirm">

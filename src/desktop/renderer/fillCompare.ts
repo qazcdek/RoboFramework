@@ -158,7 +158,7 @@ const NOT_SUBMITTED: Record<string, string> = {
 
 // 체결되지 않았거나 내지 않은 줄의 까닭을 쉬운 말로. 다 체결된 줄은 null.
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
-export function reasonText(row: FillCompareRow): string | null {
+export function reasonText(row: FillCompareRow, live = false): string | null {
   const reason = row.reason ?? null;
   if (row.status === "filled") {
     return null;
@@ -173,6 +173,7 @@ export function reasonText(row: FillCompareRow): string | null {
   if (reason === null || reason === "") {
     return null;
   }
+  if (live && reason === "no_fill_record") return "주문은 냈지만 체결 기록이 없다. 증권사의 체결 결과는 아직 확인되지 않았다.";
   if (reason in LOCK_AND_FILL_REASONS) {
     return LOCK_AND_FILL_REASONS[reason];
   }
@@ -206,7 +207,7 @@ function ratioText(value: number | null | undefined, digits = 2): string {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
-export function rowView(row: FillCompareRow, index = 0): FillRowView {
+export function rowView(row: FillCompareRow, index = 0, live = false): FillRowView {
   const side = row.side === "buy" ? "매수" : row.side === "sell" ? "매도" : "주문";
   const status =
     row.status === "partial" ? `일부 체결(${count(row.filled_quantity)}/${count(row.ordered_quantity)}주)` : statusName(row.status);
@@ -221,7 +222,7 @@ export function rowView(row: FillCompareRow, index = 0): FillRowView {
     price: filled ? wonOr(row.average_price, "모름") : "체결 없음",
     gap: priceGap(row),
     backtest: row.backtest_fills === true ? "체결됨" : row.backtest_fills === false ? "체결 안 됨(상·하한가로 잠김)" : UNKNOWN,
-    reason: reasonText(row),
+    reason: reasonText(row, live),
     details: [
       ["주문 ID", row.client_order_id ?? UNKNOWN],
       ["상태(원래 이름)", row.status ?? UNKNOWN],
@@ -306,7 +307,7 @@ export interface DayView {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
-export function dayView(day: FillCompareDay): DayView {
+export function dayView(day: FillCompareDay, live = false): DayView {
   const missing = day.missing ? (DAY_MISSING[day.missing] ?? unknownMissing(day.missing)) : null;
   const rows = missing === null ? day.rows : [];
   const skipped = day.skipped ?? 0;
@@ -315,7 +316,7 @@ export function dayView(day: FillCompareDay): DayView {
     missing,
     empty: missing === null && rows.length === 0 ? "그날 회차는 돌았지만 낸 주문이 없었다." : null,
     counts: rows.length > 0 ? dayCounts(rows) : null,
-    rows: rows.map((row, index) => rowView(row, index)),
+    rows: rows.map((row, index) => rowView(row, index, live)),
     skipped: skipped > 0 ? `읽을 수 없는 줄 ${skipped}개를 뺐다.` : null,
     version: versionNote(day.format_version),
   };
