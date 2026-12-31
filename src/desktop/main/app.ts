@@ -18,7 +18,7 @@ import type {
   ModelSource,
 } from "./contract.js";
 import { registerInstalledHandlers } from "./installed.js";
-import type { InstalledBridge } from "./installedTypes.js";
+import type { InstalledBridge, InstalledSettings } from "./installedTypes.js";
 import {
   isAppPage,
   registerAgentHandlers,
@@ -54,6 +54,7 @@ export interface StartOptions {
   // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
   launcher?: LauncherSource & { stop?: () => void };
   installed?: InstalledBridge;
+  engineSettings?: () => InstalledSettings;
   screenshotPath?: string;
 }
 
@@ -151,7 +152,7 @@ function quitOnSignal(): void {
 export function startApp(indexHtmlPath: string, options: StartOptions = {}): void {
   // 긴급 정지, 자동 투자, 키의 바꾸는 요청을 세어, 답을 기다리는 동안의 창 닫기를 미룬다(4.1).
   const pending = createPendingTracker();
-  const source = options.source === undefined ? undefined : trackMoneySources(options.source, pending);
+  const source = options.source === undefined ? undefined : trackMoneySources(options.source, pending, options.engineSettings);
   const keys = options.keys === undefined ? undefined : trackMoneySources(options.keys, pending);
   const autoTrading = options.autoTrading === undefined ? undefined : trackMoneySources(options.autoTrading, pending);
   let quitRequested = false;

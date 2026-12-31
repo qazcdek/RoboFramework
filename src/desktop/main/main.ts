@@ -73,6 +73,7 @@ if (source !== null) {
     fillCompare: source,
     launcher: sample ?? launcher ?? undefined,
     installed: installBridge,
+    engineSettings: settings?.get,
     ...(options.screenshotPath === null ? {} : { screenshotPath: options.screenshotPath }),
   });
 }

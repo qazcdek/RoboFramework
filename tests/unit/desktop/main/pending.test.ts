@@ -386,6 +386,49 @@ describe("보내는 중 닫기", () => {
     directory.resolve({ kind: "legacy" });
   });
 
+  it.each(["조회 전", "조회 중", "응답 시간 초과"])("새 주소에서 %s에도 이전 주소의 정지 성공으로 경고를 가리지 않는다", async (scenario) => {
+    vi.useFakeTimers();
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const directory = deferred<AccountsResult>();
+    const current = deferred<StopResult>();
+    const stops = [Promise.resolve(STOPPED), current.promise];
+    const formerEndpoint = "http://127.0.0.1:8731";
+    let settings = { endpoint: formerEndpoint, tokenFile: "/fake/token" };
+    const source = trackMoneySources({
+      stopTrading: (_reason: string) => stops.shift()!,
+      loadAccounts: async (): Promise<AccountsResult> => settings.endpoint === formerEndpoint ? { kind: "legacy" } : directory.promise,
+    }, tracker, () => settings);
+
+    await source.loadAccounts();
+    await source.stopTrading("이전 엔진의 모의 정지");
+    settings = { ...settings, endpoint: "http://127.0.0.1:8732" };
+    const accounts = scenario === "조회 전" ? null : source.loadAccounts();
+    const pending = source.stopTrading("새 엔진의 정지");
+    expect(window.tryClose()).toBe(false);
+    if (scenario === "응답 시간 초과") {
+      await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS - 1);
+      expect(window.closes).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
+      current.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+      await pending;
+      if (accounts !== null) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(window.closes).toBe(0);
+        directory.resolve({ kind: "supported", accounts: [{ account: "live", setup: "ready", missing: [] }] });
+        await accounts;
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+    expect(String(warn.mock.calls[0][0])).toContain("/halt");
+  });
+
   it("성공 뒤에 보낸 읽기가 정지 안 됨이면 앞의 성공을 잊고, 먼저 보낸 읽기·모름·실패면 잊지 않는다", async () => {
     const read = (safety: unknown) => ({ source: "engine", fetchedAt: "x", data: safety === null ? null : { safety }, failure: null });
     const free = read({ settings_ok: true, halted: false });
