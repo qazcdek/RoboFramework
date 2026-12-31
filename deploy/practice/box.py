@@ -261,6 +261,7 @@ class Box:
         if not _PLAIN_PATH.fullmatch(str(root)):
             raise BoxRefused("뿌리의 경로에는 영문, 숫자, `.`, `_`, `-`만 쓴다")
         self.root, self.inner, self._overlay = root, root / "box", overlay
+        self._orders_overlay: Path | None = None
         # 뿌리가 상해도 끝낼 수 있게 이름은 뿌리의 자리에서만 정한다.
         self.name = f"roboframework-practice-{hashlib.sha256(str(root).encode()).hexdigest()[:10]}"
         self.account = AccountPaths(root / _LIVE_FOLDERS["TRADING_DIR"])
@@ -288,7 +289,12 @@ class Box:
     def compose(self, *args: str, check: bool = True, timeout: float = 180) -> subprocess.CompletedProcess[str]:
         """이 상자의 docker compose. 이름은 늘 -p로 준다."""
         deploy = self.inner / "deploy"
-        files = [str(deploy / LIVE_FILE.name), str(deploy / "compose.yaml"), *([str(self._overlay)] if self._overlay else [])]
+        files = [
+            str(deploy / LIVE_FILE.name),
+            str(deploy / "compose.yaml"),
+            *([str(self._overlay)] if self._overlay else []),
+            *([str(self._orders_overlay)] if self._orders_overlay else []),
+        ]
         given = [part for file in files for part in ("-f", file)]
         return self.docker(
             "compose", "-p", self.name, "--env-file", str(self.inner / "live.env"), *given, *args, check=check, timeout=timeout
@@ -479,9 +485,11 @@ class Box:
     def start(
         self, run: str, collection: str, gpu: str, *, at: datetime, environ: Mapping[str, str],
         faults: Mapping[str, Sequence[Mapping[str, Any]]] | None = None, kis: Mapping[str, Any] | None = None,
+        orders: bool = False,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> bool:  # fmt: skip
-        """막을 보고 모두 띄운다. 새 바퀴면 참이다. 도중에 하나라도 아니면 띄운 것을 모두 지우고 BoxRefused다."""
+        """막을 보고 모두 띄운다. 새 바퀴면 참이다. orders=True면 나 바퀴용 덮어 붙이기를 뿌리 안에만 만든다.
+        도중에 하나라도 아니면 띄운 것과 덮어 붙이기를 모두 지우고 BoxRefused다."""
         self.check(environ, now=now())
         with self.hold():
             if any(self.ids(kind) for kind in ("container", "network")):
@@ -489,6 +497,12 @@ class Box:
             images = self.images(collection, gpu)
             try:
                 is_new = self.prepare(run, images, at=at, faults=faults or {}, kis=kis)
+                if orders:
+                    import orders as practice_orders
+
+                    target_path = practice_orders.release_file_path(images.collection, call=self._call)
+                    made = practice_orders.write_orders_overlay(self.root, target_path=target_path, environ=environ)
+                    self._orders_overlay = made.compose_file
                 config = json.loads(self.compose(*_PROFILES, "config", "--format", "json").stdout)
                 if problems := config_problems(config, self.root):
                     raise BoxRefused("; ".join(problems))
@@ -614,6 +628,10 @@ class Box:
             self.docker("volume", "rm", *found, check=False)
         if left := [item for kind in ("container", "network", "volume") for item in self.ids(kind)]:
             raise BoxRefused(f"지우지 못한 것이 있다: {', '.join(left)}. 다시 stop을 부른다")
+        import orders as practice_orders
+
+        self._orders_overlay = None
+        practice_orders.remove_orders_overlay(self.root)
         return is_found
 
     def wait(self, what: Callable[[], object], problem: str, seconds: float = _WAIT_SECONDS) -> None:

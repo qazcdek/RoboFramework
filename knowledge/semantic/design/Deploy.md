@@ -2214,7 +2214,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 
 ### 13.16 실전 연습의 상자
 
-실제 돈 앞의 연습([엔진 설계의 실전 8.2](EngineLive.md))을 이 컴퓨터에서 돌리는 상자다. 지어낸 증권사와 텔레그램([연결 설계 5.7](Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램)), 봇, 실전의 목표·매매 서비스를 **나가는 길이 없는 네트워크 하나**에 띄운다. 실전의 구성([13.15.1](#13151-띄우기와-끄기))을 바이트 그대로 베껴 쓰므로 그 파일이 틀리면 여기서 드러난다. 주문의 스위치가 거짓인 바퀴(가)만 있다. 스위치를 참으로 바꾼 파일과 나 바퀴는 만들지 않았다.
+실제 돈 앞의 연습([엔진 설계의 실전 8.2](EngineLive.md))을 이 컴퓨터에서 돌리는 상자다. 지어낸 증권사와 텔레그램([연결 설계 5.7](Connectors.md#57-연습용-가짜-증권사와-가짜-텔레그램)), 봇, 실전의 목표·매매 서비스를 **나가는 길이 없는 네트워크 하나**에 띄운다. 실전의 구성([13.15.1](#13151-띄우기와-끄기))을 바이트 그대로 베껴 쓰므로 그 파일이 틀리면 여기서 드러난다. 기본은 주문의 스위치가 거짓인 바퀴(가)이며, 사용자 승인(E3275)에 따라 바퀴(나)의 격리 덮어 붙이기([orders.py](../../../deploy/practice/orders.py))와 막 1~3을 두었다. 실제 코드의 `LIVE_ORDERS_RELEASED`는 바꾸지 않는다.
 
 | 파일 | 하는 일 |
 | --- | --- |
@@ -2225,6 +2225,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 | [deploy/practice/steps.py](../../../deploy/practice/steps.py) | 줄마다 넣는 잘못과 고장, 읽는 것(13.16.2) |
 | [deploy/practice/seed.py](../../../deploy/practice/seed.py) | 지어낸 시세, 기록, 목표, 받아들인 뒤의 자리로 뿌리를 만듦(13.16.2) |
 | [deploy/practice/tour.py](../../../deploy/practice/tour.py) | 사람 없이 도는 줄을 묶음마다 새 뿌리에서 모두 돌림(13.16.2) |
+| [deploy/practice/orders.py](../../../deploy/practice/orders.py) | 나 바퀴용 격리 덮어 붙이기와 막 1~3([write_orders_overlay](../../../deploy/practice/orders.py#write_orders_overlay), [remove_orders_overlay](../../../deploy/practice/orders.py#remove_orders_overlay), [release_file_path](../../../deploy/practice/orders.py#release_file_path)). 저장소에는 켜는 파일을 두지 않는다 |
 
 도구를 `src/`에 두지 않는 까닭: 이미지에 들지 않게 하고, 연습의 허가를 쓰는 코드를 엔진과 서비스가 가져오지 못하게 한다.
 
@@ -2250,11 +2251,13 @@ $P deploy/practice/box.py stop  --root <뿌리>
   - 돌던 것도 멈춘다. 기다리거나 시계를 옮기는 명령(`rows`, `clock`)은 06:55가 되면 그 자리에서 그만두고([BoxTooLate](../../../deploy/practice/box.py#BoxTooLate)) 상자를 지운 뒤 1로 끝난다.
   - 명령이 끝난 뒤 떠 있기만 한 상자는 `start`가 따로 띄운 프로세스(`box.py watch`, [Box.watch](../../../deploy/practice/box.py#Box.watch))가 06:55에 지운다. `stop`이 이 프로세스도 끝낸다. 컴퓨터를 다시 켠 뒤에는 이 프로세스가 없지만, 연습의 컨테이너도 스스로 다시 뜨지 않는다.
 
-**뜨기 앞과 뒤에 보는 막**([엔진 설계의 실전 8.2.3](EngineLive.md)의 번호. 1과 2는 나 바퀴의 것이라 없다). 하나를 꺼도 다음 것이 멈추는 것을 시험했다.
+**뜨기 앞과 뒤에 보는 막**([엔진 설계의 실전 8.2.3](EngineLive.md)의 번호. 1~3은 나 바퀴의 덮어 붙이기에도 걸린다). 하나를 꺼도 다음 것이 멈추는 것을 시험했다.
 
 | 막 | 보는 것 |
 | --- | --- |
-| 3 | 허가의 번호는 엔진이 본다. 나의 번호(900001)로 만든 허가는 이 상자에서 없는 것과 같다 |
+| 1 | [orders_path_problem](../../../deploy/practice/orders.py#orders_path_problem)과 [write_orders_overlay](../../../deploy/practice/orders.py#write_orders_overlay): 스위치를 켠 `live_release.py`와 구성 파일은 연습 뿌리 안 `box/orders/`에만 만들고, 저장소에는 두지 않는다. `stop`이 지운다 |
+| 2 | [render_orders_release](../../../deploy/practice/orders.py#render_orders_release): 덮어 붙인 파일은 가져올 때 `/practice/run.json`의 형식·`id`·`account_check`와 연습용 `SSL_CERT_FILE`·`SSL_CERT_DIR`을 스스로 확인하고, 하나라도 다르거나 링크면 예외를 낸다. 실전 연결은 상수를 읽지 못하면 거짓으로 본다 |
+| 3 | 허가의 번호는 엔진이 본다. 나의 번호(900001)로 만든 허가는 진짜 이미지에서, 진짜 번호(1부터)로 만든 허가는 나 바퀴 상자에서 없는 것과 같다 |
 | 4 | [key_problem](../../../deploy/practice/box.py#key_problem): 저장 파일이 이 뿌리의 열쇠로 풀리고, 든 것이 지어낸 셋과 이름도 값도 같다 |
 | 5 | `require_box`(빈 환경, 뿌리의 표시, 밖으로 가는 링크, 다른 계좌의 파일). [mount_problem](../../../deploy/practice/box.py#mount_problem): 뿌리나 그 안에 **붙인 자리가 있으면** 거절한다. 같은 디스크의 폴더를 붙인 것(bind)은 `is_mount`가 모르므로 `/proc/self/mountinfo`로 본다. 읽을 수 없어도 거절한다. [config_problems](../../../deploy/practice/box.py#config_problems)와 [container_problems](../../../deploy/practice/box.py#container_problems): 풀어 쓴 구성과, 만들어졌지만 아직 시작하지 않은 컨테이너의 붙임이 모두 링크를 푼 자리로 뿌리 안이다 |
 | 6 | 같은 두 함수가 네트워크 하나와 가짜의 이름만 있는지, 포트·장치·`extra_hosts`가 없는지, 연습의 인증서 환경이 있는지 본다. 만들어진 네트워크가 `internal`인지 Docker에 다시 묻는다. 그다음 **확인용 컨테이너**가 안에서 본다: 기본 길이 없고 문서용 주소로의 연결이 바로 끊긴다, 두 이름이 가짜의 주소로만 풀린다, 믿는 발급 기관이 연습의 것 하나다, 가짜 둘과 인사가 되고 **같은 이름의 다른 인증서는 거절한다.** 요청은 보내지 않아 가짜 증권사의 장부가 빈 채다 |

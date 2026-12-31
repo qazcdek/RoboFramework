@@ -21,6 +21,7 @@ from roboframework.trading.rehearsal_rows import Round, rows_of
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "deploy" / "practice"))
 import box as practice_box  # noqa: E402
+import orders as practice_orders  # noqa: E402
 import rows as practice_rows  # noqa: E402
 import seed as practice_seed  # noqa: E402
 import steps as practice_steps  # noqa: E402
@@ -766,3 +767,92 @@ def test_unknown_filled_requires_the_actual_order_check(case: str, tmp_path: Pat
     else:
         with pytest.raises(practice_box.BoxRefused, match="모르는 앱 체결을 확인하지 못했다"):
             practice_steps._unknown_filled(play)
+
+
+def test_orders_overlay_barrier_1_keeps_file_only_inside_box_and_stop_removes_it(
+    box: practice_box.Box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """막 1: 나 바퀴용 덮어 붙이기는 뿌리 안 box/orders/에만 생기고, stop이 지운다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+    target = "/opt/venv/lib/python3.12/site-packages/roboframework/trading/live_release.py"
+    made = practice_orders.write_orders_overlay(box.root, target_path=target)
+    assert made.release_file.is_file() and made.compose_file.is_file()
+    assert practice_orders.orders_path_problem(made.release_file, box.root) is None
+    assert practice_orders.orders_path_problem(tmp_path / "outside.py", box.root) is not None
+    link = practice_orders.orders_folder(box.root) / "link.py"
+    link.symlink_to(made.release_file)
+    assert practice_orders.orders_path_problem(link, box.root) is not None
+    link.unlink()
+    with pytest.raises(practice.PracticeRefused):
+        practice_orders.write_orders_overlay(box.root, target_path="/etc/passwd")
+    monkeypatch.setattr(box, "docker", lambda *_, **__: subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    monkeypatch.setattr(box, "ids", lambda *_: [])
+    box.stop()
+    assert not practice_orders.orders_folder(box.root).exists()
+
+
+@pytest.mark.parametrize("case", ["ok", "wrong_id", "wrong_check", "wrong_format", "missing_mark", "symlink_mark", "wrong_cert"])
+def test_orders_overlay_barrier_2_and_3_check_mark_and_cert_at_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """막 2·3: 덮어 붙인 live_release.py는 연습 표시와 인증서 환경이 모두 맞을 때만 열리고 번호는 PRACTICE_RELEASE다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+    from roboframework.trading.live_permit import PRACTICE_RELEASE
+    from roboframework.trading.live_release import LIVE_RELEASE
+
+    assert LIVE_RELEASE != PRACTICE_RELEASE == 900_001
+    box_id, check = "practice-box-1", "a" * 64
+    mark_path = tmp_path / "run.json"
+    real_mark = {"format": "roboframework.practice", "format_version": 1, "id": box_id, "account_check": check}
+    if case == "wrong_id":
+        real_mark["id"] = "other-box"
+    elif case == "wrong_check":
+        real_mark["account_check"] = "b" * 64
+    elif case == "wrong_format":
+        real_mark["format"] = "other"
+    if case == "symlink_mark":
+        target = tmp_path / "target.json"
+        target.write_text(json.dumps(real_mark), encoding="utf-8")
+        mark_path.symlink_to(target)
+    elif case != "missing_mark":
+        mark_path.write_text(json.dumps(real_mark), encoding="utf-8")
+    cert_file, cert_dir = "/practice/certs/practice-authority.pem", "/practice/certs/no-certificates"
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem" if case == "wrong_cert" else cert_file)
+    monkeypatch.setenv("SSL_CERT_DIR", cert_dir)
+    source = practice_orders.render_orders_release(box_id, check, mark_path=str(mark_path), cert_file=cert_file, cert_dir=cert_dir)
+    namespace: dict[str, Any] = {}
+    if case == "ok":
+        exec(compile(source, "<practice-live-release>", "exec"), namespace)
+        assert namespace["LIVE_ORDERS_RELEASED"] is True and namespace["LIVE_RELEASE"] == PRACTICE_RELEASE
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            exec(compile(source, "<practice-live-release>", "exec"), namespace)
+
+
+def test_release_file_path_runs_clean_docker_and_validates_output() -> None:
+    """이미지 안 live_release.py 경로는 네트워크·키·붙임 없이 읽고, 경로 모양을 검사한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+    image_id = f"sha256:{'c' * 64}"
+    found_path = "/opt/venv/lib/python3.12/site-packages/roboframework/trading/live_release.py"
+    seen: list[list[str]] = []
+
+    def fake_call(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=(image_id if command[2] == "inspect" else found_path) + "\n", stderr="")
+
+    assert practice_orders.release_file_path("robo:test", call=fake_call) == found_path
+    run_cmd = seen[1]
+    assert "--network" in run_cmd and "none" in run_cmd and "--read-only" in run_cmd and "--pull" in run_cmd and "never" in run_cmd
+    assert "--cap-drop" in run_cmd and "ALL" in run_cmd and "no-new-privileges" in run_cmd
+
+    def bad_call(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, stdout=(image_id if command[2] == "inspect" else "/tmp/../etc/passwd") + "\n", stderr="")
+
+    with pytest.raises(practice.PracticeRefused):
+        practice_orders.release_file_path("robo:test", call=bad_call)
