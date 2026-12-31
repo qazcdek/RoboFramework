@@ -598,7 +598,7 @@ python -m roboframework.trading live revoke
 - 지금 장부의 묶음에서 바뀐 층이 그달에 센 것과 같다. 이미 들어 있는 묶음은 거절된다. 물러나 현금이면 넣는 것은 다시 처음 묶음이다. 그래서 **처음 묶음으로 센 달이면, 그 달로 넣었다가 물러난 묶음도 같은 달을 근거로 다시 넣을 수 있다**(7.2의 "다시 켤 때"). 다른 조건은 모두 다시 보고, `sell` 허가로는 안 되므로 새 허가가 먼저다. 그 달이 가장 최근에 끝난 달이 아니게 되면 다음 달로 센다. 실전에 묶음이 들어 있던 달(물러난 달도 듦, 6.1)은 처음 묶음으로 센 것이 아니어서, 물러난 뒤에는 그 달로 넣을 수 없다. 묶음이 하루도 들어 있지 않은 달부터 다시 처음 묶음으로 센다.
 - 지금 실전의 묶음이 없으면(처음이나 현금) 첫 받아들이기를 마쳤고 오늘 쓸 수 있는 허가가 있어야 한다(5.3).
 - 끝맺지 않은 바꾸기나 물러나기의 요청이 있으면 거절한다.
-- **지금 넣을 수 있는 3층은 배우지 않는 규칙(`equal_weight`)뿐이다.** 가리키는 파일은 운용 시도의 강화학습 정책을 가리킬 수 없고, 다시 배운 정책은 버튼으로만 넣는다([7.6](#76-실전의-버튼)).
+- **배우지 않는 규칙(`equal_weight`)과 모의의 가리키는 파일에서 온 다시 배운 정책(`grpo`, `source: "deployed"`)을 넣을 수 있다.** 다시 배운 정책을 처음 넣을 때는 `--retrain-dir`(없으면 `ROBOFRAMEWORK_RETRAIN_DIR`)의 `live/`를 읽어 계좌(`paper`), 두 구간 시험 통과, 지문·`test_id`·`setting_id`·`training_end`·`month`, 1층(`attempt`, `experiment_id`, `settings_id`, `roll_start`)이 모의 목표 파일과 모두 같을 때만 정책 폴더를 실전의 `policies/`에 링크 없이 원자적으로 옮겨 적고([place_policy](../../../src/roboframework/trading/live_change.py#place_policy)) 넣는다. 가리키는 파일은 운용 시도의 생 정책을 직접 가리키지 않는다. 이미 실전에 든 다시 배운 정책의 월간 교체는 버튼으로 한다([7.6](#76-실전의-버튼)).
 
 **`rollback`.** 장부의 바로 앞 것을 넣었던 파일을 가리키는 파일의 `previous/`에서 찾아(`is_pointer`) `changed_at`과 `planned`만 새로 적는다. 앞이 현금이거나 없으면 `live leave`를 치라고 말한다. 지금이 현금이거나 이미 되돌린 것이면 거절한다. 묶음의 자격은 다시 보지 않는다. 목표를 만들 수 있는 짝인지(1층의 자격도 듦)는 `write_live_pointer`가 보고, 아니면 바꾸지 않는다.
 
@@ -671,10 +671,10 @@ python -m roboframework.trading live revoke
 - **봇에서 그만두기.** 봇은 맡긴 요청을 낮에만 지울 수 있다: 그날 07:00 뒤에 맡긴 것을 그날 17:55 앞에. 고리가 아직 다루지 않은 것이 분명한 때이기 때문이다. 그 밖에는 멈출 수 없다고 답한다([배포 설계 14.12](Deploy.md#1412-실전의-단추켤-때만)).
 - 실전의 정책 폴더는 지우지 않는다.
 
-**처음으로 다시 배운 정책의 묶음을 넣는 길은 아직 없다.** 현금이나 규칙에서는 위의 버튼이 거절된다(견줄 실전의 모델이 없음). 만들려면 다음이 있어야 한다.
+**처음으로 다시 배운 정책의 묶음을 넣는 길은 `live enter --retrain-dir`(7.5)로 만들었다.** 현금이나 규칙에서는 위의 버튼이 여전히 거절된다(견줄 실전의 모델이 없음). 넣을 때는 다음을 모두 확인한다.
 
-- 묶음의 한 달(5.1)이 다시 배운 정책의 묶음으로 굳어야 한다. 그달에는 후보를 더하지 않으므로 한 정책이 그달 내내 돈다.
-- `live enter`가 운용 시도의 정책 대신 모의의 가리키는 파일에서 정책을 받아야 한다: 모의의 `live/`를 읽는 인자, 그달에 돈 지문과 지금 것이 같은지, 정책의 폴더 옮기기(위와 같은 함수), 1층의 굴리기 첫날.
+- 묶음의 한 달(5.1)이 다시 배운 정책의 묶음으로 굳었다. 그달에는 후보를 더하지 않으므로 한 정책이 그달 내내 돈다.
+- `live enter`가 모의의 `live/` 가리키는 파일에서 정책을 받아 그달에 돈 지문과 모든 식별 값이 같은지 보고, 정책의 폴더를 `live-account/policies/`에 옮겨 적은([place_policy](../../../src/roboframework/trading/live_change.py#place_policy)) 뒤 `kind: "policy"`로 넣는다.
 - 넣은 뒤의 첫 판정은 (나)로 넘어간다. 그때 모의와 실전이 같은 모델이므로 후보만 견준다.
 
 **infra가 이을 것.** 고리에서 위의 둘을 부르기, 요청의 폴더(제안: `<실전 보낼 함>/live_requests/`. 봇만 쓰고 고리가 읽고 지움), 버튼의 값 `rt:s:<달>:<16자>:l`과 `rt:b:<달>:<16자>:l`(값에는 때가 없으므로 요청의 `asked_at`은 봇이 적음), `failed`의 같은 까닭은 한 번만 알리기다. 실전 서비스에는 다시 학습 폴더와 자격이 읽는 폴더(`ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`), `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 읽기 전용으로 준다.

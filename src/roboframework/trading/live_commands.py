@@ -115,6 +115,7 @@ def add_parser(commands: argparse._SubParsersAction) -> None:
     enter = actions.add_parser("enter", help="put the bundle that met a paper month into the live account; places no order")
     enter.add_argument("--month", required=True, help="the paper month YYYY-MM that was met; the last month that ended")
     enter.add_argument("--paper-trading-dir", required=True, type=Path, help="the account folder of the paper account")
+    enter.add_argument("--retrain-dir", type=Path, help="retraining folder holding paper live/ pointer for a deployed RL policy")
     actions.add_parser("rollback", help="put the bundle before this one back")
     leave = actions.add_parser("leave", help="turn the live bundle to cash and make a permit that only sells")
     leave.add_argument("--reason", required=True, help="why (up to 200 characters)")
@@ -237,7 +238,7 @@ def _change_bundle(args: argparse.Namespace, environ: Mapping[str, str], clock: 
         elif args.action == "rollback":
             print(f"앞 묶음을 다시 넣었다. {live_change.roll_back(desk).first_day}부터 쓰인다.")
         else:
-            change = live_change.enter(desk, args.month, args.paper_trading_dir)
+            change = live_change.enter(desk, args.month, args.paper_trading_dir, retrain=args.retrain_dir)
             print(f"{args.month}의 묶음을 실전에 넣었다. {change.first_day}부터 쓰인다. 주문을 켠 것은 아니다.")
     except (live_change.NotChanged, LiveLedgerError) as error:
         raise _NotMade(str(error)) from None

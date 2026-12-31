@@ -710,14 +710,147 @@ def test_an_entry_only_at_its_time(live, capsys) -> None:
 
 
 def test_only_a_plain_rule_enters(live, capsys, monkeypatch) -> None:
-    """배운 정책의 묶음은 조건을 다 지켜도 아직 이 명령으로 넣지 않는다.
+    """운용 시도의 생 강화학습 정책(`source=deployed` 없음)은 조건을 다 지켜도 이 명령으로 넣지 않는다.
 
     @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
     """
     file = {"allocation": {"rule": "grpo", "trial": 3}}
     bundle = bm.Bundle(experiment_id=EXP1, rule="grpo", trial=3, choices=("{}",), setting="{}")
     monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=file, bundle=bundle, problems=()))
-    assert live.enter() == 1 and "equal_weight 규칙만" in capsys.readouterr().out and live.state()[0] == ["opened"]
+    assert live.enter() == 1 and "equal_weight 규칙" in capsys.readouterr().out and live.state()[0] == ["opened"]
+
+
+def _make_deployed_rl(tmp_path: Path) -> SimpleNamespace:
+    """모의의 가리키는 파일(`retrain/live/`)과 그달 목표 파일, 정책 파일을 지어낸다."""
+    from roboframework.experiments.allocation import AllocationSetting, PortfolioChoice
+    from roboframework.experiments.live_allocation import policy_fingerprint
+    from roboframework.experiments.policy_pointer import POLICIES_FOLDER, POINTER_FILE
+
+    retrain = tmp_path / "retrain"
+    name = f"2027-02-{'a' * 12}"
+    policy_dir = retrain / "live" / POLICIES_FOLDER / name
+    inner = policy_dir / "policy"
+    inner.mkdir(parents=True)
+    files = {"policy.json": b'{"rule":"grpo"}\n', "weights.safetensors": b"fake-weights"}
+    for item, content in files.items():
+        (inner / item).write_bytes(content)
+    fingerprint = policy_fingerprint(files)
+    setting = AllocationSetting(
+        rule="grpo",
+        values={"group_size": "2", "rounds": "3", "learning_rate": "0.01", "episode_days": "10", "validation_days": "5"},
+        portfolios={"wide": PortfolioChoice(strategy="market_wide")},
+        seed=7,
+        rebalance_days=10,
+    )
+    settings_id, test_id, setting_id = "5" * 64, "b" * 64, setting.id
+    training_end, roll_start = "2027-02-28", "2019-01-02"
+    deploy_doc = {
+        "format": "roboframework.deploy-policy", "format_version": 1,
+        "policy": "policy", "seeds": [0],
+        "setting": setting.to_document(),
+        "based_on": {"test_id": test_id, "early_passed": True, "late_passed": True},
+        "training": {"end": training_end},
+        "source": {"allocation_trial": 3, "settings_id": settings_id,
+                   "prediction": {"attempt": 33, "experiment_id": EXP1}},
+    }  # fmt: skip
+    (policy_dir / "deploy.json").write_text(json.dumps(deploy_doc), encoding="utf-8")
+    shown = {
+        "account": "paper", "policy": name, "month": "2027-02", "changed_at": "2027-03-01T18:10:00+09:00",
+        "test_id": test_id, "setting_id": setting_id, "training_end": training_end,
+    }
+    (retrain / "live" / POINTER_FILE).write_text(
+        json.dumps({"format": "roboframework.policy-pointer", "format_version": 1, "account": "paper",
+                    "policy": name, "month": "2027-02", "changed_at": shown["changed_at"],
+                    "prediction": {"attempt": 33, "experiment_id": EXP1, "settings_id": settings_id, "roll_start": roll_start},
+                    "fingerprint": fingerprint, "test_id": test_id, "setting_id": setting_id, "training_end": training_end}),
+        encoding="utf-8",
+    )  # fmt: skip
+    pointed = SimpleNamespace(
+        attempt=33, experiment_id=EXP1, settings_id=settings_id, roll_start=date.fromisoformat(roll_start),
+        trial=3, fingerprint=fingerprint, shown=shown,
+    )
+    file = {
+        "attempt": 33, "experiment_id": EXP1, "settings_id": settings_id,
+        "allocation": {"rule": "grpo", "trial": 3, "fingerprint": fingerprint, "roll_start": roll_start,
+                       "source": "deployed", "deployed": dict(shown)},
+    }  # fmt: skip
+    bundle = bm.Bundle(experiment_id=EXP1, rule="grpo", trial=3, choices=("{}",), setting="{}")
+    return SimpleNamespace(retrain=retrain, policy_dir=policy_dir, name=name, files=files,
+                           fingerprint=fingerprint, pointed=pointed, file=file, bundle=bundle, deploy_doc=deploy_doc)
+
+
+def test_a_deployed_rl_policy_enters_from_the_paper_pointer(live, tmp_path: Path, monkeypatch) -> None:
+    """모의의 가리키는 파일(`retrain/live/`)과 그달 목표 파일이 모두 맞으면 정책 폴더를 실전에 복사하고 `kind: policy`로 넣는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    from roboframework.experiments.live_pointer import POLICIES_FOLDER, PointerKind
+
+    rl = _make_deployed_rl(tmp_path)
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=rl.file, bundle=rl.bundle, problems=()))
+    monkeypatch.setattr(live_change, "read_policy_pointer", lambda *_, **__: rl.pointed)
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(rl.retrain)) == 0
+    pointer = read_live_pointer(live.pointer)
+    assert pointer.kind is PointerKind.POLICY and pointer.policy is not None and pointer.rule is None
+    assert pointer.policy.name == rl.name and pointer.policy.fingerprint == rl.fingerprint
+    assert pointer.policy.month == "2027-02" and pointer.policy.training_end == date(2027, 2, 28)
+    assert pointer.prediction is not None and pointer.prediction.attempt == 33 and pointer.prediction.full_history is True
+    copied = live.pointer / POLICIES_FOLDER / rl.name
+    assert (copied / "deploy.json").is_file() and (copied / "policy" / "policy.json").read_bytes() == rl.files["policy.json"]
+    assert (copied / "policy" / "weights.safetensors").read_bytes() == rl.files["weights.safetensors"]
+    assert live.state()[0] == ["opened", "planned", "entered"] and live_ledger.read_ledger(live.ledger).current.bundle == rl.bundle
+
+
+def test_a_deployed_rl_policy_uses_retrain_env_and_refuses_mismatches(live, tmp_path: Path, monkeypatch, capsys) -> None:
+    """다시 학습 폴더가 없거나 링크이거나 목표 파일과 가리키는 파일이 어긋나면 실전을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    from roboframework.experiments.live_pointer import POLICIES_FOLDER
+
+    rl = _make_deployed_rl(tmp_path)
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=rl.file, bundle=rl.bundle, problems=()))
+    monkeypatch.setattr(live_change, "read_policy_pointer", lambda *_, **__: rl.pointed)
+
+    # 폴더 없음
+    live.env.pop("ROBOFRAMEWORK_RETRAIN_DIR", None)
+    assert live.enter() == 1 and "ROBOFRAMEWORK_RETRAIN_DIR" in capsys.readouterr().out
+    # 상대 경로 / 링크 거절
+    link = tmp_path / "retrain-link"
+    link.symlink_to(rl.retrain)
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(link)) == 1
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", "retrain") == 1
+    # 지문 불일치
+    bad_file = {**rl.file, "allocation": {**rl.file["allocation"], "fingerprint": "0" * 64}}
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=bad_file, bundle=rl.bundle, problems=()))
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(rl.retrain)) == 1
+    assert "지문" in capsys.readouterr().out
+    # deployed.account != paper
+    bad_account = {**rl.file, "allocation": {**rl.file["allocation"], "deployed": {**rl.file["allocation"]["deployed"], "account": "live"}}}
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=bad_account, bundle=rl.bundle, problems=()))
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(rl.retrain)) == 1
+    assert "account" in capsys.readouterr().out
+    # deployed 칸 불일치
+    bad_month = {**rl.file, "allocation": {**rl.file["allocation"], "deployed": {**rl.file["allocation"]["deployed"], "month": "2027-01"}}}
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=bad_month, bundle=rl.bundle, problems=()))
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(rl.retrain)) == 1
+    assert "month" in capsys.readouterr().out
+    # 실전 정책 폴더에 다른 내용 존재
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=rl.file, bundle=rl.bundle, problems=()))
+    target = live.pointer / POLICIES_FOLDER / rl.name / "policy"
+    target.mkdir(parents=True)
+    (target.parent / "deploy.json").write_text(json.dumps(rl.deploy_doc), encoding="utf-8")
+    (target / "policy.json").write_bytes(b'{"tampered":true}\n')
+    (target / "weights.safetensors").write_bytes(b"other")
+    live.env["ROBOFRAMEWORK_RETRAIN_DIR"] = str(rl.retrain)
+    assert live.enter() == 1 and "다른 내용" in capsys.readouterr().out
+    assert live.state()[0] == ["opened"]
+    # 정리 후 환경 변수만으로 통과 + 원본 안 링크 거절
+    shutil.rmtree(live.pointer / POLICIES_FOLDER / rl.name)
+    (rl.policy_dir / "bad-link").symlink_to(rl.retrain)
+    assert live.enter() == 1 and "링크" in capsys.readouterr().out and live.state()[0] == ["opened"]
+    (rl.policy_dir / "bad-link").unlink()
+    assert live.enter() == 0 and live.state()[0] == ["opened", "planned", "entered"]
 
 
 COMMANDS = {

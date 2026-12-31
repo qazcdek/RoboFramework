@@ -8,11 +8,14 @@
 import fcntl
 import json
 import os
+import re
+import shutil
+import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
@@ -20,8 +23,16 @@ from roboframework.backtest import ResearchSettings
 from roboframework.broker import AccountMode
 from roboframework.experiments.full_history import FullHistory
 from roboframework.experiments.journal import ExperimentJournal
-from roboframework.experiments.live_pointer import PREVIOUS_FOLDER, LivePointer, LivePrediction, LiveRule
+from roboframework.experiments.live_allocation import policy_fingerprint
+from roboframework.experiments.live_pointer import POLICIES_FOLDER, PREVIOUS_FOLDER, LivePointer, LivePolicy, LivePrediction, LiveRule
 from roboframework.experiments.live_pointer_change import write_live_pointer
+from roboframework.experiments.policy_pointer import (
+    DeployedPolicy,
+    PointerUnusable,
+    WrongAccount,
+    read_deployed_policy,
+    read_policy_pointer,
+)
 from roboframework.experiments.targets import TargetsRefused, choose_policy
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.storage.files import StorageError
@@ -52,6 +63,9 @@ _SEOUL = ZoneInfo("Asia/Seoul")
 _CLOSED_FROM, _CLOSED_TO = time(7), time(18)
 _NO_HASH = "0" * 64
 _LOOK_DAYS = 31
+_LEFTOVER = re.compile(r"\.part-[a-z0-9_]{8}")
+_RETRAIN_DIR_ENV = "ROBOFRAMEWORK_RETRAIN_DIR"
+_DEPLOYED_MATCH_KEYS = ("policy", "month", "test_id", "setting_id", "training_end")
 
 
 class NotChanged(Exception):
@@ -127,8 +141,11 @@ def open_desk(environ: Mapping[str, str], clock: Callable[[], datetime]) -> Live
 # ---- 명령 --------------------------------------------------------------------------------
 
 
-def enter(desk: LiveDesk, month: str, paper: Path) -> LiveChange:
+def enter(desk: LiveDesk, month: str, paper: Path, *, retrain: Path | None = None) -> LiveChange:
     """모의(paper 폴더)가 month에 지킨 묶음을 실전에 넣는다. 지금의 판으로 자격을 다시 보고, 하나라도 모르면 NotChanged다.
+
+    배우지 않는 규칙(`equal_weight`)과 모의의 가리키는 파일(`retrain/live/`)에서 온 다시 배운 정책(`source: "deployed"`)을
+    받는다. 다시 배운 정책은 retrain이 없으면 ROBOFRAMEWORK_RETRAIN_DIR을 읽는다.
 
     @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
     """
@@ -150,7 +167,7 @@ def enter(desk: LiveDesk, month: str, paper: Path) -> LiveChange:
         if found.problems or found.file is None or found.bundle is None:
             raise NotChanged("실전에 넣을 수 없다: " + "; ".join(found.problems))
         records = _records(desk.environ)
-        pointer = _pointer_from(found.file, records, desk.clock())
+        pointer = _pointer_from(found.file, records, desk.clock(), desk=desk, first_day=first_day, retrain=retrain)
         return _change(desk, found.bundle, pointer, by="command", month=month, records=records)
 
 
@@ -421,23 +438,147 @@ def _kept_pointer(desk: LiveDesk, change: LiveChange) -> LivePointer:
     raise NotChanged("앞 묶음의 가리키는 파일이 남아 있지 않다")
 
 
-def _pointer_from(file: Mapping[str, Any], records: Mapping[str, Any], at: datetime) -> LivePointer:
-    """모의의 목표 파일이 쓴 1층과 3층의 규칙을 가리키는 내용."""
-    allocation = file["allocation"]
-    if allocation["rule"] != SIMPLE_RULE:
-        raise NotChanged(f"지금은 {SIMPLE_RULE} 규칙만 넣을 수 있다. 다시 배운 정책은 다시 학습의 길로 넣는다")
+def place_policy(desk: LiveDesk, source: Path, found: DeployedPolicy, *, name: str, fingerprint: str) -> None:
+    """정책의 `deploy.json`과 정책 파일만 실전의 `policies/<name>/`에 링크 없이 원자적으로 옮겨 적는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    @doc: knowledge/semantic/design/EngineLive.md#76-실전의-버튼
+    """
+    if source.is_symlink() or not source.is_dir():
+        raise NotChanged("원본 정책 폴더가 링크이거나 폴더가 아니다")
     try:
-        policy = choose_policy(records["allocations"], allocation["trial"], journal=records["journal"], allows_equal_weight=True)
+        for parent, folders, files in os.walk(source):
+            for entry in (*folders, *files):
+                if (Path(parent) / entry).is_symlink():
+                    raise NotChanged("원본 정책 폴더 안에 링크가 있다")
+    except OSError as error:
+        raise NotChanged(f"원본 정책 폴더를 확인할 수 없다: {type(error).__name__}") from None
+    folder = desk.pointer / POLICIES_FOLDER
+    target = folder / name
+    try:
+        for item in desk.pointer.iterdir():  # 앞서 끊긴 우리의 임시 폴더
+            if _LEFTOVER.fullmatch(item.name) and item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item)
+        if not os.path.lexists(target):
+            folder.mkdir(mode=0o700, exist_ok=True)
+            inside = PurePosixPath(found.document["policy"])
+            files = {"deploy.json": (source / "deploy.json").read_bytes(),
+                     **{str(inside / item): content for item, content in found.files.items()}}  # fmt: skip
+            part = Path(tempfile.mkdtemp(prefix=".part-", dir=desk.pointer))
+            try:
+                for item, content in files.items():
+                    (part / item).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with (part / item).open("xb") as stream:
+                        stream.write(content)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                os.rename(part, target)
+            finally:
+                shutil.rmtree(part, ignore_errors=True)
+            sync_folder(folder)
+        if target.is_symlink() or policy_fingerprint(read_deployed_policy(target).files) != fingerprint:
+            raise NotChanged(f"실전의 정책 폴더 {name}에 다른 내용이 있다")
+    except (OSError, ValueError) as error:
+        raise NotChanged(f"정책을 실전의 폴더에 옮기지 못했다: {type(error).__name__}") from None
+
+
+def _pointer_from(
+    file: Mapping[str, Any],
+    records: Mapping[str, Any],
+    at: datetime,
+    *,
+    desk: LiveDesk | None = None,
+    first_day: date | None = None,
+    retrain: Path | None = None,
+) -> LivePointer:
+    """모의의 목표 파일이 쓴 1층과 3층의 규칙 또는 가리키는 파일의 정책을 실전의 가리키는 내용으로 만든다."""
+    allocation = file["allocation"]
+    if allocation["rule"] == SIMPLE_RULE:
+        try:
+            policy = choose_policy(records["allocations"], allocation["trial"], journal=records["journal"], allows_equal_weight=True)
+            return LivePointer(
+                changed_at=at,
+                prediction=LivePrediction(
+                    attempt=file["attempt"], experiment_id=file["experiment_id"], settings_id=file["settings_id"],
+                    roll_start=date.fromisoformat(allocation["roll_start"]), full_history=True,
+                ),
+                rule=LiveRule(allocation_trial=policy.trial, setting_id=policy.setting.id),
+            )  # fmt: skip
+        except (OSError, KeyError, TypeError, ValueError, TargetsRefused, StorageError) as error:
+            raise NotChanged(f"모의의 목표 파일로 가리키는 파일을 만들 수 없다: {type(error).__name__}: {error}") from None
+    assert desk is not None and first_day is not None
+    return _policy_pointer_from(desk, file, records, at, first_day=first_day, retrain=retrain)
+
+
+def _policy_pointer_from(
+    desk: LiveDesk,
+    file: Mapping[str, Any],
+    records: Mapping[str, Any],
+    at: datetime,
+    *,
+    first_day: date,
+    retrain: Path | None = None,
+) -> LivePointer:
+    """모의의 가리키는 파일(retrain/live/)에서 다시 배운 정책을 검증해 실전 정책 폴더에 옮겨 적는다."""
+    allocation = file["allocation"]
+    deployed_info = allocation.get("deployed")
+    if allocation.get("source") != "deployed" or not isinstance(deployed_info, Mapping) or not isinstance(allocation.get("fingerprint"), str):
+        raise NotChanged(f"지금은 {SIMPLE_RULE} 규칙이나 모의의 가리키는 파일에서 온 다시 배운 정책(source=deployed)만 넣을 수 있다")
+    root = _retrain_folder(desk.environ, retrain)
+    paper_live = root / "live"
+    if paper_live.is_symlink() or not paper_live.is_dir():
+        raise NotChanged("모의의 가리키는 폴더(live/)가 링크이거나 없다")
+    try:
+        pointed = read_policy_pointer(paper_live, records["allocations"], first_day, account="paper")
+        target_first = (file["attempt"], file["experiment_id"], file["settings_id"], date.fromisoformat(allocation["roll_start"]))
+        pointed_first = (pointed.attempt, pointed.experiment_id, pointed.settings_id, pointed.roll_start)
+        if target_first != pointed_first:
+            raise NotChanged("모의의 가리키는 파일과 목표 파일의 1층이나 굴리기 첫날이 다르다")
+        if allocation["fingerprint"] != pointed.fingerprint:
+            raise NotChanged("모의의 가리키는 파일의 정책 지문이 그달에 돈 목표 파일의 지문과 다르다")
+        if deployed_info.get("account") != "paper":
+            raise NotChanged("모의 목표 파일의 deployed.account가 paper가 아니다")
+        differing = [key for key in _DEPLOYED_MATCH_KEYS if deployed_info.get(key) != pointed.shown[key]]
+        if differing:
+            raise NotChanged(f"모의의 가리키는 파일과 목표 파일의 deployed 칸이 다르다: {', '.join(differing)}")
+        name = pointed.shown["policy"]
+        source = paper_live / POLICIES_FOLDER / name
+        found = read_deployed_policy(source)
+        if policy_fingerprint(found.files) != pointed.fingerprint:
+            raise NotChanged("모의 정책 폴더의 내용이 가리키는 파일의 지문과 다르다")
+        place_policy(desk, source, found, name=name, fingerprint=pointed.fingerprint)
         return LivePointer(
             changed_at=at,
             prediction=LivePrediction(
-                attempt=file["attempt"], experiment_id=file["experiment_id"], settings_id=file["settings_id"],
-                roll_start=date.fromisoformat(allocation["roll_start"]), full_history=True,
+                attempt=pointed.attempt, experiment_id=pointed.experiment_id, settings_id=pointed.settings_id,
+                roll_start=pointed.roll_start, full_history=True,
             ),
-            rule=LiveRule(allocation_trial=policy.trial, setting_id=policy.setting.id),
+            policy=LivePolicy(
+                name=name,
+                fingerprint=pointed.fingerprint,
+                test_id=pointed.shown["test_id"],
+                setting_id=pointed.shown["setting_id"],
+                training_end=date.fromisoformat(pointed.shown["training_end"]),
+                month=pointed.shown["month"],
+            ),
         )  # fmt: skip
-    except (OSError, KeyError, TypeError, ValueError, TargetsRefused, StorageError) as error:
-        raise NotChanged(f"모의의 목표 파일로 가리키는 파일을 만들 수 없다: {type(error).__name__}: {error}") from None
+    except NotChanged:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, PointerUnusable, WrongAccount, StorageError) as error:
+        raise NotChanged(f"모의의 가리키는 파일로 실전 정책을 만들 수 없다: {type(error).__name__}: {error}") from None
+
+
+def _retrain_folder(environ: Mapping[str, str], given: Path | None) -> Path:
+    if given is not None:
+        folder = given
+    else:
+        raw = environ.get(_RETRAIN_DIR_ENV, "").strip()
+        if not raw:
+            raise NotChanged(f"다시 배운 정책을 넣으려면 --retrain-dir이나 {_RETRAIN_DIR_ENV}가 필요하다")
+        folder = Path(raw)
+    if not folder.is_absolute() or folder.is_symlink() or not folder.is_dir():
+        raise NotChanged("--retrain-dir은 링크가 아닌 있는 폴더의 절대 경로다")
+    return folder
 
 
 # ---- 볼 것 --------------------------------------------------------------------------------

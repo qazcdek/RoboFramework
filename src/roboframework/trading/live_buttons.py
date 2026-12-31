@@ -8,13 +8,11 @@
 import json
 import os
 import re
-import shutil
 import stat
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -50,6 +48,7 @@ from roboframework.trading.live_change import (
     _settled,
     _trading_day,
     open_desk,
+    place_policy,
 )
 from roboframework.trading.live_guard import LivePermitError
 from roboframework.trading.live_ledger import LiveChange, LiveLedger, LiveLedgerError, read_ledger
@@ -69,7 +68,6 @@ _START = re.compile(r"[0-9a-f]{16}")
 _MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 _MAX_BYTES = 4096
 _MOST_REQUESTS = 20
-_LEFTOVER = re.compile(r"\.part-[a-z0-9_]{8}")
 _SEOUL = ZoneInfo("Asia/Seoul")
 
 
@@ -332,7 +330,7 @@ def _enter(desk: LiveDesk, ledger: LiveLedger, retrain: Path | None, month: str,
     found, trial = _offered_policy(source, offer, pointer)
     require_qualified(desk, now.bundle, trial, offer.fingerprint, day=_first_day(desk.clock()))
     records = _records(desk.environ)
-    _place(desk, source, found, offer)
+    place_policy(desk, source, found, name=offer.policy, fingerprint=offer.fingerprint)
     policy = LivePolicy(
         name=offer.policy, fingerprint=offer.fingerprint, test_id=found.test_id, setting_id=found.setting.id,
         training_end=found.learned_to, month=_learned_month(found),
@@ -414,34 +412,3 @@ def require_qualified(desk: LiveDesk, bundle: Bundle, trial: int, fingerprint: s
     if found is None or found.is_qualified is not True:
         why = "모름" if found is None else ", ".join((*found.reasons, *found.unknown)) or "모름"
         raise NotChanged(f"지금의 판으로 보니 묶음에 자격이 없다: {why}")
-
-
-def _place(desk: LiveDesk, source: Path, found: DeployedPolicy, offer: LiveOffer) -> None:
-    """정책의 `deploy.json`과 정책 파일만 실전의 `policies/<이름>/`에 옮겨 적는다. 다 쓴 뒤에 이름을 바꾸므로 반만 있는 폴더는 없다."""
-    folder = desk.pointer / POLICIES_FOLDER
-    target = folder / offer.policy
-    try:
-        for item in desk.pointer.iterdir():  # 앞서 끊긴 우리의 임시 폴더
-            if _LEFTOVER.fullmatch(item.name) and item.is_dir() and not item.is_symlink():
-                shutil.rmtree(item)
-        if not os.path.lexists(target):
-            folder.mkdir(mode=0o700, exist_ok=True)
-            inside = PurePosixPath(found.document["policy"])
-            files = {"deploy.json": (source / "deploy.json").read_bytes(),
-                     **{str(inside / name): content for name, content in found.files.items()}}  # fmt: skip
-            part = Path(tempfile.mkdtemp(prefix=".part-", dir=desk.pointer))
-            try:
-                for name, content in files.items():
-                    (part / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    with (part / name).open("xb") as stream:
-                        stream.write(content)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                os.rename(part, target)
-            finally:
-                shutil.rmtree(part, ignore_errors=True)
-            sync_folder(folder)
-        if target.is_symlink() or policy_fingerprint(read_deployed_policy(target).files) != offer.fingerprint:
-            raise NotChanged(f"실전의 정책 폴더 {offer.policy}에 다른 내용이 있다")
-    except (OSError, ValueError) as error:
-        raise NotChanged(f"정책을 실전의 폴더에 옮기지 못했다: {type(error).__name__}") from None
