@@ -16,16 +16,14 @@ export type PendingOutcome = "done" | "unsure" | "failed";
 
 // 닫기 전에 알릴 것. 계좌별 정지에는 계좌 이름도 붙인다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
-export interface PendingNotice {
-  kind: PendingKind;
-  outcome: "unsure" | "failed";
-  account?: TradingAccount;
-}
+export type PendingNotice =
+  | { kind: PendingKind; outcome: "unsure" | "failed"; account?: TradingAccount }
+  | { kind: "auto"; outcome: "done"; account: TradingAccount };
 
 type PendingDecision = PendingOutcome | PendingNotice[];
 type UnansweredAccounts = () => PendingNotice[] | undefined;
 type StopScope = "paper" | "both" | "unknown";
-const STOP_ACCOUNTS = ["paper", "live"] as const;
+const ACCOUNTS = ["paper", "live"] as const;
 
 // 닫기를 미루는 한도. 요청마다의 제한 시간(5초)보다 길다. 그래서 답이 늦으면 요청이 먼저 `timeout`으로 끝나고,
 // 그때는 한도를 기다리지 않고 알린다.
@@ -58,7 +56,7 @@ export function stopOutcome(result: StopResult): PendingOutcome {
 }
 
 function accountStopNotices(result: StopResult): PendingNotice[] {
-  return STOP_ACCOUNTS.flatMap((account): PendingNotice[] => {
+  return ACCOUNTS.flatMap((account): PendingNotice[] => {
     const stopped = result.accounts?.[account]?.stopped;
     const outcome = result.accounts !== undefined
       ? stopped === true ? "done" : stopped === false ? "failed" : "unsure"
@@ -79,6 +77,16 @@ export function autoOutcome(result: AutoTradingChange): PendingOutcome {
   return result.outcome === "changed" ? "done" : result.outcome === "refused" ? "failed" : "unsure";
 }
 
+function accountOffNotices(result: AutoTradingChange): PendingDecision {
+  if (result.accounts === undefined) return autoOutcome(result);
+  const accounts = result.accounts;
+  if (ACCOUNTS.every((account) => accounts[account]?.enabled === false)) return [];
+  return ACCOUNTS.map((account) => {
+    const enabled = accounts[account]?.enabled;
+    return { kind: "auto", account, outcome: enabled === false ? "done" : enabled === true ? "failed" : "unsure" };
+  });
+}
+
 // 키를 넣거나 지운 결과. 확실하지 않은 실패는 keyChangeUnsure가 가린다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function keyOutcome(result: KeyChangeResult): PendingOutcome {
@@ -96,7 +104,7 @@ export function createPendingTracker(): PendingTracker {
   interface Waiter {
     // 기다리는 동안 긴급 정지가 성공하지 못하고 끝났는지. 없으면 앞서 끝난 정지는 화면이 이미 보였으므로 알리지 않는다.
     stopMissed: boolean;
-    notices: Map<PendingKind | TradingAccount, PendingNotice>;
+    notices: Map<string, PendingNotice>;
     done: () => void;
   }
   let waiters: Waiter[] = [];
@@ -109,7 +117,7 @@ export function createPendingTracker(): PendingTracker {
   let tick = 0;
   const note = (waiter: Waiter, notice: PendingNotice): void => {
     // 하나라도 모르면 "바뀌지 않았다"고 말할 수 없다.
-    const key = notice.account ?? notice.kind;
+    const key = notice.account === undefined ? notice.kind : `${notice.kind}:${notice.account}`;
     if (waiter.notices.get(key)?.outcome !== "unsure") {
       waiter.notices.set(key, notice);
     }
@@ -273,7 +281,7 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
       };
       const unanswered: UnansweredAccounts = () => scope() === "paper"
         ? undefined
-        : STOP_ACCOUNTS.map((account) => ({ kind: "stop", account, outcome: "unsure" }));
+        : ACCOUNTS.map((account) => ({ kind: "stop", account, outcome: "unsure" }));
       const request = installedConnection === undefined ? stop(reason) : stop(reason, (id) => { credentialsUsed = id; });
       let tracked = request;
       if (wrapped.loadAccounts !== undefined && (installedConnection !== undefined || !bothAtStart)) {
@@ -308,7 +316,7 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
   }
   if (typeof source.setAutoTrading === "function") {
     const set = source.setAutoTrading.bind(source);
-    wrapped.setAutoTrading = (enabled, reason) => tracker.track("auto", set(enabled, reason), autoOutcome);
+    wrapped.setAutoTrading = (enabled, reason) => tracker.track("auto", set(enabled, reason), enabled ? autoOutcome : accountOffNotices);
   }
   if (typeof source.setKey === "function") {
     const set = source.setKey.bind(source);
@@ -330,7 +338,7 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
   });
 }
 
-const CLOSE_LINES: Record<PendingNotice["outcome"], Record<PendingKind, string>> = {
+const CLOSE_LINES: Record<"unsure" | "failed", Record<PendingKind, string>> = {
   unsure: {
     stop: "긴급 정지의 답을 받기 전에 앱을 닫는다. 정지가 걸리지 않았을 수 있다. 증권사 앱에서 주문을 확인하거나 텔레그램에서 /halt를 보낸다.",
     auto: "자동 투자를 바꾸는 요청의 답을 받기 전에 앱을 닫는다. 바뀌었는지 모른다. 앱을 다시 켜서 자동 투자 칸을 확인한다.",
@@ -349,8 +357,14 @@ export function pendingCloseMessage(notices: readonly PendingNotice[]): string {
   return (["stop", "auto", "key"] as const)
     .flatMap((kind) => notices.filter((notice) => notice.kind === kind))
     .map(({ kind, outcome, account }) => {
-      if (account === undefined) return CLOSE_LINES[outcome][kind];
       const name = account === "live" ? "실전" : "모의";
+      if (outcome === "done") return `${name} 계좌의 자동 투자가 꺼져 있습니다.`;
+      if (account === undefined) return CLOSE_LINES[outcome][kind];
+      if (kind === "auto") {
+        const result = outcome === "failed" ? "자동 투자가 켜져 있습니다." : "자동 투자가 꺼졌는지 확인하지 못했습니다.";
+        const command = account === "live" ? "/auto off 실전" : "/auto off";
+        return `${name} 계좌의 ${result} 끄려면 텔레그램에서 ${command} 명령을 보내세요.`;
+      }
       const result = outcome === "failed" ? "긴급 정지가 걸리지 않았습니다." : "긴급 정지가 걸렸는지 확인하지 못했습니다.";
       return `${name} 계좌의 ${result} 증권사 앱에서 주문을 확인하거나 텔레그램에서 /halt를 보내세요.`;
     })

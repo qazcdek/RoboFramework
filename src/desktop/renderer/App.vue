@@ -219,6 +219,7 @@ function disconnect(): void {
   if (engineConnected.value) {
     connectionVersion += 1;
     engineConnected.value = false;
+    if (offResult.value !== null) offReadback.value = { paper: null, live: null };
     if (accounts.value !== null) resetFolders();
   }
   safetyCurrent.value = false;
@@ -506,6 +507,15 @@ async function load(refreshAuto = true): Promise<void> {
   }
   if (refreshAuto) {
     autoRefresh.value += 1;
+    if (autoTrading !== null && offResult.value !== null && !turningOff.value && !offFromPrevious.value) {
+      const turn = offTurn;
+      for (const account of ["paper", "live"] as const) {
+        void autoTrading.loadAutoTrading(account).catch(() => null).then((reread) => {
+          if (seq !== loadSeq || version !== connectionVersion || turn !== offTurn || offFromPrevious.value || unmounted) return;
+          offReadback.value = { ...offReadback.value, [account]: reread?.state?.enabled ?? null };
+        });
+      }
+    }
   }
   const stopAtRead = stopResult.value;
   const recordStopReadback = (account: TradingAccount, halted: boolean | null): void => {
@@ -600,7 +610,7 @@ async function turnOffBoth(): Promise<void> {
   offSettingsEpoch.value = settingsEpoch.value;
   offCredentials.value = lastCredentialsId.value;
   offReadback.value = {};
-  const turn = ++offTurn;
+  offTurn += 1;
   try {
     offResult.value = await autoTrading.setAutoTrading(false, "");
   } catch {
@@ -611,12 +621,6 @@ async function turnOffBoth(): Promise<void> {
   }
   if (!offFromPrevious.value && !stopping.value) resetFolders();
   void load();
-  for (const account of ["paper", "live"] as const) {
-    void autoTrading.loadAutoTrading(account).catch(() => null).then((reread) => {
-      if (turn !== offTurn || offFromPrevious.value || unmounted) return;
-      offReadback.value = { ...offReadback.value, [account]: reread?.state?.enabled ?? null };
-    });
-  }
 }
 
 function refresh(): void {

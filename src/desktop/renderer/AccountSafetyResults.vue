@@ -18,6 +18,7 @@ function result(account: TradingAccount): boolean | null {
     if (props.stop.accounts) return props.stop.accounts[account]?.stopped ?? null;
     return account === "paper" && props.stop.outcome === "stopped" ? true : null;
   }
+  if (!props.previous && props.reread && Object.hasOwn(props.reread, account)) return props.reread[account] ?? null;
   if (props.off?.accounts) return props.off.accounts[account]?.enabled ?? null;
   return account === "paper" && props.off?.outcome === "changed" ? props.off.state?.enabled ?? null : null;
 }
@@ -62,7 +63,6 @@ function needsFallback(account: TradingAccount): boolean {
             ({{ reach.accounts[account]?.[stop ? 'halt' : 'auto_trading'].code }})
           </template>
         </span>
-        <span v-if="!stop && !previous && reread && Object.hasOwn(reread, account)"> · 다시 읽은 상태 {{ reread[account] === true ? "켜짐" : reread[account] === false ? "꺼짐" : "모름" }}</span>
         <p v-if="needsFallback(account)" class="warning">
           <template v-if="stop">매매를 멈춰야 하면 텔레그램에서 <code>/halt</code>를 보내세요.</template>
           <template v-else>자동 투자를 꺼야 하면 텔레그램에서 <code>{{ account === "live" ? "/auto off 실전" : "/auto off" }}</code>를 보내세요.</template>

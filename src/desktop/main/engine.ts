@@ -673,10 +673,11 @@ export function createEngineSource(
         const statusValue = body.status === "different" ? "different"
           : body.status === "same" && body.reason === null && Array.isArray(body.findings) && body.findings.length === 0
             ? "same" : "unknown";
-        return {
-          status: statusValue,
-          accounts: accountOutcomes(body, (row) => ({ halt: fileReach(row.halt), auto_trading: fileReach(row.auto_trading) })) ?? {},
-        };
+        const accounts = accountOutcomes(body, (row) => ({ halt: fileReach(row.halt), auto_trading: fileReach(row.auto_trading) }));
+        if (accounts !== undefined) return { status: statusValue, accounts };
+        // 계좌별 칸이 없는 응답은 모의의 정지 파일만 확인한다. 실전 설정 누락은 모의의 근거가 아니다.
+        const paperStatus = body.reason === "live_not_given" ? "unknown" : statusValue;
+        return { status: statusValue, accounts: { paper: { halt: { status: paperStatus, code: null }, auto_trading: fileReach(null) } } };
       }
     } catch {
       // 확인 경로가 닿지 않아도 정지 요청의 결과는 따로 남는다.

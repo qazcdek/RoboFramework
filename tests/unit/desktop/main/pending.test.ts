@@ -183,6 +183,43 @@ describe("보내는 중 닫기", () => {
     expect(lines[2]).toContain("키는 바뀌지 않았다");
   });
 
+  it.each([true, null, false] as const)("전체 끄기 중 닫고 실전이 %s로 답하면 같은 계좌의 정지 경고와 끄기 상태를 각각 알린다", async (liveEnabled) => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const auto = deferred<AutoTradingChange>();
+    const stop = deferred<StopResult>();
+    const source = trackMoneySources({
+      setAutoTrading: (_enabled: boolean, _reason: string) => auto.promise,
+      stopTrading: (_reason: string) => stop.promise,
+    }, tracker);
+    const off = source.setAutoTrading(false, "");
+    const halt = source.stopTrading("");
+    expect(window.tryClose()).toBe(false);
+    auto.resolve({
+      outcome: liveEnabled === null ? "unknown" : liveEnabled ? "refused" : "changed",
+      state: null, code: null, message: null,
+      accounts: { paper: { enabled: false, code: null }, live: { enabled: liveEnabled, code: null } },
+    });
+    stop.resolve({
+      ...STOPPED, outcome: "maybe", stopped: false,
+      accounts: { paper: { stopped: true, already_halted: true, code: null }, live: { stopped: null, already_halted: null, code: null } },
+    });
+    await Promise.all([off, halt]);
+    await vi.waitFor(() => expect(window.closes).toBe(1));
+    expect(warn).toHaveBeenCalledOnce();
+    const lines = String(warn.mock.calls[0][0]).split("\n");
+    expect(lines[0]).toContain("실전 계좌의 긴급 정지가 걸렸는지 확인하지 못했습니다");
+    if (liveEnabled === false) {
+      expect(lines).toHaveLength(1);
+    } else {
+      expect(lines[1]).toContain("모의 계좌의 자동 투자가 꺼져 있습니다");
+      expect(lines[2]).toContain(liveEnabled === true ? "실전 계좌의 자동 투자가 켜져 있습니다" : "실전 계좌의 자동 투자가 꺼졌는지 확인하지 못했습니다");
+      expect(lines[2]).toContain("/auto off 실전");
+    }
+  });
+
   it("키에 확실하지 않은 것과 확실한 실패가 섞이면 순서와 상관없이 확실하지 않은 것 하나다", async () => {
     for (const codes of [["timeout", "bad_value"], ["bad_value", "timeout"]]) {
       const tracker = createPendingTracker();

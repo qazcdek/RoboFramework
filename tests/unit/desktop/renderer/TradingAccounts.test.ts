@@ -30,11 +30,13 @@ function today(lock: string | null = "running") {
 
 type Override = (path: string, init?: RequestInit) => Response | Promise<Response> | undefined;
 
-function fixture(override?: Override) {
+function fixture(override?: Override, installed = false) {
+  const settings = { endpoint: "http://127.0.0.1:8731", tokenFile: "/fake/token" };
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const path = new URL(String(input)).pathname;
     const special = await override?.(path, init);
     if (special !== undefined) return special;
+    if (path === "/v1/health") return reply({ status: "ok", api_version: 1, engine_version: "test" });
     if (path === "/v1/accounts") return reply(directory);
     if (path === "/v1/accounts/live/today") return reply(today());
     const scope = /^\/v1\/accounts\/(paper|live)\//.exec(path)?.[1];
@@ -50,13 +52,26 @@ function fixture(override?: Override) {
   });
   const bridge = createEngineSource({ ROBOFRAMEWORK_ENGINE_TOKEN_FILE: "/fake/token" }, {
     fetch, readFile: async () => "sample", now: () => new Date(now),
+    ...(installed ? { installedSettings: () => settings } : {}),
   });
-  return { fetch, bridge };
+  return { fetch, bridge, settings };
 }
 
-async function mounted(override?: Override) {
-  const instance = fixture(override);
-  const wrapper = mount(App, { props: { bridge: instance.bridge, refreshMs: 0 } });
+async function mounted(override?: Override, installed = false) {
+  const instance = fixture(override, installed);
+  const { bridge, settings } = instance;
+  const wrapper = mount(App, { props: {
+    bridge, refreshMs: 0,
+    ...(installed ? { installed: {
+      status: async () => ({ endpoint: settings.endpoint, hasTokenFile: true, appVersion: "test", health: await bridge.loadInstalledHealth() }),
+      saveEndpoint: async () => true,
+      chooseTokenFile: async () => "saved" as const,
+      reconnect: async () => undefined,
+      folders: bridge.loadEngineFolders,
+      release: async () => ({ state: "disabled" as const }),
+      openRelease: async () => undefined,
+    } } : {}),
+  } });
   await flushPromises();
   return { ...instance, wrapper };
 }
@@ -298,6 +313,77 @@ describe("모의와 실전 계좌", () => {
     expect(results.get("[data-test=account-result-paper]").text()).toContain("꺼짐 확인");
     expect(results.get("[data-test=account-result-live]").text()).toContain("아직 켜짐");
     expect(results.get("[data-test=account-result-live]").text()).toContain("/auto off 실전");
+    wrapper.unmount();
+  });
+
+  it("두 계좌의 끄기 성공 응답 뒤 실전이 켜짐으로 읽히면 최신 상태와 실전 끄기 안내를 보인다", async () => {
+    const matched = { status: "same", code: null };
+    let liveEnabled: boolean | null = true;
+    const { wrapper } = await mounted((path, init) => {
+      if (path === "/v1/auto-trading" && init?.method === "PUT") return reply({
+        ...auto, accounts: { paper: { enabled: false, code: null }, live: { enabled: false, code: null } },
+      });
+      if (path === "/v1/accounts/live/auto-trading") return reply({ ...auto, account: "live", enabled: liveEnabled });
+      if (path === "/v1/engine-check") return reply({
+        status: "same", reason: null, findings: [],
+        accounts: { paper: { auto_trading: matched }, live: { auto_trading: matched } },
+      });
+      return undefined;
+    }, true);
+    await wrapper.get("[data-test=all-auto-off]").trigger("click");
+    await wrapper.get("[data-test=confirm-all-off]").trigger("click");
+    await flushPromises();
+    const result = wrapper.get("[data-test=account-off-results]");
+    const paper = result.get("[data-test=account-result-paper]");
+    const live = result.get("[data-test=account-result-live]");
+    expect(live.get("strong").text()).toBe("실전 · 아직 켜짐");
+    expect(live.text()).toContain("/auto off 실전");
+    expect(paper.get("strong").text()).toBe("모의 · 꺼짐 확인");
+    expect(paper.text()).not.toContain("/auto off");
+    liveEnabled = null;
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(live.get("strong").text()).toBe("실전 · 자동 투자 상태 모름");
+    expect(live.text()).toContain("/auto off 실전");
+    liveEnabled = false;
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(live.get("strong").text()).toBe("실전 · 꺼짐 확인");
+    expect(live.text()).not.toContain("/auto off");
+    wrapper.unmount();
+  });
+
+  it.each([
+    { status: "same", reason: null, paper: "매매 서비스와 같은 파일", fallback: false },
+    { status: "different", reason: "trading_mount_differs", paper: "매매 서비스와 다른 파일", fallback: true },
+    { status: "unknown", reason: "timeout", paper: "매매 서비스와 같은 파일인지 확인 못함", fallback: true },
+    { status: "different", reason: "live_not_given", paper: "매매 서비스와 같은 파일인지 확인 못함", fallback: true },
+  ])("실전 미설정에서 모의 정지 파일 확인이 $status 이면 모의에만 맞는 글을 표시한다", async ({ status, reason, paper, fallback }) => {
+    const { wrapper } = await mounted((path) => {
+      if (path === "/v1/accounts") return reply({
+        accounts: [directory.accounts[0], { account: "live", setup: "not_given", missing: [] }],
+      });
+      if (path === "/v1/safety/stop") return reply({ stopped: true, already_halted: true });
+      if (path === "/v1/accounts/paper/safety") return reply({
+        ...sampleDashboard().safety, account: "paper", halted: true,
+      });
+      if (path === "/v1/engine-check") return reply({
+        status, reason, findings: reason === null ? [] : [{ code: reason, reach: status === "different" ? "no" : "unknown" }],
+        checked_at: "2027-03-05T00:00:02Z",
+      });
+      return undefined;
+    }, true);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    const result = wrapper.get("[data-test=account-stop-results]");
+    const paperResult = result.get("[data-test=account-result-paper]");
+    expect(paperResult.get("span").text()).toContain(paper);
+    if (status === "same") expect(paperResult.get("span").text()).not.toContain("확인 못함");
+    expect(paperResult.find("code").exists()).toBe(fallback);
+    const liveResult = result.get("[data-test=account-result-live]");
+    expect(liveResult.text()).toContain("같은 파일인지 확인 못함");
+    expect(liveResult.text()).toContain("/halt");
     wrapper.unmount();
   });
 });
