@@ -205,6 +205,7 @@ def test_unknown_answers_are_written_nowhere(tmp_path: Path, name: str, feedback
 
 def test_a_request_must_come_from_its_own_folder(tmp_path: Path) -> None:
     """모의의 보낼 함에 든 실전 이름, 실전의 보낼 함에 든 모의 이름은 보내지 않고, 눌러도 답이 남지 않는다.
+    실전의 아침 목록(`order_list`)은 `[실전매매]` 머리말로 보내고 보낸 표시를 실전 폴더에만 적는다.
 
     @doc: knowledge/semantic/design/Deploy.md#149-실전의-창구켤-때만
     """
@@ -213,8 +214,10 @@ def test_a_request_must_come_from_its_own_folder(tmp_path: Path) -> None:
     world.live.post_confirmation(PAPER_ID, "[모의매매] 승인할까요?", expires_at=OPEN)
     world.live.post_order_list(f"list-{DAY}", ["목록"], expires_at=OPEN)
     world.loop.step()
-    assert world.sent() == []
-    assert len(list(tmp_path.glob("telegram/failed/*"))) == 1 and len(list(tmp_path.glob("live-telegram/failed/*"))) == 2
+    assert len(world.sent()) == 1
+    assert "실전매매" in world.sent()[0]["text"] and "목록" in world.sent()[0]["text"]
+    assert world.live.list_sent(f"list-{DAY}") and not world.paper.list_sent(f"list-{DAY}")
+    assert len(list(tmp_path.glob("telegram/failed/*"))) == 1 and len(list(tmp_path.glob("live-telegram/failed/*"))) == 1
     world.press(f"a:{LIVE_ID}")
     assert not list(tmp_path.glob("*/answers/*"))
 

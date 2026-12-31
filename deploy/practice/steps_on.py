@@ -131,18 +131,17 @@ def _approved_days(play: Play) -> dict[str, bool]:
 
 
 def _run_without_answer(play: Play) -> dict[str, bool]:
-    """묶음 넷째 거래일의 `run` 허가에서 서비스가 묻는지와 엔진이 답 없이 주문하는지 본다."""
+    """묶음 넷째 거래일의 `run` 허가에서 서비스가 묻지 않고 아침 목록 뒤 자동으로 주문하는지 본다."""
     day = play.days[-1]
     play.permit(PermitLevel.RUN)
     service_asked = play.morning(day)
     before = _order_count(play)
-    play.clock(day, time(9, 1))
-    done = play.order_now(day)
+    play.ordered(day)
     after = _order_count(play)
     play.notes.append(
-        f"day={day} service_asked={service_asked} order_now_rc={done.returncode} orders_added={after - before}"
+        f"day={day} service_asked={service_asked} status={play.status(is_trial=False)} orders_added={after - before}"
     )
-    return {"not_asked": (not service_asked) and done.returncode == 0 and after > before}
+    return {"not_asked": (not service_asked) and play.status(is_trial=False) == "done" and after > before}
 
 
 def _run_changed_bundle(play: Play) -> dict[str, bool]:

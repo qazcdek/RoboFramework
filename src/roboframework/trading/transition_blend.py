@@ -7,14 +7,19 @@
 """
 
 from dataclasses import dataclass
-from datetime import date
-from decimal import ROUND_DOWN, Decimal
+from datetime import date, datetime, time
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from typing import Any
+from zoneinfo import ZoneInfo
 
-from roboframework.market import Currency, Instrument, require_decimal
+from roboframework.market import AssetClass, Currency, Instrument, Market, require_decimal
 from roboframework.models import TargetWeights
 
 # 목표 JSON과 같은 소수점 아래 12자리 내림 단위.
 _WEIGHT_STEP = Decimal("0.000000000001")
+_TARGETS_FORMAT = "roboframework.daily-targets"
+_CLOSE_TIME = time(15, 30)
+_SEOUL = ZoneInfo("Asia/Seoul")
 # 1~3개월 전환기의 최대 길이(일).
 MAX_TRANSITION_DAYS = 93
 # 반반 분산 시 정수 주식 내림 왜곡이 커질 수 있다고 알리는 기준 총자산(원).
@@ -146,3 +151,99 @@ def blend_weights(
     if residual > 0 or not cash:
         cash[cash_currency] = residual
     return TargetWeights(as_of=old.as_of, weights=weights, cash=cash)
+
+
+def _doc_weights(document: dict[str, Any], label: str) -> tuple[str | None, date, date, TargetWeights]:
+    if document.get("format") != _TARGETS_FORMAT or type(document.get("format_version")) is not int or document["format_version"] != 1:
+        raise ValueError(f"{label} target must be {_TARGETS_FORMAT} version 1")
+    account = document.get("account")
+    if account is not None and account not in ("paper", "live"):
+        raise ValueError(f"{label} account must be paper or live, got {account!r}")
+    day = date.fromisoformat(str(document["day"]))
+    close_day = date.fromisoformat(str(document["close_day"]))
+    target = document.get("target")
+    if not isinstance(target, dict) or not isinstance(target.get("weights"), list) or "cash" not in target:
+        raise ValueError(f"{label} target must contain weights list and cash")
+    weights: dict[Instrument, Decimal] = {}
+    for row in target["weights"]:
+        if not isinstance(row, dict):
+            raise ValueError(f"{label} weight row must be an object")
+        if row.get("market") != Market.KR.value:
+            raise ValueError(f"{label} only supports market KR, got {row.get('market')!r}")
+        instrument = Instrument(
+            market=Market.KR,
+            symbol=str(row["symbol"]),
+            asset_class=AssetClass(str(row["asset_class"])),
+        )
+        raw_weight = row.get("weight")
+        if not isinstance(raw_weight, str):
+            raise ValueError(f"{label} weight for {instrument.symbol} must be a string")
+        try:
+            weight = Decimal(raw_weight)
+        except InvalidOperation:
+            raise ValueError(f"{label} invalid weight for {instrument.symbol}: {raw_weight!r}") from None
+        if instrument in weights:
+            raise ValueError(f"{label} duplicate symbol {instrument.symbol}")
+        weights[instrument] = weight
+    raw_cash = target["cash"]
+    if not isinstance(raw_cash, str):
+        raise ValueError(f"{label} cash must be a string")
+    try:
+        cash = Decimal(raw_cash)
+    except InvalidOperation:
+        raise ValueError(f"{label} invalid cash: {raw_cash!r}") from None
+    as_of = datetime.combine(close_day, _CLOSE_TIME, tzinfo=_SEOUL)
+    return account, day, close_day, TargetWeights(as_of=as_of, weights=weights, cash={Currency.KRW: cash})
+
+
+def blend_target_documents(
+    old_doc: dict[str, Any],
+    new_doc: dict[str, Any],
+    *,
+    window: TransitionWindow,
+    old_sha256: str | None = None,
+    new_sha256: str | None = None,
+) -> dict[str, Any]:
+    """두 `roboframework.daily-targets`(v1) 문서를 전환기 비율로 합산한 목표 문서를 돌려준다.
+
+    기간 밖의 날짜, 다른 계좌, 다른 기준일이면 `ValueError`를 낸다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#77-전환기-반반5050-비중-합산
+    """
+    old_account, old_day, old_close, old_tw = _doc_weights(old_doc, "old")
+    new_account, new_day, new_close, new_tw = _doc_weights(new_doc, "new")
+    if old_account != new_account:
+        raise ValueError(f"account mismatch: {old_account!r} != {new_account!r}")
+    if old_day != new_day or old_close != new_close:
+        raise ValueError(f"day/close_day mismatch: ({old_day}, {old_close}) != ({new_day}, {new_close})")
+    if not window.is_active(old_day):
+        raise ValueError(f"target day {old_day} is outside transition window {window.start_day}..{window.until_day}")
+    blended = blend_weights(old_tw, new_tw, new_share=window.new_share)
+    rows = [
+        {
+            "market": instrument.market.value,
+            "asset_class": instrument.asset_class.value,
+            "symbol": instrument.symbol,
+            "weight": f"{weight:.12f}",
+        }
+        for instrument, weight in sorted(blended.weights.items(), key=lambda item: (item[0].market.value, item[0].symbol))
+    ]
+    cash = blended.cash.get(Currency.KRW, Decimal(0))
+    document: dict[str, Any] = {
+        "format": _TARGETS_FORMAT,
+        "format_version": 1,
+        "day": old_day.isoformat(),
+        "close_day": old_close.isoformat(),
+        "target": {"weights": rows, "cash": f"{cash:.12f}"},
+        "transition": {
+            "start_day": window.start_day.isoformat(),
+            "until_day": window.until_day.isoformat(),
+            "new_share": str(window.new_share),
+            "old_share": str(window.old_share),
+            "old_file_sha256": old_sha256,
+            "new_file_sha256": new_sha256,
+        },
+    }
+    if old_account is not None:
+        document["account"] = old_account
+    return document

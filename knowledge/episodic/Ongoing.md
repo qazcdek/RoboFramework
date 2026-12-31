@@ -685,6 +685,12 @@
   - 통과(6건): `approved_days`(1일차 5건·2일차 0건, 엔진 집계 `1 ['2027-03-02']`), `run_changed_bundle`(3거래일 모두 질문·주문 0건), `look_fails_after_run`(`after={"call":"order","count":1}`로 주문 뒤 잔고 조회 실패 재현, `lock: "done"`, `"the account after the orders is unknown"`), `killed_before_second`(첫 주문 지연 중 컨테이너 강제 종료, `order_cash=1`, `lock: "running"`, 재시작 뒤 `already_ran`·재주문 0건·미완료 회차 확인), `halt_during_run`(첫 주문 지연 중 `09:02` `/halt`, `order_cash=1`, `status: "halted"`, 나머지 거절), `full_disk_during`(2MB `tmpfs` + `orders` 오버레이, 실제 `ENOSPC`·잠금·재실행 거절).
   - 엔진 안전 확인·서비스 연동 대기(2건): `run_without_answer`(4거래일차 `run` 허가에서 `order_now`는 답 없이 5건 주문 성공; 다만 매매 서비스 `trading.py:893`이 `Deploy.md` 13.15대로 실전에서 매일 승인 질문을 보내 `not_asked: false`), `run_ended`(요청 0건·주문 0건·`lock: None`; 다만 서비스가 허가 파일을 읽기 전 단계라 만료 안내 대신 `"기한까지 답이 없어서…"`로 알려 `reason_told: false`).
   - 운영 컨테이너 5개 ID 불변, 잔여 연습 컨테이너/네트워크/`/var/tmp/rf-rb-*` 없음, 단위 시험 `test_practice_box.py`+`test_practice.py` 141건 통과.
+- 2026-12-31: 실전 매매 서비스의 허가·장부 연동(`live_permit_decision`, `trading_live.py`/`trading.py`)과 전환기 반반 합산 CLI(`blend-targets`, `transition_blend.py`/`cli.py`), 실전 아침 목록(`order_list`) 텔레그램 발송 버그 수정(`telegram_service.py` `_send_live`의 `KeyError`)을 구현하고 격리 이미지(`roboframework-collection:m7-roundb-permit`, 운영 미적용)로 바퀴 `나` 19개 전체를 확인했다.
+  - `run_without_answer`(`kind=order_list`, `approval_needed=False`, `status=done`, `orders=5`), `run_ended`(`reason_told=True`, `total_reqs=0`, 만료 안내), `run_changed_bundle`(`asked_three_days=True`, `3번째 거래일이에요` 안내) 통과.
+  - 터미널 전용 3개 줄 `docker exec -it` PTY 점검 통과: `rollback`(`rc=0`, `by=rollback`, `trial=1`, `pointer_match=True`, 요청 0건), `leave_at_night`(20:00 즉시 현금 전환, `FAKETIME` 환경 `live-check` 자동 허가 차단 확인, `SELL` 허가로 `order_list`+매도 2건 완료), `leave_by_day`(11:00 `leave.request.json` 생성·장중 묶음 유지, 18:15 `LeaveWatch` 자동 현금 전환, 다음 날 `SELL` 허가로 매도 2건 완료).
+  - 단위 시험: 안전 5개 폴더 3,953 passed, 신규 시험(`test_transition_blend.py`+`test_trading_permit.py`) 10 passed, 텔레그램 시험(`test_telegram_live.py`+`test_telegram_service.py`) 239 passed.
+  - `projinit.toml` `feedback.mode`를 `batch`로 전환하고, v1.2.1 Stop hook 전체 검사·공통 규칙 충돌·수동 `feedback draft` 미지원을 일반화해 `qazcdesnu/ProjInit#84`로 제출했다(E3281).
+- 포인터 확인: knowledge/semantic/design/EngineLive.md → src/roboframework/trading/cli.py: blend-targets CLI 서브커맨드를 7.7절 구현 범위에 연결함
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)

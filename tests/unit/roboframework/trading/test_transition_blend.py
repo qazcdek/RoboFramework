@@ -120,3 +120,87 @@ def test_transition_window_and_small_account_warning() -> None:
     assert small_account_warning(SMALL_ACCOUNT_WARNING_WON) is None
     with pytest.raises(ValueError, match="non-negative"):
         small_account_warning(Decimal(-1))
+
+
+def test_blend_target_documents_and_cli(tmp_path: object, capsys: pytest.CaptureFixture[str]) -> None:
+    """두 daily-targets(v1) 문서를 합산해 CLI로 저장하고, load_target_file로 그대로 읽힌다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#77-전환기-반반5050-비중-합산
+    """
+    import json
+    from pathlib import Path
+
+    from roboframework.trading.cli import main as trading_main
+    from roboframework.trading.prices import MarketView
+    from roboframework.trading.targets import load_target_file
+    from roboframework.trading.transition_blend import blend_target_documents
+
+    root = Path(str(tmp_path))
+    old_doc = {
+        "format": "roboframework.daily-targets",
+        "format_version": 1,
+        "account": "live",
+        "day": "2027-03-02",
+        "close_day": "2027-03-01",
+        "target": {
+            "weights": [
+                {"market": "KR", "asset_class": "stock", "symbol": "000001", "weight": "0.600000000000"},
+                {"market": "KR", "asset_class": "stock", "symbol": "000002", "weight": "0.400000000000"},
+            ],
+            "cash": "0.000000000000",
+        },
+    }
+    new_doc = {
+        **old_doc,
+        "target": {
+            "weights": [
+                {"market": "KR", "asset_class": "stock", "symbol": "000002", "weight": "0.500000000000"},
+                {"market": "KR", "asset_class": "stock", "symbol": "000003", "weight": "0.300000000000"},
+            ],
+            "cash": "0.200000000000",
+        },
+    }
+    window = TransitionWindow(start_day=date(2027, 3, 1), until_day=date(2027, 5, 30))
+    blended = blend_target_documents(old_doc, new_doc, window=window)
+    assert blended["account"] == "live"
+    assert blended["target"]["cash"] == "0.100000000000"
+    assert blended["transition"]["new_share"] == "0.5"
+
+    with pytest.raises(ValueError, match="outside transition window"):
+        blend_target_documents(
+            old_doc,
+            new_doc,
+            window=TransitionWindow(start_day=date(2027, 4, 1), until_day=date(2027, 5, 1)),
+        )
+    with pytest.raises(ValueError, match="account mismatch"):
+        blend_target_documents(old_doc, {**new_doc, "account": "paper"}, window=window)
+
+    old_path, new_path, out_path = root / "old.json", root / "new.json", root / "blended.json"
+    old_path.write_text(json.dumps(old_doc), encoding="utf-8")
+    new_path.write_text(json.dumps(new_doc), encoding="utf-8")
+    code = trading_main(
+        [
+            "blend-targets",
+            "--old", str(old_path),
+            "--new", str(new_path),
+            "--output", str(out_path),
+            "--start-day", "2027-03-01",
+            "--until-day", "2027-05-30",
+            "--account-value", "5000000",
+        ]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "warning:" in captured.err
+    assert "blended targets:" in captured.out
+    market = MarketView(
+        last_day=date(2027, 3, 1),
+        instruments={"000001": A, "000002": B, "000003": C},
+        prices={A: Decimal(10_000), B: Decimal(10_000), C: Decimal(10_000)},
+    )
+    loaded = load_target_file(out_path, market, day=date(2027, 3, 2))
+    assert loaded.account is not None and loaded.account.value == "live"
+    assert loaded.target.weights[A] == Decimal("0.300000000000")
+    assert loaded.target.weights[B] == Decimal("0.450000000000")
+    assert loaded.target.weights[C] == Decimal("0.150000000000")
+    assert loaded.cash == Decimal("0.100000000000")

@@ -94,6 +94,8 @@ def main(
             raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
         if args.command == "live":
             return live_commands.run(args, env, now)
+        if args.command == "blend-targets":
+            return _blend_targets(args)
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
@@ -267,8 +269,77 @@ def _build_parser() -> argparse.ArgumentParser:
     auto = commands.add_parser("auto", help="turn the daily auto trading on or off, or show it")
     auto.add_argument("action", choices=("on", "off", "status"))
     auto.add_argument("--reason", help="why (up to 200 characters)")
+    blend = commands.add_parser("blend-targets", help="blend two daily-targets v1 files for a 1-3 month transition")
+    blend.add_argument("--old", required=True, type=Path, help="current model daily-targets JSON")
+    blend.add_argument("--new", required=True, type=Path, help="new model daily-targets JSON")
+    blend.add_argument("--output", required=True, type=Path, help="destination blended daily-targets JSON")
+    blend.add_argument("--start-day", required=True, help="transition start date YYYY-MM-DD")
+    blend.add_argument("--until-day", required=True, help="transition end date YYYY-MM-DD (at most 93 days)")
+    blend.add_argument("--new-share", default="0.5", help="share of the new model strictly between 0 and 1 (default: 0.5)")
+    blend.add_argument("--account-value", help="optional account value in won for small-account rounding warning")
     live_commands.add_parser(commands)
     return parser
+
+
+def _blend_targets(args: argparse.Namespace) -> int:
+    """전환기 두 목표 파일(`daily-targets` v1)을 비율 합산해 원자적으로 저장한다."""
+    import contextlib
+    import hashlib
+    import tempfile
+
+    from roboframework.trading.transition_blend import (
+        TransitionWindow,
+        blend_target_documents,
+        small_account_warning,
+    )
+
+    try:
+        window = TransitionWindow(
+            start_day=date.fromisoformat(args.start_day),
+            until_day=date.fromisoformat(args.until_day),
+            new_share=_amount(args.new_share, "--new-share"),
+        )
+        old_bytes = args.old.read_bytes()
+        new_bytes = args.new.read_bytes()
+        old_doc = json.loads(old_bytes.decode("utf-8"))
+        new_doc = json.loads(new_bytes.decode("utf-8"))
+        blended = blend_target_documents(
+            old_doc,
+            new_doc,
+            window=window,
+            old_sha256=hashlib.sha256(old_bytes).hexdigest(),
+            new_sha256=hashlib.sha256(new_bytes).hexdigest(),
+        )
+        warning = (
+            small_account_warning(_amount(args.account_value, "--account-value"))
+            if args.account_value is not None
+            else None
+        )
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as error:
+        print(f"stopped: cannot blend targets: {error}", file=sys.stderr)
+        return EXIT_STOPPED
+    output: Path = args.output
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    text = json.dumps(blended, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=output.parent, prefix=".blend-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, output)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+    if warning is not None:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(
+        f"blended targets: day={blended['day']} stocks={len(blended['target']['weights'])} "
+        f"cash={blended['target']['cash']} new_share={window.new_share} output={output}"
+    )
+    return EXIT_OK
 
 
 def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime, account: AccountMode) -> int:

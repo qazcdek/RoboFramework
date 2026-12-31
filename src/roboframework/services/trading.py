@@ -605,6 +605,7 @@ class TradingLoop:
         self._settings = settings
         self._run_module = run_module
         self._stop = stop
+        self._environ = os.environ if environ is None else environ
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._calendar = MarketCalendar(settings.holidays_file)
         self._days = TradingDays(settings.trading_dir, settings.account)
@@ -886,11 +887,13 @@ class TradingLoop:
             result = {"status": "failed", "detail": f"목표 파일이 {problem}"}
         if result["status"] == "done" and digest is not None:
             approved = self._days.approved_before(day)
+            approval_needed = approved < settings.approval_days
+            if self._is_live:
+                approval_needed = self._live_permit(day).approval_needed
             state = replace(
                 state,
                 targets={"status": "done", "path": str(path), "copy": str(copy), "at": now, "sha256": digest},
-                # 실전은 날마다 묻는다(13.15).
-                approval_needed=self._is_live or approved < settings.approval_days,
+                approval_needed=approval_needed,
             )
             self._days.write(state)
             _LOG.info("targets of %s are %s", day, path)
@@ -911,6 +914,8 @@ class TradingLoop:
 
     def _confirm(self, state: TradingDayState) -> TradingDayState:
         day = state.day
+        if self._is_live and (refusal := self._live_permit(day).refusal) is not None:
+            return self._end_live_permit_refused(state, refusal)
         expires_at = self._expires_at
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
@@ -964,7 +969,10 @@ class TradingLoop:
             if self._is_live:
                 from roboframework.services.trading_live import approval_text
 
-                summary, cash_notice = _approval_summary(preview, lambda shown: approval_text(shown, names, day, expires_at))
+                changed_day = self._live_permit(day).changed_day
+                summary, cash_notice = _approval_summary(
+                    preview, lambda shown: approval_text(shown, names, day, expires_at, changed_day=changed_day)
+                )
             else:
                 tail = self._feedback.tail(state) if self._feedback is not None else ()
                 summary, cash_notice = _approval_summary(
@@ -1060,6 +1068,8 @@ class TradingLoop:
 
         시험 회차를 불렀는지도 돌려준다. 부른 tick에서는 주문하지 않는다.
         """
+        if self._is_live and (refusal := self._live_permit(state.day).refusal) is not None:
+            return self._end_live_permit_refused(state, refusal), False
         expires_at = self._expires_at
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE})
@@ -1405,6 +1415,9 @@ class TradingLoop:
                 "확인한 뒤 내일부터 이어 간다."
             )
             self._days.write(replace(state, order={"status": "skipped", "detail": FEEDBACK_SWITCHED_OFF}))
+            return
+        if self._is_live and not _order_started(state) and (refusal := self._live_permit(day).refusal) is not None:
+            self._end_live_permit_refused(state, refusal)
             return
         if state.needs_approval and state.approval is None:
             state = replace(state, approval=self._approval(state))
@@ -2156,6 +2169,17 @@ class TradingLoop:
 
             return LIVE_HEAD
         return account_tag(self._settings.trading_dir)
+
+    def _live_permit(self, day: date) -> Any:
+        from roboframework.services.trading_live import live_permit_decision
+
+        return live_permit_decision(self._environ, self._now(), day, self._calendar)
+
+    def _end_live_permit_refused(self, state: TradingDayState, refusal: str) -> TradingDayState:
+        from roboframework.services.trading_live import LIVE_HEAD, LIVE_PERMIT_REFUSED
+
+        ended = replace(state, order={"status": "skipped", "detail": LIVE_PERMIT_REFUSED})
+        return self._end_day(ended, self._with_lock(f"{LIVE_HEAD} {state.day} {refusal}"))
 
     def _live_text(self, text: str) -> str:
         """실전 서비스의 글은 모두 실전의 글머리로 시작한다(13.15)."""

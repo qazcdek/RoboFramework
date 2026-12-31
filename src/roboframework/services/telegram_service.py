@@ -1364,10 +1364,13 @@ class BotLoop:
         )
 
     def _send_live(self, item: OutboxItem, content: Mapping[str, Any], tries: _Tries, started: float, timeout: float) -> object:
-        """실전의 보낼 함의 것 하나. 글과 확인 요청만 받고, 글머리와 버튼을 실전의 것으로 한다(14.9)."""
+        """실전의 보낼 함의 것 하나. 글, 아침 목록, 확인 요청을 받고 글머리와 버튼을 실전의 것으로 한다(14.9)."""
         from roboframework.notify.live import LIVE_BUTTONS, LIVE_HEAD, AccountMode, account_of_request
 
         assert self._live is not None
+        if content["kind"] == "order_list":
+            self._send_order_list(content, tries, started, timeout, folder=self._live.folder, head=LIVE_HEAD)
+            return None
         text = content["text"]
         if not isinstance(text, str) or not text.strip():
             raise ValueError("malformed text")
@@ -1426,23 +1429,36 @@ class BotLoop:
                 self._bot.send_text(piece, quick=True, timeout_seconds=timeout)
             tries.pieces_done += 1
 
-    def _send_order_list(self, content: Mapping[str, object], tries: _Tries, started: float, timeout: float) -> None:
+    def _send_order_list(
+        self,
+        content: Mapping[str, object],
+        tries: _Tries,
+        started: float,
+        timeout: float,
+        *,
+        folder: TelegramFolder | None = None,
+        head: str | None = None,
+    ) -> None:
         """아침 목록을 버튼 없이 차례로 보내고, 다 보내면 보낸 표시를 쓴다(13.5.2). 만료가 지났으면 보내지 않는다."""
+        target_folder = self._folder if folder is None else folder
         request_id, texts = content["request_id"], content["texts"]
         if not isinstance(request_id, str) or not isinstance(texts, list) or not texts:
             raise ValueError("malformed order list")
         if not all(isinstance(text, str) and text.strip() for text in texts):
             raise ValueError("malformed order list")
-        if self._folder.list_sent(request_id):
+        if target_folder.list_sent(request_id):
             # 이미 보냈다(표시를 쓴 뒤 지우기 전에 꺼졌거나 같은 목록을 다시 둠). 두 번 보내지 않는다(14.3).
             _LOG.info("the morning order list %s was sent already; not sent again", request_id)
             return
         expires_at = require_aware(datetime.fromisoformat(str(content["expires_at"])), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the order list expired before it was sent")
-        self._send_pieces(_pieces(texts), tries, started, timeout)
+        pieces = _pieces(texts)
+        if head is not None:
+            pieces = [piece if piece.startswith(head) else f"{head} {piece}" for piece in pieces]
+        self._send_pieces(pieces, tries, started, timeout)
         try:
-            self._folder.write_list_sent(request_id, sent_at=require_aware(self._clock(), "clock()"))
+            target_folder.write_list_sent(request_id, sent_at=require_aware(self._clock(), "clock()"))
         except OSError as error:
             # 표시가 없으면 매매 서비스는 그래도 주문하고 결과 알림에 적는다. 다시 보내지는 않는다.
             _LOG.error("sent %s but cannot mark it sent: %s", request_id, type(error).__name__)

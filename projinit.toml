@@ -72,3 +72,6 @@ slot = "worker-2"
 
 [template]
 repository = "git@github.com:qazcdek/RoboFramework.git"
+
+[feedback]
+mode = "batch"

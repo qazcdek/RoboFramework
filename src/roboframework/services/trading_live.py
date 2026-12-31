@@ -8,6 +8,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,18 +19,19 @@ from roboframework.marketdata.files import write_private_file
 from roboframework.notify.live import LIVE_HEAD, LiveOrder, _one_line, live_approval, live_not_approved
 from roboframework.risk.limits import DEFAULT_HALT_FILE_NAME, RiskSettingsError, load_settings
 from roboframework.services.halt_place import is_outside
+from roboframework.services.market_days import MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import OrderPreview
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.journal import JournalError, OrderJournal
-from roboframework.trading.live_guard import ASK_DAYS_AFTER_CHANGE, live_request_id
+from roboframework.trading.live_guard import ASK_DAYS_AFTER_CHANGE, NO_PERMIT, LivePermitError, PermitLevel, live_request_id
 
 if TYPE_CHECKING:
     from roboframework.services.trading import TradingServiceSettings
 
 __all__ = [
-    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "LeaveUnknown", "LeaveWatch",
-    "approval_text", "clean_line", "live_not_approved",
+    "ALREADY_RAN_TEXT", "AUTO_OFF_LIVE_TEXT", "LIVE_HEAD", "LIVE_PERMIT_REFUSED", "LeaveUnknown", "LeaveWatch",
+    "LivePermitDecision", "approval_text", "clean_line", "live_not_approved", "live_permit_decision",
     "live_problems", "live_request_id", "lock_refusal", "locked_listing", "locked_notice", "locked_preview_text",
     "locked_text", "service_problems", "trouble_text", "write_request",
 ]  # fmt: skip
@@ -37,6 +39,7 @@ __all__ = [
 _LOG = logging.getLogger(LOGGER_NAME)
 
 LIVE_HALT_DIR_ENV = "ROBOFRAMEWORK_LIVE_HALT_DIR"
+LIVE_PERMIT_REFUSED = "live_permit_refused"
 AUTO_OFF_LIVE_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 실전은 컴퓨터의 명령으로만 켠다."
 
 # 스스로 잠긴 뒤의 회차가 `live_refused`로 끝날 때 메시지의 앞(trading/live_stop.py의 글).
@@ -470,6 +473,73 @@ def approval_text(
     cash = getattr(preview, "cash_warning", None)
     warnings = (cash,) if cash is not None else ()
     return live_approval(day, expires_at, orders, changed_day=shown, warnings=warnings)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LivePermitDecision:
+    """실전 서비스가 오늘 허가와 장부를 보고 정한 승인 필요 여부와 거절 까닭.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+
+    approval_needed: bool
+    refusal: str | None = None
+    changed_day: int | None = None
+
+
+def live_permit_decision(
+    environ: Mapping[str, str], now: datetime, day: date, calendar: MarketCalendar
+) -> LivePermitDecision:
+    """허가 파일과 실전 장부의 지금 묶음 첫날로 승인 필요 여부와 거절 까닭을 정한다.
+
+    `ROBOFRAMEWORK_LIVE_PERMIT_DIR`가 비어 있으면(허가 폴더 없는 시험) 매일 묻는 안전 기본값만 돌려준다.
+    `run`은 바뀐 뒤 세 거래일까지 묻고 넷째 거래일부터 묻지 않는다. `sell`은 묻지 않는다.
+    알 수 없으면 묻는 쪽으로 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1315-실전-매매-서비스의-글과-답아직-뜨지-않음
+    """
+    from roboframework.trading.live_access import LEDGER_DIR_ENV
+    from roboframework.trading.live_ledger import LiveLedgerError, read_ledger
+    from roboframework.trading.live_permit import PERMIT_DIR_ENV, permit_folder, read_permit
+
+    if not environ.get(PERMIT_DIR_ENV, "").strip():
+        return LivePermitDecision(approval_needed=True)
+    try:
+        permit = read_permit(permit_folder(environ), now=now).permit
+    except LivePermitError as error:
+        return LivePermitDecision(approval_needed=True, refusal=f"{NO_PERMIT}. 까닭: {error}")
+    if day > permit.until:
+        return LivePermitDecision(
+            approval_needed=True,
+            refusal=f"실전 허가의 기간이 {permit.until}에 끝나 멈췄어요. 이어 가려면 컴퓨터의 터미널에서 `live permit`으로 다시 만드세요",
+        )
+    if day < permit.first:
+        return LivePermitDecision(
+            approval_needed=True,
+            refusal=f"실전 허가는 {permit.first}부터라 멈췄어요. 그날까지 기다리거나 `live permit`으로 다시 만드세요",
+        )
+    if permit.level is PermitLevel.SELL:
+        return LivePermitDecision(approval_needed=False)
+    if permit.level is not PermitLevel.RUN:
+        return LivePermitDecision(approval_needed=True)
+    ledger_dir = environ.get(LEDGER_DIR_ENV, "").strip()
+    if not ledger_dir:
+        return LivePermitDecision(approval_needed=True)
+    try:
+        current = read_ledger(Path(ledger_dir)).current
+        if current is None or current.first_day > day:
+            return LivePermitDecision(approval_needed=True)
+        count = 0
+        cursor = day
+        while cursor >= current.first_day:
+            if calendar.is_trading_day(cursor):
+                count += 1
+                if count > ASK_DAYS_AFTER_CHANGE:
+                    return LivePermitDecision(approval_needed=False)
+            cursor -= timedelta(days=1)
+        return LivePermitDecision(approval_needed=True, changed_day=count)
+    except (LiveLedgerError, MarketCalendarError, OSError, ValueError, RecursionError):
+        return LivePermitDecision(approval_needed=True)
 
 
 def write_request(
