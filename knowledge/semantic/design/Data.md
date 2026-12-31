@@ -20,6 +20,7 @@ src/roboframework/
 │   ├── tables.py          # 저장소가 함께 쓰는 Parquet 쓰기·읽기와 값 검사
 │   ├── minute_bars.py     # 1분봉 저장소
 │   ├── daily_bars.py      # 일봉 저장소(원주가, 수정주가)
+│   ├── fmp_daily.py       # 지정 미국 종목의 일봉 저장소
 │   ├── reference_data.py  # 증권그룹과 지수 종가 저장소
 │   ├── master_files.py    # 테마·업종 원본 저장소
 │   ├── etf_components.py  # ETF 구성 저장소
@@ -44,6 +45,7 @@ src/roboframework/
     ├── windows.py         # 창마다 다시 부르기(8.7)
     ├── minute_bars.py     # 1분봉 수집기
     ├── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
+    ├── fmp_daily.py       # 지정 미국 종목의 일봉 수집기
     ├── master_files.py    # 테마·업종 원본 수집기
     ├── realtime.py        # 실시간 세션 나눠 쓰기, 종목 고르기, 장중 수집기
     ├── disclosures.py     # DART 공시 목록 수집기
@@ -348,6 +350,15 @@ src/roboframework/
 - `write(market, diff) -> None`: 그날의 파일을 바꾼다. `read(market, day) -> RawDayDiff | None`: 없으면 `None`. 읽을 수 없으면 `StorageError`다.
 - 한쪽만 거래가 없던 종목은 `traded` 한 줄로 적고 가격과 거래량은 비교하지 않는다. 둘 다 거래가 있던 종목만 가격과 거래량을 비교한다.
 
+### 6.8 지정 미국 종목의 일봉
+
+[미국 일봉 연결](Connectors.md#69-fmp-미국-일봉)로 지정한 종목의 과거 가격을 시험 저장한다(M7-T1). 경로는 `marketdata/fmp_daily/US/` 아래이며 기존 원주가·수정주가 저장소와 분리한다. 거래량은 받은 값이고 상장주식수는 만들지 않는다. 종목과 가격 기준별로 받은 봉만 담으며, 빈 응답은 해당 목록이 비었다는 뜻이다. 응답이 없는 날의 휴장·거래 없음·공급원 누락을 여기서 나누지 않는다.
+
+- [FmpDailySeries](../../../src/roboframework/storage/fmp_daily.py#FmpDailySeries)는 미국 종목의 `instrument`와 두 일봉 튜플 `raw`, `split_adjusted`를 담는다. [FmpDailySnapshot](../../../src/roboframework/storage/fmp_daily.py#FmpDailySnapshot)은 양끝을 포함한 기간 `first_day`·`last_day`, 시간대가 있는 수집 시작 시각 `captured_at`, 종목별 `series`의 튜플이다. 종목은 고유하고 코드 순으로 정렬한다. 각 목록의 봉은 요청 종목과 기간에 속하며 뉴욕 현지 날짜가 증가해야 한다.
+- [FmpDailyStore](../../../src/roboframework/storage/fmp_daily.py#FmpDailyStore)`(data_dir).write(snapshot) -> Path`는 요청 기간과 정렬한 종목 코드 집합으로 정한 파일 하나에 두 가격 기준을 함께 쓴다. 파일에 버전, 공급원 `fmp`, 시장 `US`, 범위 `selected_symbols`, 날짜와 시각, 요청 종목과 유형을 적는다. 행에는 종목, 일봉 시작 시각, 가격 기준, OHLCV가 있다. OHLCV는 유한한 Decimal의 문자열로 써 기존 소수 네 자리 제한 없이 값을 보존한다. 쓰기 잠금으로 같은 경로의 동시 교체를 직렬화한다. 예전 수집 시각이나 같은 시각의 다른 자료는 `StorageError`로 거절한다. 같은 수집 시각과 같은 자료의 재시도는 파일을 다시 쓰지 않는다.
+- `FmpDailyStore.read(first_day, last_day, symbols) -> FmpDailySnapshot | None`은 정확히 같은 요청 범위를 읽는다. 파일을 한 번 열어 스키마, 범위와 행을 모두 같은 파일에서 읽는다. 파일이 없으면 `None`이다. 경로와 다른 범위, 모르는 형식, 틀린 종목·봉은 `StorageError`로 거절한다. 요청 순서는 파일 이름에 영향을 주지 않는다.
+- [collect_fmp_daily](../../../src/roboframework/collector/fmp_daily.py#collect_fmp_daily)`(source, store, symbols, first_day, last_day, *, at) -> Path`는 시간대가 있는 `at`을 기준으로 미국 현지 당일보다 앞선 기간만 요청한다. 공급원에서 종목 설명과 두 가격을 모으고 모두 응답하면 파일 한 개를 원자적으로 교체한다. 어느 요청이든 실패하면 앞 파일을 보존한다. 일부 종목·기간을 다루는 수동 연결이다. 공휴일·조기 폐장과 데이터 공개 시각을 반영한 자동 수집은 별도 단계다.
+
 ## 7. 증권그룹과 지수 종가
 
 백테스트가 주식만 고르고(리츠와 펀드를 빼고) KOSPI와 견주는 데 쓴다. [roboframework.storage.reference_data](../../../src/roboframework/storage/reference_data.py)에 있다. 값은 공급원에서 다시 받을 수 있다.
@@ -631,6 +642,7 @@ src/roboframework/
 | [test_minute_bars](../../../tests/unit/roboframework/storage/test_minute_bars.py) | 4.1~4.3절: 열과 타입, 쓰고 읽기, 종목별 바꾸기, 저장할 수 없는 봉, 깨진 파일 |
 | [test_collection_log](../../../tests/unit/roboframework/storage/test_collection_log.py) | 4.4절: 기록의 규칙, 쓰고 읽기, 깨진 기록 |
 | [test_minute_collector](../../../tests/unit/roboframework/collector/test_minute_collector.py) | 5절: 장이 끝난 날, 빠진 날, 실패와 빈 날의 구분, 멈춘 뒤 이어 받기 |
+| [test_fmp_daily](../../../tests/unit/roboframework/collector/test_fmp_daily.py) | [지정 미국 종목의 일봉](#68-지정-미국-종목의-일봉)의 날짜, 가격 기준·정밀도, 빈 응답, 두 가격 기준을 담은 파일의 교체와 기존 파일 보호. 가짜 HTTP만 쓴다. |
 | [test_daily_bars](../../../tests/unit/roboframework/storage/test_daily_bars.py) | 6절: 원주가의 날짜 바꾸기와 상장주식수, 수정주가의 종목 바꾸기와 하루 더하기, 여러 종목의 기간 읽기, 연도 경계, 멈춘 뒤의 상태와 되살리기, 임시 날의 표시와 지우기, 확정 날을 임시로 덮지 않기 |
 | [test_reference_data](../../../tests/unit/roboframework/storage/test_reference_data.py) | 7절: 증권그룹과 지수 종가의 쓰고 읽기, 일부만 바꾸기, 저장할 수 없는 값, 깨진 파일 |
 | [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 6.7, 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행, 임시와 확정의 차이 기록의 쓰고 읽기와 깨진 파일 |

@@ -9,14 +9,14 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from roboframework.broker import AccountMode
 from roboframework.risk.limits import RiskLimits
-from roboframework.market import Currency, Instrument
+from roboframework.market import Currency, Instrument, Market
 from roboframework.risk import RiskSettingsError, load_settings
 from roboframework.risk.emergency import halt_state, read_halt_note
 from roboframework.trading.journal import JOURNAL_FILE_NAME, JournalError, view_records
@@ -89,11 +89,17 @@ def _seoul_day(text: str) -> date:
 
 
 def account(
-    records: list[dict[str, Any]], data_dir: Path | None, now: datetime, names: Mapping[str, str] | None = None
+    records: list[dict[str, Any]],
+    data_dir: Path | None,
+    now: datetime,
+    names: Mapping[str, str] | None = None,
+    *,
+    us_paper_folder: Path | None = None,
 ) -> dict[str, Any]:
     """마지막 계좌 조회와 최근가로 센 계좌 상태(2.2).
 
     @doc: knowledge/semantic/design/EngineApi.md#22-get-v1account
+    @doc: knowledge/semantic/design/EngineApi.md#2311-경로
     """
     found = None
     run_of_found = None
@@ -119,7 +125,10 @@ def account(
         raise BrokenData(f"{JOURNAL_FILE_NAME} account check is broken: {type(error).__name__}") from None
     cash = sum((b.cash for b in snapshot.balances if b.currency is Currency.KRW), _ZERO)
     available = sum((b.available for b in snapshot.balances if b.currency is Currency.KRW), _ZERO)
-    positions = []
+    positions: list[dict[str, Any]] = []
+    domestic: list[dict[str, Any]] = []
+    if snapshot.mode is not AccountMode.PAPER:
+        us_paper_folder = None
     holdings: Decimal | None = _ZERO
     missing = []
     for position in sorted(snapshot.positions, key=lambda p: p.instrument.symbol):
@@ -135,20 +144,24 @@ def account(
             rate = None if cost_basis == 0 else (profit / cost_basis).quantize(Decimal("0.0000001"))
         if instrument.currency is Currency.KRW and holdings is not None:
             holdings = None if value is None else holdings + value
-        positions.append(
-            {
-                "symbol": instrument.symbol,
-                "name": (names or {}).get(instrument.symbol),
-                "asset_class": instrument.asset_class.value,
-                "quantity": plain(position.quantity),
-                "average_price": plain(position.average_price),
-                "price": plain(price),
-                "value": plain(value),
-                "profit": plain(profit),
-                "profit_rate": plain(rate),
-            }
-        )
-    return {
+        row = {
+            "symbol": instrument.symbol,
+            "name": (names or {}).get(instrument.symbol),
+            "asset_class": instrument.asset_class.value,
+            "quantity": plain(position.quantity),
+            "average_price": plain(position.average_price),
+            "price": plain(price),
+            "value": plain(value),
+            "profit": plain(profit),
+            "profit_rate": plain(rate),
+        }
+        positions.append(row)
+        if us_paper_folder is not None and instrument.market is Market.KR and instrument.currency is Currency.KRW:
+            domestic.append({
+                "market": "KR", "name": row["name"], "symbol": row["symbol"], "exchange": None,
+                "quantity": row["quantity"], "currency": "KRW", "value": row["value"],
+            })
+    response: dict[str, Any] = {
         "status": "ok",
         "as_of": snapshot.taken_at.isoformat(),
         "problem": None if not missing else f"no price for {', '.join(missing)}",
@@ -158,6 +171,52 @@ def account(
         "available_cash": plain(available),
         "holdings_value": plain(holdings),
         "prices_as_of": prices_as_of,
+        "positions": positions,
+    }
+    if us_paper_folder is not None:
+        market_snapshot = _market_snapshot(us_paper_folder, domestic, cash, holdings)
+        if market_snapshot is not None:
+            response["market_snapshot"] = market_snapshot
+    return response
+
+
+def _market_snapshot(
+    folder: Path, domestic: list[dict[str, Any]], cash: Decimal, holdings: Decimal | None
+) -> dict[str, Any] | None:
+    from roboframework.trading.paper_holdings import read_us_paper_holdings
+
+    positions = list(domestic)
+    us_as_of = usd_value = None
+    try:
+        saved = read_us_paper_holdings(folder)
+    except (OSError, TypeError, ValueError, ArithmeticError):
+        us_status = "broken"
+    else:
+        if saved is None:
+            return None
+        us_status = "ok"
+        us_as_of = saved.finished_at.isoformat()
+        values = []
+        for item in sorted(saved.positions, key=lambda p: (p.exchange, p.symbol)):
+            positions.append({
+                "market": "US", "name": item.name, "symbol": item.symbol,
+                "exchange": "NASDAQ" if item.exchange == "NASD" else item.exchange,
+                "quantity": plain(item.quantity), "currency": "USD", "value": plain(item.value_usd),
+            })
+            if item.value_usd is not None:
+                values.append(item.value_usd)
+        if len(values) == len(saved.positions):
+            # Keep the sum exact for the bounded whole and fractional input strings.
+            with localcontext(prec=132):
+                usd_value = plain(sum(values, _ZERO))
+    return {
+        "us_status": us_status,
+        "us_as_of": us_as_of,
+        "usd_krw_rate": None,
+        "balances": [
+            {"currency": "KRW", "cash": plain(cash), "holdings_value": plain(holdings)},
+            {"currency": "USD", "cash": None, "holdings_value": usd_value},
+        ],
         "positions": positions,
     }
 

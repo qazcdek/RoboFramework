@@ -957,7 +957,7 @@
 | 경로 | 답 | 앞의 것과 다른 점 |
 | --- | --- | --- |
 | `GET /v1/accounts` | 두 계좌의 목록(2.31.2) | 새것 |
-| `GET /v1/accounts/{account}/balance` | 2.2의 모양 | |
+| `GET /v1/accounts/{account}/balance` | 2.2의 모양 | 모의 계좌에 국내·미국 보유 조회를 더할 수 있다(아래). |
 | `GET /v1/accounts/{account}/targets/latest` | 2.3의 모양 | 실전은 목표 폴더가 아니라 실전 계좌 폴더의 사본(`service/targets`)이다. 주문에 쓰는 바로 그 파일이고, 매매 서비스가 목표를 받기 앞에는 앞 거래일의 것이다. `day`를 꼭 보인다 |
 | `GET /v1/accounts/{account}/orders`, `…/history` | 2.4, 2.5의 모양과 인자 | |
 | `GET /v1/accounts/{account}/safety` | 2.6의 모양 | 실전의 정지와 한도(2.31.3) |
@@ -966,8 +966,35 @@
 | `GET /v1/accounts/{account}/fill-compare/day`, `…/month` | 2.28의 모양과 인자 | |
 | `GET /v1/accounts/live/today` | 오늘의 물음, 스스로 잠근 것, 허가(2.31.4) | 새것. 모의에는 없다(404 `not_found`) |
 
-- `paper`의 답은 앞 주소의 답에 `"account": "paper"`를 더한 것이다. 같은 함수가 만들고 계좌의 자리만 다르게 받는다.
+- `paper`의 답은 앞 주소의 답에 `"account": "paper"`를 더한 것이다. 같은 함수가 만들고 계좌의 자리만 다르게 받는다. 모의 잔고의 선택 필드 `market_snapshot`은 이 경로에만 더한다.
 - **계좌마다 나누지 않는 것**: 2.1 health, 2.8~2.12 로그인(투자 이력은 모의만 올린다), 2.13~2.16 키, 2.17의 시도 목록과 상세, 2.21~2.25 Docker 정리, 2.26 에이전트(실전을 보지 않는다). 2.17의 `current`는 모의의 목표에서 읽은 것이고, 실전의 묶음은 2.17.1의 `now.live`로 본다.
+
+**모의 계좌의 국내·미국 보유(M7-T1).** 기존 `GET /v1/accounts/paper/balance`에 선택 필드 `market_snapshot`을 더한다. 이 절은 앱의 가짜 보유 화면 `97a4aae`에서 쓰는 응답 형식을 따른다. `market_snapshot`은 국내 계좌 기록을 정상적으로 읽었고 모의 계좌 폴더에 `us_paper_holdings.json`이 있을 때만 넣는다. 최상위 `as_of`, `positions`, 잔고와 손익은 기존 뜻을 유지한다. 앞 주소 `/v1/account`와 실전 잔고 경로는 기존 응답을 쓴다.
+
+```json
+{
+  "market_snapshot": {
+    "us_status": "ok",
+    "us_as_of": "2026-12-30T04:00:02+00:00",
+    "usd_krw_rate": null,
+    "balances": [
+      {"currency": "KRW", "cash": "9000000", "holdings_value": "710000"},
+      {"currency": "USD", "cash": null, "holdings_value": "246.75"}
+    ],
+    "positions": [
+      {"market": "KR", "name": "삼성전자", "symbol": "005930", "exchange": null, "quantity": "10", "currency": "KRW", "value": "710000"},
+      {"market": "US", "name": "애플", "symbol": "AAPL", "exchange": "NASDAQ", "quantity": "1.25", "currency": "USD", "value": "246.75"}
+    ]
+  }
+}
+```
+
+- `us_as_of`는 거래소 세 곳의 조회가 끝난 시각이다. 앱은 미국 보유 옆에 이 시각을 쓰고, 국내 보유는 최상위 `as_of`를 쓴다. 두 값 모두 조회 시각이다. 브로커가 제공한 평가 시각은 없다.
+- USD 예수금과 `usd_krw_rate`는 `null`이다. USD 보유 평가액은 모든 종목의 평가액이 있을 때만 더한다. 미국 보유가 비어 있는 정상 조회는 USD 보유 평가액 `"0"`으로 답한다. 값 미확인과 확인된 0을 구분한다. 원화 환산은 M7-T2에서 다룬다.
+- 저장본을 열거나 검증하지 못하면 `us_status: "broken"`, `us_as_of: null`, USD 평가액 `null`을 주고 국내 보유를 유지한다. 저장본이 없으면 `market_snapshot`을 생략한다. 계좌 조회는 저장 뒤에 놓인 파일만 읽는다.
+- 저장본 v1은 `version: 1`, `account: "paper"`, UTC 조회 `started_at`·`finished_at`, `positions`를 담는다. 종목 행은 `symbol`, `name`, `exchange`(`NASD`·`NYSE`·`AMEX`), 양수 십진 문자열 `quantity`, 십진 문자열이거나 `null`인 `value_usd`다. 조회가 끝난 전체 목록만 한 파일로 전달한다. 파일을 1 MiB 이하로 제한하고 심볼릭 링크, 중복 키, 중복 거래소·티커, 틀린 값이나 실전 표시를 거절한다. 모의 폴더의 파일명은 고정이다.
+- 갱신은 운영자가 `python -m roboframework.trading paper-us-holdings`로 요청한다. 거래소 세 곳과 모든 페이지가 검증된 뒤 [publish_us_paper_holdings](../../../src/roboframework/trading/paper_holdings.py#publish_us_paper_holdings)가 같은 모의 폴더의 저장본을 권한 600으로 원자적으로 교체한다. 실패하면 마지막 성공본과 그 조회 시각을 보존한다. 한 폴더에서는 갱신을 하나씩 수행하며, 더 오래된 조회 완료 시각으로 새 자료를 덮지 않는다. 자동 갱신은 별도 단계다.
+- [read_us_paper_holdings](../../../src/roboframework/trading/paper_holdings.py#read_us_paper_holdings)가 저장본을 확인한다. [account](../../../src/roboframework/api/reading.py#account)는 국내 보유와 확인한 달러 자료를 통화별로 응답한다. 가격이나 잔고를 읽기 위해 증권사에 접근하지 않는다. [미국 모의 보유 응답 시험](../../../tests/unit/roboframework/api/test_us_market_holdings.py)은 기존 국내·실전 응답, 보유 0건, 평가액 누락, 저장본 오류, 가짜 증권사 조회부터 앱 응답까지의 갱신을 확인한다. [갱신 저장 시험](../../../tests/unit/roboframework/trading/test_us_paper_holdings.py)은 저장 실패와 오래된 조회, 동시 실행, 권한을 다룬다.
 
 #### 2.31.2 계좌의 목록
 
