@@ -453,7 +453,7 @@ def run(box: Box, name: str, image: str, *, environ: Mapping[str, str]) -> int:
         if not marker.exists():
             # 앞 줄의 끝에 적은 번호를 옮기지 않고 장부를 다시 읽는다. 사람이 친 명령의 요청도 이 줄의 것이다.
             _write(marker, str(len(_lines(requests))))
-        play = Play(box, record, [date.fromisoformat(day) for day in days], found, expected_release, environ, round_=round_)
+        play = Play(box, record, [date.fromisoformat(day) for day in days], found, release, environ, round_=round_)
         turn, checks = None, {}
         begun = monotonic()
         try:

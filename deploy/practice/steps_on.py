@@ -39,13 +39,20 @@ def _buy_fault(do: str, **more: Any) -> Callable[[Sequence[date]], Faults]:
     return _faults(kis=lambda day: [_broker(day, do, "buy", **more)])
 
 
+def _order_count(play: Play) -> int:
+    return sum(
+        "order-cash" in str(item.get("path", ""))
+        for item in _lines(play.record / "requests.jsonl")
+    )
+
+
 def _check_next_day_no_order(play: Play) -> bool:
     if len(play.days) < 2:
         return False
-    before = len(_lines(play.record / "kis-ledger.jsonl"))
+    before = _order_count(play)
     play.permit(PermitLevel.ASK)
     _run_day(play)
-    after = len(_lines(play.record / "kis-ledger.jsonl"))
+    after = _order_count(play)
     return after == before and play.lock() is not None
 
 
@@ -243,7 +250,11 @@ def register(target: dict[str, Step] | None = None) -> dict[str, Step]:
             play=_halt_during_run,
             faults=_faults(lambda day: [_press(day), _say(day, "/halt 주문 중 정지", "09:01")]),
         ),
-        "order_rejected": Step(play=_order_rejected, days=2, faults=_buy_fault("http_error")),
+        "order_rejected": Step(
+            play=_order_rejected,
+            days=2,
+            faults=_buy_fault("refuse", code="APBK0400", message="주문 거부", status=200),
+        ),
         "order_cut": Step(play=_order_cut, days=2, faults=_buy_fault("accepted_then_cut")),
         "order_dead": Step(play=_order_dead, faults=_buy_fault("outcome", result="rejected")),
         "killed_before_second": Step(play=_killed_before_second, faults=_faults(lambda day: [_press(day)])),

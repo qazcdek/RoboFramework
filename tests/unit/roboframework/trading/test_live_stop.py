@@ -156,6 +156,28 @@ def test_fewer_orders_than_approved_lock(live, monkeypatch) -> None:
     assert live.go() == 1 and live.last()["status"] == "done" and "approved" in live.locked()["message"]
 
 
+def test_an_order_rejected_in_day_orders_locks_after_the_run(live) -> None:
+    """제출 응답은 정상인데 회차 뒤 get_day_orders에서 거부 상태로 내려온 주문도 즉시 잠근다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#73-이상이-났을-때
+    """
+    place = live.broker._place_order
+
+    def accept_then_mark_rejected(request):
+        order = place(request)
+        live.broker.day_orders[-1] = replace(
+            live.broker.day_orders[-1],
+            order=replace(live.broker.day_orders[-1].order, status=OrderStatus.REJECTED),
+        )
+        return order
+
+    live.broker._place_order = accept_then_mark_rejected
+    assert live.go() == 1
+    assert live.last()["status"] == "done" and "rejected by the broker" in live.last()["stopped"]
+    assert live.locked()["status"] == "done"
+    _refused_the_next_day(live)
+
+
 def test_a_killed_run_stays_locked(live) -> None:
     """주문하다 갑자기 죽으면 적을 틈이 없어도 미리 건 잠금이 남는다. 다시 받아들이기 앞에는 풀지도 못한다.
 

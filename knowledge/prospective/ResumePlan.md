@@ -22,7 +22,7 @@ Codex가 메인 개발을 맡는다. 완료한 일, 남은 일, 예약과 사용
 - 급하지 않은 결정은 잠정으로 정해 [검토 대기 목록](ReviewQueue.md)에 적는다. 되돌리기 어려운 것은 선택지와 추천을 보이고 묻는다.
 - 모델의 성능보다 틀이 끝까지 도는 것이 먼저다(S42).
 - 앱 폴더(`src/desktop/`, `tests/unit/desktop/`, `Desktop.md`, `package*.json`)는 앱 담당만 고친다([협업 규칙](../procedural/CollaborationRule.md)). I, E, S, R 번호는 우리만 붙인다.
-- 사건 번호는 E3278까지 썼다. 1절과 3절의 `private/handoff/`는 커밋하지 않는 폴더라 이 컴퓨터에만 있다.
+- 사건 번호는 E3280까지 썼다. 1절과 3절의 `private/handoff/`는 커밋하지 않는 폴더라 이 컴퓨터에만 있다.
 
 ## 1. 멈춘 동안의 상태
 

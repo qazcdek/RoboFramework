@@ -605,7 +605,7 @@ class OrderRunner:
         return None
 
     def _check_day_orders(self, day: date) -> None:
-        """증권사의 오늘 주문 가운데 기록에 없는 것이 있거나 다 읽지 못하면 멈춘다."""
+        """증권사의 오늘 주문 가운데 기록에 없거나 거부 상태인 것이 있거나 다 읽지 못하면 멈춘다."""
         try:
             orders = self._broker.get_day_orders(day)
         except Exception as error:
@@ -618,6 +618,10 @@ class OrderRunner:
         if unknown:
             shown = ", ".join(order.order.order_id for order in unknown[:5])
             raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(unknown)} orders today are not in the journal: {shown}")
+        rejected = [order.order.order_id for order in orders if order.order.status is OrderStatus.REJECTED]
+        if rejected:
+            shown = ", ".join(rejected[:5])
+            raise _Stop(RunStatus.PLACE_FAILED, f"{len(rejected)} orders today were rejected by the broker: {shown}")
 
     def _snapshot(self, run_id: str, phase: str, *, fail: bool) -> AccountSnapshot | None:
         try:
