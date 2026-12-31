@@ -1,5 +1,5 @@
 """서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`,
-`docker-cleanup`, `engine-api`, `gpu-check`, `agents`, `live-check`.
+`docker-cleanup`, `engine-api`, `gpu-check`, `agents`, `live-check`, `paper-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING
@@ -74,6 +74,13 @@ def main(
         from roboframework.services.live_check import run_cli as run_live_check
 
         return run_live_check(args.paper_env_file, args.live_env_file, env)
+    if args.command == "paper-check":
+        from roboframework.services.paper_check import run_cli as run_paper_check
+
+        return run_paper_check(
+            args.day, args.phase, args.trading_dir, market_days=args.market_days,
+            approval_days=args.approval_days, wait_seconds=args.wait_seconds, as_json=args.json, environ=env,
+        )
     return _healthcheck(env)
 
 
@@ -142,6 +149,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     live.add_argument("--paper-env-file", help="env file of the paper account (default: .env in this folder)")
     live.add_argument("--live-env-file", help="env file of the live account (default: this process's environment)")
+    paper = commands.add_parser("paper-check", help="check stored paper order or settlement records without writes")
+    paper.add_argument("--day", type=date.fromisoformat, required=True, metavar="YYYY-MM-DD")
+    paper.add_argument("--phase", choices=["order", "close"], required=True)
+    paper.add_argument("--trading-dir", type=Path, required=True)
+    paper.add_argument("--market-days", type=Path, help="calendar used by the paper trading service")
+    paper.add_argument("--approval-days", type=int, help="approval days used by the paper trading service")
+    paper.add_argument("--wait-seconds", type=int, default=300, help="limit for repeated reads (default: 300, 0: once)")
+    paper.add_argument("--json", action="store_true", help="write one JSON object")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )

@@ -314,6 +314,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `run <training\|inference\|collection\|homework\|targets\|trading\|telegram\|realtime>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`, 할 일이 죽었으면 `1`). 설정이 잘못되면 오류를 로그에 남기고 `2`. 수집에서 같은 데이터 폴더를, 숙제에서 같은 숙제 폴더를, 봇에서 같은 텔레그램 폴더를, 실시간 호가에서 같은 데이터 폴더의 실시간 잠금을 다른 서비스가 쓰고 있으면 `3` |
 | `healthcheck` | 환경 변수에서 설정을 읽어 [is_heartbeat_fresh](../../../src/roboframework/services/runner.py#is_heartbeat_fresh)로 heartbeat 파일을 `heartbeat_max_age`로 확인한다. | 살아 있으면 `0`, 아니면 `1`. 설정이 잘못되면 `2` |
 | `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
+| `paper-check --day <날짜> --phase <order\|close> --trading-dir <폴더>` | 모의 계좌의 저장 기록으로 주문이나 정산의 결과를 읽는다([13.8.1절](#1381-모의매매-결과-확인)). | 통과 `0`, 확인된 실패 `1`, 잘못된 인자 `2`, 확인 대기 `3`, 주문 건너뜀 `4` |
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나, 열쇠·저장소를 쓸 수 없거나, 실전 주문용 키의 자리가 틀리면 `2` |
 | `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
@@ -1746,6 +1747,16 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - 실전 계좌의 이력은 올리지 않는다(올리기 명령이 모의 계좌만 올린다. EngineTrading.md 9.7). 증권사에는 체결 조회만 하고 주문하지 않는다.
 - 확인하지 못한 것: 실제 Supabase로 올리는 것과 컨테이너 안의 다시 로그인(리드가 한다). 테스트는 가짜 명령으로 차례와 실패 처리만 본다(7.1).
+
+#### 13.8.1 모의매매 결과 확인
+
+[paper_check](../../../src/roboframework/services/paper_check.py)의 `python -m roboframework.services paper-check --day YYYY-MM-DD --phase order|close --trading-dir <모의 계좌 폴더>`는 그날의 상태·목표 사본·주문 기록을 읽는다. `--market-days`로 서비스와 같은 달력 파일을 지정한다. 기본은 `ROBOFRAMEWORK_MARKET_HOLIDAYS` 값이나 `deploy/market-days-kr.json`이다. 주문 전에 필요한 승인 날짜 수는 `--approval-days`로 지정한다. 기본은 `ROBOFRAMEWORK_APPROVAL_DAYS` 값이나 3이다. 실전 계좌 표식이나 실전 계좌 장부를 발견하면 멈춘다. 계좌 기록의 실제 위치가 지정한 계좌 폴더 밖이면 그 파일을 읽지 않는다.
+
+- `order`는 이전 승인 일수, 이번 날 `approval_needed=false`, 새 승인 흔적 유무와 목표 사본 SHA-256을 확인한다. 목표 사본은 지정한 계좌 폴더 아래 `service/targets/<날짜>.json`에서 읽는다. 그날 `-daily` 회차의 시작·종료를 각각 한 번 확인한다. 시작은 개장 1분 이후이며 개장 뒤 30분이 지나기 전이어야 한다. 제출·접수의 고객 주문 식별자와 접수의 증권사 주문 식별자가 겹치면 실패다. 정상 종료에서는 제출과 접수, 장부의 접수 수와 회차가 끝날 때의 수, `results/<날짜>-daily.json`의 주문을 대조한다. 시험 회차와 다른 계좌·날짜의 결과는 인정하지 않는다. 재시작으로 결과 파일이 `already_ran`이면 원래의 단일 회차와 접수 기록을 장부에서 확인한다. 주문 0건으로 정상 종료한 날, 안전 조건으로 주문을 건너뛴 날, 제출 결과를 확인하지 못한 날을 구분한다. 달력의 휴장일은 주문 기록이 없을 때 건너뜀으로 표시한다.
+- `close`는 `after_close`의 정산, `fills`, `sync`를 따로 판정한다. 당일 개장 7시간 뒤부터 기록된 완료와 각 명령의 종료 코드 `0`을 함께 확인하면 통과다. 진행 중인 시도의 실패 코드는 그 단계에 표시하고 다음 기록을 기다린다. 이력 동기화 꺼짐·건너뜀과 성공을 구분한다. 결과는 저장한 서비스 상태를 나타낸다. 증권사나 이력 서버의 현재 상태와 대조할 때는 별도 조회 결과를 함께 본다.
+- [run_cli](../../../src/roboframework/services/paper_check.py#run_cli)는 즉시 한 번 판정한다. 기록이 없거나 읽기 실패, 주문·정산 실패이면 파일을 다시 읽는다. 대기 간격은 5·10·20·40·60초이고 그 뒤에도 60초를 넘지 않는다. 기본 대기 한도는 300초(`--wait-seconds`, 0이면 한 번만 확인)이며, 남은 시간만 쉰다. 통과, 확인된 주문 건너뜀, 실전 계좌 발견이면 바로 끝난다. 대기 한도에서는 마지막 판정을 그대로 내고 재확인할 시간이 끝났다고 표시한다. `--json`은 날짜, 단계, 종합 결과, 단계별 결과, 판정 횟수, 누적 대기 시간과 대기 한도 도달 여부를 출력한다. 출력에는 계좌·주문 번호나 파일의 원문을 넣지 않는다. 이 명령의 재확인은 파일 읽기이며 주문 제출·체결 조회·이력 업로드나 파일 쓰기를 하지 않는다.
+- 저녁 서비스가 다시 시도할 때까지 확인하려면 `--phase close --wait-seconds 2100`으로 파일 확인을 최대 35분 동안 이어 갈 수 있다. 저녁 서비스의 다시 시도 간격은 위 13.8의 30분이다.
+- [test_paper_check](../../../tests/unit/roboframework/services/test_paper_check.py)는 가짜 날짜·장부·마감 상태로 각 판정과 다시 읽기를 확인한다.
 
 ### 13.9 회원 로그인 확인
 
