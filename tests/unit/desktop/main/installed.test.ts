@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEngineSource } from "../../../../src/desktop/main/engine";
 import { createInstalledSettings } from "../../../../src/desktop/main/installed";
+import { createPendingTracker, trackMoneySources } from "../../../../src/desktop/main/pending";
 import { createReleaseChecker } from "../../../../src/desktop/main/releases";
 
 const config = { endpoint: "http://127.0.0.1:8731", tokenFile: "/tmp/test-api-token" };
@@ -29,6 +30,52 @@ afterEach(async () => {
 });
 
 describe("installed engine", () => {
+  it.each(["다시 연결", "토큰 교체", "기존 연결"])("%s의 정지 미확인 경고에는 같은 연결의 성공만 적용한다", async (scenario) => {
+    const directory = await testDirectory();
+    const tokenFile = join(directory, "token");
+    await writeFile(tokenFile, "first-fake-token", { mode: 0o600 });
+    const settings = await createInstalledSettings(directory);
+    await settings.saveTokenFile(tokenFile);
+    let stops = 0;
+    let accountReads = 0;
+    let arrive: () => void = () => undefined;
+    let reply: (response: Response) => void = () => undefined;
+    const arrived = new Promise<void>((done) => { arrive = done; });
+    const lateResponse = new Promise<Response>((done) => { reply = done; });
+    const engine = createEngineSource({}, {
+      installedSettings: settings.get,
+      fetch: async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1/health") return Response.json(healthy);
+        if (path === "/v1/accounts") {
+          accountReads++;
+          return new Response(null, { status: 404 });
+        }
+        if (path !== "/v1/safety/stop") throw new Error("unexpected fixture path");
+        if (++stops === 1) return Response.json(stopReply);
+        arrive();
+        return lateResponse;
+      },
+    });
+    const tracker = createPendingTracker();
+    const source = trackMoneySources(engine, tracker, engine.getInstalledConnection);
+    expect(await source.loadAccounts?.()).toEqual({ kind: "legacy" });
+    expect(await source.stopTrading("이전 모의 정지")).toMatchObject({ outcome: "stopped" });
+    if (scenario === "다시 연결") settings.reconnect();
+    if (scenario === "토큰 교체") await writeFile(tokenFile, "second-fake-token");
+
+    const stop = source.stopTrading("이번 정지");
+    await arrived;
+    const closing = tracker.settled(1000);
+    reply(new Response(null, { status: 200 }));
+    expect(await stop).toMatchObject({ outcome: "maybe" });
+    expect(accountReads).toBe(1);
+    expect(await closing).toEqual(scenario === "기존 연결" ? [] : [
+      { kind: "stop", account: "paper", outcome: "unsure" },
+      { kind: "stop", account: "live", outcome: "unsure" },
+    ]);
+  });
+
   it("keeps ordinary changes locked and sends stop before the health probe returns", async () => {
     let answer: (result: Response) => void = () => undefined;
     const waitForHealth = new Promise<Response>((resolve) => { answer = resolve; });

@@ -7,7 +7,7 @@ import { request as httpRequest } from "node:http";
 
 import { isTradingAccount, type AccountEntry, type AccountOutcomes, type AccountReachReport, type AccountsResult, type FileReach, type LiveToday, type TradingAccount } from "./accounts.js";
 import { parseAgentScoreboard } from "./agentScoreboard.js";
-import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
+import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledConnection, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
 import { parseModelCandidates } from "./modelCandidates.js";
 import type {
   AgentCardItem,
@@ -242,6 +242,7 @@ export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
 ): DashboardSource & AuthSource & KeySource & ModelSource & ModelCandidatesSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource & {
+  getInstalledConnection(): InstalledConnection | null;
   loadInstalledHealth(): Promise<InstalledHealth>;
   loadEngineFolders(connectionId: number, notBefore?: number | null): Promise<EngineFolders>;
 } {
@@ -414,7 +415,7 @@ export function createEngineSource(
     init: RequestInit = {},
     limitMs = timeoutMs,
     impl: typeof fetch = fetchImpl,
-    stopRequest?: { credentialsId: number | null },
+    observeCredentials?: (id: number) => void,
   ) {
     const settings = installedSettings?.();
     const target = settings === undefined ? base : parseBase(settings.endpoint);
@@ -427,11 +428,12 @@ export function createEngineSource(
     let sent = false;
     try {
       const { secret } = await token(settings);
+      if (installedSettings?.() !== settings) {
+        throw new Failure("unreachable", DROPPED, false);
+      }
       if (settings !== undefined && !isStop) {
-        if (installedSettings?.() !== settings) {
-          throw new Failure("unreachable", DROPPED, false);
-        }
         current = checkHealth(target, settings, secret);
+        observeCredentials?.(identifyCredentials(settings, secret));
         if (init.method !== undefined && init.method !== "GET" && !current.confirmed) {
           throw new Failure("not_configured", "시작 화면에서 엔진 API 연결과 호환 여부를 확인한다.", false);
         }
@@ -443,8 +445,8 @@ export function createEngineSource(
       if (installedSettings?.() !== settings || (current !== null && current !== session)) {
         throw new Failure("unreachable", DROPPED, false);
       }
-      if (settings !== undefined && stopRequest !== undefined) {
-        stopRequest.credentialsId = identifyCredentials(settings, secret);
+      if (settings !== undefined && isStop) {
+        observeCredentials?.(identifyCredentials(settings, secret));
         if (session !== null && (session.settings !== settings || session.token !== secret)) session = null;
       }
       const requestConnectionId = session !== null && session.settings === settings && session.token === secret ? session.id : null;
@@ -683,9 +685,14 @@ export function createEngineSource(
   }
 
   return {
-    async loadAccounts(): Promise<AccountsResult> {
+    getInstalledConnection(): InstalledConnection | null {
+      const settings = installedSettings?.();
+      return settings === undefined ? null : { settings, credentialsId: credentials?.id ?? null };
+    },
+
+    async loadAccounts(observeCredentials?: (id: number) => void): Promise<AccountsResult> {
       try {
-        const { status, body } = await call("/v1/accounts");
+        const { status, body } = await call("/v1/accounts", {}, timeoutMs, fetchImpl, observeCredentials);
         if (status === 404) return { kind: "legacy" };
         if (status === 200 && isRecord(body) && Array.isArray(body.accounts)) {
           const accounts: AccountEntry[] = [];
@@ -1013,7 +1020,7 @@ export function createEngineSource(
       return { outcome: code.startsWith("http_") ? "unknown" : "refused", startedAt: null, code, message };
     },
 
-    async stopTrading(reason: string): Promise<StopResult> {
+    async stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult> {
       const trimmed = reason.trim();
       let status: number;
       let body: unknown;
@@ -1024,7 +1031,10 @@ export function createEngineSource(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: trimmed === "" ? undefined : JSON.stringify({ reason: trimmed }),
-        }, timeoutMs, fetchImpl, stopRequest));
+        }, timeoutMs, fetchImpl, (id) => {
+          stopRequest.credentialsId = id;
+          observeCredentials?.(id);
+        }));
       } catch (error) {
         const failure = toFailure(error);
         // 보내기 전에 실패했거나 엔진이 토큰을 거절했으면 정지되지 않은 것이 확실하다.

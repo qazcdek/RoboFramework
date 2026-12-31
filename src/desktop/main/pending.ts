@@ -5,7 +5,7 @@
 import type { AccountsResult, TradingAccount } from "./accounts.js";
 import type { AutoTradingChange, AutoTradingSource, DashboardSource, KeyChangeResult, KeySource, StopResult } from "./contract.js";
 import { keyChangeUnsure } from "./contract.js";
-import type { InstalledSettings } from "./installedTypes.js";
+import type { InstalledConnection } from "./installedTypes.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export type PendingKind = "stop" | "auto" | "key";
@@ -125,16 +125,16 @@ export function createPendingTracker(): PendingTracker {
     }
     return [...waiter.notices.values()];
   };
-  const finish = (id: number, kind: PendingKind, outcome: PendingDecision, history: SafetyHistory): void => {
+  const finish = (id: number, kind: PendingKind, outcome: PendingDecision): void => {
     open.delete(id);
     if (typeof outcome !== "string") {
       waiters.forEach((waiter) => outcome.forEach((notice) => note(waiter, notice)));
     } else if (kind === "stop") {
       if (outcome === "done") {
-        history.stoppedAt = tick++;
+        safetyHistory.stoppedAt = tick++;
       }
       if (outcome === "unsure") {
-        history.unsureAt = tick++;
+        safetyHistory.unsureAt = tick++;
       }
       if (outcome !== "done") {
         waiters.forEach((waiter) => (waiter.stopMissed = true));
@@ -151,7 +151,6 @@ export function createPendingTracker(): PendingTracker {
   return {
     track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingDecision, accountNotices?: UnansweredAccounts): Promise<T> {
       const id = next++;
-      const history = safetyHistory;
       open.set(id, { kind, unanswered: () => accountNotices?.() ?? [{ kind, outcome: "unsure" }] });
       work.then(
         (value) => {
@@ -162,9 +161,9 @@ export function createPendingTracker(): PendingTracker {
             // 결과를 읽지 못하면 확실하지 않은 것이다.
             outcome = accountNotices?.() ?? "unsure";
           }
-          finish(id, kind, outcome, history);
+          finish(id, kind, outcome);
         },
-        () => finish(id, kind, accountNotices?.() ?? "unsure", history),
+        () => finish(id, kind, accountNotices?.() ?? "unsure"),
       );
       return work;
     },
@@ -215,36 +214,44 @@ export function createPendingTracker(): PendingTracker {
 // 자료를 주는 쪽의 바꾸는 함수를 감싸 세고, 안전 상태의 읽기를 듣는다(watchSafety가 없으면 계좌 읽기의 결과에서). 결과와 다른 함수는 그대로다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function trackMoneySources<S extends Partial<DashboardSource & AutoTradingSource & KeySource>>(
-  source: S, tracker: PendingTracker, engineSettings?: () => InstalledSettings,
+  source: S, tracker: PendingTracker, installedConnection?: () => InstalledConnection | null,
 ): S {
   const wrapped: Partial<DashboardSource & AutoTradingSource & KeySource> = {};
   interface AccountCheck {
     known: StopScope;
     pending: Promise<AccountsResult> | null;
   }
-  let settings = engineSettings?.();
-  let accountCheck: AccountCheck = { known: settings === undefined ? "paper" : "unknown", pending: null };
+  let connection = installedConnection?.();
+  let accountCheck: AccountCheck = { known: connection == null ? "paper" : "unknown", pending: null };
   function currentAccountCheck(): AccountCheck {
-    const next = engineSettings?.();
-    if (next?.endpoint !== settings?.endpoint || next?.tokenFile !== settings?.tokenFile) {
-      settings = next;
+    const next = installedConnection?.();
+    if (next?.settings !== connection?.settings) {
       accountCheck = { known: "unknown", pending: null };
       tracker.resetSafetyHistory();
+    } else if (next?.credentialsId !== connection?.credentialsId) {
+      accountCheck.known = "unknown";
+      tracker.resetSafetyHistory();
     }
+    connection = next;
     return accountCheck;
   }
   if (typeof source.loadAccounts === "function") {
     const load = source.loadAccounts.bind(source);
     wrapped.loadAccounts = async () => {
       const check = currentAccountCheck();
-      const reading = load();
+      let credentialsId: number | undefined;
+      const reading = installedConnection === undefined ? load() : load((id) => { credentialsId = id; });
       check.pending = reading;
       try {
         const result = await reading;
-        if (check.pending === reading && (result.kind !== "unknown" || check.known !== "both")) check.known = stopScope(result);
+        if (check === currentAccountCheck() && check.pending === reading &&
+            (result.kind !== "unknown" || check.known !== "both") &&
+            (connection == null || credentialsId === connection.credentialsId || result.kind === "unknown")) {
+          check.known = stopScope(result);
+        }
         return result;
       } catch (error) {
-        if (check.pending === reading && check.known !== "both") check.known = "unknown";
+        if (check === currentAccountCheck() && check.pending === reading && check.known !== "both") check.known = "unknown";
         throw error;
       } finally {
         if (check.pending === reading) check.pending = null;
@@ -255,21 +262,25 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
     const stop = source.stopTrading.bind(source);
     wrapped.stopTrading = (reason) => {
       const check = currentAccountCheck();
+      const credentialsAtStart = connection?.credentialsId;
       const bothAtStart = check.known === "both";
+      let credentialsUsed: number | undefined;
       const scope = (): StopScope => {
-        if (bothAtStart || check.known === "both") return "both";
+        // 이 요청이 읽은 토큰을 확인하기 전에는 앞의 모의 전용 정지 성공을 쓸 수 없다.
+        if (check !== currentAccountCheck() || (connection != null && credentialsUsed !== connection.credentialsId)) return "unknown";
+        if ((bothAtStart && credentialsAtStart === credentialsUsed) || check.known === "both") return "both";
         return check.pending === null ? check.known : "unknown";
       };
       const unanswered: UnansweredAccounts = () => scope() === "paper"
         ? undefined
         : STOP_ACCOUNTS.map((account) => ({ kind: "stop", account, outcome: "unsure" }));
-      const request = stop(reason);
+      const request = installedConnection === undefined ? stop(reason) : stop(reason, (id) => { credentialsUsed = id; });
       let tracked = request;
-      if (!bothAtStart && wrapped.loadAccounts !== undefined) {
+      if (wrapped.loadAccounts !== undefined && (installedConnection !== undefined || !bothAtStart)) {
         // 정지 요청 뒤 시작한 조회도 닫기 경고의 범위에 반영한다.
         const waitForAccounts = <T>(outcome: () => T): T | Promise<T> => {
           const reading = check.pending;
-          return scope() === "both" || reading === null ? outcome() : reading.then(outcome, outcome);
+          return scope() === "both" || check !== accountCheck || reading === null ? outcome() : reading.then(outcome, outcome);
         };
         tracked = request.then((result) => result.accounts !== undefined ? result : waitForAccounts(() => result),
           (error: unknown) => waitForAccounts(() => { throw error; }));

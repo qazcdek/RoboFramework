@@ -398,9 +398,15 @@ describe("보내는 중 닫기", () => {
     const formerEndpoint = "http://127.0.0.1:8731";
     let settings = { endpoint: formerEndpoint, tokenFile: "/fake/token" };
     const source = trackMoneySources({
-      stopTrading: (_reason: string) => stops.shift()!,
-      loadAccounts: async (): Promise<AccountsResult> => settings.endpoint === formerEndpoint ? { kind: "legacy" } : directory.promise,
-    }, tracker, () => settings);
+      stopTrading: (_reason: string, observeCredentials?: (id: number) => void) => {
+        observeCredentials?.(1);
+        return stops.shift()!;
+      },
+      loadAccounts: async (observeCredentials?: (id: number) => void): Promise<AccountsResult> => {
+        observeCredentials?.(1);
+        return settings.endpoint === formerEndpoint ? { kind: "legacy" } : directory.promise;
+      },
+    }, tracker, () => ({ settings, credentialsId: 1 }));
 
     await source.loadAccounts();
     await source.stopTrading("이전 엔진의 모의 정지");

@@ -194,11 +194,12 @@ export interface StopResult {
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export interface DashboardSource {
   loadDashboard(account?: TradingAccount): Promise<DashboardResult>;
-  loadAccounts?(): Promise<AccountsResult>;
+  // 설치 앱의 주 프로세스는 답을 기다리기 전, 읽은 토큰을 가리키는 번호를 받을 수 있다.
+  loadAccounts?(observeCredentials?: (id: number) => void): Promise<AccountsResult>;
   loadAccountHalted?(account: TradingAccount): Promise<boolean | null>;
   loadLiveToday?(): Promise<LiveToday | null>;
   loadAccountReach?(notBefore?: number | null): Promise<AccountReachReport>;
-  stopTrading(reason: string): Promise<StopResult>;
+  stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult>;
   // 주 프로세스 안에서만 쓴다. 안전 상태를 읽기 시작할 때마다 begin()을 부르고, 돌려받은 함수에 읽은 `정지됨`을 준다.
   // 다른 읽기가 실패해 loadDashboard의 data가 null이어도 안전 상태를 듣기 위해서다(4.1).
   watchSafety?(begin: () => (halted: boolean | null) => void): void;
