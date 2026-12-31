@@ -76,6 +76,17 @@ describe("registerDashboardHandlers", () => {
     }
   });
 
+  it("정지 상태만 읽는 채널은 앱 페이지와 유효한 계좌만 받는다", async () => {
+    const loadAccountHalted = vi.fn(async () => false);
+    const handlers = register({ ...createSampleSource(), loadAccountHalted });
+    const read = handlers.get(CHANNELS.accountHalted)!;
+    await expect(read(OTHER, "live")).rejects.toThrow("refused");
+    await expect(read(APP, "live/../paper")).rejects.toThrow("refused");
+    expect(loadAccountHalted).not.toHaveBeenCalled();
+    await expect(read(APP, "live")).resolves.toBe(false);
+    expect(loadAccountHalted).toHaveBeenCalledExactlyOnceWith("live");
+  });
+
   it("같은 컴퓨터의 다른 HTML 파일은 정지를 부를 수 없다", async () => {
     const source = { loadDashboard: vi.fn(), stopTrading: vi.fn() };
     const handlers = register(source as never);
@@ -124,10 +135,11 @@ describe("preload", () => {
   const preload = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
   const [source, installed] = preload.split('if (process.argv.includes("--roboframework-installed")) {');
 
-  it("화면에 허용한 36개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 37개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}", account)`);
     expect(source).toContain(`invoke("${CHANNELS.accounts}")`);
+    expect(source).toContain(`invoke("${CHANNELS.accountHalted}", account)`);
     expect(source).toContain(`invoke("${CHANNELS.today}")`);
     expect(source).toContain(`invoke("${CHANNELS.reach}", notBefore)`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
@@ -162,7 +174,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day, account)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month, account)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(36);
+    expect(source.match(/invoke\(/g)).toHaveLength(37);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");

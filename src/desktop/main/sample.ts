@@ -342,6 +342,10 @@ export function createSampleSource(
           { account: "live", setup: liveSetup, missing: liveSetup === "partial" ? ["ROBOFRAMEWORK_LIVE_TRADING_DIR"] : [] },
         ] };
       },
+      async loadAccountHalted(account: TradingAccount): Promise<boolean | null> {
+        if (account === "paper") return halt !== null;
+        return accountScene === "unknown" || liveSetup !== "ready" ? null : liveHalt !== null;
+      },
       async loadLiveToday(): Promise<LiveToday> {
         const asOf = now();
         const unknown = accountScene === "unknown" || liveSetup !== "ready";

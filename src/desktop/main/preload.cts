@@ -7,6 +7,7 @@ import electron = require("electron");
 electron.contextBridge.exposeInMainWorld("roboframework", {
   loadDashboard: (account?: string) => electron.ipcRenderer.invoke("dashboard:load", account),
   loadAccounts: () => electron.ipcRenderer.invoke("accounts:list"),
+  loadAccountHalted: (account: string) => electron.ipcRenderer.invoke("safety:account", account),
   loadLiveToday: () => electron.ipcRenderer.invoke("accounts:today"),
   loadAccountReach: (notBefore?: number | null) => electron.ipcRenderer.invoke("accounts:reach", notBefore),
   stopTrading: (reason: string) => electron.ipcRenderer.invoke("safety:stop", reason),

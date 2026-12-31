@@ -23,6 +23,7 @@ const CARD_ID = "c-1234567890abcdef";
 const BRIDGE = [
   "loadDashboard",
   "loadAccounts",
+  "loadAccountHalted",
   "loadLiveToday",
   "loadAccountReach",
   "stopTrading",

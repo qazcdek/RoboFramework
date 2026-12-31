@@ -227,11 +227,11 @@ describe("모의와 실전 계좌", () => {
     wrapper.unmount();
   });
 
-  it("양쪽 정지 뒤 실전만 외부에서 풀면 실전 성공을 걷고 모의 성공을 유지한다", async () => {
+  it.each(["paper", "live"] as const)("양쪽 정지 뒤 실전만 외부에서 풀면 %s 화면에서 실전 성공을 걷는다", async (selected) => {
     const matched = { status: "same", code: null };
     const stopped = { stopped: true, already_halted: false, code: null };
     let liveHalted = true;
-    const { wrapper } = await mounted((path) => {
+    const { wrapper, fetch } = await mounted((path) => {
       if (path === "/v1/safety/stop") return reply({
         stopped: true, already_halted: false, accounts: { paper: stopped, live: stopped },
       });
@@ -258,9 +258,16 @@ describe("모의와 실전 계좌", () => {
     expect(live.text()).not.toContain("/halt");
 
     liveHalted = false;
-    await wrapper.get("[data-test=account-live]").trigger("click");
+    fetch.mockClear();
+    await wrapper.get(selected === "live" ? "[data-test=account-live]" : "[data-test=refresh]").trigger("click");
     await flushPromises();
-    expect(wrapper.get("[data-test=safety]").text()).toContain("긴급 정지 꺼짐");
+    expect(wrapper.get(`[data-test=account-${selected}]`).attributes("aria-pressed")).toBe("true");
+    const requests = fetch.mock.calls.map(([url]) => new URL(String(url)).pathname);
+    expect(requests).toContain("/v1/accounts/live/safety");
+    if (selected === "paper") {
+      expect(requests.filter((path) => path.startsWith("/v1/accounts/live/"))).toEqual(["/v1/accounts/live/safety"]);
+      expect(wrapper.get("[data-test=safety]").text()).toContain("긴급 정지 켜짐");
+    }
     expect(live.text()).not.toContain("정지 확인");
     expect(live.text()).toContain("정지 해제 확인");
     expect(live.text()).toContain("/halt");

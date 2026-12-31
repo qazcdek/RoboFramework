@@ -131,6 +131,11 @@ export function registerDashboardHandlers(
     if (!fromApp(event)) throw new Error("refused: not the app page");
     return source.loadAccounts?.() ?? { kind: "legacy" };
   });
+  ipcMain.handle(CHANNELS.accountHalted, async (event, account: unknown) => {
+    if (!fromApp(event)) throw new Error("refused: not the app page");
+    if (!isTradingAccount(account)) throw new Error("refused: invalid trading account");
+    return source.loadAccountHalted?.(account) ?? null;
+  });
   ipcMain.handle(CHANNELS.today, async (event) => {
     if (!fromApp(event)) throw new Error("refused: not the app page");
     return source.loadLiveToday?.() ?? null;

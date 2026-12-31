@@ -508,6 +508,18 @@ async function load(refreshAuto = true): Promise<void> {
     autoRefresh.value += 1;
   }
   const stopAtRead = stopResult.value;
+  const recordStopReadback = (account: TradingAccount, halted: boolean | null): void => {
+    if (seq !== loadSeq || version !== connectionVersion || unmounted || engineUnavailable.value ||
+        !dualStop.value || stopAtRead === null || stopAtRead !== stopResult.value || stopping.value ||
+        (installed !== null && !currentStop.value) || halted === null) return;
+    stopReadback.value = { ...stopReadback.value, [account]: halted };
+  };
+  if (requested !== undefined && liveSelectable.value && bridge.loadAccountHalted) {
+    const other = requested === "paper" ? "live" : "paper";
+    if (!stopping.value && stopAtRead?.accounts?.[other]?.stopped === true && (installed === null || currentStop.value)) {
+      void bridge.loadAccountHalted(other).catch(() => null).then((halted) => recordStopReadback(other, halted));
+    }
+  }
   let result;
   let ipcFailed = false;
   try {
@@ -547,9 +559,7 @@ async function load(refreshAuto = true): Promise<void> {
     return;
   }
   if (dualStop.value) {
-    if (requested !== undefined && !stopping.value && stopAtRead === stopResult.value && halted.value !== null) {
-      stopReadback.value = { ...stopReadback.value, [requested]: halted.value };
-    }
+    if (requested !== undefined) recordStopReadback(requested, halted.value);
     return;
   }
   // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.

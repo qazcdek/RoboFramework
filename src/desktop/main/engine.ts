@@ -707,6 +707,16 @@ export function createEngineSource(
       return { kind: "unknown", message: "계좌 목록을 확인하지 못했습니다." };
     },
 
+    async loadAccountHalted(account: TradingAccount): Promise<boolean | null> {
+      try {
+        const safety = await read(accountPath(account, "safety"), account) as DashboardData["safety"];
+        if (safety.status === "empty" || (account === "paper" && safety.settings_ok !== true)) return null;
+        return booleanOrNull(safety.halted);
+      } catch {
+        return null;
+      }
+    },
+
     async loadLiveToday(): Promise<LiveToday | null> {
       try {
         const { status, body } = await call("/v1/accounts/live/today");

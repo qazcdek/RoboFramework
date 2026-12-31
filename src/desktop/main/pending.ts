@@ -2,7 +2,7 @@
 // Electron 없이 시험하려고 창은 필요한 것만 받는다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 
-import type { TradingAccount } from "./accounts.js";
+import type { AccountsResult, TradingAccount } from "./accounts.js";
 import type { AutoTradingChange, AutoTradingSource, DashboardSource, KeyChangeResult, KeySource, StopResult } from "./contract.js";
 import { keyChangeUnsure } from "./contract.js";
 
@@ -22,6 +22,8 @@ export interface PendingNotice {
 }
 
 type PendingDecision = PendingOutcome | PendingNotice[];
+type UnansweredAccounts = () => PendingNotice[] | undefined;
+type StopScope = "paper" | "both" | "unknown";
 const STOP_ACCOUNTS = ["paper", "live"] as const;
 
 // 닫기를 미루는 한도. 요청마다의 제한 시간(5초)보다 길다. 그래서 답이 늦으면 요청이 먼저 `timeout`으로 끝나고,
@@ -32,7 +34,7 @@ export const CLOSE_WAIT_MS = 8000;
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export interface PendingTracker {
   // judge(결과)로 가른다. work가 거부되거나 judge가 던지면 확실하지 않은 것이다.
-  track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingDecision, unanswered?: PendingNotice[]): Promise<T>;
+  track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingDecision, unanswered?: UnansweredAccounts): Promise<T>;
   // 안전 상태를 읽기 시작할 때 부르고, 돌려받은 함수에 읽은 `정지됨`(모르거나 실패면 null)을 준다.
   // 정지의 성공이 온 뒤에 시작한 읽기가 거짓이면 앱 밖에서 푼 것이라 그 성공을 잊는다.
   // 그 읽기보다 먼저 끝난 모름도 함께 잊는다.
@@ -63,6 +65,12 @@ function accountStopNotices(result: StopResult): PendingNotice[] {
   });
 }
 
+function stopScope(result: AccountsResult): StopScope {
+  if (result.kind === "unknown") return "unknown";
+  return result.kind === "supported" && result.accounts.some((entry) => entry.account === "live" && entry.setup !== "not_given")
+    ? "both" : "paper";
+}
+
 // 자동 투자를 바꾼 결과. `unknown`은 보낸 뒤 답을 받지 못했거나 읽을 수 없는 것이다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function autoOutcome(result: AutoTradingChange): PendingOutcome {
@@ -80,7 +88,7 @@ export function keyOutcome(result: KeyChangeResult): PendingOutcome {
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function createPendingTracker(): PendingTracker {
-  const open = new Map<number, { kind: PendingKind; unanswered: PendingNotice[] }>();
+  const open = new Map<number, { kind: PendingKind; unanswered: () => PendingNotice[] }>();
   let next = 0;
   // settled()로 기다리는 쪽마다 하나: 기다리는 동안 성공하지 못한 종류를 모으고, 모두 끝나면 깨운다.
   interface Waiter {
@@ -104,7 +112,7 @@ export function createPendingTracker(): PendingTracker {
   };
   const list = (waiter: Waiter): PendingNotice[] => {
     // 한도까지 답이 없는 것은 모르는 것이다.
-    open.forEach(({ unanswered }) => unanswered.forEach((notice) => note(waiter, notice)));
+    open.forEach(({ unanswered }) => unanswered().forEach((notice) => note(waiter, notice)));
     // 모의 전용 성공은 계좌별 경고에 영향을 주지 않는다.
     if (stoppedAt !== null) {
       waiter.notices.delete("stop");
@@ -137,21 +145,21 @@ export function createPendingTracker(): PendingTracker {
     }
   };
   return {
-    track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingDecision, accountNotices?: PendingNotice[]): Promise<T> {
+    track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingDecision, accountNotices?: UnansweredAccounts): Promise<T> {
       const id = next++;
-      const unknown = accountNotices ?? "unsure";
-      open.set(id, { kind, unanswered: accountNotices ?? [{ kind, outcome: "unsure" }] });
+      open.set(id, { kind, unanswered: () => accountNotices?.() ?? [{ kind, outcome: "unsure" }] });
       work.then(
         (value) => {
-          let outcome: PendingDecision = unknown;
+          let outcome: PendingDecision;
           try {
             outcome = judge(value);
           } catch {
             // 결과를 읽지 못하면 확실하지 않은 것이다.
+            outcome = accountNotices?.() ?? "unsure";
           }
           finish(id, kind, outcome);
         },
-        () => finish(id, kind, unknown),
+        () => finish(id, kind, accountNotices?.() ?? "unsure"),
       );
       return work;
     },
@@ -199,28 +207,50 @@ export function createPendingTracker(): PendingTracker {
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function trackMoneySources<S extends Partial<DashboardSource & AutoTradingSource & KeySource>>(source: S, tracker: PendingTracker): S {
   const wrapped: Partial<DashboardSource & AutoTradingSource & KeySource> = {};
-  let liveConfigured = false;
-  let accountsSeq = 0;
+  let knownScope: StopScope = "paper";
+  let pendingAccounts: Promise<AccountsResult> | null = null;
   if (typeof source.loadAccounts === "function") {
     const load = source.loadAccounts.bind(source);
     wrapped.loadAccounts = async () => {
-      const seq = ++accountsSeq;
-      const result = await load();
-      if (seq === accountsSeq && result.kind !== "unknown") {
-        liveConfigured = result.kind === "supported" && result.accounts.some((entry) => entry.account === "live" && entry.setup !== "not_given");
+      const reading = load();
+      pendingAccounts = reading;
+      try {
+        const result = await reading;
+        if (pendingAccounts === reading && (result.kind !== "unknown" || knownScope !== "both")) knownScope = stopScope(result);
+        return result;
+      } catch (error) {
+        if (pendingAccounts === reading && knownScope !== "both") knownScope = "unknown";
+        throw error;
+      } finally {
+        if (pendingAccounts === reading) pendingAccounts = null;
       }
-      return result;
     };
   }
   if (typeof source.stopTrading === "function") {
     const stop = source.stopTrading.bind(source);
     wrapped.stopTrading = (reason) => {
-      const bothAccounts = liveConfigured;
-      const unanswered: PendingNotice[] | undefined = bothAccounts
-        ? STOP_ACCOUNTS.map((account) => ({ kind: "stop", account, outcome: "unsure" }))
-        : undefined;
-      return tracker.track("stop", stop(reason), (result) =>
-        bothAccounts || result.accounts !== undefined ? accountStopNotices(result) : stopOutcome(result), unanswered);
+      const bothAtStart = knownScope === "both";
+      const scope = (): StopScope => {
+        if (bothAtStart || knownScope === "both") return "both";
+        return pendingAccounts === null ? knownScope : "unknown";
+      };
+      const unanswered: UnansweredAccounts = () => scope() === "paper"
+        ? undefined
+        : STOP_ACCOUNTS.map((account) => ({ kind: "stop", account, outcome: "unsure" }));
+      const request = stop(reason);
+      let tracked = request;
+      if (!bothAtStart && wrapped.loadAccounts !== undefined) {
+        // 정지 요청 뒤 시작한 조회도 닫기 경고의 범위에 반영한다.
+        const waitForAccounts = <T>(outcome: () => T): T | Promise<T> => {
+          const reading = pendingAccounts;
+          return scope() === "both" || reading === null ? outcome() : reading.then(outcome, outcome);
+        };
+        tracked = request.then((result) => result.accounts !== undefined ? result : waitForAccounts(() => result),
+          (error: unknown) => waitForAccounts(() => { throw error; }));
+      }
+      tracker.track("stop", tracked, (result) =>
+        scope() !== "paper" || result.accounts !== undefined ? accountStopNotices(result) : stopOutcome(result), unanswered);
+      return request;
     };
   }
   if (typeof source.watchSafety === "function") {

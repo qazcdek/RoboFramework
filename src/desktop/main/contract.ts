@@ -195,6 +195,7 @@ export interface StopResult {
 export interface DashboardSource {
   loadDashboard(account?: TradingAccount): Promise<DashboardResult>;
   loadAccounts?(): Promise<AccountsResult>;
+  loadAccountHalted?(account: TradingAccount): Promise<boolean | null>;
   loadLiveToday?(): Promise<LiveToday | null>;
   loadAccountReach?(notBefore?: number | null): Promise<AccountReachReport>;
   stopTrading(reason: string): Promise<StopResult>;
@@ -208,6 +209,7 @@ export interface DashboardSource {
 export const CHANNELS = {
   load: "dashboard:load",
   accounts: "accounts:list",
+  accountHalted: "safety:account",
   today: "accounts:today",
   reach: "accounts:reach",
   stop: "safety:stop",
