@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 
 import type { AttemptDetail, AttemptItem, HoldoutInfo } from "../../../../src/desktop/main/contract";
 import {
+  attemptSortKey,
   chosenWhy,
+  nextAttemptSort,
+  sortAttempts,
   currentView,
   EARLY_DATA_UNREADABLE,
   EARLY_DATA_WARNING,
@@ -568,5 +571,62 @@ describe("옛 자료 경고(early_data)", () => {
     const plain = currentView({ targets_day: "2026-12-28", prediction: { number: 7, attempt: base }, allocation: null });
     expect(plain.predictionEarly).toEqual([]);
     expect(plain.allocationEarly).toEqual([]);
+  });
+});
+
+describe("시도 목록의 칸 정렬", () => {
+  const period = { start: "2023-01-02", end: "2025-05-22", after_costs: true, benchmark: { name: "kospi", value: 0.08 } };
+
+  it("같은 칸은 오름, 내림, 정렬 없음 차례이고 다른 칸은 오름부터다", () => {
+    const up = nextAttemptSort(null, "score");
+    expect(up).toEqual({ column: "score", direction: "ascending" });
+    const down = nextAttemptSort(up, "score");
+    expect(down).toEqual({ column: "score", direction: "descending" });
+    expect(nextAttemptSort(down, "score")).toBeNull();
+    expect(nextAttemptSort(down, "number")).toEqual({ column: "number", direction: "ascending" });
+  });
+
+  it("성적은 종류마다 보이는 값을 쓴다", () => {
+    const strategy: AttemptItem = { number: 1, status: "succeeded", kind: "strategy", validation: { strategy: { adjusted_sharpe: 0.52 }, policy: { adjusted_sharpe: 0.63 } } };
+    const allocation: AttemptItem = {
+      number: 2,
+      status: "succeeded",
+      kind: "allocation",
+      validation: { start: "2024-01-02", end: "2025-05-22", net_return: { mean: 0.0003, per: "day", benchmark: { name: "risk_free", already_subtracted: true } } },
+    };
+    const combination: AttemptItem = { number: 3, status: "succeeded", kind: "combination", validation: { adjusted_sharpe: "0.7" } };
+    expect(attemptSortKey(strategy, "score")).toBe(0.52);
+    expect(attemptSortKey(allocation, "score")).toBe(0.0003);
+    expect(attemptSortKey(combination, "score")).toBe(0.7);
+    // 운용 시도는 수익률 칸이 늘 비어 있다.
+    expect(attemptSortKey(allocation, "return")).toBeNull();
+  });
+
+  it("화면이 숨긴 수익률, 실패, 깨진 기록, 읽지 못하는 시각은 값이 없다", () => {
+    const hidden: AttemptItem = { number: 1, status: "succeeded", kind: "experiment", validation: { adjusted_sharpe: 0.3, total_return: { value: 0.2, start: "2023-01-02", end: "2025-05-22" } } };
+    expect(itemReturn(hidden)).toBe("수익률을 보이지 않음(기간이나 견준 지수를 모름)");
+    expect(attemptSortKey(hidden, "return")).toBeNull();
+    const shown: AttemptItem = { ...hidden, validation: { total_return: { ...period, value: 0.2 } } };
+    expect(attemptSortKey(shown, "return")).toBe(0.2);
+    const failed: AttemptItem = { number: 2, status: "failed", kind: "experiment", validation: { adjusted_sharpe: 9 } };
+    expect(attemptSortKey(failed, "score")).toBeNull();
+    const broken: AttemptItem = { number: 3, status: "broken", created_at: "nope" };
+    expect(attemptSortKey(broken, "model")).toBeNull();
+    expect(attemptSortKey(broken, "holdout")).toBeNull();
+    expect(attemptSortKey(broken, "created_at")).toBeNull();
+    expect(attemptSortKey(broken, "status")).toBe("깨진 기록");
+  });
+
+  it("정렬하지 않으면 엔진의 차례를 그대로 두고, 같은 값은 방향과 상관없이 번호 차례다", () => {
+    const items: AttemptItem[] = [
+      { number: 9, status: "succeeded", kind: "experiment" },
+      { number: 2, status: "succeeded", kind: "experiment" },
+      { number: 5, status: "succeeded" },
+    ];
+    expect(sortAttempts(items, null).map((item) => item.number)).toEqual([9, 2, 5]);
+    expect(sortAttempts(items, { column: "kind", direction: "ascending" }).map((item) => item.number)).toEqual([2, 9, 5]);
+    expect(sortAttempts(items, { column: "kind", direction: "descending" }).map((item) => item.number)).toEqual([2, 9, 5]);
+    // 원래 배열은 바꾸지 않는다.
+    expect(items.map((item) => item.number)).toEqual([9, 2, 5]);
   });
 });

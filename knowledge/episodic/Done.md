@@ -3,6 +3,43 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I124 모델 관리 화면의 시도 목록을 칸마다 오름·내림차순으로 정렬하기(GitHub #17)
+
+- 시작일: 2027-01-01
+- 완료일: 2027-01-01
+- 근거 문서: [모델 관리 화면](../semantic/design/Desktop.md#57-모델-관리-화면)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- Desktop.md 5.7의 시도 목록에 칸 정렬 규칙(정렬 기준, 순서 바꾸기, 빈 값과 실패 행, 동률)을 먼저 적는다.
+- models.ts에 정렬 함수를 두고 ModelsPanel.vue의 칸 머리에 정렬 단추와 aria-sort를 붙인다.
+- 단위 시험과 화면 시험을 더하고 npm test, npm run typecheck를 통과시킨다.
+
+### 진행 기록
+- 2027-01-01: 작업을 시작했다.
+- 2027-01-01: Desktop.md 5.7에 칸 정렬 규칙을 먼저 적고, models.ts에 nextAttemptSort, attemptSortKey, sortAttempts를, ModelsPanel.vue에 칸 머리의 정렬 단추와 aria-sort를 더했다. 앱 단위 시험 628건, Electron 시험 7건, 타입 검사와 빌드를 통과했다.
+- 2027-01-01: 완료 절차의 `facts` 절차: 사실·결정 목록은 운영 담당만 쓰므로(협업 규칙 4절) 올리지 않았다. 잠정 결정은 PR 본문의 확인 필요에 적는다.
+- 2027-01-01: 완료 절차의 정본 병합: Desktop.md 5.7에 칸 정렬 규칙을 먼저 적었고 구현이 그대로 따른다.
+
+### 결정 사항
+- 정렬 단추는 오름차순, 내림차순, 정렬 없음(엔진의 차례) 차례로 돈다. GitHub #17이 열어 둔 두 방식 가운데 엔진의 차례로 돌아갈 수 있는 쪽을 잠정으로 골랐고, PR 본문의 확인 필요에 적는다.
+- 화면이 숨긴 숫자(기간이나 견준 지수를 모르는 수익률)는 값이 없는 것으로 보아 맨 아래에 둔다. 숨긴 값이 차례로 드러나지 않게 하기 위해서다.
+- 탭을 바꾸면 정렬을 푼다. 예측 탭의 성적은 조정 샤프, 운용 탭의 성적은 하루 평균 수익률이라 같은 칸의 뜻이 다르다.
+- 이슈 번호 I124는 사용자의 지시로 앱 담당이 붙였다. 협업 규칙 4절은 새 번호를 운영 담당만 붙이게 하므로 PR 본문에 알린다.
+- 2027-01-01 사용자가 대화에서 정렬 차례를 기본(엔진의 차례), 오름차순, 내림차순, 기본으로 확정했다. 잠정으로 고른 차례와 같다.
+- 2027-01-01 사용자가 대화에서 성적 칸은 종류가 섞인 그대로의 값으로 견주라고 정했다. Desktop.md 5.7의 성적 줄에 적었다.
+
+### 변경 파일
+- `knowledge/semantic/design/Desktop.md`, `src/desktop/renderer/models.ts`, `src/desktop/renderer/ModelsPanel.vue`, `tests/unit/desktop/renderer/models.test.ts`, `tests/unit/desktop/renderer/ModelsPanel.test.ts`
+
+### 결과
+- 모델 관리 화면의 시도 목록 여덟 칸에 오름·내림차순 정렬 단추와 aria-sort를 더했다. 값이 없는 시도는 늘 맨 아래, 같은 값은 번호 차례다.
+
+### 검증
+- 2027-01-01 Mac 전체 검사: 검사기와 pytest 통과. npm test는 pytest 직후 부하에서 DockerCleanupPanel.test.ts의 60ms 실시간 대기 시험 1건이 떨어졌고, 그 파일을 세 번, npm test 전체(628건)를 다시 돌려 모두 통과했다. 이 작업과 관계없는 시각 의존 시험이다. typecheck, build, Electron 7건 통과.
+
+
 ## M3-T8 사용자와 소통하는 텔레그램 봇과 미수금 경고
 
 - 시작일: 2026-12-24

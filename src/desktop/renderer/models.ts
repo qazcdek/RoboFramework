@@ -421,6 +421,113 @@ export function holdoutLabel(seen: boolean | null | undefined, item?: AttemptIte
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export type AttemptSortColumn = "number" | "kind" | "model" | "created_at" | "status" | "score" | "return" | "holdout";
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export interface AttemptSort {
+  column: AttemptSortColumn;
+  direction: "ascending" | "descending";
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function nextAttemptSort(current: AttemptSort | null, column: AttemptSortColumn): AttemptSort | null {
+  if (current === null || current.column !== column) {
+    return { column, direction: "ascending" };
+  }
+  return current.direction === "ascending" ? { column, direction: "descending" } : null;
+}
+
+function shownReturn(figure: ReturnFigure | null | undefined): number | null {
+  // returnLine이 숫자를 보이는 때만 값을 준다. 숨긴 숫자로 차례를 정하지 않기 위해서다.
+  if (figure === null || figure === undefined) {
+    return null;
+  }
+  const own = toNumber(figure.value !== undefined ? figure.value : figure.mean);
+  if (own === null || !figure.start || !figure.end || figure.benchmark === null || figure.benchmark === undefined) {
+    return null;
+  }
+  return own;
+}
+
+function scoreKey(item: AttemptItem, v: Record<string, unknown>): number | null {
+  if (item.kind === "allocation") {
+    const raw = v.net_return as ReturnFigure | undefined;
+    return raw === undefined ? null : shownReturn({ start: v.start as string, end: v.end as string, ...raw });
+  }
+  if (item.kind === "strategy") {
+    return toNumber((v.strategy as Record<string, unknown> | undefined)?.adjusted_sharpe as Num);
+  }
+  return toNumber(v.adjusted_sharpe as Num);
+}
+
+function returnKey(item: AttemptItem, v: Record<string, unknown>): number | null {
+  if (item.kind === "allocation") {
+    return null;
+  }
+  if (item.kind === "strategy") {
+    return shownReturn((v.strategy as Record<string, unknown> | undefined)?.total_return as ReturnFigure | undefined);
+  }
+  return shownReturn(v.total_return as ReturnFigure | undefined);
+}
+
+function textKey(text: string): string | null {
+  return text === "" || text === "—" ? null : text;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function attemptSortKey(item: AttemptItem, column: AttemptSortColumn): number | string | null {
+  // 값이 없으면 null. 칸에 숫자나 글이 보이지 않는 때와 같다.
+  const broken = item.status === "broken";
+  const v = item.validation;
+  switch (column) {
+    case "number":
+      return Number.isFinite(item.number) ? item.number : null;
+    case "created_at": {
+      const time = typeof item.created_at === "string" ? Date.parse(item.created_at) : Number.NaN;
+      return Number.isFinite(time) ? time : null;
+    }
+    case "score":
+    case "return":
+      if (broken || item.status === "failed" || v === null || v === undefined) {
+        return null;
+      }
+      return column === "score" ? scoreKey(item, v) : returnKey(item, v);
+    case "kind":
+      return textKey(kindLabel(item.kind));
+    case "model":
+      return broken ? null : textKey(modelLabel(item));
+    case "status":
+      return textKey(statusLabel(item.status));
+    case "holdout":
+      return broken ? null : textKey(holdoutLabel(item.holdout_seen, item));
+  }
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function sortAttempts(items: AttemptItem[], sort: AttemptSort | null): AttemptItem[] {
+  // 값이 없는 시도는 방향과 상관없이 맨 아래, 같은 값끼리는 번호가 작은 것부터.
+  if (sort === null) {
+    return items;
+  }
+  const sign = sort.direction === "ascending" ? 1 : -1;
+  const keyed = items.map((item) => ({ item, key: attemptSortKey(item, sort.column) }));
+  keyed.sort((a, b) => {
+    if (a.key === null || b.key === null) {
+      if (a.key !== b.key) {
+        return a.key === null ? 1 : -1;
+      }
+    } else {
+      const order = typeof a.key === "number" && typeof b.key === "number" ? a.key - b.key : String(a.key).localeCompare(String(b.key), "ko");
+      if (order !== 0) {
+        return sign * order;
+      }
+    }
+    return a.item.number - b.item.number;
+  });
+  return keyed.map((entry) => entry.item);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
 export function holdoutDetail(holdout: HoldoutInfo | null | undefined, item?: AttemptItem): string[] {
   if (holdout === null || holdout === undefined) {
     return [holdoutLabel(null, item)];
