@@ -3,16 +3,19 @@
 @doc: knowledge/semantic/design/Deploy.md#1377-모의-보유-종목의-분석-자료
 """
 
+import fcntl
 import json
 import os
 import re
 import stat
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from roboframework.broker import AccountMode, BrokerClient
 from roboframework.broker.kis import KisPaperBroker
@@ -26,6 +29,7 @@ if TYPE_CHECKING:
 PAPER_HOLDINGS_DIR_ENV = "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR"
 PAPER_HOLDINGS_FILE = "paper_holdings.json"
 US_PAPER_HOLDINGS_FILE = "us_paper_holdings.json"
+_US_PAPER_HOLDINGS_LOCK = ".us_paper_holdings.lock"
 _MAX_BYTES = 1024 * 1024
 _MAX_STOCKS = 10_000
 _SYMBOL = re.compile(r"[0-9A-Z]{6}")
@@ -74,10 +78,128 @@ def read_us_paper_holdings(folder: Path) -> "KisUsHoldingsSnapshot | None":
     @doc: knowledge/semantic/design/EngineApi.md#2311-경로
     """
     try:
-        document = _read_holdings_document(folder / US_PAPER_HOLDINGS_FILE)
+        return _parse_us_holdings(_read_holdings_document(folder / US_PAPER_HOLDINGS_FILE))
     except FileNotFoundError:
         return None
 
+
+def publish_us_paper_holdings(
+    folder: Path, read_snapshot: Callable[[], "KisUsHoldingsSnapshot"]
+) -> "KisUsHoldingsSnapshot":
+    """미국 모의 보유 조회 전체를 검증해 고정 이름의 저장본을 원자적으로 갱신한다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2311-경로
+    @doc: knowledge/semantic/design/EngineTrading.md#94-명령
+    """
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        lock = os.open(
+            _US_PAPER_HOLDINGS_LOCK,
+            os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=directory,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(lock).st_mode):
+                raise OSError("invalid US paper holdings lock")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _us_holdings_destination(directory)
+            document = _us_holdings_document(read_snapshot())
+            snapshot = _parse_us_holdings(document)
+            data = (json.dumps(document, ensure_ascii=False) + "\n").encode("utf-8")
+            if len(data) > _MAX_BYTES:
+                raise ValueError("US paper holdings file is too large")
+            previous = _previous_us_holdings(directory)
+            if previous is not None:
+                if snapshot.finished_at < previous.finished_at:
+                    raise ValueError("US paper holdings snapshot is older than the stored snapshot")
+                if snapshot.finished_at == previous.finished_at:
+                    return previous
+            _replace_us_holdings(directory, data)
+            return snapshot
+        finally:
+            os.close(lock)
+    finally:
+        os.close(directory)
+
+
+def _us_holdings_document(snapshot: "KisUsHoldingsSnapshot") -> dict[str, object]:
+    from roboframework.broker.kis_us import KisUsHoldingsSnapshot
+
+    if not isinstance(snapshot, KisUsHoldingsSnapshot):
+        raise TypeError("US paper holdings must be a complete snapshot")
+    if len(snapshot.positions) > _MAX_STOCKS:
+        raise ValueError("too many US paper holdings")
+    return {
+        "version": 1,
+        "account": "paper",
+        "started_at": snapshot.started_at.isoformat(),
+        "finished_at": snapshot.finished_at.isoformat(),
+        "positions": [
+            {
+                "symbol": position.symbol,
+                "name": position.name,
+                "exchange": position.exchange,
+                "quantity": _us_amount_text(position.quantity),
+                "value_usd": None if position.value_usd is None else _us_amount_text(position.value_usd),
+            }
+            for position in sorted(snapshot.positions, key=lambda item: (item.exchange, item.symbol))
+        ],
+    }
+
+
+def _us_amount_text(value: Decimal) -> str:
+    if not value:
+        return "0"
+    scale = max(0, -value.as_tuple().exponent)
+    # 지수만 아주 크거나 작은 값은 고정 소수점 문자열을 만들기 전에 거절한다.
+    if max(1, value.adjusted() + 1) + (scale + 1 if scale else 0) > 64:
+        raise ValueError("invalid US paper holdings amount")
+    return format(value, "f")
+
+
+def _us_holdings_destination(directory: int) -> os.stat_result | None:
+    try:
+        info = os.stat(US_PAPER_HOLDINGS_FILE, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("invalid US paper holdings destination")
+    return info
+
+
+def _previous_us_holdings(directory: int) -> "KisUsHoldingsSnapshot | None":
+    info = _us_holdings_destination(directory)
+    if info is None or info.st_size > _MAX_BYTES:
+        return None
+    try:
+        return _parse_us_holdings(_read_holdings_at(directory, US_PAPER_HOLDINGS_FILE))
+    except (FileNotFoundError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _replace_us_holdings(directory: int, data: bytes) -> None:
+    # 처음 확인한 디렉터리의 파일만 바꾸도록 열린 디렉터리에 상대적인 이름을 쓴다.
+    temporary = f".{US_PAPER_HOLDINGS_FILE}.{uuid4().hex}.tmp"
+    descriptor = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600, dir_fd=directory
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, US_PAPER_HOLDINGS_FILE, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory)
+        raise
+    with suppress(OSError):
+        os.fsync(directory)
+
+
+def _parse_us_holdings(document: object) -> "KisUsHoldingsSnapshot":
     from roboframework.broker.kis_us import KisUsHolding, KisUsHoldingsSnapshot
     if (
         not isinstance(document, dict)
@@ -124,19 +246,21 @@ def _us_amount(value: object) -> Decimal:
 def _read_holdings_document(path: Path) -> object:
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError("invalid paper holdings file")
-        descriptor = os.open(
-            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory
-        )
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
-                raise OSError("invalid paper holdings file")
-            data = stream.read(_MAX_BYTES + 1)
+        return _read_holdings_at(directory, path.name)
     finally:
         os.close(directory)
+
+
+def _read_holdings_at(directory: int, name: str) -> object:
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("invalid paper holdings file")
+    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
+            raise OSError("invalid paper holdings file")
+        data = stream.read(_MAX_BYTES + 1)
     if len(data) > _MAX_BYTES:
         raise OSError("invalid paper holdings file")
     try:

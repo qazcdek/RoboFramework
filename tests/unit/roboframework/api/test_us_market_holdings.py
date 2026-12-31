@@ -4,11 +4,15 @@
 """
 
 import json
+import stat
+from collections import deque
 from pathlib import Path
 
 import pytest
 
+from roboframework.trading.cli import main
 from roboframework.trading.paper_holdings import US_PAPER_HOLDINGS_FILE
+from tests.unit.roboframework.broker.test_kis_us import _ACCOUNT, _APP_KEY, _APP_SECRET, _TOKEN, _PaperHttp, _json, _page, _row
 
 _SCOPED = "/v1/accounts/paper/balance"
 _STARTED = "2026-12-24T04:00:00+00:00"
@@ -110,3 +114,76 @@ def test_us_market_snapshot_failure_preserves_domestic_data(engine, failure, tmp
     assert snapshot["balances"][1] == {"currency": "USD", "cash": None, "holdings_value": None}
     assert [p["market"] for p in snapshot["positions"]] == ["KR"]
     assert str(folder) not in response.text
+
+
+def test_refresh_us_paper_holdings_writes_the_snapshot_read_by_the_api(engine, capsys) -> None:
+    """@doc: knowledge/semantic/design/EngineApi.md#2311-경로"""
+    engine["adopt"]()
+    folder = engine["folder"]
+    journal = folder / "journal.jsonl"
+    domestic = journal.read_bytes()
+    http = _PaperHttp()
+    http.responses["NASD"] = deque([_page(_row("AAPL", ovrs_item_name="애플"))])
+    environ = {"ROBOFRAMEWORK_TRADING_DIR": str(folder)}
+    secrets = {
+        "KIS_PAPER_APP_KEY": _APP_KEY, "KIS_PAPER_APP_SECRET": _APP_SECRET,
+        "KIS_PAPER_ACCOUNT_NO": f"{_ACCOUNT}-01",
+    }
+
+    def refresh() -> int:
+        return main(["paper-us-holdings"], environ=environ, clock=lambda: http.now, http=http, lookup=secrets.get)
+
+    assert refresh() == 0
+    path = folder / US_PAPER_HOLDINGS_FILE
+    original = path.read_bytes()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((folder / "kis_us_holdings_token.json").stat().st_mode) == 0o600
+    client = engine["client"]()
+    snapshot = client.get(_SCOPED).json()["market_snapshot"]
+    assert snapshot["us_status"] == "ok"
+    assert snapshot["us_as_of"] == "2027-01-04T14:00:04+00:00"
+    assert snapshot["positions"][1] == {
+        "market": "US", "symbol": "AAPL", "name": "애플", "exchange": "NASDAQ",
+        "quantity": "1.25", "currency": "USD", "value": "23.5956790125",
+    }
+    assert snapshot["balances"][1] == {"currency": "USD", "cash": None, "holdings_value": "23.5956790125"}
+
+    http.responses = {
+        "NASD": deque([_page()]), "NYSE": deque([_page()]),
+        "AMEX": deque([_json({"rt_cd": "0", "output2": []}, continuation="D")]),
+    }
+    assert refresh() == 1
+    assert path.read_bytes() == original
+    assert client.get(_SCOPED).json()["market_snapshot"] == snapshot
+    assert journal.read_bytes() == domestic
+    assert len(http.tokens) == 1
+    assert [len(calls) for calls in http.reads.values()] == [2, 2, 2]
+    output = capsys.readouterr()
+    assert "1 positions" in output.out
+    assert "KisBrokerError" in output.err
+    for secret in (_APP_KEY, _APP_SECRET, _ACCOUNT, _TOKEN):
+        assert secret not in output.out + output.err
+        assert secret.encode() not in original
+
+
+@pytest.mark.parametrize("unsafe_folder", ["live_selection", "live_marker", "linked_token"])
+def test_us_paper_refresh_rejects_an_unsafe_destination_before_broker_access(
+    engine, tmp_path: Path, unsafe_folder: str, capsys,
+) -> None:
+    """@doc: knowledge/semantic/design/EngineTrading.md#94-명령"""
+    folder = engine["folder"]
+    folder.mkdir()
+    environ = {"ROBOFRAMEWORK_TRADING_DIR": str(folder)}
+    if unsafe_folder == "live_selection":
+        environ["ROBOFRAMEWORK_ACCOUNT"] = "live"
+    elif unsafe_folder == "live_marker":
+        (folder / "account.json").write_text("{}", encoding="utf-8")
+    else:
+        (folder / "kis_us_holdings_token.json").symlink_to(tmp_path / "other-token.json")
+
+    def lookup(name: str) -> str:
+        pytest.fail(f"unsafe refresh reached the {name} secret lookup")
+
+    assert main(["paper-us-holdings"], environ=environ, lookup=lookup) == 1
+    assert "stopped:" in capsys.readouterr().err
+    assert not (folder / US_PAPER_HOLDINGS_FILE).exists()

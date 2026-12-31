@@ -461,6 +461,7 @@ src/roboframework/trading/
 | `adopt [--baseline N] [--note TEXT]` | [계좌 받아들이기](#43-계좌-받아들이기). 보유 종목 수, 원화 현금, 기준 평가액을 출력한다. |
 | `transfer --amount N [--note TEXT]` | [입출금 기록](#52-입출금). `N`은 부호가 있는 원 금액이다. |
 | `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH] [--adjust ADJUST [--adjust-sha256 HEX]]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `ADJUST`는 [주문 조정 파일](#910-주문-조정-파일)이고 시험 회차와 진짜 회차 모두에 쓸 수 있다. 진짜 회차는 `--adjust-sha256`(승인받은 조정 파일의 SHA-256)이 꼭 있어야 하고, 없거나 `--adjust` 없이 주면 아무것도 하지 않고 2로 끝난다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. 실전으로 정했으면 `--name`과 `--adjust`는 2로 거절한다([8.2](#82-실전에서만-보는-것)). `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
+| `paper-us-holdings` | 정해진 모의 계좌에서 미국 보유를 한 번 읽어 계좌 폴더의 `us_paper_holdings.json`을 갱신한다. 성공하면 보유 건수와 완료 시각만 출력한다. 아래의 모의 계좌 조건을 확인한다. |
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
 | `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
 | `compare --date YYYY-MM-DD \| --month YYYY-MM` | 주문 기록과 저장된 일봉만 읽어 모의 체결을 백테스트의 체결 모델과 견준다([9.11](#911-모의-체결과-백테스트의-견줌)). 하루의 줄이나 한 달의 요약을 JSON으로 출력한다. 증권사를 부르지 않는다. |
@@ -471,6 +472,8 @@ src/roboframework/trading/
 | `auto on\|off\|status [--reason TEXT]` | [자동 투자 스위치](#63-자동-투자-스위치)를 켜고 끄고 본다. 상태(`on`·`off`), 바꾼 시각과 곳, 까닭, 문제(망가진 파일)를 출력한다. `on`은 모의로 부른 명령이 실전 계좌를 만나면 거부하고 1, 실전으로 정한 명령이면 [조건을 보고 사람에게 묻는다](EngineLive.md#35-실전의-자동-투자-켜기)(하지 못하면 1), 쓰지 못하면 1, 틀린 까닭(200자 넘음, 제어 문자)은 2다. 긴급 정지는 바꾸지 않는다. `status`는 망가진 파일이면 꺼짐과 문제를 출력하고 0이다. |
 | `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액([5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 회차가 없으면 `None`)과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없거나 정지 파일을 볼 수 없으면 `unknown`. 실전은 까닭도, [위험 관리 설계 5.4](EngineRisk.md#54-실전의-정지를-보는-자리)), 자동 투자 스위치(`on`·`off`, 망가진 파일이면 까닭)를 출력한다. 실전으로 정했으면 스스로 잠근 까닭(`live stop:`, 없으면 `no`)도 보인다. 증권사를 부르지 않는다. |
 | `live clear --reason TEXT` | 실전이 스스로 잠근 것을 푼다([실전 절차 설계 7.3](EngineLive.md#73-이상이-났을-때)). 터미널에서만 된다. `live permit`과 `live revoke`는 [같은 문서의 3.4](EngineLive.md#34-허가와-실전-연결의-코드)에, `live open`, `enter`, `rollback`, `leave`, `repair`는 [7.5](EngineLive.md#75-묶음을-바꾸는-명령)에 있다. |
+
+**미국 모의 보유 갱신.** `ROBOFRAMEWORK_TRADING_DIR`의 기존 모의 폴더를 사용한다. 실전 표시, 다른 계좌의 폴더 또는 링크인 폴더·토큰·저장본은 조회 전에 거절한다. [계좌·경로 차단 시험](../../../tests/unit/roboframework/api/test_us_market_holdings.py#test_us_paper_refresh_rejects_an_unsafe_destination_before_broker_access)이 이 동작을 확인한다. 토큰은 모의 폴더의 `kis_us_holdings_token.json`을 사용한다. [publish_us_paper_holdings](../../../src/roboframework/trading/paper_holdings.py#publish_us_paper_holdings)가 검증된 보유 자료를 저장한다. 국내 시세나 주문 장부를 갱신할 필요가 없다. 갱신 실패는 상태 1이고 마지막 성공본을 보존한다. 모의 세션의 인증과 미국 보유 조회만 사용한다. [미국 모의 보유 응답과 저장본](EngineApi.md#2311-경로)
 
 ### 9.5 종료 코드
 
