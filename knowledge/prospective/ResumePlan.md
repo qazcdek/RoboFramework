@@ -71,7 +71,7 @@ M3-T8은 완료했다. 모의 봇의 승인·만료와 가짜 음수 D+2 응답�
 | 일 | 어디까지 | 다음 |
 | --- | --- | --- |
 | 실전 연습(M7-T4, 엔진 설계 EngineLive.md 11단계) | 가짜 서비스만 쓴 추가 연습에서 미평가 27항목을 모두 관측했다. 21개가 같고 6개가 다르다. 주문·취소 0건. | 판정 차이와 사람 단계는 4절을 이어서 본다. |
-| 엔진 API의 실전 계좌(10단계) | 계좌별 조회, 두 계좌의 긴급 정지와 자동 투자 끄기를 `1c1e6e4b`에 구현했다. 앱 PR #16은 최신 M3 `cc00a54c`를 병합한 `980eb99`에서 Mac의 가짜 계좌 검증과 Ubuntu 검사를 통과했다. | 초안 PR을 검토한다. 앱의 정지 표시와 가짜 정지 파일 검증은 8절에 있다. |
+| 엔진 API의 실전 계좌(10단계) | 계좌별 조회, 두 계좌의 긴급 정지와 자동 투자 끄기를 `1c1e6e4b`에 구현했다. 앱 PR #16의 `980eb99`를 검토해 정지·끄기 결과 표시와 창 닫기 경고에서 다섯 동작을 재현했다. | 앱 담당이 8절의 재현 사례를 고친 뒤 새 커밋을 재검토한다. |
 | 모의 보유 종목 분석(M3-T12) | 기본 시도 33은 아침 보유 20종목 중 19종목을 평가했다. 저장 모델을 다시 읽어 기본 200종목 예측을 일치시켰고 추가 분석으로 보유 20종목 모두를 평가했다. 전날 모의 보유 코드만 읽는 경로와 주문 목표 보존을 검증했다. | 운영에는 별도 승인 뒤 적용한다. 보유 분석 뒤 유지·감축·비중 0을 결정하는 기준을 정한다. 예측 자료가 없으면 전량 매도와 구별해 검토 대기로 남긴다. |
 | 재무(M10-T3) | XBRL 12,171건 중 11,846건 읽음, 원본 없음 320건, `MALFORMED` 5건. 거절 5건의 원본과 세부 오류는 보관되지 않았다. 기간 불일치 539건, 최신 판 미저장 500개 묶음, 분기 합계 불일치 14,004/187,438건을 확인했다. 회사 10곳의 기준 시각 30개를 저장 자료에서 변환해 미래 판이 앞선 값에 섞이지 않음을 검증했다. | 판별 빈 응답과 모르는 응답을 가르는 기록을 갖추고 분기 불일치 처리 기준을 정한 뒤 전체 모델 입력을 연결한다. `FUNDAMENTALS_BLOCKED`와 매일 수집 설정은 그대로다. 거절 알림은 `eb0e8ddb`로 끝났다. |
 | 새 자료의 알파 11개(M10-T3) | 빈 비율 2% 아래, 메모리 약 6GB와 45분. 준비 끝 | 1월의 첫 시험에서 함께 검사한다. 실험 계획의 `screening.families`에 `new_data` |
@@ -195,7 +195,14 @@ M3-T8은 완료했다. 모의 봇의 승인·만료와 가짜 음수 D+2 응답�
 
 ## 8. 앱 담당자에게 맡길 일
 
-[초안 PR #16](https://github.com/qazcdek/RoboFramework/pull/16)은 검토 준비를 마쳤다. 최신 `980eb99`는 M3 엔진 `cc00a54c`를 병합한 커밋이다. 앱 담당은 Mac 가짜 계좌의 로컬 HTTP에서 모의 목표 판 2와 잘못된 검토 목록, 계좌 전환 뒤 늦게 도착한 응답, 양쪽 자동 투자 끄기와 긴급 정지 및 가짜 정지 파일을 확인했다. 앱 변경과 설치 입력은 이전 검증 기준 `d4877b7`과 같다. [최신 Mac 회귀 보고](https://github.com/qazcdek/RoboFramework/pull/16#issuecomment-8226961682) [최신 Ubuntu 검사](https://github.com/qazcdek/RoboFramework/actions/runs/52788990580)
+[초안 PR #16](https://github.com/qazcdek/RoboFramework/pull/16)의 검토 기준 `980eb99`는 M3 엔진 `cc00a54c`를 병합한 커밋이다. 앱 담당은 Mac 가짜 계좌의 로컬 HTTP에서 모의 목표 판 2와 잘못된 검토 목록, 계좌 전환 뒤 늦게 도착한 응답, 양쪽 자동 투자 끄기와 긴급 정지 및 가짜 정지 파일을 확인했다. 앱 변경과 설치 입력은 이전 검증 기준 `d4877b7`과 같다. [최신 Mac 회귀 보고](https://github.com/qazcdek/RoboFramework/pull/16#issuecomment-8226961682) [최신 Ubuntu 검사](https://github.com/qazcdek/RoboFramework/actions/runs/52788990580)
+
+운영 담당은 `980eb99`에서 기존 앱 시험 139개와 타입 검사를 통과했고 가짜 응답으로 아래 다섯 동작을 재현했다. 긴급 정지 두 건부터 고친 뒤 초안의 새 커밋을 다시 검토한다.
+
+- **긴급 정지 뒤 창을 닫을 때 경고 누락.** 이전에 모의만 정상적으로 정지한 뒤, 창을 닫는 도중 양쪽 정지의 실전 쪽이 실패하면 경고 없이 닫힌다. 새 요청의 계좌별 결과에 따라 경고를 판단한다. [pending.ts](https://github.com/qazcdek/RoboFramework/blob/980eb99cd5118753b88005404002ebf683e4fd58/src/desktop/main/pending.ts#L88)
+- **정지 해제 뒤 ‘정지 확인’이 남음.** 외부에서 실전 정지를 해제한 뒤 새로 고침해도 지난 성공 표시가 남고 `/halt` 안내가 가려진다. 최신 계좌별 상태를 표시와 안내에 반영한다. [App.vue](https://github.com/qazcdek/RoboFramework/blob/980eb99cd5118753b88005404002ebf683e4fd58/src/desktop/renderer/App.vue#L544)
+- **자동 투자 끄기 결과의 재조회 불일치와 부분 성공 안내.** 실전의 재조회가 ‘켜짐’이면 `/auto off 실전` 안내를 표시한다. 모의만 꺼진 부분 성공에서 창을 닫을 때는 두 계좌의 결과를 구분한다. [AccountSafetyResults.vue](https://github.com/qazcdek/RoboFramework/blob/980eb99cd5118753b88005404002ebf683e4fd58/src/desktop/renderer/AccountSafetyResults.vue#L39) [engine.ts](https://github.com/qazcdek/RoboFramework/blob/980eb99cd5118753b88005404002ebf683e4fd58/src/desktop/main/engine.ts#L938)
+- **모의 전용 엔진의 정지 파일 확인 누락.** 실전 미설정 응답에서 모의 정지 파일의 일치가 확인되면 모의 결과에 반영한다. [App.vue](https://github.com/qazcdek/RoboFramework/blob/980eb99cd5118753b88005404002ebf683e4fd58/src/desktop/renderer/App.vue#L234)
 
 초기 커밋 `88bbe42`에는 모의 기본 계좌 선택, 실전 잔고·목표·주문·이력·한도·체결 비교와 오늘 상태, 전체 긴급 정지·끄기 및 계좌별 결과 표시가 들어 있다. 가짜 응답을 사용한 Mac 앱 시험 632개와 [해당 커밋의 GitHub 검사](https://github.com/qazcdek/RoboFramework/actions/runs/52118806537)를 통과했다.
 
@@ -209,8 +216,8 @@ I114의 격리를 병합한 앱 `3c5ad4b`의 실제 Mac에서 기존 XGBoost 재
 
 I114는 `dda7da52`에서 공통 모델 부품 검사의 XGBoost 매개변수에도 새 Python 프로세스 격리를 적용해 마쳤다. 앱 `e4a589e7`의 실제 Mac에서 PyTorch 선행 로드 상태의 해당 시험과 전체 pytest가 종료 코드 0으로 끝났다. 전체는 11,545건 통과·0건 실패·473건 건너뜀이다. 해당 앱 커밋의 Ubuntu 검사도 통과했다. [Mac 최종 재검증](https://github.com/qazcdek/RoboFramework/pull/16#issuecomment-8176258478) [해당 커밋 Ubuntu 검사](https://github.com/qazcdek/RoboFramework/actions/runs/52460902883)
 
-기존 Mac 설치 앱으로도 첫 실행과 가짜 HTTP 연동을 검증했다. 사용자 설치 확인과 운영 담당의 PR 검토는 남아 있다. 실제 연습의 회차 판정과 실전 주문 잠금은 운영 담당 범위다. [설치 앱과 가짜 계좌 검증](https://github.com/qazcdek/RoboFramework/pull/16#issuecomment-8205536179)
+기존 Mac 설치 앱으로도 첫 실행과 가짜 HTTP 연동을 검증했다. 사용자 설치 확인과 수정 커밋 재검토가 남아 있다. 실제 연습의 회차 판정과 실전 주문 잠금은 운영 담당 범위다. [설치 앱과 가짜 계좌 검증](https://github.com/qazcdek/RoboFramework/pull/16#issuecomment-8205536179)
 
-**미국주식 보유 화면(M7-T1).** 별도 [앱 브랜치](https://github.com/qazcdesnu/RoboFramework/tree/m7-t1-us-holdings)의 `8a5e4b0`과 [엔진 커밋 `922f9116`](https://github.com/qazcdek/RoboFramework/commit/922f9116)을 가짜 모의 계좌로 연결했다고 앱 담당이 보고했다. 국내·미국 혼합에서는 시장별 조회 시각과 원화·달러 금액을 구분했다. 미국 보유가 0건이면 평가액 0.00 USD를, 조회 실패면 조회 불가를 표시하고 국내 보유를 유지했다. 확인할 수 없는 USD 예수금과 원화 환산액은 조회 불가로 표시했다. 보고된 검사는 Mac 앱 단위 639건, Electron 14건, 엔진 API 10건, 타입 검사와 빌드다. 미국 보유 작업은 PR #16과 별도 브랜치에서 관리한다.
+**미국주식 보유 화면(M7-T1).** 별도 [앱 브랜치](https://github.com/qazcdesnu/RoboFramework/tree/m7-t1-us-holdings)의 `8a5e4b0`과 [엔진 커밋 `922f9116`](https://github.com/qazcdek/RoboFramework/commit/922f9116)을 가짜 모의 계좌로 연결했다고 앱 담당이 보고했다. 국내·미국 혼합에서는 시장별 조회 시각과 원화·달러 금액을 구분했다. 미국 보유가 0건이면 평가액 0.00 USD를, 조회 실패면 조회 불가를 표시하고 국내 보유를 유지했다. 확인할 수 없는 USD 예수금과 원화 환산액은 조회 불가로 표시했다. 보고된 검사는 Mac 앱 단위 639건, Electron 14건, 엔진 API 10건, 타입 검사와 빌드다. 미국 보유 작업은 PR #16과 별도 브랜치에서 관리한다. 운영 담당은 [M7 엔진 `0068a0ec`](https://github.com/qazcdek/RoboFramework/commit/0068a0ec)에 앱 보유 저장본의 수동 갱신을 추가했다. 가짜 KIS 조회부터 모의 계좌 API까지 확인했고 관련 회귀 시험 4,156개가 통과했다. 실제 모의 조회와 갱신 일정은 다음 단계다.
 
 앱 담당 범위는 [협업 규칙](../procedural/CollaborationRule.md)을 따른다. 시험에는 가짜 계좌와 지어낸 키만 쓰고, 엔진이나 API 경로에서 발견한 문제는 재현 절차·기대값·실제값을 운영 담당에게 넘긴다.
