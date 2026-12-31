@@ -342,6 +342,21 @@ python -m roboframework.trading live revoke
 - **시세 키와 주문 키는 서로 다른 계좌의 것이기를 권한다**(9절의 1). 실전의 호출 한도는 계좌마다 1초에 18건이고 웹소켓은 앱키마다 하나라([호출 유량 안내](../../../reference/api/kis/호출유량안내.md)), 같은 계좌면 장중 수집과 주문이 한도를 나눠 쓴다. 시세 키는 컨테이너 여럿에 들어 있어 새기도 더 쉽다.
 - 에이전트의 금지 목록에 실전의 변수를 더한다: 계좌 폴더 `ROBOFRAMEWORK_LIVE_TRADING_DIR`, 허가 폴더 `ROBOFRAMEWORK_LIVE_PERMIT_DIR`, 실전 장부 `ROBOFRAMEWORK_LIVE_LEDGER_DIR`, 실전 목표의 사본 `ROBOFRAMEWORK_LIVE_TARGETS_DIR`, 실전의 가리키는 파일 `ROBOFRAMEWORK_LIVE_POLICY_POINTER`. 실전의 폴더를 다른 프로세스에 줄 때 이 이름을 쓴다(실전 컨테이너 자신의 계좌 폴더는 모의와 같은 `ROBOFRAMEWORK_TRADING_DIR`이고 이미 금지되어 있다). 키는 지금의 허락 목록이 이미 막는다.
 
+**실전 계좌를 저장하는 법.** 일반 사용자로 프로젝트 폴더의 터미널에서 실행한다. 계좌번호는 앞 8자리, 하이픈, 계좌상품코드 2자리 순서로 숨김 입력에 넣는다. 앱키와 앱 시크릿도 각각의 숨김 입력에 넣는다. 계좌번호와 키 값은 환경 변수, `.env`, 명령 인자, 대화에 적지 않는다.
+
+```sh
+ROBOFRAMEWORK_SECRETS_FILE="$HOME/.local/share/roboframework/secrets-trading-live.json" \
+  .venv/bin/python -m roboframework.secrets set KIS_LIVE_ORDER_ACCOUNT_NO
+ROBOFRAMEWORK_SECRETS_FILE="$HOME/.local/share/roboframework/secrets-trading-live.json" \
+  .venv/bin/python -m roboframework.secrets set KIS_LIVE_ORDER_APP_KEY
+ROBOFRAMEWORK_SECRETS_FILE="$HOME/.local/share/roboframework/secrets-trading-live.json" \
+  .venv/bin/python -m roboframework.secrets set KIS_LIVE_ORDER_APP_SECRET
+ROBOFRAMEWORK_SECRETS_FILE="$HOME/.local/share/roboframework/secrets-trading-live.json" \
+  .venv/bin/python -m roboframework.secrets list
+```
+
+실전용 저장 파일이 없으면 첫 `set`이 만든다. 기존 기본 열쇠를 쓴다. `list`는 저장한 이름만 보여준다. 계좌번호만 먼저 저장할 수 있다. 실전 조회와 매매는 각각 정해진 허가 절차를 거친다. [키와 저장 파일 경로](EngineSecrets.md#31-경로) · [실전 연결의 허가](#34-허가와-실전-연결의-코드)
+
 ## 5. 켜는 차례
 
 ### 5.1 켜기 앞의 조건
