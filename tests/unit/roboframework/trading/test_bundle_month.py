@@ -233,11 +233,11 @@ def test_a_month_needs_four_fifths_of_its_days(account: _Account, missed: int, s
 
 
 def test_the_limits_shared_with_retraining() -> None:
-    """15거래일과 5분의 4의 경계.
+    """10거래일과 5분의 4의 경계.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
-    assert bm.enough_days(12, 15) and not bm.enough_days(11, 15) and not bm.enough_days(14, 14)
+    assert bm.enough_days(8, 10) and not bm.enough_days(7, 10) and not bm.enough_days(9, 9)
 
 
 def test_each_missed_day_has_its_cause(account: _Account) -> None:

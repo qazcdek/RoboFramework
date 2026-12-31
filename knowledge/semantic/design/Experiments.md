@@ -1037,7 +1037,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 #### 5.7.3 두 묶음의 같은 날 순수익 견줌
 
-한 달 동안 두 묶음(또는 같은 묶음의 두 정책)을 **같은 날, 같은 시작 현금, 같은 체결·비용**으로 굴려 순수익을 견준다. 셈은 [EngineRetrain.md 5.3](EngineRetrain.md#53-판정)의 "순수익의 셈"이고, 쓰는 곳은 묶음의 한 달([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례))과 다시 배운 정책의 판정이다. 날 수의 문턱(15거래일, 5분의 4)과 무엇을 견줄지는 부르는 쪽이 정한다. 코드는 [bundle_returns](../../../src/roboframework/experiments/bundle_returns.py)에 있다.
+한 달 동안 두 묶음(또는 같은 묶음의 두 정책)을 **같은 날, 같은 시작 현금, 같은 체결·비용**으로 굴려 순수익을 견준다. 셈은 [EngineRetrain.md 5.3](EngineRetrain.md#53-판정)의 "순수익의 셈"이고, 쓰는 곳은 묶음의 한 달([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례))과 다시 배운 정책의 판정이다. 날 수의 문턱(10거래일, 5분의 4)과 무엇을 견줄지는 부르는 쪽이 정한다. 코드는 [bundle_returns](../../../src/roboframework/experiments/bundle_returns.py)에 있다.
 
 - [compare_bundles](../../../src/roboframework/experiments/bundle_returns.py#compare_bundles)`(sources, first, second, month, *, used_from=None, first_policy=None, second_policy=None, trial_count=None) -> `[ReturnComparison](../../../src/roboframework/experiments/bundle_returns.py#ReturnComparison): `first`는 이전(실전) 묶음, `second`는 새 묶음이고 둘 다 [Bundle](#572-묶음의-자격을-날마다-보기)이다. `month`는 그달의 아무 날이다. 셈할 수 없으면 까닭(`reason`)이 있는 [ComparisonRefused](../../../src/roboframework/experiments/bundle_returns.py#ComparisonRefused)를 낸다.
 - **견주는 날**은 달력이 정하는 그달의 모든 거래일이다. `used_from`을 주면 그날부터이고, 끝은 늘 그달의 마지막 거래일이다. 날을 골라 다시 물을 수 없게 하기 위해서다.

@@ -40,7 +40,7 @@ PAPER_POLICY_MAY_CHANGE = False
 
 # 한 달을 볼 만큼 매매했는지의 문턱. 다시 배우기의 판정(EngineRetrain.md 5.3)도 같은 것을 쓴다.
 # @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
-MIN_MONTH_DAYS = 15
+MIN_MONTH_DAYS = 10
 # @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
 MIN_TRADED_SHARE = (4, 5)
 
@@ -186,7 +186,7 @@ def _same_policy(one: Bundle, other: Bundle) -> bool | None:
 
 
 def enough_days(traded: int, days: int) -> bool:
-    """days거래일 가운데 traded날 매매했으면 한 달로 볼 만한지(15거래일, 5분의 4).
+    """days거래일 가운데 traded날 매매했으면 한 달로 볼 만한지(10거래일, 5분의 4).
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
