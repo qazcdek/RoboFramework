@@ -677,6 +677,7 @@
 - 2026-12-31: `live enter`가 모의의 가리키는 파일(`--retrain-dir` 또는 `ROBOFRAMEWORK_RETRAIN_DIR`의 `live/`)에서 온 다시 배운 정책(`source: "deployed"`)을 검증해 처음 실전에 넣을 수 있게 구현했다. 정책 폴더를 링크 없이 원자적으로 옮겨 적는 `place_policy`를 `live_change`로 빼내 `live_buttons`와 함께 쓴다. 관련 시험 4,087건 통과(2건 건너뜀).
 - 2026-12-31: E3275 승인에 따라 나 바퀴(격리 상자 안 주문 스위치 켬)의 덮어 붙이기(`deploy/practice/orders.py`)와 막 1~3을 구현했다. 스위치를 켠 `live_release.py`와 Compose 파일은 연습 뿌리 안 `box/orders/`에만 만들고 `box.stop()`이 지우며, 가져올 때 `/practice/run.json`과 인증서 환경 변수를 스스로 확인하고 번호를 `PRACTICE_RELEASE`(900001)로 고정한다. 관련 시험 367건 통과. 실제 코드의 `LIVE_ORDERS_RELEASED = False`는 그대로다.
 - 2026-12-31: E3278(S85) 결정에 따라 전환기(1~3개월) 반반(50:50) 목표 비중 합산 설계(`EngineLive.md` 7.7절)와 순수 함수(`transition_blend.py`) 및 단위 시험을 추가했다. 계좌 수와 우열 비교(`S76`, `S77`)는 그대로 둔다.
+- 2026-12-31: 나 바퀴 전용 19개 줄(`deploy/practice/steps_on.py`)을 등록하고 `rows.py`/`box.py`에 `--round on` 실행 경로를 연결했다. 막 1~3·`FakeKis` 고장 모양 검증을 포함해 관련 시험 344건 통과. 터미널 전용 명령(`rollback`, `leave_*`)은 거짓 통과 없이 `PersonTurn`으로 멈춘다. 실제 코드의 `LIVE_ORDERS_RELEASED = False`는 그대로다.
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)

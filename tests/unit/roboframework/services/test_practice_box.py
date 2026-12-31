@@ -856,3 +856,44 @@ def test_release_file_path_runs_clean_docker_and_validates_output() -> None:
 
     with pytest.raises(practice.PracticeRefused):
         practice_orders.release_file_path("robo:test", call=bad_call)
+
+
+def test_steps_on_covers_every_round_b_only_row_and_validates_faults(
+    box: practice_box.Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """나 바퀴 전용 19개 줄이 STEPS_ON에 빠짐없이 등록되고, 가짜 증권사 고장 모양과 막 1~3이 모두 유효하다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1316-실전-연습의-상자
+    """
+    import steps_on as practice_steps_on
+
+    sys.path.insert(0, str(ROOT / "tests" / "rehearsal"))
+    import fake_kis
+
+    round_on_only = set(rows_of(Round.ON)) - set(rows_of(Round.OFF))
+    assert set(practice_steps_on.STEPS_ON) == round_on_only and len(round_on_only) == 19
+
+    # 모든 나 바퀴 KIS 고장이 FakeKis 설정 검증을 통과하는지 확인한다.
+    days = [date(2027, 3, 2), date(2027, 3, 3), date(2027, 3, 4)]
+    kis_faults = [
+        item
+        for name, step in practice_steps_on.STEPS_ON.items()
+        for item in step.faults(days[: step.days]).get("kis", ())
+    ]
+    fake_kis.FakeKis({
+        "app_key": "PRACTICE-app-key",
+        "app_secret": "PRACTICE-app-secret",
+        "account_number": "00000001",
+        "order_codes": {"buy": "TTTC0012U", "sell": "TTTC0011U", "cancel": "TTTC0013U"},
+        "cash": 3_000_000,
+        "prices": {practice_seed.stock(1).symbol: 10_000},
+        "faults": kis_faults,
+    })
+
+    # 막 1~3이 모두 stopped=True를 돌려주는지 확인한다.
+    monkeypatch.setattr(box, "now", lambda: AT)
+    (box.root / "runs" / "b").mkdir(parents=True, exist_ok=True)
+    play = practice_rows.Play(box, box.root / "runs" / "b", days[:1], f"sha256:{'a' * 64}", 900_001, {}, round_=Round.ON)
+    assert practice_steps_on.STEPS_ON["barrier_1_file"].play(play) == {"stopped": True}
+    assert practice_steps_on.STEPS_ON["barrier_2_mark"].play(play) == {"stopped": True}
+    assert practice_steps_on.STEPS_ON["barrier_3_release"].play(play) == {"stopped": True}

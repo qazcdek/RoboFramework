@@ -2226,6 +2226,7 @@ uv run python -m roboframework.services live-check --paper-env-file .env --live-
 | [deploy/practice/seed.py](../../../deploy/practice/seed.py) | 지어낸 시세, 기록, 목표, 받아들인 뒤의 자리로 뿌리를 만듦(13.16.2) |
 | [deploy/practice/tour.py](../../../deploy/practice/tour.py) | 사람 없이 도는 줄을 묶음마다 새 뿌리에서 모두 돌림(13.16.2) |
 | [deploy/practice/orders.py](../../../deploy/practice/orders.py) | 나 바퀴용 격리 덮어 붙이기와 막 1~3([write_orders_overlay](../../../deploy/practice/orders.py#write_orders_overlay), [remove_orders_overlay](../../../deploy/practice/orders.py#remove_orders_overlay), [release_file_path](../../../deploy/practice/orders.py#release_file_path)). 저장소에는 켜는 파일을 두지 않는다 |
+| [deploy/practice/steps_on.py](../../../deploy/practice/steps_on.py) | 나 바퀴 전용 19개 줄의 실행 단계([STEPS_ON](../../../deploy/practice/steps_on.py#STEPS_ON), [register](../../../deploy/practice/steps_on.py#register)). `rows.start(..., round_=Round.ON)`이 쓴다 |
 
 도구를 `src/`에 두지 않는 까닭: 이미지에 들지 않게 하고, 연습의 허가를 쓰는 코드를 엔진과 서비스가 가져오지 못하게 한다.
 

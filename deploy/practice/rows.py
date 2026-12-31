@@ -23,6 +23,7 @@ from box import CASH, SEOUL, Box, BoxRefused, BoxTooLate, _write, quiet_problem
 from roboframework.services.market_days import MarketCalendar
 from roboframework.trading.journal import OrderJournal
 from roboframework.trading.live_guard import LivePermitError, PermitLevel
+from roboframework.trading.live_permit import PRACTICE_RELEASE
 from roboframework.trading.live_stop import LiveStop
 from roboframework.trading.practice import RUNS_FOLDER, make_permit
 from roboframework.trading.rehearsal import REQUESTS_FILE
@@ -82,6 +83,7 @@ class Play:
     image: str
     release: int
     environ: Mapping[str, str]
+    round_: Round = Round.OFF
     results: list[dict[str, Any]] = field(default_factory=list)
     # 정한 것과 다르게 끝났을 때 읽을, 돌리며 본 것.
     notes: list[str] = field(default_factory=list)
@@ -122,8 +124,9 @@ class Play:
 
     def permit(self, level: PermitLevel, *, until: date | None = None, release: int | None = None) -> None:
         """연습 도구로 줄의 마지막 날(until)까지의 허가를 만든다. 사람의 `live permit`은 부르지 않는다."""
+        chosen = self.release if release is None else release
         make_permit(
-            self.box.root, self.environ, round_=Round.OFF, level=level, image=self.image, release=release or self.release,
+            self.box.root, self.environ, round_=self.round_, level=level, image=self.image, release=chosen,
             amount=_AMOUNT, until=until or self.days[-1], at=self.box.now(),
         )  # fmt: skip
 
@@ -334,6 +337,7 @@ STEPS = {
     "missing_field": Step(play=_missing_field, faults=_approved_with("missing-field", "balance", do="drop_field", field="output2")),
     "free_look": Step(play=_free_look, days=2, faults=_approved_with("look-fails", "query", do="http_error")),
 }
+STEPS_ON: dict[str, Step] = {}
 
 
 # ---- 바퀴 --------------------------------------------------------------------------------
@@ -362,42 +366,56 @@ def make_plan(calendar: MarketCalendar, names: Sequence[str], at: datetime) -> d
     return plan
 
 
+def _steps_for(round_: Round) -> dict[str, Step]:
+    if round_ is Round.ON:
+        if not STEPS_ON:
+            import steps_on
+
+            steps_on.register(STEPS_ON)
+        return {**STEPS, **STEPS_ON}
+    return STEPS
+
+
 def start(
     box: Box, run: str, image: str, gpu: str, *, at: datetime, environ: Mapping[str, str], wanted: Sequence[str] | None = None,
-    kis: Mapping[str, Any] | None = None,
+    kis: Mapping[str, Any] | None = None, round_: Round = Round.OFF,
 ) -> None:  # fmt: skip
     """바퀴의 줄과 날과 고장을 정하고 상자를 띄운다. 이미 시작한 바퀴면 정해 둔 것으로 이어서 띄운다.
 
     @doc: knowledge/semantic/design/Deploy.md#13161-줄을-돌리는-틀
     """
-    table = list(rows_of(Round.OFF))
+    table = list(rows_of(round_))
     if unknown := set(wanted or ()) - set(table):
-        raise BoxRefused(f"가 바퀴에 없는 줄이다: {', '.join(sorted(unknown))}")
+        label = "가" if round_ is Round.OFF else "나"
+        raise BoxRefused(f"{label} 바퀴에 없는 줄이다: {', '.join(sorted(unknown))}")
     box.check(environ, now=datetime.now(SEOUL))  # 막이 먼저다. 걸리면 이미지의 번호도 읽지 않는다.
     observed = box.root / RUNS_FOLDER / run / OBSERVED
     if lines := _lines(observed):
         if lines[-1]["type"] == "finished":
             raise BoxRefused("이미 끝난 바퀴다. 다른 이름으로 시작한다")
-        box.start(run, image, gpu, at=at, environ=environ)
+        saved_round = Round(lines[0].get("round", Round.OFF.value))
+        box.start(run, image, gpu, at=at, environ=environ, orders=saved_round is Round.ON)
         return
     holidays = box.root / "holidays.json"
     calendar = MarketCalendar(holidays if holidays.exists() else Path(__file__).resolve().parents[1] / "market-days-kr.json")
     # 준 차례가 있으면 그대로다. 판정은 줄의 이름만 보고 차례는 보지 않는다.
     plan = make_plan(calendar, table if wanted is None else list(dict.fromkeys(wanted)), at)
+    pool = _steps_for(round_)
     faults: dict[str, list[Mapping[str, Any]]] = {"kis": [], "telegram": []}
     for name, days in plan.items():
-        for server, items in (STEPS[name].faults(days) if name in STEPS else {}).items():
+        for server, items in (pool[name].faults(days) if name in pool else {}).items():
             faults[server] += items
     found, release = box.release(image)
-    is_new = box.start(run, image, gpu, at=at, environ=environ, faults=faults, kis=kis)
+    recorded_release = PRACTICE_RELEASE if round_ is Round.ON else release
+    is_new = box.start(run, image, gpu, at=at, environ=environ, faults=faults, kis=kis, orders=round_ is Round.ON)
     try:
         if not is_new:
             raise BoxRefused("이 이름의 바퀴에 앞의 장부가 남아 있다. 다른 이름으로 시작한다")
         _same_image(box, found)
         _write(_plan_file(box, run), json.dumps({name: [day.isoformat() for day in days] for name, days in plan.items()}))
         _add(observed, {
-            "type": "started", "format": "roboframework.rehearsal-run", "format_version": 1, "run": run, "round": Round.OFF.value,
-            "image": found, "release": release, "at": box.now().isoformat(),
+            "type": "started", "format": "roboframework.rehearsal-run", "format_version": 1, "run": run, "round": round_.value,
+            "image": found, "release": recorded_release, "at": box.now().isoformat(),
         })  # fmt: skip
     except BaseException:
         box.stop()
@@ -414,29 +432,32 @@ def run(box: Box, name: str, image: str, *, environ: Mapping[str, str]) -> int:
     lines = _lines(observed)
     if not lines or lines[-1]["type"] == "finished":
         raise BoxRefused("시작한 바퀴가 아니거나 이미 끝났다")
+    round_ = Round(lines[0].get("round", Round.OFF.value))
     found, release = box.release(image)
     _same_image(box, found)
-    if (found, release) != (lines[0]["image"], lines[0]["release"]):
+    expected_release = PRACTICE_RELEASE if round_ is Round.ON else release
+    if (found, expected_release) != (lines[0]["image"], lines[0]["release"]):
         raise BoxRefused("시작한 때의 이미지가 아니다")
+    pool = _steps_for(round_)
     done = {line["row"] for line in lines if line["type"] == "row"}
     for row, days in json.loads(_plan_file(box, name).read_text(encoding="utf-8")).items():
         if row in done:
             continue
         if (problem := quiet_problem(datetime.now(SEOUL))) is not None:
             raise BoxTooLate(problem)
-        if row not in STEPS and row not in PERSON:
+        if row not in pool and row not in PERSON:
             raise BoxRefused(f"{row}은 아직 만들지 않은 줄이다. 여기까지의 결과는 남아 있다")
         marker = box.inner / f"before-{name}-{row}"
-        if row not in STEPS:
+        if row not in pool:
             return _say_turn(box, row, PersonTurn(PERSON[row]))
         if not marker.exists():
             # 앞 줄의 끝에 적은 번호를 옮기지 않고 장부를 다시 읽는다. 사람이 친 명령의 요청도 이 줄의 것이다.
             _write(marker, str(len(_lines(requests))))
-        play = Play(box, record, [date.fromisoformat(day) for day in days], found, release, environ)
+        play = Play(box, record, [date.fromisoformat(day) for day in days], found, expected_release, environ, round_=round_)
         turn, checks = None, {}
         begun = monotonic()
         try:
-            checks = dict(STEPS[row].play(play))
+            checks = dict(pool[row].play(play))
         except PersonTurn as stopped:
             turn, checks = stopped, stopped.checks
         last = _settled(box, requests)

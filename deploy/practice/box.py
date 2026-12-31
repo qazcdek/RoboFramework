@@ -735,6 +735,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
         if name == "start":
             command.add_argument("--gpu-image", required=True, help="the image of the targets service")
             command.add_argument("--rows", help="comma separated names (default: every row of the round)")
+            command.add_argument("--round", choices=("off", "on"), default="off", help="practice round (off=A, on=B)")
         if name in ("start", "clock"):
             command.add_argument("--at", type=_moment, required=True, help="the time of the box, Korean time without a zone")
     args = parser.parse_args(argv)
@@ -748,8 +749,10 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
         elif args.command == "watch":
             box.watch()
         elif args.command == "start":
+            from roboframework.trading.rehearsal_rows import Round
+
             wanted = args.rows.split(",") if args.rows else None
-            rows.start(box, args.run, args.image, args.gpu_image, at=args.at, environ=env, wanted=wanted)
+            rows.start(box, args.run, args.image, args.gpu_image, at=args.at, environ=env, wanted=wanted, round_=Round(args.round))
             print(f"연습의 상자를 띄웠다({box.name}). 연습의 때는 {box.now():%Y-%m-%d %H:%M}이다.")
         elif args.command == "clock":
             with box.hold():
