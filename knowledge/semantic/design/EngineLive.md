@@ -681,6 +681,18 @@ python -m roboframework.trading live revoke
 
 시험은 [trading/test_live_buttons](../../../tests/unit/roboframework/trading/test_live_buttons.py)와, 다시 학습의 판정부터 잇는 [agents/test_retrain_live](../../../tests/unit/roboframework/agents/test_retrain_live.py)다.
 
+### 7.7 전환기 반반(50:50) 비중 합산
+
+우열 비교 목적이 아니라 **실전 교체 충격을 절반으로 줄이고 분산 효과를 얻기 위한 전환기(1~3개월) 선택 수단**이다(`E3278`, `S85`). 기본값은 단일 모델 100%이며, 성능 우열 비교(`S76`, `S77`)와 계좌 수(`paper`/`live` 둘)는 그대로 유지한다.
+
+- **계산 위치**: 계좌를 늘리지 않고 정수 주식 배분(`allocate`) **앞**의 목표 비중 단계에서 합산한다([transition_blend.py](../../../src/roboframework/trading/transition_blend.py)).
+  - 종목 비중: `W_i = floor_12((1 - α) * W_old,i + α * W_new,i)` (기본 `α = 0.5`).
+  - 현금 비중: `C = 1 - Σ_i W_i`로 채워 합을 정확히 `1`로 맞춘다.
+  - 반대 방향 매매가 주문 전에 상쇄되어 수수료·세금·체결 충격이 줄어든다([canceled_share](../../../src/roboframework/trading/transition_blend.py#canceled_share)).
+- **전환 기간**: [TransitionWindow](../../../src/roboframework/trading/transition_blend.py#TransitionWindow)로 시작일·종료일(최대 93일, 1~3개월)과 `new_share`(0과 1 사이)를 명시한다. 기간이 끝나도 저절로 100% 전환하거나 되돌리지 않고 사람이 정한다.
+- **소액 계좌 안내**: 총자산이 [SMALL_ACCOUNT_WARNING_WON](../../../src/roboframework/trading/transition_blend.py#SMALL_ACCOUNT_WARNING_WON)(2,000만 원) 미만이면 반반 분산 시 정수 주식 내림 왜곡이 커질 수 있다는 경고를 돌려준다([small_account_warning](../../../src/roboframework/trading/transition_blend.py#small_account_warning)). 막지는 않는다.
+- **구현 범위**: 지금은 순수 합산·검증 함수([blend_weights](../../../src/roboframework/trading/transition_blend.py#blend_weights))와 단위 시험([test_transition_blend.py](../../../tests/unit/roboframework/trading/test_transition_blend.py))만 두었다. `live_pointer.json` 판 올림과 매매·목표 서비스 연결은 실전 활성화 준비 단계에서 따로 잇는다.
+
 ## 8. 만드는 단계
 
 앞 단계가 받아들여져야 다음으로 간다. 단계마다 **실전 키 없이** 시험한다. 12 앞에는 진짜 실전 주소를 한 번도 부르지 않는다.
