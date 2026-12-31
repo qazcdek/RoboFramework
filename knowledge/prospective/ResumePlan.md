@@ -22,7 +22,7 @@ Codex가 메인 개발을 맡는다. 완료한 일, 남은 일, 예약과 사용
 - 급하지 않은 결정은 잠정으로 정해 [검토 대기 목록](ReviewQueue.md)에 적는다. 되돌리기 어려운 것은 선택지와 추천을 보이고 묻는다.
 - 모델의 성능보다 틀이 끝까지 도는 것이 먼저다(S42).
 - 앱 폴더(`src/desktop/`, `tests/unit/desktop/`, `Desktop.md`, `package*.json`)는 앱 담당만 고친다([협업 규칙](../procedural/CollaborationRule.md)). I, E, S, R 번호는 우리만 붙인다.
-- 사건 번호는 E3280까지 썼다. 1절과 3절의 `private/handoff/`는 커밋하지 않는 폴더라 이 컴퓨터에만 있다.
+- 사건 번호는 E3282까지 썼다. 1절과 3절의 `private/handoff/`는 커밋하지 않는 폴더라 이 컴퓨터에만 있다.
 
 ## 1. 멈춘 동안의 상태
 
@@ -104,7 +104,7 @@ M3-T8은 완료했다. 모의 봇의 승인·만료와 가짜 음수 D+2 응답�
 
 - 정상 아침 조회가 섞였던 `other_account_keys`, `free_permit`, `free_trading_day`를 고장 구간을 기록하도록 고쳐 다시 돌렸다. `direct_late`, `full_disk_before`, `broken_journal`까지 여섯 줄 모두 아침 조회 6건씩, 고장 구간의 요청과 주문·취소 0건이었다. 다섯 줄은 예상과 같았고 `broken_journal`은 사람이 `live clear`의 거절을 확인하는 단계만 남았다.
 - 다른 계좌 잔고의 `look_other`, `look_other_rich`, `look_other_held`가 나머지 차이다. 현금만 다른 두 응답은 불일치를 감지하지 못했고 보유가 다른 경우는 스스로 잠겼다. 별도 `look_other_near`는 주문 코드까지 갔고 실전 주문 잠금에서 멈췄다. 서로 다른 계좌를 감지한 것으로 해석할 수는 없다.
-- `free_halt`, 기본 `free_look`, `trial_days`, `paper_folder`, `unknown_filled`, `approval_late`, 응답 끊김 및 토큰 계속 거부는 통과했다. `token_stuck`은 가짜 서버 단위 시험까지 확인했다. 실제 명령 흐름 전체를 이용한 그 변형의 재검증, 사람의 장부 재수용·잠금 해제, 관측하지 못한 `person_7_open`, R79와 사람 명령까지 포함한 한 바퀴가 남았다. 전체 결과의 차이는 합격으로 바꾸지 않는다.
+- `free_halt`, 기본 `free_look`, `trial_days`, `paper_folder`, `unknown_filled`, `approval_late`, 응답 끊김 및 토큰 계속 거부는 통과했다. `look_token_stuck`도 격리 Docker의 가짜 서비스에서 개장 뒤 재발급 한 번과 잔고 재거절, 다음 거래일의 승인 요청을 확인했다(E3281, E3282). 사람의 장부 재수용·잠금 해제, 관측하지 못한 `person_7_open`, R79와 사람 명령까지 포함한 한 바퀴가 남았다. 전체 결과의 차이는 합격으로 바꾸지 않는다.
 - 12월 29일 `halt_app`에 가짜 실전 정지 경로를 연결했다. 격리 Docker에서 앱의 API 요청으로 모의와 실전의 별도 정지 파일을 확인했다. 실전 가짜 회차는 `halted`로 끝났고 추가 잠금과 주문·취소가 없었다. 비교용 `first_order_blocked`는 주문 잠금에서 `place_failed`로 끝났으며 주문·취소는 0건이었다.
 - 인수인계 뒤 가짜 장부와 `journal_error` 잠금으로 `live clear`의 거절 경로를 자동 재검증했다. 종료 코드 1이고 장부·잠금과 해제 기록에 변화가 없으며 외부 요청은 0건이었다. 연습 상자의 사람 단계는 따로 남아 있다. 잔고 응답 명세에서 계좌 번호는 요청에 있고 응답의 연속 조회 값에서 계좌 번호를 해석하는 계약은 확인되지 않았다.
 

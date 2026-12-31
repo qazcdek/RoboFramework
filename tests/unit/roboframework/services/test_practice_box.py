@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from roboframework.trading import practice
+from roboframework.trading import rehearsal
 from roboframework.trading.rehearsal_rows import Round, rows_of
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -468,6 +469,25 @@ def test_every_row_is_run_or_waits_for_a_person_and_the_design_says_which() -> N
     text = text.partition("#### 13.16.2 ")[2].partition("\n## ")[0]
     named = [name for name in re.findall(r"^\| `(\w+)` \|", text, re.MULTILINE)]
     assert sorted(named) == sorted(table)
+
+
+@pytest.mark.parametrize(("reissues", "passed"), [(0, False), (1, True), (2, False)])
+def test_stuck_token_reissues_once_between_rejected_balances(reissues: int, passed: bool) -> None:
+    """첫날 개장 뒤에는 두 번 거부된 잔고 사이에 토큰 발급 한 번만 있었다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
+    """
+    at = datetime(2027, 3, 2, 9, 1, tzinfo=practice_box.SEOUL)
+    token = ("POST", rehearsal._TOKEN_PATH, "ok")
+    rejected = ("GET", rehearsal.BALANCE_PATH, "token_refused")
+    moments = [(at.replace(hour=8), token), (at, rejected)]
+    moments.extend((at, token) for _ in range(reissues))
+    moments.extend(((at, rejected), (at + timedelta(days=1), token)))
+    requests = [
+        rehearsal.Request(number=number, method=method, path=path, answer=answer, side=None, is_ours=True, at=moment)
+        for number, (moment, (method, path, answer)) in enumerate(moments, start=1)
+    ]
+    assert practice_tour._token_stuck_reissued_once(at.date().isoformat(), requests) is passed
 
 
 def test_a_press_chooses_the_button_of_its_own_day() -> None:

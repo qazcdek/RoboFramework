@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import rows
-from box import Box, BoxRefused, BoxTooLate, _write
+from box import SEOUL, Box, BoxRefused, BoxTooLate, _write
 from rows import SEEN, Step, _lines
 from seed import AT, HELD_PRICE, PAPER_AT, _require_empty_folder, _require_folder, _require_seed_paths, make_root, stock
 from steps import _broker, _faults, _killed_after_look, broken_before_morning
@@ -100,6 +100,7 @@ GROUPS: Mapping[str, Group] = {
     "look_no_answer": _look("free_look", "no_answer", seconds=60, times="always"),
     "look_cut": _look("free_look", "cut", times="always"),
     "look_token": _look("free_look", "token_rejected", times="always"),
+    "look_token_stuck": _look("free_look", "token_stuck", "balance"),
     "look_token_once": _look("first_order_blocked", "token_rejected"),
     # 다른 계좌의 답: 현금이 비슷함, 적음, 많음, 가진 주식이 다름
     "look_other_near": _look("first_order_blocked", "other_account", "balance", times="always", other={"cash": 2_950_000}),
@@ -119,13 +120,27 @@ def not_run() -> dict[str, str]:
     return {name: rows.PERSON.get(name, "") for name in rows_of(Round.OFF) if name not in run}
 
 
-def differences(line: Mapping[str, Any], requests: Sequence[Mapping[str, Any]]) -> list[str]:
+def differences(line: Mapping[str, Any], requests: Sequence[Mapping[str, Any]], *, group: str = "") -> list[str]:
     """줄 하나가 표의 정한 것과 다른 곳들. 판정(`practice judge`)이 쓰는 것과 같은 비교다.
 
     @doc: knowledge/semantic/design/Deploy.md#13162-사람-없이-도는-줄을-모두-돌리기
     """
     content = b"".join(json.dumps(item, ensure_ascii=False).encode() + b"\n" for item in requests)
-    return rehearsal._compare(ROWS[line["row"]], line, rehearsal._requests(content)[line["requests_before"] : line["last_request"]])
+    scoped = rehearsal._requests(content)[line["requests_before"] : line["last_request"]]
+    found = rehearsal._compare(ROWS[line["row"]], line, scoped)
+    if group == "look_token_stuck" and not _token_stuck_reissued_once(line["days"][0], scoped):
+        found.append("token_stuck: 당일 개장 뒤 잔고 거절·토큰 발급 한 번·잔고 재거절을 확인하지 못함")
+    return found
+
+
+def _token_stuck_reissued_once(day: str, requests: Sequence[rehearsal.Request]) -> bool:
+    calls = []
+    for item in requests:
+        local = item.at.astimezone(SEOUL)
+        if local.date().isoformat() == day and local.hour >= 9:
+            calls.append((item.method, item.path, item.answer))
+    refused = ("GET", rehearsal.BALANCE_PATH, "token_refused")
+    return calls == [refused, ("POST", rehearsal._TOKEN_PATH, "ok"), refused]
 
 
 def play(name: str, group: Group, root: Path, *, images: tuple[str, str], clock_library: Path,
@@ -154,7 +169,7 @@ def play(name: str, group: Group, root: Path, *, images: tuple[str, str], clock_
         box.stop()
     record = root / RUNS_FOLDER / _RUN
     requests = _lines(record / "requests.jsonl")
-    found = [{"group": name, **line, "different": differences(line, requests)} for line in _lines(record / SEEN)]
+    found = [{"group": name, **line, "different": differences(line, requests, group=name)} for line in _lines(record / SEEN)]
     done = {line["row"] for line in found}
     if problem is not None:
         row = next((row for row in group.rows if row not in done), group.rows[-1])
