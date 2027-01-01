@@ -19,7 +19,13 @@ from roboframework.api.settings import ApiSettings
 from roboframework.broker import AccountMode
 from roboframework.services.transfer_requests import parse_transfer_amount, validate_transfer_note
 from roboframework.trading.accounts import AccountPaths, foreign_folder
-from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
+from roboframework.trading.journal import (
+    JournalError,
+    JournalLockedError,
+    OrderJournal,
+    other_account,
+    view_records,
+)
 from roboframework.trading.runner import record_transfer
 
 _LOG = logging.getLogger(__name__)
@@ -78,9 +84,12 @@ class TransferRoutes:
             recorded_at = self._clock()
             try:
                 with journal.lock():
-                    wrong = other_account(journal.records(), mode)
+                    records = journal.records()
+                    wrong = other_account(records, mode)
                     if wrong is not None:
                         raise _Refused(409, "wrong_account", f"journal belongs to {wrong.value}, not {mode.value}")
+                    if not view_records(records).adopted:
+                        raise _Refused(409, "not_adopted", "adopt the account before recording transfers")
                     journal.append("transfer", at=recorded_at, amount=str(amount), note=note)
             except JournalLockedError:
                 raise _Refused(409, "journal_locked", "the journal is currently locked by another process") from None

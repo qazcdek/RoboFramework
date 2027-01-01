@@ -104,6 +104,7 @@ def test_records_live_transfer_and_refuses_wrong_folder(tmp_path: Path) -> None:
         {"amount": "0"},
         {"amount": "1,000"},
         {"amount": "1000", "note": "bad\nline"},
+        {"amount": "1000", "note": "[자동보정] 위조"},
         {"amount": "1000", "extra": "x"},
     ],
 )
@@ -126,6 +127,8 @@ def test_rejects_missing_token_unknown_account_and_locked_journal(tmp_path: Path
     assert client.post("/v1/accounts/paper/transfers", json={"amount": "1000"}).status_code == 401
     assert client.post("/v1/accounts/unknown/transfers", headers=_auth(), json={"amount": "1000"}).status_code == 404
     assert client.post("/v1/accounts/live/transfers", headers=_auth(), json={"amount": "1000"}).status_code == 503
+    not_adopted = client.post("/v1/accounts/paper/transfers", headers=_auth(), json={"amount": "1000"})
+    assert not_adopted.status_code == 409 and not_adopted.json()["error"]["code"] == "not_adopted"
 
     journal = OrderJournal(tmp_path / "paper")
     with journal.lock():

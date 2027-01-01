@@ -1267,7 +1267,7 @@
 - **경로**: `account`는 `paper` 또는 `live`다. 그 밖은 `404 not_found`다.
 - **요청 본문** (JSON 객체, 허용 키는 `amount`, `note`만):
   - `amount` (필수): 0이 아닌 유한한 십진 문자열(`"1000000"` 또는 `"-500000"`). 입금은 양수, 출금은 음수다. 숫자·불리언·쉼표·공백은 거절한다(`400 invalid_request`).
-  - `note` (선택, 기본 `""`): 최대 200자 문자열, 제어 문자(`\n`, `\r`, `\x00` 등) 거절.
+  - `note` (선택, 기본 `""`): 최대 200자 문자열, 제어 문자(`\n`, `\r`, `\x00` 등) 및 `[자동보정]` 접두사 거절.
 - **응답 (`201`)**:
 
 ```json
@@ -1280,7 +1280,7 @@
 }
 ```
 
-- **오류**: `400 invalid_request`, `404 not_found`, `409 wrong_account`(다른 계좌의 폴더 또는 다른 계좌의 기록), `409 journal_locked`, `500 journal_error`, `500 transfer_unwritable`, `503 not_configured`(모의 폴더 없음), `503 account_not_configured`(실전 폴더 미설정).
+- **오류**: `400 invalid_request`, `404 not_found`, `409 not_adopted`(아직 받아들이지 않은 계좌), `409 wrong_account`(다른 계좌의 폴더 또는 다른 계좌의 기록), `409 journal_locked`, `500 journal_error`, `500 transfer_unwritable`, `503 not_configured`(모의 폴더 없음), `503 account_not_configured`(실전 폴더 미설정).
 
 ## 3. 공통 규칙
 

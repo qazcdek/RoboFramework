@@ -15,6 +15,7 @@ from typing import Any
 
 from roboframework.market import require_aware
 from roboframework.services.telegram_folder import _write_private, sync_folder
+from roboframework.trading.cash_check import AUTO_ADJUST_PREFIX
 
 TRANSFER_REQUESTS_DIR = "transfer_requests"
 TRANSFER_FORMAT = "roboframework.transfer-request"
@@ -68,7 +69,10 @@ def validate_transfer_note(note: object) -> str:
         raise ValueError(f"메모는 {NOTE_LIMIT}자 이하여야 합니다.")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in note):
         raise ValueError("메모에는 줄바꿈이나 제어 문자를 넣을 수 없습니다.")
-    return note.strip()
+    trimmed = note.strip()
+    if trimmed.startswith(AUTO_ADJUST_PREFIX):
+        raise ValueError(f"메모는 {AUTO_ADJUST_PREFIX}으로 시작할 수 없습니다.")
+    return trimmed
 
 
 def write_transfer_request(

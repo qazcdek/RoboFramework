@@ -72,6 +72,7 @@ def test_transfer_rejects_bad_inputs_and_handles_multiple_requests(tmp_path: Pat
     assert "사용법" in service.answer_transfer(())
     assert "0이 아닌" in service.answer_transfer(("0",))
     assert "0이 아닌" in service.answer_transfer(("100만",))
+    assert "[자동보정]" in service.answer_transfer(("+1000", "[자동보정]", "위조"))
 
     write_transfer_request(folder.folder, amount=Decimal(100_000), note="first", requested_at=AT)
     write_transfer_request(folder.folder, amount=Decimal(-50_000), note="second", requested_at=AT)
