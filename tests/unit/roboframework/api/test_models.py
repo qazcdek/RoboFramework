@@ -747,3 +747,81 @@ def test_candidates_configuration_errors_never_name_a_path(research, monkeypatch
     sources = {name: "/a/place" for name in ("journal", "allocations", "targets", "policy_tests")}
     assert models_worker.run_worker({"view": "candidates", "sources": sources}) == {
         "ok": False, "error": "unreadable", "message": "PermissionError: Permission denied"}
+
+
+def test_portfolio_endpoints_and_wall(records) -> None:
+    """2층(portfolio) 목록·상세·current 경로가 catalog JSON을 그대로 돌려주고 수치 크기를 노출하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#217-모델-관리읽기만
+    """
+    from roboframework.experiments.catalog import show_portfolio
+    from roboframework.models import PORTFOLIO_RULES_VERSION
+
+    root = records["root"]
+    conf_dir = root / "portfolio_confirmations"
+    conf_dir.mkdir()
+    cid = "a" * 64
+    choice = PortfolioChoice(strategy="low_volatility")
+    exp_id = "1" * 64
+    record = PortfolioConfirmationAttempt(
+        candidate_id=cid,
+        settings_id="s1",
+        criteria_version=2,
+        model_sha256="b" * 64,
+        early_data={},
+        delisted_sha256=None,
+        started_at=STARTED,
+        passed=True,
+        gates={
+            "confirmation": {"passed": True, "sharpe": SECRET},
+            "stress": {"passed": True, "added_t": SECRET},
+            "failed_conditions": [],
+        },
+        portfolio={
+            "kind": "confirmation",
+            "name": "low_vol",
+            "choice": choice.to_document(),
+            "resolved": choice.resolved(),
+            "existing": {},
+            "left": None,
+            "allocation_trial": records["trial"],
+            "rebalance_days": 5,
+            "predictions": exp_id,
+            "rules_version": PORTFOLIO_RULES_VERSION,
+            "chosen_on": "2026-12-10",
+            "trial_count": 2,
+            "provisional": None,
+        },
+    )
+    (conf_dir / f"{cid}.json").write_text(json.dumps(record.to_document()), encoding="utf-8")
+    broken_id = "c" * 64
+    (conf_dir / f"{broken_id}.json").write_text("{", encoding="utf-8")
+
+    client = records["client"](portfolio_confirmation_dir=conf_dir)
+    sources = replace(records["sources"], portfolio_confirmations=conf_dir)
+
+    listed = client.get("/v1/models/attempts?kind=portfolio")
+    assert listed.status_code == 200
+    assert listed.json() == _same(list_attempts(sources, kind="portfolio"))
+    assert str(SECRET) not in listed.text
+
+    detail = client.get(f"/v1/models/attempts/portfolio/{cid}")
+    assert detail.status_code == 200
+    assert detail.json() == _same(show_portfolio(sources, cid))
+    assert str(SECRET) not in detail.text
+
+    broken = client.get(f"/v1/models/attempts/portfolio/{broken_id}")
+    assert broken.status_code == 200 and broken.json()["status"] == "broken"
+
+    missing = client.get(f"/v1/models/attempts/portfolio/{'f' * 64}")
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "attempt_not_found"
+
+    for bad in ("1", "abc", "A" * 64, "a" * 63):
+        response = client.get(f"/v1/models/attempts/portfolio/{bad}")
+        assert response.status_code == 400 and response.json()["error"]["code"] == "bad_request"
+
+    current = client.get("/v1/models/current")
+    assert current.status_code == 200
+    assert current.json() == _same(current_models(sources))
+    assert current.json()["portfolio"]["count"] == 1
+    assert current.json()["portfolio"]["strategies"][0]["name"] == "top"

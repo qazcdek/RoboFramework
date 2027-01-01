@@ -439,17 +439,17 @@
 ### 2.17 모델 관리(읽기만)
 
 > [!NOTE]
-> S88(E3290, E3291)에 따라 2층(`portfolio`)을 1층(`prediction`)·3층(`allocation`)과 같은 1급 관리 단위로 올리는 공통 설계(번호·목록·상세·합격 상태·현재 사용 중·교체, 1단계 API·화면, 2단계 독립 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래 표는 현재 구현된 `prediction`·`allocation` 기준이다.
+> S88(E3290, E3291)에 따라 2층(`portfolio`)을 1층(`prediction`)·3층(`allocation`)과 같은 1급 관리 단위로 올리는 공통 설계(번호·목록·상세·합격 상태·현재 사용 중·교체, 1단계 API·화면, 2단계 독립 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래 표는 1단계 읽기 전용 `portfolio` 확장까지 포함한다.
 
 모델 관리 화면(M4-T4)이 부르는 경로다. 표의 셋은 아래의 자료이고, 넷째 `GET /v1/models/candidates`는 [2.17.1](#2171-실전-후보의-한눈-보기)이다. 넷이 같은 자식 프로세스와 같은 규칙을 쓴다. 표의 셋은 실험 쪽의 [roboframework.experiments.catalog](Experiments.md#57-모델-관리-화면이-읽을-자료)(`list_attempts`, `show_attempt`, `current_models`)가 낸 JSON을 **그대로** 돌려준다(감싸지 않는다). 모양과 숫자를 싣는 법은 그 절이 정한다. 모델이나 매매 설정을 바꾸는 길은 없다(S42, S79).
 
 | 경로 | 부르는 것 | 응답 |
 | --- | --- | --- |
-| `GET /v1/models/attempts?kind=prediction\|allocation` | `list_attempts(sources, kind=kind)`. `kind`의 기본은 `prediction` | `{"kind", "attempt_count", "broken_count", "attempts": [...]}` |
-| `GET /v1/models/attempts/{kind}/{number}` | `show_attempt(sources, number, kind=kind)` | 목록 항목에 `experiment`, `parent`, `seconds`, `whole`, `folds`, `references`, `multiple_testing`, `holdout`을 더한 것. 깨진 시도는 HTTP 200에 `{"number", "status": "broken", "error"}` |
-| `GET /v1/models/current` | `current_models(sources)` | `{"targets_day", "close_day", "created_at", "prediction", "allocation", "configured_allocation", "allocation_mismatch", "reason"}` |
+| `GET /v1/models/attempts?kind=prediction\|portfolio\|allocation` | `list_attempts(sources, kind=kind)`. `kind`의 기본은 `prediction` | `{"kind", "attempt_count", "broken_count", "attempts": [...]}` (`portfolio`는 `unreadable` 목록도 포함) |
+| `GET /v1/models/attempts/{kind}/{number}` | `show_attempt(sources, number, kind=kind)` (`portfolio`는 64자 소문자 16진수 `id`를 받는다) | 목록 항목에 `experiment`, `parent`, `seconds`, `whole`, `folds`, `references`, `multiple_testing`, `holdout`을 더한 것. `portfolio`는 전략 설정·규칙 판·확인/잠근 시험의 통과 여부와 실패 조건 이름만(수치 크기 비노출)·연결된 1층·3층(`links`). 깨진 시도는 HTTP 200에 `status: "broken"` |
+| `GET /v1/models/current` | `current_models(sources)` | `{"targets_day", "close_day", "created_at", "prediction", "portfolio", "allocation", "configured_allocation", "allocation_mismatch", "reason"}` |
 
-- **읽는 곳**(`CatalogSources`): 예측 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`(꼭 필요), 운용 시도 기록 `ROBOFRAMEWORK_ALLOCATION_DIR`(없으면 `<기록 폴더>/../allocations`), 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`(없으면 `<기록 폴더>/../targets`), 홀드아웃 장부 `ROBOFRAMEWORK_HOLDOUT_DIR`(없으면 `null`이고 `seen`이 `null`), 설정한 운용 시도 번호 `ROBOFRAMEWORK_ALLOCATION_TRIAL`(양의 정수, 없으면 `null`). 기본값은 `python -m roboframework.experiments catalog`와 같다.
+- **읽는 곳**(`CatalogSources`): 예측 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`(꼭 필요), 운용 시도 기록 `ROBOFRAMEWORK_ALLOCATION_DIR`(없으면 `<기록 폴더>/../allocations`), 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`(없으면 `<기록 폴더>/../targets`), 홀드아웃 장부 `ROBOFRAMEWORK_HOLDOUT_DIR`(없으면 `null`이고 `seen`이 `null`), 2층 확인 장부 `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR`(없으면 `null`이고 `portfolio` 목록의 `unreadable`에 `not_given`), 설정한 운용 시도 번호 `ROBOFRAMEWORK_ALLOCATION_TRIAL`(양의 정수, 없으면 `null`). 기본값은 `python -m roboframework.experiments catalog`와 같다.
 - **따로 도는 일**: 기록을 읽는 일은 API 프로세스 밖의 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)(`python -m roboframework.api.models_worker`)가 한다. API는 비동기로 기다리므로 기록이 많거나 느려도 계좌(2.2~2.6)와 긴급 정지(2.7)의 응답을 막지 않는다. 한 번에 둘까지 돌리고, 60초가 넘으면 자식을 끝내고 504 `models_timeout`이다.
   - **끊긴 요청**: 부른 쪽이 연결을 끊으면(0.2초마다 본다) 도는 자식을 바로 끝낸다. 자리를 기다리던 요청은 자식을 띄우지 않는다.
   - **꺼질 때**: API가 `SIGTERM`(또는 `SIGINT`)을 받으면 도는 자식을 모두 바로 끝내고 새 자식을 띄우지 않는다. 그 요청은 503 `shutting_down`으로 끝나고 엔진은 곧 꺼진다([ModelRoutes.stop](../../../src/roboframework/api/models.py#ModelRoutes.stop)을 `python -m roboframework.api`의 신호 처리가 부른다). 남은 요청을 기다리는 시간은 5초까지다. 5초가 넘는 요청은 연결이 끊겨 부른 쪽이 오류(500이나 끊김)를 받지만, 이미 시작한 처리(키 바꾸기, 정지 켜기 따위)는 끝까지 되었을 수 있다. 화면은 다시 켠 뒤 그 상태를 다시 읽어 확인한다.

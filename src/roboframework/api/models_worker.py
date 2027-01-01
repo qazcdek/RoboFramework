@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 _VIEWS = ("list", "show", "current", "candidates")
-_KINDS = ("prediction", "allocation")
+_KINDS = ("prediction", "portfolio", "allocation")
 
 
 def run_worker(request: dict[str, Any]) -> dict[str, Any]:
@@ -22,7 +22,13 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
     if view not in _VIEWS or kind not in _KINDS:
         return {"ok": False, "error": "bad_request", "message": "unknown view or kind"}
     # 무거운 실험 패키지는 이 자식 프로세스에서만 올린다.
-    from roboframework.experiments.catalog import CatalogSources, current_models, list_attempts, show_attempt
+    from roboframework.experiments.catalog import (
+        CatalogSources,
+        current_models,
+        list_attempts,
+        show_attempt,
+        show_portfolio,
+    )
 
     try:
         if view == "candidates":
@@ -34,6 +40,19 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
                 result["unreadable"].append({"name": "live", "why": problem, "count": None})
             return {"ok": True, "result": result}
         sources = CatalogSources(**request["sources"])
+        if kind == "portfolio":
+            if view == "list":
+                return {"ok": True, "result": list_attempts(sources, kind="portfolio")}
+            if view == "current":
+                return {"ok": True, "result": current_models(sources)}
+            if not isinstance(number, str):
+                return {"ok": False, "error": "bad_request", "message": "the portfolio id must be 64 hex digits"}
+            try:
+                return {"ok": True, "result": show_portfolio(sources, number)}
+            except ValueError as error:
+                message = str(error)
+                code = "not_found" if message.startswith("no portfolio") else "bad_request"
+                return {"ok": False, "error": code, "message": message}
         place = sources.journal if kind == "prediction" else sources.allocations
         folder = Path(place) if place is not None else None
         if kind == "allocation" and request.get("allocations_optional") is True and folder is not None and not folder.exists():

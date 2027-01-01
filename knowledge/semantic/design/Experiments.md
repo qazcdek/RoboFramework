@@ -850,11 +850,11 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 ### 5.7 모델 관리 화면이 읽을 자료
 
 > [!NOTE]
-> 2층(`portfolio`)을 포함한 세 층 공통 관리 단위와 독립 교체(1단계 읽기 API·앱 화면, 2단계 2층 묶음 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래는 현재 구현된 `prediction`·`allocation` 기준이다.
+> 2층(`portfolio`)을 포함한 세 층 공통 관리 단위와 독립 교체(1단계 읽기 API·앱 화면, 2단계 2층 묶음 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래는 1단계 읽기 전용 `portfolio` 확장까지 포함한다.
 
 모델 관리 화면(M4-T4)이 읽을 자료를 시도 기록에서 **읽기만 해서** JSON으로 낸다. [roboframework.experiments.catalog](../../../src/roboframework/experiments/catalog.py)에 있다. 시도로 세지 않고, 시도 기록·순위·목표 파일·매매 설정을 고치지 않으며, 시세와 모델을 열지 않는다. 화면과 API는 다음 일이다.
 
-**읽는 곳** [CatalogSources](../../../src/roboframework/experiments/catalog.py#CatalogSources)`(*, journal, allocations=None, targets=None, holdout=None, allocation_trial=None)`: 예측 시도 기록 폴더, 운용 시도 기록 폴더, 목표 폴더(`TargetsBook`의 폴더), 홀드아웃 [시도 장부](Backtest.md#71-시도-장부)의 폴더, 매매 서비스에 설정한 운용 시도 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`의 값). 없는 것은 `None`이고 그 자료는 "모름"으로 낸다.
+**읽는 곳** [CatalogSources](../../../src/roboframework/experiments/catalog.py#CatalogSources)`(*, journal, allocations=None, targets=None, holdout=None, allocation_trial=None, portfolio_confirmations=None)`: 예측 시도 기록 폴더, 운용 시도 기록 폴더, 목표 폴더(`TargetsBook`의 폴더), 홀드아웃 [시도 장부](Backtest.md#71-시도-장부)의 폴더, 매매 서비스에 설정한 운용 시도 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`의 값), 2층 확인 장부 폴더(`ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR`). 없는 것은 `None`이고 그 자료는 "모름"으로 낸다.
 
 **깨진 기록**(5.7의 (마)). 시도 폴더를 번호마다 따로 읽어, 읽을 수 없는 폴더는 `{"number", "status": "broken", "error"}`(오류의 종류와 파일 경로)로 내고 나머지는 그대로 낸다. 다른 명령(6절)은 깨진 기록이 있으면 멈추지만(순위가 달라지므로), 이 자료는 보기만 하므로 멈추지 않고 `broken_count`로 알린다. 제안을 적다가 멈춘 빈 폴더도 `broken`이다. 홀드아웃 장부의 깨진 파일도 같은 식으로 센다.
 
@@ -907,6 +907,9 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - `prediction`: 쓴 시도의 `number`, `experiment_id`, `chosen_by`, `ranking_quarter`, `why`(`ranking`이면 "그 분기 순위 1위", `user`면 "사용자가 고름", `policy`면 "가리키는 파일이 굳힘"), 그 시도의 목록 항목(`attempt`, 읽을 수 없으면 `broken` 항목). [모든 날로 다시 배운](#562-모든-날로-다시-배운-모델) 목표면 `full_history`(`used`, `first_day`, `compared_days`, `checks`, `problem`, 두 길이의 예측의 순위 상관 `rank_correlation`)가 더 있다. 1층이 ["없음"인 날](#563-1층이-없음인-날의-현금-목표)의 파일이면 `prediction`과 `allocation`이 `null`이고 `reason`에 그렇다고 적으며, 정책을 일부러 쓰지 않은 것이라 `allocation_mismatch`는 거짓이다.
 - `allocation`: 목표 파일의 `allocation`(운용 시도 번호, 규칙, 구간, 지문, 배운 예측, 굴리기 첫날)과 그 운용 시도의 목록 항목, `why`("매매 서비스 설정의 운용 시도"). 파일에 없으면 `null`. [가리키는 파일](#564-가리키는-파일의-1층과-정책)로 만든 목표면 `source`와 `deployed`가 더 있고 `why`가 그렇게 말한다.
 - `configured_allocation`: 매매 서비스에 설정한 운용 시도 번호(`allocation_trial`). 파일의 운용 시도와 다르면 `allocation_mismatch`가 참이다(설정을 바꾼 뒤 아직 새 목표 파일이 없는 것). 가리키는 파일로 만든 목표인데 번호가 설정되어 있으면 번호가 같아도 참이다.
+- `portfolio`(1단계, S88): 현재 목표에 실제로 쓰이는 2층 전략 묶음. 2단계 분리 전이라 `number`는 `null`이고, `source`(`"allocation_trial"` 또는 `"exploration"`), `allocation_trial`, `rules_version`, `count`, `strategies`(`name`, `id`, `strategy`, `qualification`, `rules_changed`, `weight`), `reason`을 담는다. 목표가 없거나 현금 전용이면 `null`이다.
+
+**2층 목록·상세**(`kind="portfolio"`, 1단계 S88): `list_attempts(sources, kind="portfolio")`는 2층 확인 장부(`portfolio_confirmations`)와 운용 시도에 실린 전략을 읽어 `{"kind": "portfolio", "attempt_count", "broken_count", "unreadable", "attempts": [...]}`를 돌려준다. 2층은 아직 독립 묶음 번호가 없으므로 항목의 `number`는 `null`, `id`는 64자 소문자 16진수(확인 기록은 `candidate_id`, 미확인 내장 전략은 `resolved`의 SHA-256)다. 확인·잠근 시험의 수치 크기는 싣지 않고 `gates`(`confirmation`, `stress`, `failed_conditions` 이름만)와 공통 합격 상태 `qualification`(`initial`, `not_measured`, `confirmed`, `accepted`, `provisional`, `failed`, `needs_review`, `rules_changed`), 연결 정보 `links`(`prediction_experiment_id`, `allocation_trials`, `in_use`), `is_current`만 낸다. [show_portfolio](../../../src/roboframework/experiments/catalog.py#show_portfolio)`(sources, portfolio_id)`는 같은 64자 `id`의 상세를 내고, 없으면 `ValueError`, 깨진 파일이면 `status: "broken"` 항목이다.
 
 **명령** `python -m roboframework.experiments catalog list|show|current [<번호>] --journal-dir <기록 폴더> [--allocations] [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--holdout-dir <홀드아웃 장부 폴더>]`. 연구 설정은 받지 않는다. `--allocations`면 운용 시도 기록을 본다. 운용 시도 번호는 `ROBOFRAMEWORK_ALLOCATION_TRIAL`에서 읽는다. 기본 폴더는 다른 명령과 같다(`<기록 폴더>/../allocations`, `<기록 폴더>/../targets`). 홀드아웃 장부는 기본이 없다(주지 않으면 `seen`이 `null`). 출력은 위의 JSON이고, 성공은 0, 없는 번호나 틀린 인자는 2, 깨진 시도를 `show`로 부르면 그 항목을 출력하고 2다.
 

@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
 """
 
+import hashlib
 import json
 import os
 import re
@@ -12,10 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.backtest.holdout import HoldoutAttempt, HoldoutLedger
+from roboframework.models import PORTFOLIO_RULES_VERSION
 
 from .allocation import deflate
+from .confirmation import PortfolioConfirmationAttempt
 from .journal import Attempt, AttemptStatus, ExperimentJournal, chance_threshold
-from .portfolio_choice import rules_version_of
+from .portfolio_choice import PortfolioChoice, rules_version_of
 
 # 실험의 수익률과 견주는 지수(백테스트의 index_close).
 # @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
@@ -25,11 +28,23 @@ EXPERIMENT_BENCHMARK = "KOSPI"
 ALLOCATION_BENCHMARK = "risk_free"
 _KINDS = ("prediction", "allocation")
 _TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_CONDITION = re.compile(r"[a-z0-9_]+")
+# 2층의 합격 없이 처음 묶음에 들 수 있는 처음 세 전략(Portfolio.md 5.1~5.3). candidates.FIRST_STRATEGIES와 같다.
+_BAND = {"band_lower": "0.5", "band_upper": "2", "rebalance": "band", "speed": "1"}
+_INITIAL_STRATEGIES: Mapping[str, Mapping[str, object]] = {
+    "cost_aware_top_equal": {
+        "parameters": {"slots": "20"},
+        "settings": _BAND | {"exit_rank_multiple": "2", "uncalibrated": "rank_only"},
+    },
+    "low_volatility": {"parameters": {"slots": "20"}, "settings": _BAND | {"exit_rank_multiple": "2"}},
+    "market_wide": {"parameters": {}, "settings": _BAND},
+}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CatalogSources:
-    """읽는 곳: 예측 시도 기록, 운용 시도 기록, 목표 폴더, 홀드아웃 장부 폴더, 설정한 운용 시도 번호. 없으면 None.
+    """읽는 곳: 예측 시도 기록, 운용 시도 기록, 목표 폴더, 홀드아웃 장부 폴더, 설정한 운용 시도 번호, 2층 확인 장부 폴더. 없으면 None.
 
     @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
     """
@@ -39,6 +54,7 @@ class CatalogSources:
     targets: str | os.PathLike[str] | None = None
     holdout: str | os.PathLike[str] | None = None
     allocation_trial: int | None = None
+    portfolio_confirmations: str | os.PathLike[str] | None = None
 
 
 def list_attempts(sources: CatalogSources, *, kind: str = "prediction") -> dict[str, Any]:
@@ -46,6 +62,8 @@ def list_attempts(sources: CatalogSources, *, kind: str = "prediction") -> dict[
 
     @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
     """
+    if kind == "portfolio":
+        return _list_portfolios(sources)
     reader = _Reader(sources, kind)
     return {
         "kind": kind,
@@ -53,6 +71,19 @@ def list_attempts(sources: CatalogSources, *, kind: str = "prediction") -> dict[
         "broken_count": reader.broken_count,
         "attempts": [reader.entry(number) for number in reader.numbers],
     }
+
+
+def show_portfolio(sources: CatalogSources, portfolio_id: str) -> dict[str, Any]:
+    """2층 포트폴리오 하나의 자세한 내용(확인·잠근 시험의 수치 크기는 감춘다). 없는 ID는 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+    if not isinstance(portfolio_id, str) or not _HEX64.fullmatch(portfolio_id):
+        raise ValueError("portfolio id must be 64 lowercase hex digits")
+    details = _collect_portfolios(sources)["details"]
+    if portfolio_id not in details:
+        raise ValueError(f"no portfolio with the id {portfolio_id}")
+    return details[portfolio_id]
 
 
 def show_attempt(sources: CatalogSources, number: int, *, kind: str = "prediction") -> dict[str, Any]:
@@ -113,8 +144,9 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
     @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
     """
     found: dict[str, Any] = {
-        "targets_day": None, "close_day": None, "created_at": None, "prediction": None, "allocation": None,
-        "configured_allocation": sources.allocation_trial, "allocation_mismatch": False, "reason": None,
+        "targets_day": None, "close_day": None, "created_at": None, "prediction": None, "portfolio": None,
+        "allocation": None, "configured_allocation": sources.allocation_trial, "allocation_mismatch": False,
+        "reason": None,
     }  # fmt: skip
     if sources.targets is None:
         return found | {"reason": "the targets folder is not known"}
@@ -172,6 +204,7 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
             found["allocation_mismatch"] = sources.allocation_trial is not None
     elif sources.allocation_trial is not None:
         found["allocation_mismatch"] = True
+    found["portfolio"] = _current_portfolio(sources, document, found["allocation"])
     return found
 
 
@@ -457,4 +490,447 @@ def _allocation_fold(fold: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **{key: fold.get(key) for key in ("number", "training", "validation", "test")},
         "rewards": _allocation_rewards(fold.get("rewards"), test.get("start"), test.get("end")),
+    }
+
+
+def _resolved_id(resolved: Mapping[str, object]) -> str:
+    text = json.dumps(resolved, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _is_initial_strategy(resolved: Mapping[str, object]) -> bool:
+    expected = _INITIAL_STRATEGIES.get(str(resolved.get("strategy")))
+    if expected is None:
+        return False
+    return resolved.get("parameters") == expected["parameters"] and resolved.get("settings") == expected["settings"]
+
+
+def _safe_portfolio_gates(attempt: PortfolioConfirmationAttempt) -> dict[str, Any]:
+    gates = attempt.gates if isinstance(attempt.gates, Mapping) else {}
+    confirmation = gates.get("confirmation") if isinstance(gates.get("confirmation"), Mapping) else {}
+    stress = gates.get("stress") if isinstance(gates.get("stress"), Mapping) else {}
+    raw_failed = gates.get("failed_conditions")
+    failed = (
+        [item for item in raw_failed if isinstance(item, str) and _CONDITION.fullmatch(item)]
+        if isinstance(raw_failed, list)
+        else []
+    )
+    return {
+        "confirmation": confirmation.get("passed") if isinstance(confirmation.get("passed"), bool) else None,
+        "stress": stress.get("passed") if isinstance(stress.get("passed"), bool) else None,
+        "failed_conditions": failed,
+    }
+
+
+def _portfolio_qualification(
+    *,
+    attempt: PortfolioConfirmationAttempt | None,
+    rules_changed: bool,
+    is_initial: bool,
+) -> str:
+    if rules_changed:
+        return "rules_changed"
+    if attempt is None:
+        return "initial" if is_initial else "not_measured"
+    if attempt.passed is True:
+        portfolio = attempt.portfolio if isinstance(attempt.portfolio, Mapping) else {}
+        provisional = portfolio.get("provisional")
+        return "provisional" if isinstance(provisional, str) and provisional else "confirmed"
+    if attempt.passed is False or attempt.error is not None:
+        return "failed"
+    return "not_measured"
+
+
+def _read_exploration_names(allocations: str | os.PathLike[str] | None) -> tuple[str | None, set[str], list[dict[str, Any]]]:
+    if allocations is None:
+        return None, set(), []
+    path = Path(allocations) / "exploration.json"
+    if not path.exists():
+        return None, set(), []
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        running = document.get("running") or {}
+        exploration = running.get("exploration") or {}
+        trial_name = exploration.get("trial") if isinstance(exploration.get("trial"), str) else None
+        queued = {
+            str(item["name"])
+            for item in document.get("queue") or ()
+            if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+        }
+        return trial_name, queued, []
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return None, set(), [{"name": "exploration", "why": "broken", "count": None}]
+
+
+def _read_active_portfolio_names(sources: CatalogSources) -> tuple[int | None, dict[str, str]]:
+    """최신 목표 파일의 운용 시도 번호와 전략별 비중(문자열). 없으면 (None, {})."""
+    if sources.targets is None:
+        return None, {}
+    files = sorted(path for path in Path(sources.targets).glob("*.json") if _TARGETS_FILE.fullmatch(path.name))
+    if not files:
+        return None, {}
+    try:
+        document = json.loads(files[-1].read_text(encoding="utf-8"))
+        if document.get("chosen_by") == "none":
+            return None, {}
+        allocation = document.get("allocation")
+        if not isinstance(allocation, Mapping):
+            return sources.allocation_trial, {}
+        trial = int(allocation["trial"]) if allocation.get("trial") is not None else sources.allocation_trial
+        weights = allocation.get("weights")
+        weight_map = (
+            {str(k): str(v) for k, v in weights.items() if isinstance(k, str)}
+            if isinstance(weights, Mapping)
+            else {}
+        )
+        return trial, weight_map
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None, {}
+
+
+def _read_allocation_portfolios(
+    sources: CatalogSources,
+) -> tuple[dict[int, tuple[int, dict[str, dict[str, object]], str | None]], list[dict[str, Any]]]:
+    """운용 시도별 (rules_version, {name: resolved}, experiment_id) 매핑."""
+    if sources.allocations is None:
+        return {}, [{"name": "allocations", "why": "not_given", "count": None}]
+    folder = Path(sources.allocations)
+    if not folder.is_dir():
+        return {}, [{"name": "allocations", "why": "missing", "count": None}]
+    found: dict[int, tuple[int, dict[str, dict[str, object]], str | None]] = {}
+    journal = ExperimentJournal(folder)
+    for number in journal._numbers():
+        try:
+            attempt = journal.read(number)
+            document = attempt.experiment
+            setting = document.get("setting")
+            if not isinstance(setting, Mapping):
+                continue
+            portfolios = setting.get("portfolios")
+            if not isinstance(portfolios, Mapping):
+                continue
+            resolved_map: dict[str, dict[str, object]] = {}
+            for name, raw_choice in sorted(portfolios.items()):
+                if not isinstance(name, str):
+                    continue
+                choice = PortfolioChoice.from_document(raw_choice)
+                resolved_map[name] = choice.resolved()
+            predictions = document.get("predictions")
+            exp_id = predictions.get("experiment_id") if isinstance(predictions, Mapping) else None
+            found[number] = (
+                rules_version_of(document),
+                resolved_map,
+                exp_id if isinstance(exp_id, str) else None,
+            )
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            continue
+    return found, []
+
+
+def _read_portfolio_confirmations(
+    sources: CatalogSources,
+) -> tuple[list[PortfolioConfirmationAttempt], list[dict[str, Any]], list[dict[str, Any]]]:
+    """2층 확인 장부에서 읽을 수 있는 기록, 깨진 기록 목록, unreadable 표시."""
+    if sources.portfolio_confirmations is None:
+        return [], [], [{"name": "portfolio_confirmations", "why": "not_given", "count": None}]
+    folder = Path(sources.portfolio_confirmations)
+    if not folder.is_dir():
+        return [], [], [{"name": "portfolio_confirmations", "why": "missing", "count": None}]
+    records: list[PortfolioConfirmationAttempt] = []
+    broken: list[dict[str, Any]] = []
+    for path in sorted(folder.iterdir()):
+        if not path.is_file() or not path.name.endswith(".json"):
+            continue
+        stem = path.stem
+        if not _HEX64.fullmatch(stem):
+            continue
+        try:
+            attempt = PortfolioConfirmationAttempt.from_document(json.loads(path.read_text(encoding="utf-8")))
+            if attempt.candidate_id != stem:
+                raise ValueError("candidate id mismatch")
+            records.append(attempt)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+            broken.append({"number": None, "id": stem, "status": "broken", "error": type(error).__name__})
+    return records, broken, []
+
+
+def _collect_portfolios(sources: CatalogSources) -> dict[str, Any]:
+    records, broken, unreadable_conf = _read_portfolio_confirmations(sources)
+    alloc_map, unreadable_alloc = _read_allocation_portfolios(sources)
+    trial_name, queued_names, unreadable_exp = _read_exploration_names(sources.allocations)
+    active_trial, active_weights = _read_active_portfolio_names(sources)
+    unreadable = [*unreadable_conf, *unreadable_alloc, *unreadable_exp]
+
+    # (resolved_json, rules_version) -> 연결된 운용 시도 번호들
+    trials_by_resolved: dict[tuple[str, int], list[int]] = {}
+    inline_entries: dict[str, tuple[str, dict[str, object], int, list[int], str | None]] = {}
+    for number, (rver, resolved_map, exp_id) in sorted(alloc_map.items()):
+        for name, resolved in resolved_map.items():
+            key_json = json.dumps(resolved, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            trials_by_resolved.setdefault((key_json, rver), []).append(number)
+            rid = hashlib.sha256(key_json.encode("utf-8")).hexdigest()
+            if rid not in inline_entries:
+                inline_entries[rid] = (name, resolved, rver, [number], exp_id)
+            elif number not in inline_entries[rid][3]:
+                inline_entries[rid][3].append(number)
+
+    active_resolved_ids: set[str] = set()
+    active_source, active_map = _resolve_active_portfolios(sources, active_trial, alloc_map)
+    for resolved in active_map.values():
+        active_resolved_ids.add(_resolved_id(resolved))
+    del active_source
+
+    attempts: list[dict[str, Any]] = []
+    details: dict[str, dict[str, Any]] = {}
+    matched_resolved_ids: set[str] = set()
+
+    for broken_item in broken:
+        attempts.append(broken_item)
+        details[broken_item["id"]] = broken_item
+
+    for record in sorted(records, key=lambda item: (item.started_at.isoformat(), item.candidate_id)):
+        portfolio = record.portfolio
+        resolved = portfolio.get("resolved")
+        if not isinstance(resolved, Mapping):
+            continue
+        key_json = json.dumps(resolved, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        rid = hashlib.sha256(key_json.encode("utf-8")).hexdigest()
+        rver = int(portfolio.get("rules_version", 1))
+        rules_changed = rver != PORTFOLIO_RULES_VERSION
+        linked_trials = sorted(set(trials_by_resolved.get((key_json, rver), ())))
+        if linked_trials:
+            matched_resolved_ids.add(rid)
+        is_current = rid in active_resolved_ids and not rules_changed
+        name = str(portfolio.get("name", ""))
+        qualification = _portfolio_qualification(
+            attempt=record,
+            rules_changed=rules_changed,
+            is_initial=_is_initial_strategy(resolved),
+        )
+        status = (
+            "passed" if record.passed is True
+            else "failed" if (record.passed is False or record.error is not None)
+            else "unfinished"
+        )
+        safe_gates = _safe_portfolio_gates(record)
+        exp_id = portfolio.get("predictions") if isinstance(portfolio.get("predictions"), str) else None
+        exploration_state = "trial" if name == trial_name else "queued" if name in queued_names else None
+        entry: dict[str, Any] = {
+            "number": None,
+            "id": record.candidate_id,
+            "name": name,
+            "kind": "portfolio_review" if not record.is_counted else "portfolio_confirmation",
+            "model": {
+                "strategy": resolved.get("strategy"),
+                "parameters": resolved.get("parameters"),
+                "settings": resolved.get("settings"),
+                "rules_version": rver,
+                "predictions": exp_id,
+                "provisional": portfolio.get("provisional"),
+            },
+            "created_at": record.started_at.isoformat(),
+            "finished_at": None,
+            "status": status,
+            "qualification": qualification,
+            "reason": str(portfolio.get("kind", "confirmation")),
+            "proposed_by": None,
+            "quarter": record.quarter,
+            "settings_id": record.settings_id,
+            "error": "confirmation error" if record.error is not None else None,
+            "validation": None,
+            "gates": safe_gates,
+            "holdout_seen": None,
+            "early_data": None,
+            "rules_changed": rules_changed,
+            "is_current": is_current,
+            "exploration_state": exploration_state,
+            "links": {
+                "prediction_experiment_id": exp_id,
+                "allocation_trials": linked_trials,
+                "in_use": is_current,
+            },
+        }
+        attempts.append(entry)
+        existing = portfolio.get("existing")
+        details[record.candidate_id] = entry | {
+            "choice": portfolio.get("choice"),
+            "resolved": dict(resolved),
+            "existing_names": sorted(existing) if isinstance(existing, Mapping) else [],
+            "left": portfolio.get("left"),
+            "rebalance_days": portfolio.get("rebalance_days"),
+            "chosen_on": portfolio.get("chosen_on"),
+            "trial_count": portfolio.get("trial_count"),
+            "criteria_version": record.criteria_version,
+            "weight": active_weights.get(name) if is_current else None,
+            "holdout": {"seen": None, "evaluated": [], "incomplete_count": 0, "ledger_broken_count": 0},
+        }
+
+    for rid, (name, resolved, rver, linked_trials, exp_id) in sorted(
+        inline_entries.items(), key=lambda pair: (pair[1][0], pair[0])
+    ):
+        if rid in matched_resolved_ids:
+            continue
+        is_initial = _is_initial_strategy(resolved)
+        is_current = rid in active_resolved_ids
+        qualification = _portfolio_qualification(attempt=None, rules_changed=False, is_initial=is_initial)
+        exploration_state = "trial" if name == trial_name else "queued" if name in queued_names else None
+        entry = {
+            "number": None,
+            "id": rid,
+            "name": name,
+            "kind": "portfolio_inline",
+            "model": {
+                "strategy": resolved.get("strategy"),
+                "parameters": resolved.get("parameters"),
+                "settings": resolved.get("settings"),
+                "rules_version": rver,
+                "predictions": exp_id,
+                "provisional": None,
+            },
+            "created_at": None,
+            "finished_at": None,
+            "status": "initial" if is_initial else "unconfirmed",
+            "qualification": qualification,
+            "reason": "inline in allocation trial",
+            "proposed_by": None,
+            "quarter": None,
+            "settings_id": None,
+            "error": None,
+            "validation": None,
+            "gates": {"confirmation": None, "stress": None, "failed_conditions": []},
+            "holdout_seen": None,
+            "early_data": None,
+            "rules_changed": False,
+            "is_current": is_current,
+            "exploration_state": exploration_state,
+            "links": {
+                "prediction_experiment_id": exp_id,
+                "allocation_trials": sorted(linked_trials),
+                "in_use": is_current,
+            },
+        }
+        attempts.append(entry)
+        details[rid] = entry | {
+            "choice": None,
+            "resolved": dict(resolved),
+            "existing_names": [],
+            "left": None,
+            "rebalance_days": None,
+            "chosen_on": None,
+            "trial_count": None,
+            "criteria_version": None,
+            "weight": active_weights.get(name) if is_current else None,
+            "holdout": {"seen": None, "evaluated": [], "incomplete_count": 0, "ledger_broken_count": 0},
+        }
+
+    return {
+        "kind": "portfolio",
+        "attempt_count": len(attempts),
+        "broken_count": len(broken),
+        "unreadable": unreadable,
+        "attempts": attempts,
+        "details": details,
+    }
+
+
+def _list_portfolios(sources: CatalogSources) -> dict[str, Any]:
+    collected = _collect_portfolios(sources)
+    return {key: value for key, value in collected.items() if key != "details"}
+
+
+def _resolve_active_portfolios(
+    sources: CatalogSources,
+    trial: int | None,
+    alloc_map: Mapping[int, tuple[int, dict[str, dict[str, object]], str | None]],
+) -> tuple[str, dict[str, dict[str, object]]]:
+    base_map = alloc_map[trial][1] if (trial is not None and trial in alloc_map) else {}
+    if sources.allocations is None:
+        return "allocation_trial", dict(base_map)
+    path = Path(sources.allocations) / "exploration.json"
+    if not path.is_file():
+        return "allocation_trial", dict(base_map)
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        running = document.get("running")
+        if not isinstance(running, Mapping):
+            return "allocation_trial", dict(base_map)
+        portfolios = running.get("portfolios")
+        if not isinstance(portfolios, Mapping):
+            return "allocation_trial", dict(base_map)
+        resolved_map: dict[str, dict[str, object]] = {}
+        for name, raw_choice in sorted(portfolios.items()):
+            if isinstance(name, str):
+                resolved_map[name] = PortfolioChoice.from_document(raw_choice).resolved()
+        if resolved_map and resolved_map != base_map:
+            return "exploration", resolved_map
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return "allocation_trial", dict(base_map)
+    return "allocation_trial", dict(base_map)
+
+
+def _current_portfolio(
+    sources: CatalogSources,
+    document: Mapping[str, Any],
+    allocation: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    trial: int | None = None
+    if isinstance(allocation, Mapping) and allocation.get("trial") is not None:
+        trial = int(allocation["trial"])
+    elif sources.allocation_trial is not None:
+        trial = sources.allocation_trial
+    if trial is None:
+        return None
+    alloc_map, _ = _read_allocation_portfolios(sources)
+    source, resolved_map = _resolve_active_portfolios(sources, trial, alloc_map)
+    if not resolved_map:
+        return {
+            "number": None,
+            "source": source,
+            "allocation_trial": trial,
+            "rules_version": None,
+            "count": 0,
+            "strategies": [],
+            "reason": f"allocation trial {trial} cannot be read",
+        }
+    rver = alloc_map[trial][0] if trial in alloc_map else PORTFOLIO_RULES_VERSION
+    raw_weights = (document.get("allocation") or {}).get("weights") if isinstance(document.get("allocation"), Mapping) else None
+    weight_map = (
+        {str(k): str(v) for k, v in raw_weights.items() if isinstance(k, str)}
+        if isinstance(raw_weights, Mapping)
+        else {}
+    )
+    records, _, _ = _read_portfolio_confirmations(sources)
+    best_by_resolved: dict[str, PortfolioConfirmationAttempt] = {}
+    for record in sorted(records, key=lambda item: (item.started_at.isoformat(), item.candidate_id)):
+        res = record.portfolio.get("resolved") if isinstance(record.portfolio, Mapping) else None
+        if isinstance(res, Mapping):
+            best_by_resolved[_resolved_id(res)] = record
+    strategies: list[dict[str, Any]] = []
+    for name, resolved in sorted(resolved_map.items()):
+        rid = _resolved_id(resolved)
+        matched = best_by_resolved.get(rid)
+        matched_rver = int(matched.portfolio.get("rules_version", 1)) if matched is not None else rver
+        rules_changed = matched_rver != PORTFOLIO_RULES_VERSION
+        strategies.append(
+            {
+                "name": name,
+                "id": rid,
+                "strategy": resolved.get("strategy"),
+                "qualification": _portfolio_qualification(
+                    attempt=matched,
+                    rules_changed=rules_changed,
+                    is_initial=_is_initial_strategy(resolved),
+                ),
+                "rules_changed": rules_changed,
+                "weight": weight_map.get(name),
+            }
+        )
+    return {
+        "number": None,
+        "source": source,
+        "allocation_trial": trial,
+        "rules_version": rver,
+        "count": len(strategies),
+        "strategies": strategies,
+        "reason": None,
     }

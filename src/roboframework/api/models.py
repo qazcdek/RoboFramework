@@ -25,8 +25,9 @@ from roboframework.api.settings import (
 )
 
 _LOG = logging.getLogger(__name__)
-_KINDS = ("prediction", "allocation")
+_KINDS = ("prediction", "portfolio", "allocation")
 _NUMBER = re.compile(r"[1-9][0-9]{0,8}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 _TRIAL = re.compile(r"[1-9][0-9]{0,8}")
 _PARALLEL = 2
 _POLL = 0.2
@@ -62,6 +63,9 @@ def catalog_sources(settings: ApiSettings) -> dict[str, Any] | None:
         "targets": str(settings.targets_dir or journal.parent / "targets"),
         "holdout": None if settings.holdout_dir is None else str(settings.holdout_dir),
         "allocation_trial": None if trial is None else int(trial),
+        "portfolio_confirmations": (
+            None if settings.portfolio_confirmation_dir is None else str(settings.portfolio_confirmation_dir)
+        ),
     }
 
 
@@ -131,6 +135,10 @@ class ModelRoutes:
 
         @app.get("/v1/models/attempts/{kind}/{number}")
         async def attempt(request: Request, kind: str, number: str) -> Any:
+            if kind == "portfolio":
+                if not _HEX64.fullmatch(number):
+                    return _refusal(_Refused(400, "bad_request", "the portfolio id must be 64 lowercase hex digits"))
+                return await self._answer({"view": "show", "kind": kind, "number": number}, request)
             if not _NUMBER.fullmatch(number):
                 return _refusal(_Refused(400, "bad_request", "the attempt number must be a positive integer"))
             return await self._answer({"view": "show", "kind": kind, "number": int(number)}, request)
@@ -146,7 +154,7 @@ class ModelRoutes:
     async def _answer(self, request: dict[str, Any], http: Request) -> Any:
         try:
             if request["kind"] not in _KINDS:
-                raise _Refused(400, "bad_request", "kind must be prediction or allocation")
+                raise _Refused(400, "bad_request", "kind must be prediction, portfolio or allocation")
             try:
                 find = candidate_sources if request["view"] == "candidates" else catalog_sources
                 sources = find(self._settings)

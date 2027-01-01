@@ -31,6 +31,7 @@ from roboframework.experiments.catalog import (
     current_models,
     list_attempts,
     show_attempt,
+    show_portfolio,
 )
 from roboframework.experiments.cli import main
 
@@ -345,3 +346,131 @@ class TestCurrentModels:
         assert main(["catalog", "current", *common]) == 0
         assert json.loads(capsys.readouterr().out)["configured_allocation"] == 7
         assert main(["catalog", "list", "--allocations", *common]) == 0
+
+    def test_portfolio_catalog_hides_magnitudes_and_tracks_current(self, world: World) -> None:
+        from roboframework.experiments.confirmation import PortfolioConfirmationAttempt
+        from roboframework.models import PORTFOLIO_RULES_VERSION
+
+        source = world.attempt(1, result=_result(0.9))
+        trial = world.allocation(source)
+        # 2층 확인 장부가 없을 때: unreadable에 not_given이 남고 운용 시도의 초기 전략은 그대로 보인다.
+        empty = list_attempts(world.sources(), kind="portfolio")
+        assert empty["kind"] == "portfolio" and empty["attempt_count"] == 1
+        assert {"name": "portfolio_confirmations", "why": "not_given", "count": None} in empty["unreadable"]
+        assert empty["attempts"][0]["qualification"] == "initial"
+        assert empty["attempts"][0]["links"]["allocation_trials"] == [trial]
+
+        # 확인 기록(수치 크기 0.7654321 심음)과 깨진 기록을 만든다.
+        conf_dir = world.root / "portfolio_confirmations"
+        conf_dir.mkdir()
+        cid = "a" * 64
+        choice = PortfolioChoice(strategy="low_volatility")
+        exp_id = world.journal.read(source).experiment_id
+        attempt = PortfolioConfirmationAttempt(
+            candidate_id=cid,
+            settings_id="s1",
+            criteria_version=2,
+            model_sha256="b" * 64,
+            early_data={},
+            delisted_sha256=None,
+            started_at=STARTED,
+            passed=True,
+            gates={
+                "confirmation": {"passed": True, "sharpe": 0.7654321, "m": 2.345},
+                "stress": {"passed": True, "sharpe": 0.54321},
+                "failed_conditions": [],
+            },
+            portfolio={
+                "kind": "confirmation",
+                "name": "low_vol",
+                "choice": choice.to_document(),
+                "resolved": choice.resolved(),
+                "existing": {},
+                "left": None,
+                "allocation_trial": trial,
+                "rebalance_days": 5,
+                "predictions": exp_id,
+                "rules_version": PORTFOLIO_RULES_VERSION,
+                "chosen_on": "2026-12-10",
+                "trial_count": 3,
+                "provisional": "1층 미합격",
+            },
+        )
+        (conf_dir / f"{cid}.json").write_text(json.dumps(attempt.to_document()), encoding="utf-8")
+        broken_id = "c" * 64
+        (conf_dir / f"{broken_id}.json").write_text("{", encoding="utf-8")
+
+        # 옛 규칙 판 기록도 rules_changed로 드러낸다.
+        old_id = "d" * 64
+        old_choice = PortfolioChoice(strategy="cost_aware_top_equal")
+        old_attempt = PortfolioConfirmationAttempt(
+            candidate_id=old_id,
+            settings_id="s1",
+            criteria_version=2,
+            model_sha256="e" * 64,
+            early_data={},
+            delisted_sha256=None,
+            started_at=STARTED,
+            passed=True,
+            gates={"confirmation": {"passed": True}, "stress": {"passed": False}, "failed_conditions": ["stress"]},
+            portfolio={
+                "kind": "confirmation",
+                "name": "old_top",
+                "choice": old_choice.to_document(),
+                "resolved": old_choice.resolved(),
+                "existing": {},
+                "left": None,
+                "allocation_trial": trial,
+                "rebalance_days": 5,
+                "predictions": exp_id,
+                "rules_version": PORTFOLIO_RULES_VERSION - 1,
+                "chosen_on": "2026-12-01",
+                "trial_count": 1,
+                "provisional": None,
+            },
+        )
+        (conf_dir / f"{old_id}.json").write_text(json.dumps(old_attempt.to_document()), encoding="utf-8")
+
+        sources = world.sources(portfolio_confirmations=conf_dir, allocation_trial=trial)
+        listed = list_attempts(sources, kind="portfolio")
+        assert listed["broken_count"] == 1 and listed["unreadable"] == []
+        assert "0.7654321" not in json.dumps(listed) and "2.345" not in json.dumps(listed)
+        by_id = {item["id"]: item for item in listed["attempts"]}
+        assert by_id[cid]["qualification"] == "provisional"
+        assert by_id[cid]["gates"] == {"confirmation": True, "stress": True, "failed_conditions": []}
+        assert by_id[old_id]["qualification"] == "rules_changed" and by_id[old_id]["rules_changed"] is True
+        assert by_id[broken_id]["status"] == "broken"
+
+        detail = show_portfolio(sources, cid)
+        assert detail["id"] == cid and "0.7654321" not in json.dumps(detail)
+        assert detail["criteria_version"] == 2 and detail["chosen_on"] == "2026-12-10"
+        assert show_portfolio(sources, broken_id)["status"] == "broken"
+        with pytest.raises(ValueError, match="no portfolio"):
+            show_portfolio(sources, "f" * 64)
+        with pytest.raises(ValueError, match="64 lowercase hex"):
+            show_portfolio(sources, "123")
+
+        # current_models()["portfolio"]는 현재 목표의 전략 목록과 비중을 돌려준다.
+        world.targets("2026-12-29", {
+            "day": "2026-12-29", "close_day": "2026-12-28", "created_at": "2026-12-28T22:00:00+00:00",
+            "attempt": source, "experiment_id": exp_id, "chosen_by": "ranking", "ranking_quarter": "2026Q4",
+            "allocation": {"trial": trial, "rule": "equal_weight", "weights": {"top": "1.0"}},
+        })  # fmt: skip
+        current = current_models(sources)
+        assert current["portfolio"]["number"] is None
+        assert current["portfolio"]["source"] == "allocation_trial"
+        assert current["portfolio"]["allocation_trial"] == trial
+        assert current["portfolio"]["count"] == 1
+        assert current["portfolio"]["strategies"][0]["name"] == "top"
+        assert current["portfolio"]["strategies"][0]["qualification"] == "initial"
+        assert current["portfolio"]["strategies"][0]["weight"] == "1.0"
+
+        # exploration.json이 running을 바꾸면 source가 exploration으로 반영된다.
+        (world.root / "allocations" / "exploration.json").write_text(
+            json.dumps({"running": {"portfolios": {"low_vol": choice.to_document()}, "exploration": {"trial": "low_vol"}}}),
+            encoding="utf-8",
+        )
+        explored = current_models(sources)
+        assert explored["portfolio"]["source"] == "exploration"
+        assert explored["portfolio"]["strategies"][0]["name"] == "low_vol"
+        assert explored["portfolio"]["strategies"][0]["qualification"] == "provisional"
