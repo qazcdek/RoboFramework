@@ -1280,7 +1280,8 @@
 }
 ```
 
-- **오류**: `400 invalid_request`, `404 not_found`, `409 not_adopted`(아직 받아들이지 않은 계좌), `409 wrong_account`(다른 계좌의 폴더 또는 다른 계좌의 기록), `409 journal_locked`, `500 journal_error`, `500 transfer_unwritable`, `503 not_configured`(모의 폴더 없음), `503 account_not_configured`(실전 폴더 미설정).
+- **중복 방지 헤더** (선택): `Idempotency-Key` (`[A-Za-z0-9._-]{1,64}`). 같은 키로 같은 `amount`·`note`를 다시 보내면 장부에 중복 줄을 쓰지 않고 `200`(`duplicate: true`, 원래 `recorded_at`)으로 답한다. 같은 키로 다른 `amount`나 `note`를 보내면 `409 idempotency_conflict`다.
+- **오류**: `400 invalid_request`, `404 not_found`, `409 not_adopted`(아직 받아들이지 않은 계좌), `409 idempotency_conflict`, `409 wrong_account`(다른 계좌의 폴더 또는 다른 계좌의 기록), `409 journal_locked`, `500 journal_error`, `500 transfer_unwritable`, `503 not_configured`(모의 폴더 없음), `503 account_not_configured`(실전 폴더 미설정).
 
 ## 3. 공통 규칙
 

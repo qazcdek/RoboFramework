@@ -1631,11 +1631,22 @@ class TradingLoop:
                     pass
                 continue
             try:
+                duplicate = False
                 with journal.lock():
-                    wrong = other_account(journal.records(), self._mode)
+                    records = journal.records()
+                    wrong = other_account(records, self._mode)
                     if wrong is not None:
                         raise ValueError(f"다른 계좌({wrong.value})의 기록에는 적을 수 없습니다")
-                    journal.append("transfer", at=request.requested_at, amount=str(request.amount), note=request.note)
+                    if any(r.get("type") == "transfer" and r.get("request_id") == request.request_id for r in records):
+                        duplicate = True
+                    else:
+                        journal.append(
+                            "transfer",
+                            at=request.requested_at,
+                            amount=str(request.amount),
+                            note=request.note,
+                            request_id=request.request_id,
+                        )
             except JournalLockedError:
                 _LOG.info("journal locked; deferring transfer request %s", request.request_id)
                 continue
@@ -1649,9 +1660,10 @@ class TradingLoop:
                 except OSError:
                     pass
                 continue
-            kind = "입금" if request.amount > 0 else "출금"
-            memo = f" ({request.note})" if request.note else ""
-            self._post(f"{head} {kind} {request.amount:+,.0f}원{memo}을 장부에 기록했습니다.")
+            if not duplicate:
+                kind = "입금" if request.amount > 0 else "출금"
+                memo = f" ({request.note})" if request.note else ""
+                self._post(f"{head} {kind} {request.amount:+,.0f}원{memo}을 장부에 기록했습니다.")
             try:
                 finish_transfer_request(taking_path)
             except OSError as error:

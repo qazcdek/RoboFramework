@@ -69,8 +69,17 @@ def test_records_paper_deposit_and_withdrawal(tmp_path: Path) -> None:
     }
     wd = client.post("/v1/accounts/paper/transfers", headers=_auth(), json={"amount": "-500000"})
     assert wd.status_code == 201 and wd.json()["amount"] == "-500000" and wd.json()["note"] == ""
+    idem_headers = {**_auth(), "Idempotency-Key": "req-001"}
+    first = client.post("/v1/accounts/paper/transfers", headers=idem_headers, json={"amount": "10000", "note": "중복"})
+    assert first.status_code == 201 and first.json()["request_id"] == "req-001"
+    replay = client.post("/v1/accounts/paper/transfers", headers=idem_headers, json={"amount": "10000", "note": "중복"})
+    assert replay.status_code == 200 and replay.json()["duplicate"] is True and replay.json()["recorded_at"] == first.json()["recorded_at"]
+    conflict = client.post("/v1/accounts/paper/transfers", headers=idem_headers, json={"amount": "20000", "note": "중복"})
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "idempotency_conflict"
+    bad_key = client.post("/v1/accounts/paper/transfers", headers={**_auth(), "Idempotency-Key": "bad key!"}, json={"amount": "1"})
+    assert bad_key.status_code == 400 and bad_key.json()["error"]["code"] == "invalid_request"
     transfers = [r for r in OrderJournal(tmp_path / "paper").records() if r["type"] == "transfer"]
-    assert [(t["amount"], t["note"]) for t in transfers] == [("1000000", "입금"), ("-500000", "")]
+    assert [(t["amount"], t["note"]) for t in transfers] == [("1000000", "입금"), ("-500000", ""), ("10000", "중복")]
 
 
 def test_records_live_transfer_and_refuses_wrong_folder(tmp_path: Path) -> None:

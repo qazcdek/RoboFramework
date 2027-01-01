@@ -5,6 +5,7 @@
 
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -26,10 +27,10 @@ from roboframework.trading.journal import (
     other_account,
     view_records,
 )
-from roboframework.trading.runner import record_transfer
 
 _LOG = logging.getLogger(__name__)
 _ALLOWED_KEYS = frozenset({"amount", "note"})
+_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class _Refused(Exception):
@@ -66,15 +67,16 @@ class TransferRoutes:
                 )
             try:
                 amount, note = _parse_body(await request.body())
-                result = await run_in_threadpool(self._record, account, amount, note)
-                return JSONResponse(status_code=201, content=result)
+                request_id = _idempotency_key(request.headers.get("idempotency-key"))
+                status_code, result = await run_in_threadpool(self._record, account, amount, note, request_id)
+                return JSONResponse(status_code=status_code, content=result)
             except _Refused as refused:
                 return JSONResponse(
                     status_code=refused.status,
                     content={"account": account, "error": {"code": refused.code, "message": refused.message}},
                 )
 
-    def _record(self, account: str, amount, note: str) -> dict[str, Any]:
+    def _record(self, account: str, amount, note: str, request_id: str | None = None) -> tuple[int, dict[str, Any]]:
         mode = AccountMode.LIVE if account == "live" else AccountMode.PAPER
         with self._lock:
             paths = self._paths(account)
@@ -90,7 +92,12 @@ class TransferRoutes:
                         raise _Refused(409, "wrong_account", f"journal belongs to {wrong.value}, not {mode.value}")
                     if not view_records(records).adopted:
                         raise _Refused(409, "not_adopted", "adopt the account before recording transfers")
-                    journal.append("transfer", at=recorded_at, amount=str(amount), note=note)
+                    if request_id is not None:
+                        existing = _find_transfer(records, request_id)
+                        if existing is not None:
+                            return _duplicate_response(account, existing, amount, note, request_id)
+                    extra = {} if request_id is None else {"request_id": request_id}
+                    journal.append("transfer", at=recorded_at, amount=str(amount), note=note, **extra)
             except JournalLockedError:
                 raise _Refused(409, "journal_locked", "the journal is currently locked by another process") from None
             except JournalError as error:
@@ -100,13 +107,16 @@ class TransferRoutes:
             except ValueError as error:
                 raise _Refused(400, "invalid_request", str(error)) from None
         _LOG.info("recorded transfer via engine api account=%s", account)
-        return {
+        payload: dict[str, Any] = {
             "status": "ok",
             "account": account,
             "amount": format(amount, "f"),
             "note": note,
             "recorded_at": recorded_at.isoformat(),
         }
+        if request_id is not None:
+            payload["request_id"] = request_id
+        return 201, payload
 
     def _paths(self, account: str) -> AccountPaths:
         if account == "paper":
@@ -142,3 +152,36 @@ def _parse_body(body: bytes):
     except ValueError as error:
         raise _Refused(400, "invalid_request", str(error)) from None
     return amount, note
+
+
+def _idempotency_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not _IDEMPOTENCY_KEY.fullmatch(value):
+        raise _Refused(400, "invalid_request", "Idempotency-Key must be 1..64 chars of [A-Za-z0-9._-]")
+    return value
+
+
+def _find_transfer(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] | None:
+    for record in records:
+        if record.get("type") == "transfer" and record.get("request_id") == request_id:
+            return record
+    return None
+
+
+def _duplicate_response(
+    account: str, existing: dict[str, Any], amount, note: str, request_id: str
+) -> tuple[int, dict[str, Any]]:
+    from decimal import Decimal
+
+    if Decimal(existing["amount"]) != amount or existing.get("note", "") != note:
+        raise _Refused(409, "idempotency_conflict", "Idempotency-Key was already used with different amount or note")
+    return 200, {
+        "status": "ok",
+        "account": account,
+        "amount": format(amount, "f"),
+        "note": note,
+        "recorded_at": existing["at"],
+        "request_id": request_id,
+        "duplicate": True,
+    }
