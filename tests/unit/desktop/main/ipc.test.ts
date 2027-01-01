@@ -131,11 +131,56 @@ describe("registerDashboardHandlers", () => {
   });
 });
 
+describe("입출금 기록 채널", () => {
+  const recorded = { outcome: "recorded", account: "paper", amount: "1000", note: "", recordedAt: null, code: null, message: null } as const;
+
+  it("앱 화면에서 맞는 계좌, 금액, 메모만 엔진에 넘긴다", async () => {
+    const recordTransfer = vi.fn(async () => recorded);
+    const handlers = register({ ...createSampleSource(), recordTransfer });
+    const send = handlers.get(CHANNELS.transfer)!;
+    await expect(send(OTHER, "paper", "1000", "")).rejects.toThrow("refused");
+    const bad: unknown[][] = [
+      ["live/../paper", "1000", ""],
+      ["paper", 1000, ""],
+      ["paper", "0", ""],
+      ["paper", "1,000", ""],
+      ["paper", "10.5", ""],
+      ["paper", "+1000", ""],
+      ["paper", "1".repeat(16), ""],
+      ["paper", "1000", "줄\n바꿈"],
+      ["paper", "1000", "가".repeat(201)],
+      ["paper", "1000", " 앞 빈칸"],
+      ["paper", "1000", "[자동보정] 흉내"],
+      ["paper", "1000", null],
+    ];
+    for (const args of bad) {
+      await expect(send(APP, ...args)).resolves.toMatchObject({ outcome: "refused", code: "bad_request" });
+    }
+    expect(recordTransfer).not.toHaveBeenCalled();
+    await expect(send(APP, "live", "-500000", "출금")).resolves.toEqual(recorded);
+    expect(recordTransfer).toHaveBeenCalledExactlyOnceWith("live", "-500000", "출금");
+  });
+
+  it("기록 함수가 없는 연결은 보내지 않고, 예외는 모름으로 바꾸며 예외 글을 넘기지 않는다", async () => {
+    const legacy = register({ loadDashboard: vi.fn(), stopTrading: vi.fn() } as never);
+    await expect(legacy.get(CHANNELS.transfer)!(APP, "paper", "1000", "")).resolves.toMatchObject({ outcome: "refused", code: "not_found" });
+    const handlers = register({
+      ...createSampleSource(),
+      recordTransfer: vi.fn(async () => {
+        throw new Error("secret-token-in-error");
+      }),
+    });
+    const result = await handlers.get(CHANNELS.transfer)!(APP, "paper", "1000", "");
+    expect(result).toMatchObject({ outcome: "unknown", account: "paper", amount: "1000" });
+    expect(JSON.stringify(result)).not.toContain("secret-token");
+  });
+});
+
 describe("preload", () => {
   const preload = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
   const [source, installed] = preload.split('if (process.argv.includes("--roboframework-installed")) {');
 
-  it("화면에 허용한 37개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 38개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}", account)`);
     expect(source).toContain(`invoke("${CHANNELS.accounts}")`);
@@ -143,6 +188,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${CHANNELS.today}")`);
     expect(source).toContain(`invoke("${CHANNELS.reach}", notBefore)`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
+    expect(source).toContain(`invoke("${CHANNELS.transfer}", account, amount, note)`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.session}")`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.signIn}", email, password)`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.signUp}", email, password)`);
@@ -174,7 +220,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day, account)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month, account)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(37);
+    expect(source.match(/invoke\(/g)).toHaveLength(38);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");

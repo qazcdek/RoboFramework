@@ -29,6 +29,7 @@ import type {
   AuthSource,
   DashboardData,
   DashboardResult,
+  TransferResult,
   KeyChangeResult,
   KeyReach,
   KeysResponse,
@@ -734,6 +735,38 @@ export function createEngineSource(
       } catch {
         return null;
       }
+    },
+
+    async recordTransfer(account: TradingAccount, amount: string, note: string): Promise<TransferResult> {
+      const result = (outcome: TransferResult["outcome"], code: string | null, message: string | null, recordedAt: string | null = null): TransferResult =>
+        ({ outcome, account, amount, note, recordedAt, code, message });
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await call(accountPath(account, "transfers"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(note === "" ? { amount } : { amount, note }),
+        }));
+      } catch (error) {
+        const failure = toFailure(error);
+        // 보내기 전에 실패했거나 토큰을 거절당했으면 기록하지 않은 것이 확실하다. 보낸 뒤의 실패는 모른다.
+        const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
+        return result(certain ? "refused" : "unknown", failure.kind, failure.message);
+      }
+      if (status === 201) {
+        // 다른 계좌나 다른 금액의 답은 무엇을 기록했는지 모른다.
+        return isRecord(body) && body.status === "ok" && body.account === account && body.amount === amount
+          ? result("recorded", null, null, textOrNull(body.recorded_at))
+          : result("unknown", "bad_response", MESSAGES.bad_response);
+      }
+      const { code, message } = engineError(body, status);
+      const refused = status === 401 || (status === 400 && code === "invalid_request") || (status === 404 && code === "not_found") ||
+        (status === 409 && (code === "wrong_account" || code === "journal_locked")) ||
+        (status === 503 && (code === "not_configured" || code === "account_not_configured"));
+      // 계좌가 적힌 거절이 다른 계좌의 것이면 그 거절을 믿지 않는다.
+      const foreign = isRecord(body) && Object.hasOwn(body, "account") && body.account !== account;
+      return result(refused && !foreign ? "refused" : "unknown", code, message);
     },
 
     loadAccountReach(notBefore?: number | null): Promise<AccountReachReport> {

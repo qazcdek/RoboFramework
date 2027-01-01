@@ -582,6 +582,73 @@ describe("앱이 띄운 엔진의 토큰 파일", () => {
   });
 });
 
+describe("입출금 기록(POST /v1/accounts/{account}/transfers)", () => {
+  const PATH = "/v1/accounts/live/transfers";
+  const OK = { status: "ok", account: "live", amount: "-500000", note: "출금", recorded_at: "2027-01-01T09:00:00+00:00" };
+  const refusal = (status: number, code: string, account: string | null = "live") => () =>
+    json({ ...(account === null ? {} : { account }), error: { code, message: code } }, status);
+
+  it("고른 계좌의 경로로 금액과 메모를 보내고, 같은 계좌와 금액의 201만 기록으로 본다", async () => {
+    const fetchImpl = engineFetch({ [PATH]: () => json(OK, 201) });
+    const result = await source(fetchImpl).recordTransfer!("live", "-500000", "출금");
+    expect(result).toEqual({ outcome: "recorded", account: "live", amount: "-500000", note: "출금", recordedAt: OK.recorded_at, code: null, message: null });
+    const [input, init] = fetchImpl.mock.calls[0];
+    expect(new URL(String(input)).pathname).toBe(PATH);
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ amount: "-500000", note: "출금" });
+    const paper = engineFetch({ "/v1/accounts/paper/transfers": () => json({ ...OK, account: "paper", amount: "1000", note: "" }, 201) });
+    await source(paper).recordTransfer!("paper", "1000", "");
+    expect(JSON.parse(String(paper.mock.calls[0][1]?.body))).toEqual({ amount: "1000" });
+  });
+
+  it("다른 계좌나 다른 금액의 201, 읽을 수 없는 답은 기록됐는지 모른다", async () => {
+    for (const body of [{ ...OK, account: "paper" }, { ...OK, amount: "-50000" }, { status: "ok" }, "oops"]) {
+      const fetchImpl = engineFetch({ [PATH]: () => json(body, 201) });
+      expect(await source(fetchImpl).recordTransfer!("live", "-500000", "출금")).toMatchObject({ outcome: "unknown", code: "bad_response" });
+    }
+  });
+
+  it.each([
+    [400, "invalid_request"],
+    [404, "not_found"],
+    [409, "wrong_account"],
+    [409, "journal_locked"],
+    [503, "not_configured"],
+    [503, "account_not_configured"],
+  ])("%i %s는 기록하지 않은 것이 확실하다", async (status, code) => {
+    const fetchImpl = engineFetch({ [PATH]: refusal(status, code) });
+    expect(await source(fetchImpl).recordTransfer!("live", "-500000", "")).toMatchObject({ outcome: "refused", account: "live", code });
+  });
+
+  it("엔진 안의 오류, 다른 계좌의 거절, 시간 초과와 끊김은 모르고, 보내기 전 실패와 토큰 거절은 거부다", async () => {
+    for (const make of [refusal(500, "journal_error"), refusal(500, "transfer_unwritable"), refusal(500, "internal", null),
+      refusal(409, "journal_locked", "paper"), () => new Response("oops", { status: 502 })]) {
+      expect(await source(engineFetch({ [PATH]: make })).recordTransfer!("live", "1000", "")).toMatchObject({ outcome: "unknown" });
+    }
+    const slow = engineFetch({ [PATH]: () => new Promise<Response>(() => undefined) });
+    expect(await source(slow).recordTransfer!("live", "1000", "")).toMatchObject({ outcome: "unknown", code: "timeout" });
+    const dropped = engineFetch({ [PATH]: () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })) });
+    expect(await source(dropped).recordTransfer!("live", "1000", "")).toMatchObject({ outcome: "unknown", code: "unreachable" });
+    const closed = engineFetch({ [PATH]: () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } })) });
+    expect(await source(closed).recordTransfer!("live", "1000", "")).toMatchObject({ outcome: "refused", code: "unreachable" });
+    const unauthorized = engineFetch({ [PATH]: refusal(401, "unauthorized", null) });
+    expect(await source(unauthorized).recordTransfer!("live", "1000", "")).toMatchObject({ outcome: "refused", code: "unauthorized" });
+  });
+
+  it("보내는 중에 창을 닫으면 닫기를 미루고, 모르는 결과와 실패를 알린다", async () => {
+    const tracker = createPendingTracker();
+    let answer: (response: Response) => void = () => undefined;
+    const fetchImpl = engineFetch({ [PATH]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const engine = trackMoneySources(createEngineSource(ENV, { fetch: fetchImpl as unknown as typeof fetch, readFile: async () => `${TOKEN}\n`, now: NOW, timeoutMs: 5000 }), tracker);
+    const request = engine.recordTransfer!("live", "1000", "");
+    const settled = tracker.settled(1000);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    answer(json({ error: { code: "journal_error", message: "x" } }, 500));
+    await request;
+    expect(await settled).toEqual([{ kind: "transfer", outcome: "unsure" }]);
+  });
+});
+
 describe("자동 투자(GET·PUT /v1/auto-trading)", () => {
   const OFF = { enabled: false, changed_at: "2026-12-28T00:10:00+00:00", changed_by: "app", reason: "쉰다", problem: null };
 

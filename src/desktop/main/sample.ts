@@ -21,6 +21,8 @@ import type {
   AccountResponse,
   DashboardData,
   DashboardResult,
+  Transfer,
+  TransferResult,
   DashboardSource,
   DockerCleanupSource,
   AgentSource,
@@ -324,6 +326,8 @@ export function createSampleSource(
   const auto = sampleAutoTrading(autoScene ?? (dual ? "off" : null), now);
   const together = liveSetup !== "not_given";
   const folderStatus = { status: "same", code: null } as const;
+  // 예시 입출금 기록(9.2). 계좌마다 메모리에만 둔다.
+  const recorded: Record<TradingAccount, Transfer[]> = { paper: [], live: [] };
   return {
     ...auth,
     ...keys,
@@ -380,9 +384,18 @@ export function createSampleSource(
           },
         };
       },
+      async recordTransfer(account: TradingAccount, amount: string, note: string): Promise<TransferResult> {
+        if (account === "live" && liveSetup !== "ready") {
+          return { outcome: "refused", account, amount, note, recordedAt: null, code: "account_not_configured", message: "ROBOFRAMEWORK_LIVE_TRADING_DIR is not set" };
+        }
+        const at = now();
+        recorded[account].push({ day: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(at), amount, note });
+        return { outcome: "recorded", account, amount, note, recordedAt: at.toISOString(), code: null, message: null };
+      },
     } : {}),
     async loadDashboard(account?: TradingAccount): Promise<DashboardResult> {
       const data = sampleDashboard(account === "live" ? liveHalt : halt);
+      if (dual) data.history.transfers = [...recorded[account ?? "paper"]];
       if (account === "live") {
         data.account.mode = "live";
         if (accountScene === "unknown" || liveSetup !== "ready") {

@@ -702,6 +702,7 @@
 - 2027-01-01: 전환기 반반(50:50) 합산 자동화 연결(`ROBOFRAMEWORK_TRANSITION_CONFIG`)을 구현했다. `services/targets_transition.py`와 `services/targets.py`가 전환기 설정 파일(`roboframework.transition-blend` 판 1)을 읽어 기간 중에는 임시 폴더 둘에 각각 목표를 생성한 뒤 `blend_target_documents`로 합산하고, 기간이 지나면 자동 100% 전환/되돌리기 없이 실패로 멈춰 사람이 결정하게 한다(`Deploy.md` 13.7.8절, `EngineLive.md` 7.7절). `APPLY=on` 및 `ATTEMPT=none`과는 병행 거부.
 - 2027-01-01: `m7-us-market` `120eb58f`에서 보고된 실전 현금 불일치 미감지 건을 보완했다. `CashCheck`에 `LIVE_CASH_STOP_RATE = 5%`·`live_stop_allowance`·`exceeds_live_stop`을 더하고, `IssueKind.CASH_MISMATCH`와 `OrderRunner` 실전 회차의 멈춤·잠금(`RECONCILE_STOPPED`)을 연결했다. 큰 차이(`look_other`, `look_other_rich`)는 멈추고 잠그며, 작은 차이(`look_other_near`, 1.67%)와 기록된 `transfer`·모의 계좌는 기존대로 둔다. KIS 잔고 응답에는 계좌번호가 없어 작은 차이는 배당·끝수 오차와 구별할 수 없음을 `EngineTrading.md`와 `Deploy.md`에 적었다. 안전 폴더 5곳 기존 4,009건과 신규 `test_live_cash_mismatch.py` 5건이 통과했다.
 - 2027-01-01: 입출금 입력 경로(I126)와 저녁 조회 소액 차액 자동 보정을 구현했다. 엔진 API `POST /v1/accounts/{account}/transfers`(`api/transfers.py`, `EngineApi.md` 2.32절), 텔레그램 `/transfer [모의|실전] <금액> [메모]` 파일 대기열(`services/transfer_requests.py`, `notify/telegram.py`, `services/telegram_service.py`, `services/trading.py`), 장 마감 뒤 `fills --adjust-small-cash`의 5% 이하 차액 `[자동보정]` `transfer` 기록·보고(`cash_check.py`, `cli.py`)를 추가했다. 5% 초과 차액·미체결 주문·다른 계좌는 자동 보정하지 않는다. 관련 시험 723건 통과(장중 조기 체결 확인 5건은 `--adjust-small-cash` 제외를 그대로 유지). 데스크톱 앱 화면은 `CollaborationRule.md`에 따라 GitHub 이슈로 앱 담당에게 넘긴다.
+- 2027-01-01: I126 앱 담당: Desktop.md 9.2에 입출금 칸을 먼저 적고, 계좌 화면에 입출금 목록([자동보정] 표시)과 기록 입력·확인 칸을 더했다. 엔진 API 2.32를 부르는 recordTransfer, IPC 채널 accounts:transfer의 입력 검사, 보내는 중 창을 닫을 때의 알림(transfer)을 넣었다. 변경 파일은 src/desktop/, tests/unit/desktop/, Desktop.md다. 앱 단위 시험 685건, Electron 시험 10건, 타입 검사와 빌드를 통과했다.
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)
@@ -710,6 +711,7 @@
 - 전환기(1~3개월)에 기존 모델과 새 모델을 반반(50:50) 비중 합산으로 실전에 도입해 교체 충격과 분산을 다룬다. 계좌는 늘리지 않고 목표 비중 단계에서 합산하며, 우열 비교(S76, S77)와 실전 자동투자 꺼짐(S84)은 유지한다. (사용자 결정, E3278)
 - KIS_APP_KEY와 KIS_APP_SECRET를 시세 조회뿐 아니라 실전 계좌 조회와 실전 거래용 키로도 함께 사용한다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지, 키·계좌번호 비공개 원칙은 유지한다. (사용자 결정, E3279)
 - 실전 자동투자 직전에 원화 약 500만 원과 달러 약 5,000달러를 준비한다. 현재 엔진은 원화 국내 주식만 거래하고 달러 현금은 건드리지 않고 보존한다(S10). (사용자 결정, E3280)
+- I126 앱 담당의 잠정 결정: 앱은 원 단위 양의 정수 금액만 받고 출금은 -를 붙여 보낸다. [자동보정]으로 시작하는 메모는 받지 않는다. 기록됐는지 모르는 결과(500, 시간 초과)는 스스로 다시 보내지 않고 목록을 확인하라고 알린다. PR 본문의 확인 필요에 적는다.
 
 
 ## I99 앱이나 명령으로 긴급 정지가 켜지거나 풀리면 텔레그램으로도 알리기. 봇이 정지 파일을 보고 알린다(사용자 결정)
@@ -831,6 +833,7 @@
 - 2026-12-30: 앱 담당의 `97a4aae`를 포크에서 확인했다. 모의 계좌 잔고 응답의 선택 항목 [market_snapshot](../semantic/design/EngineApi.md#2311-경로)을 모의 폴더에 저장한 미국 보유 자료에서 만든다. 국내 응답과 미국 조회 시각을 구분하고 0건·평가 미확인·저장본 오류, 계좌 표시 및 옛 API의 응답을 확인했다. 관련 시험 358건과 독립 검증 45건을 통과했다. 앱의 미국 시각·오류 표시를 계약에 맞춘 뒤 가짜 엔진에 연결하고, 실제 조회와 저장은 별도 검증한다.
 - 2026-12-31: 앱 담당은 미국 보유 화면 `8a5e4b0`에서 국내·미국 조회 시각, 미국 보유 0건·실패와 국내 자료 보존을 가짜 엔진으로 확인했다. 엔진은 [모의 보유 갱신 명령](../semantic/design/EngineTrading.md#94-명령)으로 KIS의 세 거래소 응답을 읽어 앱용 저장본을 교체한다. 가짜 증권사 조회부터 API 응답까지와 실패 시 마지막 성공본 보존을 확인했다. 실제 모의 조회와 주기적 실행은 별도로 검증한다.
 - 2027-01-01: `m7-us-market`의 M7-T1 작업 5개 커밋(`312a6902`~`0068a0ec`)을 `m3-accounts-safety`에 충돌 없이 반영하고, 겹치던 사건·사실 번호를 정리했다(`E3283`, `E3284`, `S87`). `/tmp/roboframework-m7.4JmBEF`의 미커밋 파일은 건드리지 않았다. 신규 M7-T1 시험과 안전 폴더 5곳(`trading`, `risk`, `broker`, `services`, `tests/rehearsal`) 합계 4,101건이 통과했다.
+
 
 ## M7-T2 원화·달러 환전을 다루는 자금 배분
 

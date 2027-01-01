@@ -8,6 +8,7 @@ import AuthPanel from "./AuthPanel.vue";
 import AccountSafetyResults from "./AccountSafetyResults.vue";
 import LiveTodayPanel from "./LiveTodayPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
+import TransfersPanel from "./TransfersPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
 import AgentsPanel from "./AgentsPanel.vue";
 import {
@@ -80,6 +81,8 @@ const linkOpener = pickLinkOpener(bridge as Parameters<typeof pickLinkOpener>[0]
 const launcher = installed === null ? pickLauncher(bridge) : null;
 // 자동 투자 켜기·끄기(Desktop.md 4.10, 5.9). 계좌 자료를 새로 읽을 때마다 함께 다시 읽는다.
 const autoTrading = pickAutoTrading(bridge);
+// 입출금 기록(Desktop.md 9.2). 계좌를 고르는 엔진의 자료를 주는 쪽만 가진다.
+const recordTransfer = typeof bridge?.recordTransfer === "function" ? bridge.recordTransfer.bind(bridge) : null;
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
 const accounts = ref<AccountEntry[] | null>(null);
@@ -985,6 +988,14 @@ onUnmounted(() => {
         </table>
         <p v-else class="muted">{{ statusNote(data.orders.status, data.orders.problem) ?? "주문 없음" }}</p>
       </section>
+
+      <TransfersPanel
+        :history="data.history"
+        :account="scoped"
+        :record="scoped === 'live' && !liveSelectable ? null : recordTransfer"
+        :blocked="engineUnavailable || installedLocked"
+        @recorded="load(false)"
+      />
     </template>
     </template>
 

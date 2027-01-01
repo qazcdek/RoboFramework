@@ -3,12 +3,12 @@
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 
 import type { AccountsResult, TradingAccount } from "./accounts.js";
-import type { AutoTradingChange, AutoTradingSource, DashboardSource, KeyChangeResult, KeySource, StopResult } from "./contract.js";
+import type { AutoTradingChange, AutoTradingSource, DashboardSource, KeyChangeResult, KeySource, StopResult, TransferResult } from "./contract.js";
 import { keyChangeUnsure } from "./contract.js";
 import type { InstalledConnection } from "./installedTypes.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
-export type PendingKind = "stop" | "auto" | "key";
+export type PendingKind = "stop" | "auto" | "key" | "transfer";
 
 // 끝난 요청의 가름. done: 성공, unsure: 확실하지 않음, failed: 바뀌지 않은 것이 확실함.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
@@ -94,6 +94,12 @@ export function keyOutcome(result: KeyChangeResult): PendingOutcome {
     return "done";
   }
   return keyChangeUnsure(result) ? "unsure" : "failed";
+}
+
+// 입출금 기록의 결과. 기록됐는지 모르면 확실하지 않은 것이다.
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function transferOutcome(result: TransferResult): PendingOutcome {
+  return result.outcome === "recorded" ? "done" : result.outcome === "refused" ? "failed" : "unsure";
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
@@ -326,6 +332,10 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
     const remove = source.deleteKey.bind(source);
     wrapped.deleteKey = (name) => tracker.track("key", remove(name), keyOutcome);
   }
+  if (typeof source.recordTransfer === "function") {
+    const record = source.recordTransfer.bind(source);
+    wrapped.recordTransfer = (account, amount, note) => tracker.track("transfer", record(account, amount, note), transferOutcome);
+  }
   // 원래 객체의 다른 함수(읽기 등)는 그대로 쓴다.
   return new Proxy(source, {
     get(target, property, receiver) {
@@ -343,18 +353,20 @@ const CLOSE_LINES: Record<"unsure" | "failed", Record<PendingKind, string>> = {
     stop: "긴급 정지의 답을 받기 전에 앱을 닫는다. 정지가 걸리지 않았을 수 있다. 증권사 앱에서 주문을 확인하거나 텔레그램에서 /halt를 보낸다.",
     auto: "자동 투자를 바꾸는 요청의 답을 받기 전에 앱을 닫는다. 바뀌었는지 모른다. 앱을 다시 켜서 자동 투자 칸을 확인한다.",
     key: "키를 넣거나 지우는 요청의 답을 받기 전에 앱을 닫는다. 바뀌었는지 모른다. 앱을 다시 켜서 키 화면을 확인한다.",
+    transfer: "입출금 기록 요청의 답을 받기 전에 앱을 닫는다. 기록됐는지 모른다. 앱을 다시 켜서 입출금 목록을 확인하고, 없을 때만 다시 보낸다.",
   },
   failed: {
     stop: "긴급 정지가 걸리지 않았다. 주문이 계속 나갈 수 있다. 증권사 앱에서 주문을 확인하고, 텔레그램에서 /halt를 보내거나 앱을 다시 켜서 긴급 정지를 다시 누른다.",
     auto: "자동 투자가 바뀌지 않았다. 앱을 다시 켜서 자동 투자 칸을 확인한다.",
     key: "키를 넣거나 지우지 못했다. 키는 바뀌지 않았다. 앱을 다시 켜서 키 화면에서 다시 한다.",
+    transfer: "입출금을 기록하지 못했다. 앱을 다시 켜서 다시 보낸다.",
   },
 };
 
 // 한도가 지나도 답이 없거나, 닫기를 미루는 동안 성공하지 못하고 끝났을 때 보일 글. 긴급 정지를 먼저 쓴다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function pendingCloseMessage(notices: readonly PendingNotice[]): string {
-  return (["stop", "auto", "key"] as const)
+  return (["stop", "auto", "key", "transfer"] as const)
     .flatMap((kind) => notices.filter((notice) => notice.kind === kind))
     .map(({ kind, outcome, account }) => {
       const name = account === "live" ? "실전" : "모의";
