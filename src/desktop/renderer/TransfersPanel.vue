@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 입출금 칸: 고른 계좌의 입출금 목록과 기록 입력(Desktop.md 9.2). 증권사의 돈은 옮기지 않는다.
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 
 import type { TradingAccount } from "../main/accounts";
 import type { HistoryResponse, TransferResult } from "../main/contract";
@@ -8,12 +8,13 @@ import { MAX_TRANSFER_NOTE_LENGTH } from "../main/contract";
 import { accountName, checkTransferInput, transferOutcomeLine, transferRows, type TransferCheck, type TransferDirection } from "./transfers";
 
 const props = defineProps<{
-  history: HistoryResponse;
+  history: HistoryResponse | null;
   // 계좌를 고르는 엔진이면 고른 계좌, 기존 모의 전용 엔진이면 undefined(입력 칸 없음).
   account: TradingAccount | undefined;
   record: ((account: TradingAccount, amount: string, note: string) => Promise<TransferResult>) | null;
   // 엔진이 꺼졌거나 연결을 확인하지 못했으면 보내지 않는다.
   blocked: boolean;
+  connectionKey?: string;
 }>();
 const emit = defineEmits<{ recorded: [] }>();
 
@@ -25,11 +26,19 @@ const confirming = ref<Extract<TransferCheck, { ok: true }> | null>(null);
 const confirmingAccount = ref<TradingAccount | null>(null);
 const sending = ref(false);
 const result = ref<TransferResult | null>(null);
+const resultConnection = ref<string | undefined>();
+const awaitingHistory = shallowRef<Partial<Record<TradingAccount, { connection: string | undefined; history: HistoryResponse | null }>>>({});
 
-const rows = computed(() => transferRows(props.history.transfers));
-const canRecord = computed(() => props.account !== undefined && props.record !== null);
-const period = computed(() => (props.history.from && props.history.to ? `${props.history.from}~${props.history.to}` : ""));
+const rows = computed(() => transferRows(props.history?.transfers));
+const canRecord = computed(() => props.history !== null && props.account !== undefined && props.record !== null);
+const period = computed(() => (props.history?.from && props.history.to ? `${props.history.from}~${props.history.to}` : ""));
+const checkingHistory = computed(() => {
+  const check = props.account === undefined ? undefined : awaitingHistory.value[props.account];
+  return check !== undefined && check.connection === props.connectionKey &&
+    (props.history?.status !== "ok" || props.history === check.history);
+});
 const listNote = computed(() => {
+  if (props.history === null) return "입출금 목록을 확인하지 못했습니다.";
   if (props.history.status === "broken") return `자료를 읽을 수 없음: ${props.history.problem ?? "까닭 모름"}`;
   if (props.history.status === "empty") return "자료 없음";
   return rows.value.length === 0 ? "이 기간의 입출금 없음" : null;
@@ -37,12 +46,15 @@ const listNote = computed(() => {
 
 // 계좌를 바꾸면 입력과 확인을 거둔다. 보낸 요청의 결과는 계좌 이름과 함께 남긴다.
 watch(
-  () => props.account,
+  [() => props.account, () => props.connectionKey],
   () => {
     if (sending.value) return;
     reset();
   },
 );
+watch([() => props.blocked, canRecord], ([blocked, available]) => {
+  if (blocked || !available) cancel();
+});
 
 function reset(): void {
   direction.value = null;
@@ -54,7 +66,7 @@ function reset(): void {
 }
 
 function ask(): void {
-  if (props.account === undefined || sending.value) return;
+  if (props.account === undefined || !canRecord.value || sending.value || props.blocked || checkingHistory.value) return;
   const check = checkTransferInput(direction.value, amount.value, note.value);
   if (!check.ok) {
     problems.value = check;
@@ -75,8 +87,10 @@ function cancel(): void {
 async function send(): Promise<void> {
   const check = confirming.value;
   const account = confirmingAccount.value;
+  const connection = props.connectionKey;
   // 두 번 눌러도 한 번만 보낸다.
-  if (check === null || account === null || props.record === null || sending.value || props.blocked) return;
+  if (check === null || account === null || account !== props.account || props.record === null || !canRecord.value ||
+      sending.value || props.blocked || checkingHistory.value) return;
   sending.value = true;
   try {
     result.value = await props.record(account, check.amount, check.note);
@@ -87,15 +101,20 @@ async function send(): Promise<void> {
     confirming.value = null;
     confirmingAccount.value = null;
   }
-  if (result.value.outcome === "recorded") reset();
+  resultConnection.value = connection;
+  const sameAccount = props.account === account && props.connectionKey === connection;
+  if (result.value.outcome === "unknown") {
+    awaitingHistory.value = { ...awaitingHistory.value, [account]: { connection, history: sameAccount ? props.history : null } };
+  }
+  if (result.value.outcome === "recorded" || !sameAccount) reset();
   emit("recorded");
 }
 </script>
 
 <template>
-  <section class="panel transfers" data-test="transfers">
+  <section v-if="history || result || sending" class="panel transfers" data-test="transfers">
     <h2>입출금 <span class="small">{{ period }}</span></h2>
-    <table v-if="rows.length && history.status === 'ok'" data-test="transfers-list">
+    <table v-if="rows.length && history?.status === 'ok'" data-test="transfers-list">
       <thead>
         <tr><th>날짜</th><th>구분</th><th class="num">금액</th><th>메모</th></tr>
       </thead>
@@ -114,7 +133,11 @@ async function send(): Promise<void> {
     <p v-else class="muted" data-test="transfers-empty">{{ listNote }}</p>
 
     <p v-if="result" class="transfers__result" :class="{ 'transfers__result--warn': result.outcome !== 'recorded' }" role="status" data-test="transfers-result">
+      <span v-if="resultConnection !== connectionKey">이전 엔진 연결에서 보낸 요청입니다. </span>
       {{ transferOutcomeLine(result) }}
+    </p>
+    <p v-if="checkingHistory" class="warn small" data-test="transfers-recheck">
+      새 이력을 확인할 때까지 기록을 기다려 주세요. 목록이 비었거나 읽을 수 없으면 장부에서 확인해 주세요.
     </p>
 
     <form v-if="canRecord" class="transfers__form" data-test="transfers-form" @submit.prevent="ask">
@@ -135,7 +158,7 @@ async function send(): Promise<void> {
         <input v-model="note" :maxlength="MAX_TRANSFER_NOTE_LENGTH + 20" autocomplete="off" :disabled="sending || confirming !== null" data-test="transfers-note" />
       </label>
       <p v-if="problems?.note" class="warn small" data-test="transfers-note-problem">{{ problems.note }}</p>
-      <button v-if="confirming === null" type="submit" :disabled="sending || blocked" data-test="transfers-ask">기록하기</button>
+      <button v-if="confirming === null" type="submit" :disabled="sending || blocked || checkingHistory" data-test="transfers-ask">기록하기</button>
     </form>
 
     <div v-if="confirming && confirmingAccount" class="confirm transfers__confirm" data-test="transfers-confirm">
@@ -148,7 +171,7 @@ async function send(): Promise<void> {
         <dt>메모</dt><dd data-test="transfers-confirm-note">{{ confirming.note === "" ? "메모 없음" : confirming.note }}</dd>
       </dl>
       <p class="small">증권사의 돈은 옮기지 않고 엔진의 기록에만 남긴다.</p>
-      <button type="button" class="danger" :disabled="sending || blocked" data-test="transfers-send" @click="send">정말 기록한다</button>
+      <button type="button" class="danger" :disabled="sending || blocked || !canRecord || checkingHistory" data-test="transfers-send" @click="send">정말 기록한다</button>
       <button type="button" class="plain" :disabled="sending" data-test="transfers-cancel" @click="cancel">취소</button>
     </div>
   </section>

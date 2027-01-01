@@ -1131,18 +1131,18 @@ Ubuntu 24.04 LTS는 AppArmor로 권한 없는 사용자 이름공간 생성과 �
 - 메모는 200자 이하이고 제어 문자(줄바꿈 포함)를 받지 않는다. 앞뒤 빈칸은 지운다. `[자동보정]`으로 시작하는 메모는 받지 않는다. 엔진이 맞춘 줄과 사람이 적은 줄을 목록에서 가를 수 있게 하기 위해서다.
 - 맞지 않으면 그 칸 아래에 까닭을 적고 확인 창을 열지 않는다.
 
-**확인.** `기록하기`를 누르면 바로 보내지 않고 확인 칸을 연다. 확인 칸은 계좌(`모의 계좌`는 파란 글, `실전 계좌 · 실제 돈`은 붉은 글), 구분, 금액(`1,000,000원 (100만원)`처럼 짧은 금액을 함께), 메모(없으면 "메모 없음")를 한 번 더 보이고, "증권사의 돈은 옮기지 않고 엔진의 기록에만 남긴다."를 적는다. `정말 기록한다`를 눌러야 보낸다. 보내는 동안 `정말 기록한다`, `취소`, 입력 칸이 모두 꺼지고, 두 번 눌러도 한 번만 보낸다.
+**확인.** `기록하기`를 누르면 바로 보내지 않고 확인 칸을 연다. 확인 칸은 계좌(`모의 계좌`는 파란 글, `실전 계좌 · 실제 돈`은 붉은 글), 구분, 금액(`1,000,000원 (100만원)`처럼 짧은 금액을 함께), 메모(없으면 "메모 없음")를 한 번 더 보이고, "증권사의 돈은 옮기지 않고 엔진의 기록에만 남긴다."를 적는다. `정말 기록한다`를 눌러야 보낸다. 보내기 전에 화면·계좌·엔진 연결이 바뀌거나 연결을 확인할 수 없게 되면 열어 둔 확인을 거둔다. 보내는 동안 `정말 기록한다`, `취소`, 입력 칸이 모두 꺼지고, 두 번 눌러도 한 번만 보낸다.
 
-**결과**([TransferResult](../../../src/desktop/main/contract.ts#TransferResult), [transferOutcomeLine](../../../src/desktop/renderer/transfers.ts#transferOutcomeLine)). 결과 글에는 늘 계좌([accountName](../../../src/desktop/renderer/transfers.ts#accountName): `모의 계좌`, `실전 계좌`)를 적는다. 보내는 도중 계좌를 바꾸어도 어느 계좌의 결과인지 알 수 있게 하기 위해서다. 결과가 오면 계좌 화면을 다시 읽는다.
+**결과**([TransferResult](../../../src/desktop/main/contract.ts#TransferResult), [transferOutcomeLine](../../../src/desktop/renderer/transfers.ts#transferOutcomeLine)). 결과 글에는 늘 계좌([accountName](../../../src/desktop/renderer/transfers.ts#accountName): `모의 계좌`, `실전 계좌`)를 적는다. 보내는 도중 계좌나 메뉴를 바꾸거나 계좌 자료를 읽지 못해도 요청과 결과를 유지한다. 다른 계좌 화면의 이력에는 앞 계좌의 기록을 보태지 않는다. 결과가 오면 보고 있는 계좌 화면을 다시 읽는다. 엔진 연결이 바뀌면 앞 연결의 결과임을 밝힌다.
 
 | `outcome` | 때 | 글 |
 | --- | --- | --- |
 | `recorded` | 201이고 응답의 `account`가 보낸 계좌와 같고 `amount`가 보낸 값과 같다 | "모의 계좌에 입금 1,000,000원을 기록했다(1월 1일 18:00)." 입력 칸을 비운다 |
 | `refused` | 보내기 전의 실패, 토큰 거절, `400 invalid_request`, `404 not_found`, `409 wrong_account`, `409 journal_locked`, `503 not_configured`, `503 account_not_configured` | "모의 계좌에 기록하지 않았다. <까닭>" 입력은 그대로 둔다 |
-| `unknown` | 시간 초과, 보낸 뒤 끊김, `500 journal_error`, `500 transfer_unwritable`, 그 밖의 500, 3.2 모양이 아닌 HTTP 오류, 201인데 계좌나 금액이 다르거나 읽을 수 없는 답 | "모의 계좌에 기록됐는지 모른다. 아래 입출금 목록이 다시 읽힌 뒤 확인하고, 없을 때만 다시 보낸다. 그대로 다시 보내면 두 번 기록될 수 있다." 입력은 그대로 둔다 |
+| `unknown` | 시간 초과, 보낸 뒤 끊김, `500 journal_error`, `500 transfer_unwritable`, 그 밖의 500, 3.2 모양이 아닌 HTTP 오류, 201인데 계좌나 금액이 다르거나 읽을 수 없는 답 | "모의 계좌에 기록됐는지 모른다. 해당 엔진과 계좌의 최신 입출금 목록에서 확인한 뒤에만 다시 보낸다. 그대로 다시 보내면 두 번 기록될 수 있다." 입력은 그대로 둔다 |
 
 - `refused`의 까닭: `invalid_request` "엔진이 금액이나 메모를 받지 않았다(엔진의 글: …).", `not_found` "이 엔진은 입출금 기록을 모른다. 엔진을 새 판으로 바꾼다.", `wrong_account` "다른 계좌의 폴더나 기록이라 엔진이 받지 않았다.", `journal_locked` "다른 프로그램이 주문 기록을 쓰는 중이다. 잠시 뒤 다시 보낸다.", `not_configured` "엔진에 모의 계좌 폴더가 없다.", `account_not_configured` "엔진에 실전 계좌 폴더 설정이 없다." 그 밖은 연결 실패의 글(4.3)이다.
-- 엔진은 같은 입출금을 두 번 받으면 두 번 기록한다. 그래서 앱은 스스로 다시 보내지 않는다.
+- 엔진은 같은 입출금을 두 번 받으면 두 번 기록한다. 그래서 앱은 스스로 다시 보내지 않는다. 기록이 있었는지 모를 때는 같은 연결의 해당 계좌에서 새 이력의 `status: ok`를 받기 전까지 추가 기록을 막는다. 이력이 비었거나 읽지 못했으면 장부를 별도로 확인하도록 안내한다.
 
 **주 프로세스.** [DashboardSource](../../../src/desktop/main/contract.ts#DashboardSource)의 `recordTransfer(account, amount, note)`가 부른다. IPC 채널은 `accounts:transfer`다. [registerDashboardHandlers](../../../src/desktop/main/ipc.ts#registerDashboardHandlers)는 계좌 이름, 금액([isTransferAmount](../../../src/desktop/main/contract.ts#isTransferAmount): `-`가 붙을 수 있는 0이 아닌 15자리 이하 정수 글), 메모([isTransferNote](../../../src/desktop/main/contract.ts#isTransferNote): 200자 이하, 제어 문자와 앞뒤 빈칸 없음, `[자동보정]`으로 시작하지 않음)를 다시 살피고 맞지 않으면 보내지 않고 `refused`, `bad_request`로 답한다. 입출금 기록은 돈과 관계된 바꾸는 요청이라 보내는 중에 창을 닫으면 닫기를 미룬다(4.1의 `transfer`).
 

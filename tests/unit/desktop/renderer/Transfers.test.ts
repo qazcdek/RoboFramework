@@ -137,6 +137,18 @@ describe("TransfersPanel", () => {
     expect((wrapper.get("[data-test=transfers-amount]").element as HTMLInputElement).value).toBe("1000000");
   });
 
+  it.each([{ blocked: true }, { connectionKey: "new-connection" }])("연결 상태가 바뀌면 열어 둔 확인을 다시 쓸 수 없다 (%j)", async (change) => {
+    const record = vi.fn(async () => result("recorded"));
+    const wrapper = panel(record);
+    await wrapper.get("[data-test=transfers-deposit]").setValue(true);
+    await wrapper.get("[data-test=transfers-amount]").setValue("1000");
+    await wrapper.get("[data-test=transfers-form]").trigger("submit");
+    await wrapper.setProps(change);
+    await wrapper.setProps({ blocked: false });
+    expect(wrapper.find("[data-test=transfers-send]").exists()).toBe(false);
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("보내는 도중 계좌를 바꾸어도 결과 글은 보낸 계좌를 적고, 옛 엔진에는 입력 칸이 없다", async () => {
     let answer: (value: TransferResult) => void = () => undefined;
     const record = vi.fn(() => new Promise<TransferResult>((resolve) => (answer = resolve)));
@@ -155,8 +167,10 @@ describe("TransfersPanel", () => {
 });
 
 describe("계좌 화면의 입출금", () => {
-  it("가짜 엔진에 고른 계좌로 보내고, 다시 읽은 목록에 기록이 보인다", async () => {
+  it.each(["정상 응답", "기록 후 연결 끊김"] as const)("가짜 엔진의 %s 뒤 올바른 계좌에서 기록 한 줄을 다시 읽는다", async (scenario) => {
     const stored: Array<{ day: string; amount: string; note: string }> = [];
+    let finishPost: (() => void) | undefined;
+    let historyStatus: HistoryResponse["status"] = "ok";
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const path = new URL(String(input)).pathname;
       const reply = (value: unknown, status = 200) => Response.json(value, { status });
@@ -164,6 +178,11 @@ describe("계좌 화면의 입출금", () => {
       if (path === "/v1/accounts/paper/transfers") {
         const body = JSON.parse(String(init?.body)) as { amount: string; note?: string };
         stored.push({ day: "2027-01-01", amount: body.amount, note: body.note ?? "" });
+        if (scenario === "기록 후 연결 끊김") {
+          return await new Promise<Response>((_resolve, reject) => {
+            finishPost = () => reject(new TypeError("fixture dropped the reply after writing"));
+          });
+        }
         return reply({ status: "ok", account: "paper", amount: body.amount, note: body.note ?? "", recorded_at: "2027-01-01T09:00:00+00:00" }, 201);
       }
       const scope = /^\/v1\/accounts\/(paper|live)\//.exec(path)?.[1];
@@ -171,7 +190,8 @@ describe("계좌 화면의 입출금", () => {
       const dash = sampleDashboard();
       const data: Record<string, object> = {
         balance: dash.account, "targets/latest": dash.targets, orders: dash.orders, safety: dash.safety,
-        history: { ...dash.history, transfers: [...stored] }, "auto-trading": { enabled: false, changed_at: null, changed_by: null, reason: null, problem: null },
+        history: { ...dash.history, status: scope === "paper" ? historyStatus : "ok", transfers: scope === "paper" && historyStatus === "ok" ? [...stored] : [] },
+        "auto-trading": { enabled: false, changed_at: null, changed_by: null, reason: null, problem: null },
       };
       if (data[resource]) return reply({ ...data[resource], ...(scope ? { account: scope } : {}) });
       return reply({ error: { code: "not_found", message: "no route" } }, 404);
@@ -187,10 +207,36 @@ describe("계좌 화면의 입출금", () => {
     expect(wrapper.get("[data-test=transfers-confirm-account]").text()).toBe("모의 계좌");
     await wrapper.get("[data-test=transfers-send]").trigger("click");
     await flushPromises();
+    if (scenario === "기록 후 연결 끊김") {
+      await wrapper.get("[data-test=account-live]").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("[data-test=transfers-send]").attributes("disabled")).toBeDefined();
+      historyStatus = "broken";
+      expect(finishPost).toBeDefined();
+      finishPost?.();
+      await flushPromises();
+      expect(wrapper.get("[data-test=transfers-result]").text()).toContain("모의 계좌에 기록됐는지 모른다");
+      expect(wrapper.findAll("[data-test=transfers-row]")).toHaveLength(0);
+      expect((wrapper.get("[data-test=transfers-amount]").element as HTMLInputElement).value).toBe("");
+      await wrapper.get("[data-test=account-paper]").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("[data-test=transfers-ask]").attributes("disabled")).toBeDefined();
+      expect(wrapper.get("[data-test=transfers-recheck]").text()).toContain("새 이력");
+      historyStatus = "empty";
+      await wrapper.get("[data-test=refresh]").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("[data-test=transfers-ask]").attributes("disabled")).toBeDefined();
+      historyStatus = "ok";
+      await wrapper.get("[data-test=refresh]").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("[data-test=transfers-ask]").attributes("disabled")).toBeUndefined();
+    } else {
+      expect(wrapper.get("[data-test=transfers-result]").text()).toBe("모의 계좌에 입금 1,000,000원을 기록했다(1월 1일 18:00).");
+    }
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     const sent = fetch.mock.calls.find(([url]) => String(url).endsWith("/transfers"));
     expect(sent?.[1]?.method).toBe("POST");
     expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ amount: "1000000", note: "월급" });
-    expect(wrapper.get("[data-test=transfers-result]").text()).toBe("모의 계좌에 입금 1,000,000원을 기록했다(1월 1일 18:00).");
     expect(wrapper.findAll("[data-test=transfers-row]").map((row) => row.text())).toEqual(["2027-01-01입금+1,000,000원 월급"]);
     wrapper.unmount();
   });

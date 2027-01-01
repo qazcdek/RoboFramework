@@ -104,5 +104,5 @@ export function transferOutcomeLine(result: TransferResult): string {
       : known ?? result.message ?? "까닭 모름";
     return `${name}에 기록하지 않았다. ${why}`;
   }
-  return `${name}에 기록됐는지 모른다. 아래 입출금 목록이 다시 읽힌 뒤 확인하고, 없을 때만 다시 보낸다. 그대로 다시 보내면 두 번 기록될 수 있다.`;
+  return `${name}에 기록됐는지 모른다. 해당 엔진과 계좌의 최신 입출금 목록에서 확인한 뒤에만 다시 보낸다. 그대로 다시 보내면 두 번 기록될 수 있다.`;
 }

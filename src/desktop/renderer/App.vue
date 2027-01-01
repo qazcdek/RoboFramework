@@ -989,16 +989,23 @@ onUnmounted(() => {
         <p v-else class="muted">{{ statusNote(data.orders.status, data.orders.problem) ?? "주문 없음" }}</p>
       </section>
 
-      <TransfersPanel
-        :history="data.history"
-        :account="scoped"
-        :record="scoped === 'live' && !liveSelectable ? null : recordTransfer"
-        :blocked="engineUnavailable || installedLocked"
-        @recorded="load(false)"
-      />
+    </template>
     </template>
     </template>
 
+    <!-- 계좌 자료가 비거나 메뉴를 옮겨도 보내는 중인 요청과 결과를 유지한다. -->
+    <TransfersPanel
+      v-if="accountOpened"
+      v-show="page === 'account'"
+      :history="installedLocked || state.failure ? null : data?.history ?? null"
+      :account="scoped"
+      :record="scoped === 'live' && !liveSelectable ? null : recordTransfer"
+      :blocked="page !== 'account' || !engineConnected || engineUnavailable || installedLocked || accountsError !== null"
+      :connection-key="`${settingsEpoch}:${lastCredentialsId ?? ''}`"
+      @recorded="load(false)"
+    />
+
+    <template v-if="!installedLocked">
     <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" :shown-failure="state.failure?.message ?? null" />
     <ModelCandidatesPanel v-if="loadModelCandidates !== null && page === 'candidates'" :load="loadModelCandidates" />
