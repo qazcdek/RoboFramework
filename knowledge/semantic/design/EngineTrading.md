@@ -936,6 +936,19 @@ src/roboframework/trading/
 
 거래일은 [TradingDayCalendar](../../../src/roboframework/trading/bundle_month.py#TradingDayCalendar)로 받는다. 명령은 매매 서비스의 [휴장일 파일](Deploy.md#132-거래일과-휴장일)을 쓴다. **휴장일 파일에서 지난해를 지우지 않는다.** 계좌를 처음 받아들인 해부터 모두 남겨야 한다. 지난해가 없으면 그해의 달을 다시 셀 수 없어, 실전 묶음이 있던 앞달의 진 것이 모름이 되고 뒤의 달도 지켰음이 되지 않는다. 새해의 것은 12월이 끝나기 앞에 더한다.
 
+### 9.13 구현 부족분과 지정가 사후 시뮬레이션
+
+독립 4층(주문 집행 계층)의 도입 판단은 M0~M10 완료 뒤 M11에서 한다(`S81`, `M11-T1`). 그 전에 저장된 실시간 10단계 호가(`order_book`)와 체결(`trade`)을 읽어 **시장가 대비 지정가 집행의 손익(구현 부족분)**을 오프라인으로 측정하는 순수 함수 모듈([execution_sim.py](../../../src/roboframework/trading/execution_sim.py))을 둔다. 주문·계좌·증권사 API에는 연결하지 않는다.
+
+- **구현 부족분(Implementation Shortfall, bp)**: 양수면 기준가보다 나쁘게 체결, 음수면 유리하게 체결이다([shortfall_bps](../../../src/roboframework/trading/execution_sim.py#shortfall_bps)).
+  - 매수: `(평균 체결가 - 기준가) / 기준가 × 10,000`
+  - 매도: `(기준가 - 평균 체결가) / 기준가 × 10,000`
+- **미체결 기회비용 포함 총 손실(bp)**: 체결된 수량의 실현 손실과 미체결 잔량을 대체 가격(`fallback_price`, 예: 종가 또는 타임아웃 가격)으로 평가한 기회비용의 수량 가중 합([total_shortfall_bps](../../../src/roboframework/trading/execution_sim.py#total_shortfall_bps)).
+- **호가 지표**([BookMetrics](../../../src/roboframework/trading/execution_sim.py#BookMetrics), [summarize_order_book](../../../src/roboframework/trading/execution_sim.py#summarize_order_book)): 최우선 매수/매도, 중간가, 스프레드(bp), 1단계 및 10단계 전체 잔량 불균형(`(bid - ask) / (bid + ask)`).
+- **시장가 시뮬레이션**([simulate_market_order](../../../src/roboframework/trading/execution_sim.py#simulate_market_order)): 10단계 반대 호가를 차례로 소진해 가중평균 체결가와 사용 단계 수를 돌려준다.
+- **지정가 시뮬레이션**([simulate_limit_order](../../../src/roboframework/trading/execution_sim.py#simulate_limit_order)): 기본은 보수적 기준(매수는 지정가 미만 체결만, 매도는 초과 체결만 인정)으로 큐 우선순위 낙관 편향을 피한다. `include_touch=True`로 상한(접촉 체결)도 비교할 수 있다. `timeout_fallback_book`을 주면 남은 수량을 해당 시점 반대 호가로 즉시 체결한 것으로 계산한다.
+- **시험**: [test_execution_sim.py](../../../tests/unit/roboframework/trading/test_execution_sim.py).
+
 ## 10. 잠정 결정과 남은 것
 
 잠정 결정(사용자 검토에 올린다):
