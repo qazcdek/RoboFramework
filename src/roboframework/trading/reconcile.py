@@ -55,6 +55,7 @@ class IssueKind(enum.StrEnum):
     OWN_OPEN_ORDER = "own_open_order"
     POSITION_MISMATCH = "position_mismatch"
     BAD_POSITION = "bad_position"
+    CASH_MISMATCH = "cash_mismatch"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

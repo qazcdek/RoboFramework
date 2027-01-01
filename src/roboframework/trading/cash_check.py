@@ -20,6 +20,9 @@ ALLOWANCE = Decimal(1_000)
 ALLOWANCE_PER_ORDER = Decimal(50)
 # @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
 ALLOWANCE_RATE = Decimal("0.0002")
+# 실전 회차에서 큰 현금 불일치로 멈출 기록 현금 대비 비율(다른 계좌 응답·미기록 큰 입출금 차단).
+# @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
+LIVE_CASH_STOP_RATE = Decimal("0.05")
 _ZERO = Decimal(0)
 
 
@@ -53,6 +56,25 @@ class CashCheck:
         if found is None or abs(found) <= self.allowance:
             return None
         return f"현금이 기록보다 {abs(found):,.0f}원 {'많음' if found > 0 else '적음'}"
+
+    @property
+    def live_stop_allowance(self) -> Decimal | None:
+        """실전 회차가 멈추지 않는 현금 차이 한도. 기록에서 셈할 수 없었으면 None이다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
+        """
+        if self.recorded is None:
+            return None
+        return max(self.allowance, abs(self.recorded) * LIVE_CASH_STOP_RATE)
+
+    @property
+    def exceeds_live_stop(self) -> bool:
+        """실전 회차에서 멈출 만큼 기록의 현금과 크게 다른지.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
+        """
+        found, limit = self.difference, self.live_stop_allowance
+        return found is not None and limit is not None and abs(found) > limit
 
 
 def check_cash(records: Iterable[dict[str, Any]], snapshot: AccountSnapshot) -> CashCheck:

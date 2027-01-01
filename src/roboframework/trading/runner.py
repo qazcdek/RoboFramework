@@ -33,7 +33,7 @@ from roboframework.trading.auto_switch import AutoSwitch
 from roboframework.trading.cash_check import CashCheck, check_cash
 from roboframework.trading.fills import unknown_day_orders
 from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
-from roboframework.trading.reconcile import ReconcileIssue, extra_positions, reconcile
+from roboframework.trading.reconcile import IssueKind, ReconcileIssue, extra_positions, reconcile
 from roboframework.trading.records import (
     encode_decision,
     encode_instrument,
@@ -521,7 +521,22 @@ class OrderRunner:
                 (balance.cash.copy_abs() for balance in snapshot.balances if balance.currency is Currency.KRW and balance.cash < 0),
                 _ZERO,
             )
+        cash_found = self._check_cash(snapshot) if self._account is AccountMode.LIVE or self._dry_run else None
+        if self._dry_run:
+            progress.cash = cash_found
         progress.issues = reconcile(view.known, snapshot)
+        if self._account is AccountMode.LIVE and cash_found is not None and cash_found.exceeds_live_stop:
+            progress.issues = (
+                *progress.issues,
+                ReconcileIssue(
+                    kind=IssueKind.CASH_MISMATCH,
+                    instrument=None,
+                    detail=(
+                        f"broker KRW cash {cash_found.actual}, recorded {cash_found.recorded} "
+                        f"(diff {cash_found.difference}, limit {cash_found.live_stop_allowance})"
+                    ),
+                ),
+            )
         self._write(
             "reconciled",
             run=run_id,
@@ -541,8 +556,6 @@ class OrderRunner:
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
         progress.account = state
-        if self._dry_run:
-            progress.cash = self._check_cash(snapshot)
         orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id, adjust)
         limits = self._gate.limits()
         if limits is not None:

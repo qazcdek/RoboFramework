@@ -700,6 +700,7 @@
   - `projinit.toml` `feedback.mode`를 `batch`로 전환하고, v1.2.1 Stop hook 전체 검사·공통 규칙 충돌·수동 `feedback draft` 미지원을 일반화해 `qazcdesnu/ProjInit#84`로 제출했다(E3281).
 - 포인터 확인: knowledge/semantic/design/EngineLive.md → src/roboframework/trading/cli.py: blend-targets CLI 서브커맨드를 7.7절 구현 범위에 연결함
 - 2027-01-01: 전환기 반반(50:50) 합산 자동화 연결(`ROBOFRAMEWORK_TRANSITION_CONFIG`)을 구현했다. `services/targets_transition.py`와 `services/targets.py`가 전환기 설정 파일(`roboframework.transition-blend` 판 1)을 읽어 기간 중에는 임시 폴더 둘에 각각 목표를 생성한 뒤 `blend_target_documents`로 합산하고, 기간이 지나면 자동 100% 전환/되돌리기 없이 실패로 멈춰 사람이 결정하게 한다(`Deploy.md` 13.7.8절, `EngineLive.md` 7.7절). `APPLY=on` 및 `ATTEMPT=none`과는 병행 거부.
+- 2027-01-01: `m7-us-market` `120eb58f`에서 보고된 실전 현금 불일치 미감지 건을 보완했다. `CashCheck`에 `LIVE_CASH_STOP_RATE = 5%`·`live_stop_allowance`·`exceeds_live_stop`을 더하고, `IssueKind.CASH_MISMATCH`와 `OrderRunner` 실전 회차의 멈춤·잠금(`RECONCILE_STOPPED`)을 연결했다. 큰 차이(`look_other`, `look_other_rich`)는 멈추고 잠그며, 작은 차이(`look_other_near`, 1.67%)와 기록된 `transfer`·모의 계좌는 기존대로 둔다. KIS 잔고 응답에는 계좌번호가 없어 작은 차이는 배당·끝수 오차와 구별할 수 없음을 `EngineTrading.md`와 `Deploy.md`에 적었다. 안전 폴더 5곳 기존 4,009건과 신규 `test_live_cash_mismatch.py` 5건이 통과했다.
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)
