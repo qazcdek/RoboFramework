@@ -849,6 +849,9 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 ### 5.7 모델 관리 화면이 읽을 자료
 
+> [!NOTE]
+> 2층(`portfolio`)을 포함한 세 층 공통 관리 단위와 독립 교체(1단계 읽기 API·앱 화면, 2단계 2층 묶음 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래는 현재 구현된 `prediction`·`allocation` 기준이다.
+
 모델 관리 화면(M4-T4)이 읽을 자료를 시도 기록에서 **읽기만 해서** JSON으로 낸다. [roboframework.experiments.catalog](../../../src/roboframework/experiments/catalog.py)에 있다. 시도로 세지 않고, 시도 기록·순위·목표 파일·매매 설정을 고치지 않으며, 시세와 모델을 열지 않는다. 화면과 API는 다음 일이다.
 
 **읽는 곳** [CatalogSources](../../../src/roboframework/experiments/catalog.py#CatalogSources)`(*, journal, allocations=None, targets=None, holdout=None, allocation_trial=None)`: 예측 시도 기록 폴더, 운용 시도 기록 폴더, 목표 폴더(`TargetsBook`의 폴더), 홀드아웃 [시도 장부](Backtest.md#71-시도-장부)의 폴더, 매매 서비스에 설정한 운용 시도 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`의 값). 없는 것은 `None`이고 그 자료는 "모름"으로 낸다.

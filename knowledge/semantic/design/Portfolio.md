@@ -1390,3 +1390,99 @@ KOSPI200에 대한 베타가 낮은 20종목을 같은 비중으로 담는다. 5
 - 포트폴리오가 넷일 때 들어오면 `least_allocated`로 나갈 것을 고르고, 뺀 쪽 계좌는 들어오기 바로 앞의 운용 설정 그대로 굴린다.
 
 - 시험: [test_exploration_slot](../../../tests/unit/roboframework/models/test_exploration_slot.py)의 [TestQueue](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestQueue)(차례, 시험 중, 상관으로 지움, 재지 않은 상관은 멈춤), [TestShare](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestShare)(거래일 수, 60일 안의 15%와 그 뒤, 후보가 없으면 같음), [TestLeaver](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestLeaver)(있던 날의 평균, 없던 것의 대신 값, 같으면 먼저 들어온 것, 마지막 126일), [TestJudge](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestJudge)(손으로 셈한 t값, 빼기와 남기기, 아직, 잘못된 값).
+
+## 14. 세 층 공통 관리 단위와 독립 교체(S88)
+
+이 절은 1층(예측), 2층(포트폴리오 전략), 3층(운용)을 **모두 같은 1급 관리 단위**로 다루기 위한 설계다(S88, E3290, E3291). 여기 적힌 새 경로·필드·저장소는 아직 코드에 없고(설계 승인 전), 구현은 아래 1단계·2단계 순서로 한다.
+
+### 14.1 고쳐야 할 현재 결함
+
+지금 구조는 세 층이 동등하지 않다.
+
+- 모델 관리 자료([Experiments.md 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료))와 API([EngineApi.md 2.17](EngineApi.md#217-모델-관리읽기만))가 `prediction`(1층)과 `allocation`(3층) 두 종류만 받는다.
+- 데스크톱 모델 관리 화면도 두 탭뿐이라 2층 전략과 그 합격 상태·교체 여부를 따로 볼 수 없다.
+- 3층 운용 시도 설정(`AllocationSetting.portfolios`) 안에 2층 전략 묶음이 그대로 박혀 있어, 2층 묶음만의 번호를 붙이거나 3층 시도에서 떼어 독립으로 교체할 수 없다.
+
+### 14.2 세 층 공통 관리 단위
+
+1층·2층·3층은 아래 6개 항목을 **같은 모양**으로 가진다. 값은 읽기 API의 공통 틀(`layer`, `number`, `id`, `name`, `status`, `created_at`, `qualification`, `is_current`, `links`, `metrics_summary`)로 맞추고, 층마다 다른 세부 지표는 `detail`에 둔다.
+
+| 공통 항목 | 1층 `prediction`(예측) | 2층 `portfolio`(포트폴리오) | 3층 `allocation`(운용) |
+| --- | --- | --- | --- |
+| **1. 번호** | 예측 시도 순번 `N` + `experiment_id`(SHA-256) | **1단계**: 전략 `name` + `candidate_id`(확인 기록) 또는 `resolved` 해시. **2단계**: 2층 묶음 순번 `P` + `bundle_id`(SHA-256) | 운용 시도 순번 `M` + `setting_id`(또는 `policy_id`) |
+| **2. 목록** | `GET /v1/models/attempts?kind=prediction` | `GET /v1/models/attempts?kind=portfolio` (1단계 예정: 확인 기록·운용 내 전략 통합 조회, 2단계 예정: 독립 묶음 `P` 목록) | `GET /v1/models/attempts?kind=allocation` |
+| **3. 상세** | `GET /v1/models/attempts/prediction/{N}` — 실험 설정, 전체/구간별 성적, 기준 비교, 다중 검정, 홀드아웃 요약 | `GET /v1/models/attempts/portfolio/{id}` (예정) — 전략 목록(`PortfolioChoice`), `rules_version`, 2층 확인·잠근 시험 통과/실패 조건 이름, 연결된 1층·3층(`links`). **확인·잠근 시험의 수치 크기는 감춘다**([Experiments.md 5.7.1](Experiments.md#571-후보를-한눈에-보는-자료)) | `GET /v1/models/attempts/allocation/{M}` — 운용 규칙·설정, 연결된 1층(`N`)과 2층 묶음(`P`, 2단계), 구간별 보상·순수익, 단순 규칙 비교 |
+| **4. 합격 상태** | 공통 어휘(`initial`, `not_measured`, `choosing_passed`, `confirmed`, `accepted`, `provisional`, `failed`, `needs_review`, `rules_changed`) + 1층 5관문·잠근 시험·`full_history` 여부 | 같은 공통 어휘 + 2층 5관문·`1층 미합격`/`예측 바뀜`([12.6](#126-1층이-바뀌거나-아직-합격하지-못했을-때))·`PORTFOLIO_RULES_VERSION` 일치 여부(`needs_review`, `rules_changed`) | 같은 공통 어휘 + 두 구간 시험 통과 여부, 단순 규칙 대비 252일 우위([11.3](#113-단순한-규칙-둘)), 연결된 1층 일치 여부(`other_predictions`) |
+| **5. 현재 사용 중** | `GET /v1/models/current`의 `prediction` (`paper`/`live`별 번호 `N`, `experiment_id`, 선택 까닭) | 같은 응답의 `portfolio` (1단계 예정: 현재 목표에 실린 전략 목록과 각 상태, 2단계 예정: 묶음 번호 `P`, `bundle_id`, 선택 까닭) | 같은 응답의 `allocation` (번호 `M`, 규칙/배포 정책, 전환기 반반 합산이 있으면 두 조합 함께 표시) |
+| **6. 교체** | 사전 검사 → 사람 승인 → 포인터(`current.json`) 원자적 교체 → 되돌리기 가능. 자동 교체 금지 | **1단계**: 읽기만. **2단계**: 2층 묶음 포인터를 따로 두어 사전 검사([14.5](#145-전략이-바뀔-때-3층을-그대로-쓸-조건과-다시-학습할-조건)) → 사람 승인 → 원자적 교체 → 이전 묶음으로 되돌리기. 자동 교체 금지 | 사전 검사 → 사람 승인 → 포인터(`current.json`) 원자적 교체 → 되돌리기 가능. 자동 교체 금지 |
+
+- **모르는 상태 이름은 숨기지 않는다.** 엔진이 새 상태/사유 이름을 더해도 화면은 받은 글 그대로 표시하고, "자격 있음"으로 바꾸지 않는다([EngineApi.md 2.17.1](EngineApi.md#2171-실전-후보의-한눈-보기)).
+- **계좌별 현재 조합**: `GET /v1/models/current`는 계좌(`paper`, `live`)마다 `(prediction=N, portfolio=P, allocation=M)`을 한눈에 보여 주어 "지금 실제로 어떤 세 층이 맞물려 도는가"를 헷갈리지 않게 한다. 실전 계좌를 읽지 못하는 환경에서는 `live`를 `null` + 까닭으로 낸다.
+
+### 14.3 1단계: 2층 읽기 전용 API와 앱 화면
+
+설계 승인 직후 먼저 진행하는 단계다. **실제 매매·목표 파일·주문을 바꾸지 않는다.**
+
+1. **엔진(읽기 전용 API)**
+   - `catalog.py`, `models_worker.py`, `api/models.py`의 `kind`에 `portfolio`를 더한다.
+   - 1단계 2층 자료는 이미 있는 세 곳에서 읽기만 한다: 2층 확인 장부(`ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR`), 운용 시도·최신 목표 파일에 실린 전략 구성(초기 3전략 포함), 탐색 자리 장부(`exploration.json`, [Experiments.md 5.8](Experiments.md#58-탐색-자리)).
+   - `GET /v1/models/current`에 `portfolio` 칸을 더한다(기존 `prediction`, `allocation` 칸은 그대로 유지해 `api_version`은 1 그대로).
+   - `GET /v1/models/candidates`의 벽 규칙(확인·잠근 시험의 수치 크기 비노출, `unreadable` 우선 표시)을 그대로 지킨다.
+2. **데스크톱 앱 화면(앱 담당에게 GitHub 이슈로 맡김)**
+   - 협업 규칙대로 `src/desktop/`·`tests/unit/desktop/`는 엔진 담당이 고치지 않고, API 계약과 화면 요구사항을 이슈로 넘긴다.
+   - 모델 관리 화면에서 1층(예측)·2층(포트폴리오)·3층(운용)을 동등한 세 탭/영역으로 보이고, 상단에 현재 사용 중 조합 `(N, P, M)`과 각 층 합격 상태·`needs_review`/`rules_changed` 경고를 함께 표시한다.
+
+### 14.4 2단계: 2층 묶음을 3층 시도에서 분리(독립 번호·교체)
+
+> **적용 시점과 범위 잠금(E3291)**: 2단계는 **2027-01-04(월) 주문을 확인한 뒤 모의투자(`paper`)에만 먼저 적용**한다. 실전 계좌(`live`)는 `LIVE_ORDERS_RELEASED = False`와 모의 강화학습 10거래일 이상 검증 조건(S84)을 그대로 유지한다.
+
+1. **독립 2층 묶음 저장소(`portfolios/`, 예정)**
+   - 2층 묶음마다 순번 폴더(`000001`, `000002`, ...)와 불변 파일 `bundle.json`을 둔다. 지우거나 덮어쓰지 않는다.
+   - `bundle.json` 내용: 묶음 순번 `P`, `bundle_id`(내용 SHA-256), 생성 시각·이유, `rules_version`(`PORTFOLIO_RULES_VERSION`), 기준 1층 `experiment_id`(예측을 쓰는 전략이 있을 때), 전략 목록(`name` → `PortfolioChoice.resolved()`와 각 전략의 2층 확인/잠근 시험 참조 ID·`provisional` 여부).
+   - 같은 전략 구성(이름과 적는 법 무관, `resolved` 정렬)과 같은 `rules_version`이면 같은 `bundle_id`다.
+2. **3층 시도에서 2층 정의 분리**
+   - 새 판의 운용 시도(`allocations/`)는 `portfolios` 정의를 복제하는 대신 **묶음 참조(`portfolio_bundle`: `number`, `bundle_id`)**로 가리킨다.
+   - 기존 운용 시도(1~3번)는 옛 형식이므로 그대로 읽히게 두고, 읽기 시점에만 가상 참조(`bundle_number: null`, `legacy_inline: true`)로 보여 준다. 과거 기록 파일은 고치지 않는다.
+   - `PolicyTestRequest` / `policy_id`에도 2층 묶음 해시를 반영해 다른 묶음으로 배운 정책이 같은 것으로 섞이지 않게 한다.
+3. **모의투자 독립 교체 포인터**
+   - 모의투자의 가리키는 파일(`current.json`)을 세 칸(`prediction`, `portfolio_bundle`, `policy`)으로 나눈다.
+   - 2층 묶음을 `P → P'`로 바꿀 때 [14.5](#145-전략이-바뀔-때-3층을-그대로-쓸-조건과-다시-학습할-조건)의 조건을 먼저 검사한다. "재학습 필요"가 하나라도 걸리면 3층을 그대로 둔 채 `P'`만 바꾸는 명령을 거절한다.
+   - 교체 전 파일을 `previous/`에 남겨 한 번에 되돌릴 수 있게 한다.
+4. **탐색 자리([12.8](#128-3층으로-넘기기), [Experiments.md 5.8](Experiments.md#58-탐색-자리))와의 관계**
+   - 이중 관리가 되지 않게, 2단계에서는 후보 전략을 들인 구성 자체를 새 2층 묶음 `P'`로 기록한다. 15~25% 몫 제한·60거래일 담김 검사·252거래일 판단 규칙은 그대로 유지하되, "들어가고 나오는 대상"을 3층 설정 안의 줄이 아니라 2층 묶음 번호(`P → P'`)의 전환으로 남긴다.
+
+### 14.5 전략이 바뀔 때 3층을 그대로 쓸 조건과 다시 학습할 조건
+
+3층 GRPO 정책은 포트폴리오 이름과 순서를 받지 않고, 같은 인코더와 평균·최대 요약(Deep Sets) 및 공용 어휘 마스킹으로 작동한다([7절](#7-강화학습이-명세를-읽는-얼개), [7.1](#71-3층의-행동), [11.11](#1111-숫자-묶음과-정책의-코드)). 그래서 **입출력 규격과 운용 조건이 같으면 전략이 바뀌어도 정책을 그대로 실행할 수 있지만**, 분포나 전제가 달라지면 성능이 무너질 수 있으므로 아래 두 표로 엄격히 가른다.
+
+**그대로 쓸 수 있는 조건(재학습 생략) — 아래를 모두 충족해야 함**
+
+| 조건 | 확인 방법 |
+| --- | --- |
+| 상태 규격 동일 | 3층 정책의 `state_version`이 같고, 명세([6.2](#62-형식))의 필드·단위·정규화·결측 처리 규칙이 바뀌지 않음 |
+| 행동 공간 동일 | 새 묶음 전략들의 하이퍼파라미터가 기존 공용 어휘(`VOCABULARY` 6개: `rebalance`, `band_upper`, `band_lower`, `uncalibrated`, `exit_rank_multiple`, `speed`) 안에 있고 선택지·구간 범위와 `choose_settings` 설정이 같음 |
+| 주기·보상·비용·통화 동일 | `rebalance_days`, `settings_days`, `risk_aversion`, 거래 비용 모델(`TradeCosts`), 시장/통화(국내 KRW 일봉 매수 전용)가 모두 같음 |
+| 1층 예측 실험 동일 | 예측을 쓰는 전략의 1층 실험 ID가 3층 정책이 학습·시험한 1층과 같음(`other_predictions` 없음) |
+| 2층 규칙·관문 통과 | 새 전략이 현재 `PORTFOLIO_RULES_VERSION`과 일치하고(`rules_changed` 없음), 2층 확인(관문 2·3, 잠근 시험을 거쳤으면 4·5) 또는 `12.6` 다시 보기를 통과함 |
+| 교체 가능 분포 범위 | 포트폴리오 수가 3층 학습 시의 부분집합 범위 안이고(한도 4개 이내), 새 자산군·해외 통화·분봉·공매도·레버리지 같은 이질적 전략이 아님 |
+
+- 그대로 쓰기로 했더라도 모의투자 전환 직후에는 `after_choice`의 변동성·최대 하락·사지 못한 몫·단순 규칙 대비 보상을 감시한다. 60일 평균으로 바란 몫의 절반도 담지 못하거나([12.8](#128-3층으로-넘기기)), 단순 규칙 대비 252일 우위를 잃으면([11.3](#113-단순한-규칙-둘)) 단순 규칙으로 내리거나 재학습으로 전환한다.
+
+**다시 학습해야 하는 조건(필수) — 하나라도 해당하면 재학습**
+
+| 조건 | 이유 |
+| --- | --- |
+| 상태 규격·명세 변경 | `state_version` 상승, 명세 필드 추가/삭제/의미 변경, `PORTFOLIO_RULES_VERSION` 상승으로 명세 수치의 뜻이 달라짐 |
+| 행동 공간 변경 | 공용 어휘(`VOCABULARY`)에 없는 하이퍼파라미터 추가, 선택지·구간 변경, `choose_settings` 켜기/끄기 전환 |
+| 주기·보상·비용·시장·통화 변경 | `rebalance_days`·`settings_days`·`risk_aversion`·비용 체계 변경, 미국 주식/다중 통화·분봉 단타·공매도 편입 |
+| 1층 예측 실험 변경 | 3층 정책이 다른 1층 예측으로 학습·시험되었으면 기존 규약대로 자격 없음(`other_predictions`) |
+| 묶음 성격의 큰 변화 | 포트폴리오 수 한도/분포 이탈, 초집중(예: 2~3종목)이나 극단적 회전율·변동성 전략 편입으로 학습 때 보지 못한 상관·비용 구간에 진입 |
+| 교체 뒤 성과 이탈 | 그대로 쓴 뒤 모의투자에서 단순 규칙(`InverseVolatilityRule` / `EqualWeightRule`) 대비 252일 우위 상실 또는 사지 못한 몫 기준 미달 |
+
+- **재학습이 끝날 때까지의 동작**: 재학습과 두 구간 시험이 끝나기 전에는 모의투자도 이전 묶음(`P`)을 그대로 둔다. 사람이 긴급히 바꿔야 하면 배우지 않는 단순 규칙(`equal_weight` 또는 `inverse_volatility`)으로 명시적으로 내려 임시 운용한다.
+
+### 14.6 승인 시 함께 확정할 사항
+
+- 2단계 묶음 저장소 위치·폴더명(기본 제안: `<기록 폴더>/../portfolios/`).
+- 1단계 2층 API의 상세 응답에 넣을 정렬·필터 기본값과 데스크톱 앱 이슈의 표 컬럼.
+- 2단계에서 기존 `exploration.json`의 기다리는 줄·기록을 `portfolios/`의 후보 상태로 합칠지, 옆에 두고 참조만 할지.

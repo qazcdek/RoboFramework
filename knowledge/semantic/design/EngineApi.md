@@ -438,6 +438,9 @@
 
 ### 2.17 모델 관리(읽기만)
 
+> [!NOTE]
+> S88(E3290, E3291)에 따라 2층(`portfolio`)을 1층(`prediction`)·3층(`allocation`)과 같은 1급 관리 단위로 올리는 공통 설계(번호·목록·상세·합격 상태·현재 사용 중·교체, 1단계 API·화면, 2단계 독립 분리와 3층 재사용·재학습 조건)는 [Portfolio.md 14절](Portfolio.md#14-세-층-공통-관리-단위와-독립-교체s88)에 있다. 아래 표는 현재 구현된 `prediction`·`allocation` 기준이다.
+
 모델 관리 화면(M4-T4)이 부르는 경로다. 표의 셋은 아래의 자료이고, 넷째 `GET /v1/models/candidates`는 [2.17.1](#2171-실전-후보의-한눈-보기)이다. 넷이 같은 자식 프로세스와 같은 규칙을 쓴다. 표의 셋은 실험 쪽의 [roboframework.experiments.catalog](Experiments.md#57-모델-관리-화면이-읽을-자료)(`list_attempts`, `show_attempt`, `current_models`)가 낸 JSON을 **그대로** 돌려준다(감싸지 않는다). 모양과 숫자를 싣는 법은 그 절이 정한다. 모델이나 매매 설정을 바꾸는 길은 없다(S42, S79).
 
 | 경로 | 부르는 것 | 응답 |
