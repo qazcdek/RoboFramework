@@ -536,3 +536,7 @@
   - 날짜: 2026-12-31
   - 작업: M7-T4
   - 주체: 사용자 → 리드
+- E3282 사용자 결정: 휴장일(2027-01-01) 사전 준비 승인으로 운영 realtime을 m3-realtime-b1ccc7a6(a06b0422c11f)으로, trading·targets를 판 2 후보 m3-paper-4596fbd6(a64d84f6f998·ab4f4a90458d, paper-holdings 폴더 0700·APPLY=off, 시도 33 고정)으로 교체 완료했다. telegram·collection은 미변경, 장중 감시는 off 유지.
+  - 날짜: 2027-01-01
+  - 작업: M3-T12
+  - 주체: 사용자 → 리드
