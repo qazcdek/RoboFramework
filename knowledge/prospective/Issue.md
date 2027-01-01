@@ -276,3 +276,6 @@
   - 등록일: 2027-01-01
   - 경량: `projinit init --refresh-common --agent claude --agent codex --agent antigravity`로 `projinit.toml`과 `.agents/hooks.json`(및 `.projinit/base/.agents/hooks.json`)을 추가했다.
   - 완료일: 2027-01-01
+- [~] I126 앱과 텔레그램에서 입출금(`transfer`) 기록 입력하기
+  - 등록일: 2027-01-01
+  - 연결 작업: M7-T4

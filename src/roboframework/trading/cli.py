@@ -294,6 +294,11 @@ def _build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the journal state without calling the broker")
     fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
     fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
+    fills.add_argument(
+        "--adjust-small-cash",
+        action="store_true",
+        help="after recording fills cleanly, auto-adjust small (<=5%) evening KRW cash diffs into the journal",
+    )
     commands.add_parser("paper-us-holdings", help="refresh the paper account's US holdings snapshot")
     holdings = commands.add_parser("paper-holdings", help="publish the paper account's held stock symbols")
     holdings.add_argument("--output", required=True, help="the configured paper_holdings.json path")
@@ -860,7 +865,17 @@ def _fills(
         account=account,
         stop=None if live is None else live.stop,
     )
-    return _print_fills(report, day)
+    code = _print_fills(report, day)
+    if code == EXIT_OK and getattr(args, "adjust_small_cash", False):
+        from roboframework.trading.cash_check import reconcile_small_cash_diff
+
+        snapshot = broker.snapshot()
+        _, notice = reconcile_small_cash_diff(
+            OrderJournal(paths.folder), snapshot, at=now(), account=account
+        )
+        if notice is not None:
+            print(notice)
+    return code
 
 
 def _compare(

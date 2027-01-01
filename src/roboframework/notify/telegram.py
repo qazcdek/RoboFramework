@@ -136,6 +136,7 @@ class CommandName(enum.StrEnum):
     FILLS = "fills"
     PAPER_PORTFOLIO = "paper_portfolio"
     LIVE_PORTFOLIO = "live_portfolio"
+    TRANSFER = "transfer"
     HELP = "help"
     UNKNOWN = "unknown"
 
@@ -153,6 +154,7 @@ _COMMANDS = {
     "paper_fills": CommandName.FILLS,
     "paper_portfolio": CommandName.PAPER_PORTFOLIO,
     "live_portfolio": CommandName.LIVE_PORTFOLIO,
+    "transfer": CommandName.TRANSFER,
     "help": CommandName.HELP,
     "start": CommandName.HELP,
 }

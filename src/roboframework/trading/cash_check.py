@@ -128,3 +128,49 @@ def _cost(record: dict[str, Any], is_buy: bool) -> Decimal:
 
 def _won(snapshot: AccountSnapshot) -> Decimal:
     return sum((item.cash for item in snapshot.balances if item.currency is Currency.KRW), _ZERO)
+
+
+# @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
+AUTO_ADJUST_PREFIX = "[자동보정]"
+
+
+def reconcile_small_cash_diff(
+    journal: Any,
+    snapshot: AccountSnapshot,
+    *,
+    at: Any,
+    account: Any,
+) -> tuple[CashCheck, str | None]:
+    """저녁 조회에서 작은 현금 차이(5% 이하)만 장부 `transfer` 줄로 자동 보정하고 보고 문구를 돌려준다.
+
+    큰 차이(5% 초과)는 자동 보정하지 않고 경고 문구만 돌려준다. 미체결 주문이 있거나 다른 계좌면 건너뛴다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
+    """
+    from roboframework.trading.journal import other_account
+
+    actual = _won(snapshot)
+    if snapshot.mode is not account:
+        return CashCheck(actual=actual, problem="wrong account mode"), None
+    if snapshot.open_orders:
+        return CashCheck(actual=actual, problem="open orders present"), None
+    with journal.lock():
+        records = journal.records()
+        if other_account(records, account) is not None:
+            return CashCheck(actual=actual, problem="journal belongs to another account"), None
+        found = check_cash(records, snapshot)
+        diff = found.difference
+        if diff is None or abs(diff) <= found.allowance:
+            return found, None
+        direction = "많음" if diff > 0 else "적음"
+        if found.exceeds_live_stop:
+            return (
+                found,
+                f"[현금 경고] 저녁 조회 현금이 기록보다 {abs(diff):,.0f}원 {direction} (5% 초과라 자동 보정하지 않음)",
+            )
+        note = f"{AUTO_ADJUST_PREFIX} 저녁 조회 차액: 기록보다 {abs(diff):,.0f}원 {direction}"
+        journal.append("transfer", at=at, amount=str(diff), note=note)
+        return (
+            found,
+            f"{AUTO_ADJUST_PREFIX} 저녁 조회 결과로 장부 현금을 {diff:+,.0f}원 조정했습니다(기록보다 {abs(diff):,.0f}원 {direction}).",
+        )

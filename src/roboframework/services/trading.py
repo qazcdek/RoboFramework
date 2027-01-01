@@ -686,6 +686,7 @@ class TradingLoop:
         self._settle_ended()
         # 끄기를 스위치에 쓰지 못했거나 요청을 가져오지 못한 tick에는 확인 요청과 주문을 부르지 않는다(13.10).
         self._blocked = self._auto_request()
+        self._transfer_requests()
         self._morning_session_check(local)
         if self._leaving is not None:
             try:
@@ -1609,6 +1610,53 @@ class TradingLoop:
             _LOG.error("cannot remove the auto trading request: %s", type(error).__name__)
         return None
 
+    def _transfer_requests(self) -> None:
+        """텔레그램 `/transfer` 대기열의 입출금 요청을 주문 기록에 반영하고 결과를 알린다."""
+        from roboframework.services.transfer_requests import finish_transfer_request, take_transfer_requests
+        from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
+
+        try:
+            items = take_transfer_requests(self._folder.folder)
+        except OSError as error:
+            _LOG.warning("cannot read transfer requests: %s", type(error).__name__)
+            return
+        head = "[실전매매]" if self._is_live else "[모의매매]"
+        journal = OrderJournal(self._settings.trading_dir)
+        for taking_path, request, problem in items:
+            if problem is not None or request is None:
+                self._post(f"{head} 입출금 요청 파일을 읽지 못해 치웠습니다: {problem}")
+                try:
+                    finish_transfer_request(taking_path)
+                except OSError:
+                    pass
+                continue
+            try:
+                with journal.lock():
+                    wrong = other_account(journal.records(), self._mode)
+                    if wrong is not None:
+                        raise ValueError(f"다른 계좌({wrong.value})의 기록에는 적을 수 없습니다")
+                    journal.append("transfer", at=request.requested_at, amount=str(request.amount), note=request.note)
+            except JournalLockedError:
+                _LOG.info("journal locked; deferring transfer request %s", request.request_id)
+                continue
+            except OSError as error:
+                _LOG.warning("cannot write transfer %s: %s", request.request_id, type(error).__name__)
+                continue
+            except (JournalError, ValueError) as error:
+                self._post(f"{head} 입출금 기록을 쓰지 못해 요청을 치웠습니다: {error}")
+                try:
+                    finish_transfer_request(taking_path)
+                except OSError:
+                    pass
+                continue
+            kind = "입금" if request.amount > 0 else "출금"
+            memo = f" ({request.note})" if request.note else ""
+            self._post(f"{head} {kind} {request.amount:+,.0f}원{memo}을 장부에 기록했습니다.")
+            try:
+                finish_transfer_request(taking_path)
+            except OSError as error:
+                _LOG.error("cannot remove finished transfer request %s: %s", request.request_id, type(error).__name__)
+
     def _turn_off(self, request: AutoRequest) -> str | None:
         """끄기는 오래되어도 적용한다. 스위치를 쓰지 못하면 한 번 알리고 None(다시 함)이다."""
         now = self._now()
@@ -1912,10 +1960,14 @@ class TradingLoop:
         if step.get("fills") != 0:
             _LOG.info("recording the fills of %s", day)
             fills = self._run_module(
-                "roboframework.trading", ["fills", "--date", day.isoformat()], FILLS_TIMEOUT, True
+                "roboframework.trading", ["fills", "--date", day.isoformat(), "--adjust-small-cash"], FILLS_TIMEOUT, True
             )
             step["fills"] = fills.code
-            if fills.code != 0:
+            if fills.code == 0:
+                for line in fills.stdout.splitlines():
+                    if line.startswith(("[자동보정]", "[현금 경고]")):
+                        self._post(f"[매매] {day} {line}")
+            else:
                 is_wrong = fills.code == 1 and fills.last_error_line.startswith(_WRONG_FILLS)
                 why = _WRONG_FILLS_TEXT if is_wrong else _command_failure(fills, is_live=self._is_live)
                 failures.append(f"체결 적기: {why}")

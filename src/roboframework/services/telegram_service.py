@@ -98,6 +98,7 @@ HELP_TEXT = (
     "/resume · 긴급 정지 풀기\n"
     "/auto · 자동 투자 상태\n"
     "/auto off [까닭], /auto on · 자동 투자 끄기와 켜기\n"
+    "/transfer [모의|실전] <+금액|-금액> [메모] · 입출금 장부 기록\n"
     "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
 _HALT_COMMANDS = ("halt", "paper_halt")
@@ -1072,6 +1073,8 @@ class BotLoop:
             return self._halt_answer(text if untold is None else f"{text}\n{untold}", halted=False)
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
+        if name == "transfer":
+            return self.answer_transfer(args, sent_at=sent_at)
         if name == "fills":
             return self._answer_fills(args, sent_at)
         if name in ("paper_portfolio", "live_portfolio"):
@@ -1284,6 +1287,49 @@ class BotLoop:
             return f"[자동 투자] 요청을 두지 못했다: {type(error).__name__}"
         text = AUTO_HANDED if action == "on" else AUTO_OFF_HANDED
         return text if self._live is None else f"[모의매매] {text}\n실전의 자동 투자는 바뀌지 않아요."
+
+    def answer_transfer(self, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
+        """`/transfer [모의|실전] <금액> [메모]` 요청을 해당 계좌의 텔레그램 폴더 대기열에 둔다.
+
+        @doc: knowledge/semantic/design/Deploy.md#144-명령
+        """
+        from roboframework.services.telegram_live import LIVE_HEAD, account_word
+        from roboframework.services.transfer_requests import (
+            parse_transfer_amount,
+            validate_transfer_note,
+            write_transfer_request,
+        )
+
+        if not args:
+            return "[입출금] 사용법: /transfer 모의 +1000000 [메모] 또는 /transfer 실전 -500000 [메모]"
+        account = None
+        rest = args
+        if (parsed_account := account_word(args[0])) is not None:
+            account = parsed_account
+            rest = args[1:]
+        if self._live is not None and account is None:
+            return "[입출금] 실전이 연결되어 있어 계좌를 꼭 적어야 합니다. 예: /transfer 모의 +1000000 [메모]"
+        if account is None:
+            account = "paper"
+        if account == "live" and (self._live is None or not self._live.ready()):
+            return f"{LIVE_HEAD} 실전 텔레그램 폴더를 쓸 수 없어 입출금 요청을 넘기지 못했습니다."
+        if not rest:
+            return "[입출금] 금액을 입력하세요. 예: +1000000(입금) 또는 -500000(출금)"
+        try:
+            amount = parse_transfer_amount(rest[0], allow_commas=True)
+            note = validate_transfer_note(" ".join(rest[1:]))
+        except ValueError as error:
+            return f"[입출금] 요청을 넘기지 못했습니다: {error}"
+        at = require_aware(sent_at if sent_at is not None else self._clock(), "sent_at")
+        target_dir = self._live.folder.folder if account == "live" and self._live is not None else self._folder.folder
+        head = LIVE_HEAD if account == "live" else "[모의매매]"
+        kind = "입금" if amount > 0 else "출금"
+        try:
+            write_transfer_request(target_dir, amount=amount, note=note, requested_at=at)
+        except OSError as error:
+            return f"{head} 입출금 요청을 두지 못했습니다: {type(error).__name__}"
+        memo = f" ({note})" if note else ""
+        return f"{head} {kind} {amount:+,.0f}원{memo} 요청을 매매 서비스에 넘겼습니다. 30초 안에 장부에 적고 알립니다."
 
     def _auto_off(self, live: "LiveDesk", reason: str | None, at: datetime, *, live_only: bool) -> str:
         """두 계좌(또는 실전만)에 끄기를 넘긴다. 한쪽의 실패가 다른 쪽을 막지 않는다(14.9)."""

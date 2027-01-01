@@ -2065,7 +2065,7 @@ def test_late_open_does_not_extend_the_automatic_fills_window(tmp_path: Path) ->
     world.trading_at(kst(DAY, 15, 30))
     assert world.commands.names() == ["targets", "run"]
     world.trading_at(kst(DAY, 17))
-    assert _after_close_calls(world) == [("fills", "--date", DAY.isoformat())]
+    assert _after_close_calls(world) == [("fills", "--date", DAY.isoformat(), "--adjust-small-cash")]
 
 
 def test_retry_of_an_already_completed_order_uses_the_original_completion_for_fills(tmp_path: Path) -> None:
@@ -2183,7 +2183,7 @@ def test_after_close_records_fills_then_uploads(tmp_path: Path) -> None:
     notices = world.texts()
 
     world.at(kst(DAY, 16))
-    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04"), ("sync", "--alias", "모의1")]
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04", "--adjust-small-cash"), ("sync", "--alias", "모의1")]
     step = world.days.read(DAY).after_close
     assert step["status"] == "done" and step["attempts"] == 1 and step["fills"] == 0 and step["sync"] == 0
     assert world.days.read(DAY).order["status"] == "done"
@@ -2403,7 +2403,7 @@ def test_without_an_alias_only_the_fills_are_recorded(tmp_path: Path) -> None:
     world = World(tmp_path, approval_days=0)
     _ordered_day(world)
     world.at(kst(DAY, 16))
-    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04")]
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04", "--adjust-small-cash")]
     step = world.days.read(DAY).after_close
     assert step["status"] == "done" and step["sync"] == "off"
 
@@ -2515,7 +2515,7 @@ def test_human_work_skips_the_upload_without_a_second_notice(tmp_path: Path, sta
     world.commands.session = CommandResult(0, json.dumps({"status": status}), "")
     before = len(world.texts())
     world.at(kst(DAY, 16))
-    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04")]
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04", "--adjust-small-cash")]
     step = world.days.read(DAY).after_close
     assert step["status"] == "done" and step["sync"] == f"skipped: {status}"
     added = world.texts()[before:]

@@ -28,6 +28,7 @@ from roboframework.api.engine_check import EngineCheckRoutes
 from roboframework.api.fill_compare import FillCompareRoutes
 from roboframework.api.keys import KeyRoutes
 from roboframework.api.live_accounts import LiveAccountView
+from roboframework.api.transfers import TransferRoutes
 from roboframework.api.agents import AgentRoutes
 from roboframework.api.models import ModelRoutes
 from roboframework.api.settings import ApiSettings
@@ -288,6 +289,7 @@ def create_app(
     AuthRoutes(settings, now, http=accounts_http, lookup=lookup).attach(app)
     KeyRoutes(settings, now).attach(app)
     AutoTradingRoutes(settings, now).attach(app)
+    TransferRoutes(settings, now).attach(app)
     (docker_cleanup or DockerCleanupRoutes(now)).attach(app)
     workers = models or ModelRoutes(settings)
     workers.attach(app)

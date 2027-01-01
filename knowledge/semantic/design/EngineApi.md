@@ -1260,6 +1260,28 @@
    - 스위치 파일이 링크면 읽거나 쓰지 않는다. API는 스위치 모듈에서 링크를 거절하는 읽기와 쓰기를 쓴다. 읽기는 모름, 끄기는 실패로 답한다.
 5. **`account` 칸.** `/v1/accounts/{account}/…`의 200에는 `ok`, `empty`, `broken` 모두 늘 있다. 그 주소의 오류(503, 500, 409)에도 `error` 옆에 `account`를 준다. 다만 계좌를 알기 앞의 오류(401, 404 `not_found`와 `unknown_account`, 405, `internal`)에는 없을 수 있다. 앱은 **보낸 요청의 계좌를 기억해** 견주고, 답에 `account`가 있는데 다르면 버린다. 없으면 보낸 요청의 계좌의 오류로 본다.
 
+### 2.32 POST /v1/accounts/{account}/transfers
+
+입출금을 주문 기록(`transfer` 줄)에 남긴다(I126). [TransferRoutes](../../../src/roboframework/api/transfers.py#TransferRoutes)의 [attach](../../../src/roboframework/api/transfers.py#TransferRoutes.attach)가 경로를 단다. 증권사는 호출하지 않고 `OrderJournal.lock()` 아래 `record_transfer`만 부른다.
+
+- **경로**: `account`는 `paper` 또는 `live`다. 그 밖은 `404 not_found`다.
+- **요청 본문** (JSON 객체, 허용 키는 `amount`, `note`만):
+  - `amount` (필수): 0이 아닌 유한한 십진 문자열(`"1000000"` 또는 `"-500000"`). 입금은 양수, 출금은 음수다. 숫자·불리언·쉼표·공백은 거절한다(`400 invalid_request`).
+  - `note` (선택, 기본 `""`): 최대 200자 문자열, 제어 문자(`\n`, `\r`, `\x00` 등) 거절.
+- **응답 (`201`)**:
+
+```json
+{
+  "status": "ok",
+  "account": "paper",
+  "amount": "1000000",
+  "note": "입금",
+  "recorded_at": "2027-01-01T09:00:00+00:00"
+}
+```
+
+- **오류**: `400 invalid_request`, `404 not_found`, `409 wrong_account`(다른 계좌의 폴더 또는 다른 계좌의 기록), `409 journal_locked`, `500 journal_error`, `500 transfer_unwritable`, `503 not_configured`(모의 폴더 없음), `503 account_not_configured`(실전 폴더 미설정).
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
@@ -1368,6 +1390,7 @@ src/roboframework/api/
 ├── fill_compare.py # 체결 견줌 경로(2.28~2.29)
 ├── fill_compare_worker.py # 주문 기록과 일봉을 읽어 견주는 자식 프로세스(2.28)
 ├── engine_check.py # 정지가 매매에 닿는지 묻는 경로(2.30)
+├── transfers.py   # 입출금 기록 경로(2.32)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -1399,3 +1422,4 @@ src/roboframework/api/
 | [api/test_engine_check](../../../tests/unit/roboframework/api/test_engine_check.py) | [2.30 정지가 닿는지](#230-get-v1engine-check): 가짜 `check`로 `same`의 조건을 하나씩 어긋나게 함, 네 경로의 `stale_settings`(한쪽만 빔, 링크는 같음), 모름의 까닭마다, 옛 `check`와 깨진 답, 시간 넘김과 끄기가 손자까지 끝냄, 함께 기다림과 담아 두지 않음, 도는 동안 정지가 바로 답함, 넘기는 환경 변수와 인자, 다른 변수의 글이 빠짐, 토큰 없음 401 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |
 | [api/test_live_accounts](../../../tests/unit/roboframework/api/test_live_accounts.py) | [2.31 계좌 조회와 정지](#231-계좌를-고르는-경로): 모의 응답 호환, 변수 누락, 계좌 폴더 격리, 전날과 깨진 오늘 상태, 같은 정지 파일과 한쪽 실패, 모의가 이미 꺼진 날의 전체 끄기 |
+| [api/test_transfers](../../../tests/unit/roboframework/api/test_transfers.py) | [2.32 입출금 기록](#232-post-v1accountsaccounttransfers): 모의·실전 입금·출금 기록, 숫자·불리언·0·제어 문자·모르는 키 400 거부, 다른 계좌 폴더 409 거부, 잠김 409 거부, 폴더 미설정 503, 토큰 없음 401 |
