@@ -19,6 +19,7 @@ import pytest
 
 from roboframework.broker.kis import PAPER_CALLS
 from roboframework.broker.kis_live import LIVE_ACCOUNT_QUERIES, LIVE_ORDER_CALLS
+from roboframework.broker.kis_us import US_PAPER_QUERIES
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 from roboframework.marketdata import MarketDataError, UnsupportedRequestError
 from roboframework.marketdata.http import HttpRequest, HttpResponse
@@ -320,6 +321,7 @@ def test_every_post_to_kis_is_known() -> None:
         "marketdata/kis_realtime.py": 1,  # 접속키. KisSession을 거치지 않는다
         "broker/kis_orders.py": 5,  # 주문의 표 셋, 매수·매도, 취소
         "broker/kis_live.py": 1,  # 토큰을 가려내는 검사
+        "broker/kis_us.py": 1,  # 모의 토큰을 가려내는 검사
     }
 
 
@@ -333,6 +335,8 @@ def test_tables_are_queries_and_paper_calls() -> None:
     assert all(tr_id.startswith("V") for _, tr_id, _ in PAPER_CALLS)
     assert {tr_id for method, tr_id, _ in PAPER_CALLS if method == "POST"} == {"VTTC0011U", "VTTC0012U", "VTTC0013U"}
     assert not MARKET_QUERIES & PAPER_CALLS
+    assert US_PAPER_QUERIES == {("GET", "VTTS3012R", "/uapi/overseas-stock/v1/trading/inquire-balance")}
+    assert not US_PAPER_QUERIES & (MARKET_QUERIES | PAPER_CALLS | LIVE_ACCOUNT_QUERIES | LIVE_ORDER_CALLS)
 
 
 def _source_files() -> list[Path]:
@@ -344,7 +348,7 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
-    table = MARKET_QUERIES | PAPER_CALLS | LIVE_ACCOUNT_QUERIES | LIVE_ORDER_CALLS
+    table = MARKET_QUERIES | PAPER_CALLS | US_PAPER_QUERIES | LIVE_ACCOUNT_QUERIES | LIVE_ORDER_CALLS
     codes = {tr_id for _, tr_id, _ in table} | {str(channel) for channel in RealtimeChannel}
     paths = {path for _, _, path in table} | {"/oauth2/tokenP", "/oauth2/Approval"}
     # kis_flows의 _BASE처럼 '/'로 끝나는 앞부분은 표의 경로를 만드는 데 쓴다.
@@ -365,8 +369,10 @@ def test_every_kis_code_and_path_in_src_is_listed() -> None:
         if "_recoverable_paper_queries" in text:
             recoverable_paper_queries.add(name)
     assert found_codes == codes
-    assert users == {"marketdata/kis.py", "broker/kis_account.py", "broker/kis.py", "broker/kis_live.py"}
-    assert recoverable_paper_queries == {"marketdata/kis.py", "broker/kis.py"}
+    assert users == {
+        "marketdata/kis.py", "broker/kis_account.py", "broker/kis.py", "broker/kis_live.py", "broker/kis_us.py",
+    }
+    assert recoverable_paper_queries == {"marketdata/kis.py", "broker/kis.py", "broker/kis_us.py"}
     # 실전 계좌의 거래 코드와, 실전 연결의 표를 바꾸는 자리는 실전 계좌의 모듈 하나뿐이다.
     assert live_account == {"broker/kis_live.py"}
     assert widened == {"marketdata/kis.py", "broker/kis_live.py"}
@@ -415,6 +421,7 @@ def test_only_known_places_reach_kis() -> None:
     # 자리를 더하면 그것이 주문을 보낼 수 없는지 보고 이 표와 6.1.2를 함께 고친다.
     assert reach == {
         "broker/kis_live.py": {"domain": 1},  # 보내기 앞에 주소를 견주는 데만 쓴다
+        "broker/kis_us.py": {"domain": 1},  # 모의 토큰 발급 주소를 견주는 데만 쓴다
         "marketdata/kis.py": {"address": 2, "address table": 2, "domain": 4, "http": 1},
         "marketdata/kis_realtime.py": {"address": 2, "address table": 2, "domain": 1},
     }

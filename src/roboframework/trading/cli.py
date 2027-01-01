@@ -7,6 +7,7 @@ import argparse
 import getpass
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -99,6 +100,8 @@ def main(
         paths = AccountPaths.from_env(env)
         named = named_account(env)
         account = named or AccountMode.PAPER
+        if args.command == "paper-us-holdings":
+            return _refresh_us_paper_holdings(paths, account, env, now, http=http, lookup=lookup)
         if args.command == "paper-holdings":
             if account is not AccountMode.PAPER:
                 raise WrongAccountError("holdings export is only for the paper account")
@@ -201,6 +204,52 @@ def main(
         return EXIT_STOPPED
 
 
+def _refresh_us_paper_holdings(
+    paths: AccountPaths,
+    account: AccountMode,
+    environ: Mapping[str, str],
+    clock: Callable[[], datetime],
+    *,
+    http: Callable[[HttpRequest], HttpResponse] | None,
+    lookup: Callable[[str], str | None] | None,
+) -> int:
+    """미국 모의 보유만 조회하고 앱이 읽는 저장본을 바꾼다."""
+    if account is not AccountMode.PAPER:
+        raise WrongAccountError("US holdings refresh is only for the paper account")
+    if paths.folder.is_symlink() or not paths.folder.is_dir():
+        raise WrongAccountError("US holdings refresh needs an existing paper account directory")
+    if (foreign := foreign_folder(paths, account)) is not None:
+        raise WrongAccountError(foreign)
+
+    from roboframework.broker.kis_us import KisUsHoldingsSnapshot, KisUsPaperHoldings
+    from roboframework.secrets import get_secret
+    from roboframework.trading.paper_holdings import publish_us_paper_holdings
+
+    def read_snapshot() -> KisUsHoldingsSnapshot:
+        token = paths.folder / "kis_us_holdings_token.json"
+        try:
+            info = token.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("invalid US paper holdings token file")
+        return KisUsPaperHoldings.from_env(
+            token_path=token,
+            lookup=lookup if lookup is not None else lambda name: get_secret(name, environ=environ),
+            http=http,
+            clock=clock,
+        ).read_snapshot()
+
+    try:
+        snapshot = publish_us_paper_holdings(paths.folder, read_snapshot)
+    except (OSError, TypeError, ValueError) as error:
+        print(f"stopped: US paper holdings refresh failed: {type(error).__name__}", file=sys.stderr)
+        return EXIT_STOPPED
+    print(f"US paper holdings: {len(snapshot.positions)} positions, read at {snapshot.finished_at.isoformat()}")
+    return EXIT_OK
+
+
 def _refuse_live_folder(paths: AccountPaths) -> None:
     """모의 명령이 실전 계좌의 폴더를 만나면 WrongAccountError다. account.json은 실전의 폴더에만 있다.
 
@@ -245,6 +294,7 @@ def _build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the journal state without calling the broker")
     fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
     fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
+    commands.add_parser("paper-us-holdings", help="refresh the paper account's US holdings snapshot")
     holdings = commands.add_parser("paper-holdings", help="publish the paper account's held stock symbols")
     holdings.add_argument("--output", required=True, help="the configured paper_holdings.json path")
     compare = commands.add_parser("compare", help="compare the journal's fills with the backtest fill model")
