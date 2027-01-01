@@ -566,3 +566,7 @@
   - 날짜: 2027-01-01
   - 작업: M7-T4
   - 주체: evaluator → 리드
+- E3289 사용자 결정: 휴장일 밤(2027-01-01) 배포 승인으로 fd5510ab 기준 운영 trading(8aba76fce6c0)·targets(bd5ba215bc0d)·telegram(b54471ceb709)을 m3-fd5510ab 이미지로 교체하고, engine-api를 b 슬롯(fd5510ab08e0)으로 업데이트했다. realtime·collection은 미변경, 전체 5개 컨테이너 healthy. 데스크톱 .deb(PR #16·#18·#20 포함)도 Ubuntu 24.04에서 빌드·gitleaks 검증 완료(sha256 6e3590fd…).
+  - 날짜: 2027-01-01
+  - 작업: M7-T4
+  - 주체: 사용자 → 리드
