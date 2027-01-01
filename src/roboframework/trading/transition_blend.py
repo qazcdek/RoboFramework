@@ -209,6 +209,7 @@ def blend_target_documents(
     기간 밖의 날짜, 다른 계좌, 다른 기준일이면 `ValueError`를 낸다.
 
     @doc: knowledge/semantic/design/EngineLive.md#77-전환기-반반5050-비중-합산
+    @doc: knowledge/semantic/design/Deploy.md#1378-전환기-반반-합산-목표-만들기켤-때만
     """
     old_account, old_day, old_close, old_tw = _doc_weights(old_doc, "old")
     new_account, new_day, new_close, new_tw = _doc_weights(new_doc, "new")

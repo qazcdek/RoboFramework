@@ -1699,6 +1699,16 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 [보유 자료 모듈](../../../src/roboframework/trading/paper_holdings.py)은 [조회 시각과 종목 코드](../../../src/roboframework/trading/paper_holdings.py#PaperHoldings), [파일 위치 설정](../../../src/roboframework/trading/paper_holdings.py#paper_holdings_path), [저장](../../../src/roboframework/trading/paper_holdings.py#publish_paper_holdings), [읽기](../../../src/roboframework/trading/paper_holdings.py#read_paper_holdings)를 맡는다. [증권사 응답 시험](../../../tests/unit/roboframework/broker/test_kis.py#test_paper_export_requires_explicit_empty_positions)은 온전한 빈 보유 목록과 응답 누락을 가른다. [명령 시험](../../../tests/unit/roboframework/trading/test_cli.py)은 보유 코드와 조회 시각만 저장하는지, 다른 계좌·경로를 거부하는지, 잘못된 파일이나 링크를 읽지 않는지 본다.
 
+#### 13.7.8 전환기 반반 합산 목표 만들기(켤 때만)
+
+환경 변수 `ROBOFRAMEWORK_TRANSITION_CONFIG`가 비어 있으면 단일 모델 100% 기존 동작 그대로다. 사람이 명시적으로 전환기 설정 파일(`roboframework.transition-blend` 판 1)을 지정하면 [targets_transition.py](../../../src/roboframework/services/targets_transition.py)가 동작한다(`E3278`, `S85`).
+
+- **설정 파일**: `start_day`, `until_day`(최대 93일), `new_share`(0과 1 사이, 기본 `0.5`), `old`/`new`(각각 1층 `attempt`와 선택적 `allocation_trial`·`allocation_start`·`policy_pointer`), 선택적 `account_value_won`(2,000만 원 미만이면 경고만 로그·결과에 기록).
+- **기간 밖 처리**: `start_day` 전이면 단일 모델 기본 경로로 두고, **`until_day`가 지나면 자동으로 100% 전환하거나 되돌리지 않고 실패(`status: failed`)로 멈춰 사람이 결정하게 한다.**
+- **합산 실행**: 임시 폴더 둘(`.transition-old`, `.transition-new`)에 각각 `roboframework.experiments targets`를 불러 두 목표 문서를 만든 뒤 [blend_target_documents](../../../src/roboframework/trading/transition_blend.py#blend_target_documents)로 합산해 `<targets_dir>/<날짜>.json`에 원자적으로(`0600`) 쓴다. 임시 폴더는 항상 지운다.
+- **거절**: `ROBOFRAMEWORK_TARGETS_ATTEMPT=none`(현금 전용일)과 함께 켜는 것, 링크 파일, 판·날짜·계좌 불일치는 거부한다.
+- **시험**: [test_targets_transition.py](../../../tests/unit/roboframework/services/test_targets_transition.py).
+
 ### 13.8 투자 이력 올리기
 
 거래일마다 장이 끝난 뒤 매매 서비스가 그날 체결을 주문 기록에 적고 투자 이력을 회원 계정의 Supabase에 올린다(E976, E978). 두 일 모두 주문 명령의 하위 명령을 새 프로세스로 부르기만 한다([주문 구성 요소 설계 9절](EngineTrading.md#9-명령)). 올리기는 기록을 남기는 일이라 **주문, 결과 알림, 다음 날 매매를 막거나 늦추지 않는다.**

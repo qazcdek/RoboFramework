@@ -117,6 +117,7 @@ class TargetsServiceSettings:
     live: "LiveTargetsSettings | None" = None
     paper_holdings_file: Path | None = None
     apply_paper_holdings: bool = False
+    transition_config: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -146,6 +147,14 @@ class TargetsServiceSettings:
             raise ValueError(f"{TARGETS_DIR_ENV} is required; the default folder is of the {PAPER} account")
         live = LiveTargetsSettings.from_env(environ, targets_dir) if account == LIVE else None
         attempt = layer1_attempt(environ)
+        from roboframework.services.targets_transition import TRANSITION_CONFIG_ENV
+
+        raw_transition = environ.get(TRANSITION_CONFIG_ENV, "").strip()
+        transition_config = existing_path(environ, TRANSITION_CONFIG_ENV, folder=False) if raw_transition else None
+        if transition_config is not None and attempt == NO_LAYER1:
+            raise ValueError(f"{TRANSITION_CONFIG_ENV} cannot be used with {ATTEMPT_ENV}={NO_LAYER1}")
+        if transition_config is not None and apply_holdings == "on":
+            raise ValueError(f"{TRANSITION_CONFIG_ENV} cannot be used with {PAPER_HOLDINGS_APPLY_ENV}=on (v1 targets only)")
         return cls(
             data_dir=existing_path(environ, DATA_DIR_ENV, folder=True),
             journal_dir=journal_dir,
@@ -160,6 +169,7 @@ class TargetsServiceSettings:
             live=live,
             paper_holdings_file=paper_holdings_path(environ),
             apply_paper_holdings=apply_holdings == "on",
+            transition_config=transition_config,
         )
 
 
@@ -568,6 +578,10 @@ class TargetsLoop:
 
     def _make(self, day: date, deadline: datetime, opening: datetime, *, attempts: int) -> None:
         settings = self._settings
+        if settings.transition_config is not None:
+            handled = self._make_transition(day, deadline)
+            if handled:
+                return
         args = [
             "targets",
             "--date", day.isoformat(),
@@ -657,6 +671,64 @@ class TargetsLoop:
                 record["reason"] = NO_POLICY
             _LOG.error("targets of %s failed: %s", day, record["detail"])
         _write(result_path(settings.targets_dir, day), record)
+
+    def _make_transition(self, day: date, deadline: datetime) -> bool:
+        """전환기 설정이 오늘 활성(또는 만료)이면 합산 목표를 만들고 True를 돌려준다. 시작 전이면 False."""
+        from roboframework.services.targets_transition import read_transition_plan, run_transition_targets
+
+        settings = self._settings
+        assert settings.transition_config is not None
+        now = self._now()
+        name = f"{day.isoformat()}.json"
+        record: dict[str, Any] = {"day": day.isoformat(), "at": now.isoformat(), **self._named()}
+        try:
+            plan = read_transition_plan(settings.transition_config)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            record |= {"status": "failed", "detail": f"전환기 설정을 읽지 못함: {error}"}
+            _LOG.error("targets of %s failed: %s", day, record["detail"])
+            _write(result_path(settings.targets_dir, day), record)
+            return True
+        base_args = [
+            "targets",
+            "--date", day.isoformat(),
+            "--data-dir", str(settings.data_dir),
+            "--journal-dir", str(settings.journal_dir),
+            "--settings", str(settings.research_settings),
+        ]
+        if settings.account is not None:
+            base_args += ["--account", settings.account]
+        if settings.paper_holdings_file is not None:
+            base_args += ["--paper-holdings-file", str(settings.paper_holdings_file)]
+        if settings.apply_paper_holdings:
+            base_args += ["--apply-paper-holdings"]
+        if settings.full_history is not None:
+            base_args += settings.full_history.args()
+        timeout = (deadline - now).total_seconds()
+        outcome = run_transition_targets(
+            plan,
+            day=day,
+            base_args=base_args,
+            targets_dir=settings.targets_dir,
+            allocation_dir=None if settings.allocation is None else settings.allocation.allocation_dir,
+            models_dir=None if settings.allocation is None else settings.allocation.models_dir,
+            run_module=self._run_module,
+            timeout=timeout,
+            is_stopping=self._stop,
+        )
+        if outcome.status == "before_window":
+            return False
+        if outcome.status == "stopped":
+            return True
+        if outcome.status == "done":
+            record |= {"status": "done", "file": name, "transition": outcome.metadata}
+            _LOG.info("blended transition targets of %s are %s (new_share=%s)", day, name, plan.window.new_share)
+            if outcome.warning is not None:
+                _LOG.warning("targets of %s: %s", day, outcome.warning)
+        else:
+            record |= {"status": "failed", "detail": outcome.detail}
+            _LOG.error("targets of %s failed: %s", day, outcome.detail)
+        _write(result_path(settings.targets_dir, day), record)
+        return True
 
     def _named(self) -> dict[str, str]:
         # 명령이 2로 끝나면 출력이 없으므로 이 서비스가 정한 이름을 적는다. 정하지 않았으면 칸이 없다.
