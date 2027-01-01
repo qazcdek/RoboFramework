@@ -183,7 +183,7 @@ def account(
 def _market_snapshot(
     folder: Path, domestic: list[dict[str, Any]], cash: Decimal, holdings: Decimal | None
 ) -> dict[str, Any] | None:
-    from roboframework.trading.paper_holdings import read_us_paper_holdings
+    from roboframework.trading.paper_holdings import read_us_paper_holdings, read_usd_krw_rate
 
     positions = list(domestic)
     us_as_of = usd_value = None
@@ -209,16 +209,24 @@ def _market_snapshot(
             # Keep the sum exact for the bounded whole and fractional input strings.
             with localcontext(prec=132):
                 usd_value = plain(sum(values, _ZERO))
-    return {
+    try:
+        fx = read_usd_krw_rate(folder)
+    except (OSError, TypeError, ValueError, ArithmeticError):
+        fx = None
+    snapshot: dict[str, Any] = {
         "us_status": us_status,
         "us_as_of": us_as_of,
-        "usd_krw_rate": None,
+        "usd_krw_rate": None if fx is None else plain(fx.krw_per_usd),
         "balances": [
             {"currency": "KRW", "cash": plain(cash), "holdings_value": plain(holdings)},
             {"currency": "USD", "cash": None, "holdings_value": usd_value},
         ],
         "positions": positions,
     }
+    if fx is not None:
+        snapshot["usd_krw_as_of"] = fx.as_of.isoformat()
+        snapshot["usd_krw_source"] = fx.source
+    return snapshot
 
 
 def empty_account() -> dict[str, Any]:

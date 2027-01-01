@@ -24,11 +24,14 @@ from roboframework.services.telegram_folder import _write_private
 from roboframework.trading.fills import WrongAccountError
 
 if TYPE_CHECKING:
+    from roboframework.allocation.fx import FxQuote
     from roboframework.broker.kis_us import KisUsHoldingsSnapshot
 
 PAPER_HOLDINGS_DIR_ENV = "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR"
 PAPER_HOLDINGS_FILE = "paper_holdings.json"
 US_PAPER_HOLDINGS_FILE = "us_paper_holdings.json"
+USD_KRW_RATE_FILE = "usd_krw_rate.json"
+_USD_KRW_MAX_BYTES = 64 * 1024
 _US_PAPER_HOLDINGS_LOCK = ".us_paper_holdings.lock"
 _MAX_BYTES = 1024 * 1024
 _MAX_STOCKS = 10_000
@@ -314,3 +317,63 @@ def _parse(document: object) -> PaperHoldings:
             or stocks != sorted(set(stocks))):
         raise ValueError("invalid paper holdings stock list")
     return PaperHoldings(at, tuple(stocks))
+
+
+def publish_usd_krw_rate(folder: Path, quote: "FxQuote") -> Path:
+    """원·달러 환율 저장본(`usd_krw_rate.json`)을 권한 600으로 원자적으로 교체한다.
+
+    더 오래된 `as_of`는 기존 저장본을 덮지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2311-경로
+    """
+    from roboframework.allocation.fx import FxQuote
+
+    if not isinstance(quote, FxQuote):
+        raise TypeError("quote must be FxQuote")
+    path = Path(folder) / USD_KRW_RATE_FILE
+    existing = read_usd_krw_rate(folder)
+    if existing is not None and quote.as_of < existing.as_of:
+        return path
+    document = {
+        "format": "roboframework.usd-krw-rate",
+        "format_version": 1,
+        "krw_per_usd": format(quote.krw_per_usd, "f"),
+        "as_of": quote.as_of.isoformat(),
+        "source": quote.source,
+    }
+    _write_private(path, document)
+    return path
+
+
+def read_usd_krw_rate(folder: Path) -> "FxQuote | None":
+    """폴더의 `usd_krw_rate.json`을 검증해 돌려준다. 파일이 없으면 None이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2311-경로
+    """
+    from roboframework.allocation.fx import FxQuote
+
+    path = Path(folder) / USD_KRW_RATE_FILE
+    try:
+        document = _read_holdings_document(path)
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(document, dict)
+        or document.keys() != {"format", "format_version", "krw_per_usd", "as_of", "source"}
+        or document["format"] != "roboframework.usd-krw-rate"
+        or type(document["format_version"]) is not int
+        or document["format_version"] != 1
+    ):
+        raise ValueError("invalid USD/KRW rate schema")
+    raw_rate = document["krw_per_usd"]
+    raw_as_of = document["as_of"]
+    raw_source = document["source"]
+    if not isinstance(raw_rate, str) or len(raw_rate) > 64 or _US_AMOUNT.fullmatch(raw_rate) is None:
+        raise ValueError("invalid USD/KRW rate value")
+    if not isinstance(raw_as_of, str) or len(raw_as_of) > 40:
+        raise ValueError("invalid USD/KRW rate timestamp")
+    return FxQuote(
+        krw_per_usd=Decimal(raw_rate),
+        as_of=datetime.fromisoformat(raw_as_of),
+        source=raw_source,
+    )

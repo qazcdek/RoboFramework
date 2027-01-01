@@ -990,7 +990,7 @@
 ```
 
 - `us_as_of`는 거래소 세 곳의 조회가 끝난 시각이다. 앱은 미국 보유 옆에 이 시각을 쓰고, 국내 보유는 최상위 `as_of`를 쓴다. 두 값 모두 조회 시각이다. 브로커가 제공한 평가 시각은 없다.
-- USD 예수금과 `usd_krw_rate`는 `null`이다. USD 보유 평가액은 모든 종목의 평가액이 있을 때만 더한다. 미국 보유가 비어 있는 정상 조회는 USD 보유 평가액 `"0"`으로 답한다. 값 미확인과 확인된 0을 구분한다. 원화 환산은 M7-T2에서 다룬다.
+- USD 예수금은 `null`이다. `usd_krw_rate`는 모의 계좌 폴더에 `usd_krw_rate.json`이 없을 때 `null`이고, 유효한 저장본([publish_usd_krw_rate](../../../src/roboframework/trading/paper_holdings.py#publish_usd_krw_rate), [read_usd_krw_rate](../../../src/roboframework/trading/paper_holdings.py#read_usd_krw_rate))이 있으면 `usd_krw_rate`에 십진 문자열, `usd_krw_as_of`에 ISO 8601 기준 시각, `usd_krw_source`에 출처(`"fmp"` 등)를 함께 담는다. 저장본이 깨졌거나 심볼릭 링크면 국내·미국 보유 응답을 막지 않고 `usd_krw_rate: null`로 둔다. USD 보유 평가액은 모든 종목의 평가액이 있을 때만 더한다. 미국 보유가 비어 있는 정상 조회는 USD 보유 평가액 `"0"`으로 답한다. 값 미확인과 확인된 0을 구분한다.
 - 저장본을 열거나 검증하지 못하면 `us_status: "broken"`, `us_as_of: null`, USD 평가액 `null`을 주고 국내 보유를 유지한다. 저장본이 없으면 `market_snapshot`을 생략한다. 계좌 조회는 저장 뒤에 놓인 파일만 읽는다.
 - 저장본 v1은 `version: 1`, `account: "paper"`, UTC 조회 `started_at`·`finished_at`, `positions`를 담는다. 종목 행은 `symbol`, `name`, `exchange`(`NASD`·`NYSE`·`AMEX`), 양수 십진 문자열 `quantity`, 십진 문자열이거나 `null`인 `value_usd`다. 조회가 끝난 전체 목록만 한 파일로 전달한다. 파일을 1 MiB 이하로 제한하고 심볼릭 링크, 중복 키, 중복 거래소·티커, 틀린 값이나 실전 표시를 거절한다. 모의 폴더의 파일명은 고정이다.
 - 갱신은 운영자가 `python -m roboframework.trading paper-us-holdings`로 요청한다. 거래소 세 곳과 모든 페이지가 검증된 뒤 [publish_us_paper_holdings](../../../src/roboframework/trading/paper_holdings.py#publish_us_paper_holdings)가 같은 모의 폴더의 저장본을 권한 600으로 원자적으로 교체한다. 실패하면 마지막 성공본과 그 조회 시각을 보존한다. 한 폴더에서는 갱신을 하나씩 수행하며, 더 오래된 조회 완료 시각으로 새 자료를 덮지 않는다. 자동 갱신은 별도 단계다.

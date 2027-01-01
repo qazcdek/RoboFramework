@@ -849,3 +849,4 @@
 
 ### 진행 기록
 - 2027-01-01: 작업을 시작했다. `Allocation.md` 7절에 설계를 적고 `src/roboframework/allocation/fx.py`와 `tests/unit/roboframework/allocation/test_fx_allocation.py`를 추가했다. `tests/unit/roboframework/allocation` 152건이 모두 통과했다.
+- 2027-01-01: 기존 `FMP_API_KEY`가 `~/.local/share/roboframework/secrets.json`에 있고 정상 동작함을 확인했다(`list_instruments`, `get_bars`, `/stable/quote?symbol=USDKRW`, `/stable/historical-price-eod/light?symbol=USDKRW` 모두 HTTP 200). `FmpMarketDataSource.get_usd_krw_quote()`, `paper_holdings.py`의 `publish_usd_krw_rate`/`read_usd_krw_rate`(`usd_krw_rate.json`), `api/reading.py`의 `market_snapshot.usd_krw_rate`(`usd_krw_as_of`, `usd_krw_source`) 연결을 구현했다.

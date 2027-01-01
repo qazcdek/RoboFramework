@@ -392,3 +392,19 @@ def test_profile_and_history_share_the_call_interval() -> None:
     assert source.get_bars(APPLE, BarInterval.DAY, START, END)
     assert [path for path, _ in fake.calls] == [PROFILE, ADJUSTED]
     assert sleeps == [1.0]
+
+
+def test_get_usd_krw_quote_parses_decimal_rate_and_rejects_bad_rows() -> None:
+    """`/stable/quote?symbol=USDKRW`를 `FxQuote`로 읽고 잘못된 응답은 거절한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#69-fmp-미국-일봉
+    """
+    good = _FakeHttp(**{"/stable/quote": _response([{"symbol": "USDKRW", "price": 1326.8, "timestamp": 1798799420}])})
+    quote = FmpMarketDataSource(KEY, http=good).get_usd_krw_quote()
+    assert quote.krw_per_usd == Decimal("1326.8")
+    assert quote.source == "fmp"
+    assert quote.as_of.utcoffset() is not None
+
+    bad = _FakeHttp(**{"/stable/quote": _response([{"symbol": "EURUSD", "price": 1.1, "timestamp": 1798799420}])})
+    with pytest.raises(MarketDataError):
+        FmpMarketDataSource(KEY, http=bad).get_usd_krw_quote()

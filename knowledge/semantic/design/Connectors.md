@@ -1963,6 +1963,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 - 일봉 시각은 FMP의 `date`를 뉴욕 현지 자정으로 읽고, `start <= 봉의 시각 < end`에 맞는 날짜만 `from`·`to`로 요청한다. `to` 날짜는 포함한다. [FMP 요청당 5,000건 한도](https://site.financialmodelingprep.com/developer/docs)에 맞춰 달력 날짜 5,000일씩 겹침 없이 나누며 각 응답을 그 요청 구간 안에서 검사한다. 현지 자정이 범위에 하나도 없으면 HTTP를 부르지 않는다. 값은 `Decimal`로 읽고 일자 오름차순으로 돌려준다. 다른 종목, 중복 일자, 범위 밖 일자, 틀린 가격·수량이 하나라도 있으면 `MALFORMED`다. 빈 가격 목록은 빈 결과다. 이 시각은 일봉의 날짜 표시이며, 실제 종가 제공 시각과 미국 거래일·조기 마감 판정은 수집 단계에서 다룬다.
 - HTTP는 기존 [공통 전송과 호출 간격](#612-http와-호출-간격)을 쓴다. 고정 FMP HTTPS 주소에 GET과 `apikey`만 쓰고 리다이렉트는 따라가지 않는다. HTTP 402는 구독 접근 제한으로 `AUTH`와 코드 `402`를 준다. 그 밖의 HTTP 상태는 [6.3](#63-에러-종류)을 따른다. 응답 전체나 키를 오류나 로그에 넣지 않는다. 각 요청은 최대 한 번 보낸다.
 - 이 단계는 명시한 종목들의 조회 연결이다. 미국 일자별 원주가 저장에는 전종목 범위와 시점이 맞는 상장주식수 확인이 남아 있다. 일부 종목 조회를 완결된 시장 파일로 쓰지 않는다. 환전·평가액·해외 주문은 이 연결에서 계산하거나 실행하지 않는다.
+- 원·달러 기준 환율 조회는 [get_usd_krw_quote](../../../src/roboframework/marketdata/fmp.py#FmpMarketDataSource.get_usd_krw_quote)가 `/stable/quote?symbol=USDKRW`를 읽어 `FxQuote`(`source="fmp"`)로 돌려준다(M7-T2).
 
 ## 7. 테스트
 

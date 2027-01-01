@@ -187,3 +187,34 @@ def test_us_paper_refresh_rejects_an_unsafe_destination_before_broker_access(
     assert main(["paper-us-holdings"], environ=environ, lookup=lookup) == 1
     assert "stopped:" in capsys.readouterr().err
     assert not (folder / US_PAPER_HOLDINGS_FILE).exists()
+
+
+def test_usd_krw_rate_snapshot_is_shown_and_broken_rate_preserves_holdings(engine) -> None:
+    """유효한 `usd_krw_rate.json`은 `market_snapshot`에 담고, 오래된 값과 깨진 파일은 안전하게 다룬다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2311-경로
+    """
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from roboframework.allocation.fx import FxQuote
+    from roboframework.trading.paper_holdings import USD_KRW_RATE_FILE, publish_usd_krw_rate, read_usd_krw_rate
+
+    engine["adopt"]()
+    folder = engine["folder"]
+    _save(folder, [_APPLE])
+    newer = FxQuote(krw_per_usd=Decimal("1326.8"), as_of=datetime(2027, 1, 1, 10, 0, tzinfo=UTC), source="fmp")
+    older = FxQuote(krw_per_usd=Decimal("1310.5"), as_of=datetime(2026, 12, 31, 10, 0, tzinfo=UTC), source="fmp")
+    publish_usd_krw_rate(folder, newer)
+    publish_usd_krw_rate(folder, older)
+    assert read_usd_krw_rate(folder) == newer
+
+    snap = engine["client"]().get(_SCOPED).json()["market_snapshot"]
+    assert snap["usd_krw_rate"] == "1326.8"
+    assert snap["usd_krw_as_of"] == newer.as_of.isoformat()
+    assert snap["usd_krw_source"] == "fmp"
+
+    (folder / USD_KRW_RATE_FILE).write_text("{broken", encoding="utf-8")
+    broken_snap = engine["client"]().get(_SCOPED).json()["market_snapshot"]
+    assert broken_snap["us_status"] == "ok"
+    assert broken_snap["usd_krw_rate"] is None
+    assert "usd_krw_as_of" not in broken_snap

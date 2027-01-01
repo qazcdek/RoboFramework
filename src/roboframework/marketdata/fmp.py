@@ -6,9 +6,11 @@
 import json
 import re
 from collections.abc import Callable, Iterable, Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import quote, quote_plus, urlencode
+
+from roboframework.allocation.fx import FxQuote
 
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, InstrumentInfo, Market
 from roboframework.marketdata.http import (
@@ -35,6 +37,8 @@ _KEY_NAME = "FMP_API_KEY"
 _PROFILE = "profile"
 _HISTORY = "historical-price-eod/full"
 _RAW_HISTORY = "historical-price-eod/non-split-adjusted"
+_QUOTE = "quote"
+_USD_KRW_SYMBOL = "USDKRW"
 _MAX_DAYS_PER_REQUEST = 5000
 _US_EXCHANGES = frozenset({"NASDAQ", "NYSE", "AMEX", "NYSE ARCA", "NYSEARCA", "NYSE AMERICAN"})
 _PRICE_FIELDS = ("open", "high", "low", "close")
@@ -159,6 +163,27 @@ class FmpMarketDataSource(MarketDataSource):
                     raise malformed_error("FMP daily history contains an out-of-range or repeated date")
                 bars[day] = bar
         return tuple(bars[day] for day in sorted(bars))
+
+    def get_usd_krw_quote(self) -> FxQuote:
+        """FMP Stable `/stable/quote?symbol=USDKRW`에서 최신 원·달러 기준 환율을 읽는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#69-fmp-미국-일봉
+        """
+        rows = self._request(_QUOTE, symbol=_USD_KRW_SYMBOL)
+        if len(rows) != 1:
+            raise malformed_error("FMP USD/KRW quote must return exactly one row")
+        row = rows[0]
+        if row.get("symbol") != _USD_KRW_SYMBOL:
+            raise malformed_error("FMP USD/KRW quote returned an unexpected symbol")
+        try:
+            price = _number(row, "price")
+            timestamp = row["timestamp"]
+            if type(timestamp) is not int or timestamp <= 0:
+                raise ValueError("invalid timestamp")
+            as_of = datetime.fromtimestamp(timestamp, tz=UTC)
+            return FxQuote(krw_per_usd=price, as_of=as_of, source="fmp")
+        except (KeyError, ValueError, ArithmeticError, OverflowError, OSError):
+            raise malformed_error("FMP USD/KRW quote has invalid price or timestamp") from None
 
     def _request(self, endpoint: str, **params: str) -> list[dict[str, object]]:
         query = urlencode({**params, "apikey": self._api_key})
