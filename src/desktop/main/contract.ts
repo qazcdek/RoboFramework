@@ -200,6 +200,8 @@ export interface DashboardSource {
   loadLiveToday?(): Promise<LiveToday | null>;
   loadAccountReach?(notBefore?: number | null): Promise<AccountReachReport>;
   stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult>;
+  // 입출금을 그 계좌의 주문 기록에 남긴다(Desktop.md 9.2). 계좌를 고르는 엔진에만 있다.
+  recordTransfer?(account: TradingAccount, amount: string, note: string): Promise<TransferResult>;
   // 주 프로세스 안에서만 쓴다. 안전 상태를 읽기 시작할 때마다 begin()을 부르고, 돌려받은 함수에 읽은 `정지됨`을 준다.
   // 다른 읽기가 실패해 loadDashboard의 data가 null이어도 안전 상태를 듣기 위해서다(4.1).
   watchSafety?(begin: () => (halted: boolean | null) => void): void;
@@ -214,7 +216,47 @@ export const CHANNELS = {
   today: "accounts:today",
   reach: "accounts:reach",
   stop: "safety:stop",
+  transfer: "accounts:transfer",
 } as const;
+
+// 입출금 기록의 결과(EngineApi.md 2.32). recorded: 엔진이 그 계좌에 기록했다고 답함. refused: 기록하지 않은 것이 확실함.
+// unknown: 보낸 뒤 답을 받지 못했거나 엔진 안의 오류라 기록됐는지 모름.
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export interface TransferResult {
+  outcome: "recorded" | "refused" | "unknown";
+  account: TradingAccount;
+  amount: string;
+  note: string;
+  recordedAt: string | null;
+  code: string | null;
+  message: string | null;
+}
+
+// 메모의 최대 길이(EngineApi.md 2.32).
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export const MAX_TRANSFER_NOTE_LENGTH = 200;
+
+// 엔진이 맞춘 저녁 조회 차액 줄의 메모 머리(cash_check.py의 AUTO_ADJUST_PREFIX).
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export const AUTO_ADJUST_PREFIX = "[자동보정]";
+
+// 앱이 보내는 금액: 0이 아닌 15자리 이하의 정수 글. 출금은 앞에 -가 붙는다.
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export function isTransferAmount(value: unknown): value is string {
+  return typeof value === "string" && /^-?[1-9][0-9]{0,14}$/.test(value);
+}
+
+// 앱이 보내는 메모: 200자 이하, 제어 문자 없음, 앞뒤 빈칸 없음, [자동보정]으로 시작하지 않음.
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export function isTransferNote(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_TRANSFER_NOTE_LENGTH &&
+    value === value.trim() &&
+    !/\p{Cc}/u.test(value) &&
+    !value.startsWith(AUTO_ADJUST_PREFIX)
+  );
+}
 
 // 정지 까닭의 최대 길이(EngineApi.md 2.7).
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기

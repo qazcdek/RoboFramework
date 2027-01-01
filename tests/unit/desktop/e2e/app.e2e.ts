@@ -41,6 +41,7 @@ const BRIDGE = [
   "engineStatus",
   "startEngine",
   "recheckEngine",
+  "recordTransfer",
   "checkSetup",
   "loadAutoTrading",
   "setAutoTrading",

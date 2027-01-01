@@ -8,6 +8,7 @@ import AuthPanel from "./AuthPanel.vue";
 import AccountSafetyResults from "./AccountSafetyResults.vue";
 import LiveTodayPanel from "./LiveTodayPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
+import TransfersPanel from "./TransfersPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
 import AgentsPanel from "./AgentsPanel.vue";
 import {
@@ -80,6 +81,8 @@ const linkOpener = pickLinkOpener(bridge as Parameters<typeof pickLinkOpener>[0]
 const launcher = installed === null ? pickLauncher(bridge) : null;
 // 자동 투자 켜기·끄기(Desktop.md 4.10, 5.9). 계좌 자료를 새로 읽을 때마다 함께 다시 읽는다.
 const autoTrading = pickAutoTrading(bridge);
+// 입출금 기록(Desktop.md 9.2). 계좌를 고르는 엔진의 자료를 주는 쪽만 가진다.
+const recordTransfer = typeof bridge?.recordTransfer === "function" ? bridge.recordTransfer.bind(bridge) : null;
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
 const accounts = ref<AccountEntry[] | null>(null);
@@ -985,9 +988,24 @@ onUnmounted(() => {
         </table>
         <p v-else class="muted">{{ statusNote(data.orders.status, data.orders.problem) ?? "주문 없음" }}</p>
       </section>
+
+    </template>
     </template>
     </template>
 
+    <!-- 계좌 자료가 비거나 메뉴를 옮겨도 보내는 중인 요청과 결과를 유지한다. -->
+    <TransfersPanel
+      v-if="accountOpened"
+      v-show="page === 'account'"
+      :history="installedLocked || state.failure ? null : data?.history ?? null"
+      :account="scoped"
+      :record="scoped === 'live' && !liveSelectable ? null : recordTransfer"
+      :blocked="page !== 'account' || !engineConnected || engineUnavailable || installedLocked || accountsError !== null"
+      :connection-key="`${settingsEpoch}:${lastCredentialsId ?? ''}`"
+      @recorded="load(false)"
+    />
+
+    <template v-if="!installedLocked">
     <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" :shown-failure="state.failure?.message ?? null" />
     <ModelCandidatesPanel v-if="loadModelCandidates !== null && page === 'candidates'" :load="loadModelCandidates" />

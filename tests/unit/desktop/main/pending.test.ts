@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AccountsResult } from "../../../../src/desktop/main/accounts";
-import type { AutoTradingChange, KeyChangeResult, StopResult } from "../../../../src/desktop/main/contract";
+import type { AutoTradingChange, KeyChangeResult, StopResult, TransferResult } from "../../../../src/desktop/main/contract";
 import {
   CLOSE_WAIT_MS,
   autoOutcome,
@@ -17,6 +17,7 @@ import {
   pendingCloseMessage,
   stopOutcome,
   trackMoneySources,
+  transferOutcome,
   type ClosableWindow,
 } from "../../../../src/desktop/main/pending";
 
@@ -659,5 +660,25 @@ describe("보내는 중 닫기", () => {
     ]);
     expect(both.split("\n")).toHaveLength(2);
     expect(both.startsWith("긴급 정지")).toBe(true);
+  });
+});
+
+describe("입출금 기록의 닫기 알림", () => {
+  const base: TransferResult = { outcome: "recorded", account: "paper", amount: "1000", note: "", recordedAt: null, code: null, message: null };
+
+  it("기록은 조용히, 거절은 실패로, 모름은 확실하지 않은 것으로 가른다", () => {
+    expect(transferOutcome(base)).toBe("done");
+    expect(transferOutcome({ ...base, outcome: "refused" })).toBe("failed");
+    expect(transferOutcome({ ...base, outcome: "unknown" })).toBe("unsure");
+  });
+
+  it("알림 글은 입출금 목록을 확인하고 없을 때만 다시 보내라고 하며 긴급 정지 뒤에 둔다", () => {
+    const message = pendingCloseMessage([
+      { kind: "transfer", outcome: "unsure" },
+      { kind: "stop", outcome: "unsure" },
+    ]).split("\n");
+    expect(message[0]).toContain("긴급 정지");
+    expect(message[1]).toBe("입출금 기록 요청의 답을 받기 전에 앱을 닫는다. 기록됐는지 모른다. 앱을 다시 켜서 입출금 목록을 확인하고, 없을 때만 다시 보낸다.");
+    expect(pendingCloseMessage([{ kind: "transfer", outcome: "failed" }])).toBe("입출금을 기록하지 못했다. 앱을 다시 켜서 다시 보낸다.");
   });
 });
