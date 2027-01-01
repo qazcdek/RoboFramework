@@ -525,18 +525,29 @@ class OrderRunner:
         if self._dry_run:
             progress.cash = cash_found
         progress.issues = reconcile(view.known, snapshot)
-        if self._account is AccountMode.LIVE and cash_found is not None and cash_found.exceeds_live_stop:
-            progress.issues = (
-                *progress.issues,
-                ReconcileIssue(
-                    kind=IssueKind.CASH_MISMATCH,
-                    instrument=None,
-                    detail=(
-                        f"broker KRW cash {cash_found.actual}, recorded {cash_found.recorded} "
-                        f"(diff {cash_found.difference}, limit {cash_found.live_stop_allowance})"
+        if self._account is AccountMode.LIVE:
+            if cash_found is None or cash_found.problem is not None:
+                why = "cannot read journal for cash check" if cash_found is None else cash_found.problem
+                progress.issues = (
+                    *progress.issues,
+                    ReconcileIssue(
+                        kind=IssueKind.CASH_MISMATCH,
+                        instrument=None,
+                        detail=f"cannot verify live KRW cash: {why}",
                     ),
-                ),
-            )
+                )
+            elif cash_found.exceeds_live_stop:
+                progress.issues = (
+                    *progress.issues,
+                    ReconcileIssue(
+                        kind=IssueKind.CASH_MISMATCH,
+                        instrument=None,
+                        detail=(
+                            f"broker KRW cash {cash_found.actual}, recorded {cash_found.recorded} "
+                            f"(diff {cash_found.difference}, limit {cash_found.live_stop_allowance})"
+                        ),
+                    ),
+                )
         self._write(
             "reconciled",
             run=run_id,

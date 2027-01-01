@@ -1613,7 +1613,8 @@ class TradingLoop:
     def _transfer_requests(self) -> None:
         """텔레그램 `/transfer` 대기열의 입출금 요청을 주문 기록에 반영하고 결과를 알린다."""
         from roboframework.services.transfer_requests import finish_transfer_request, take_transfer_requests
-        from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account
+        from roboframework.trading.accounts import AccountPaths, foreign_folder
+        from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal, other_account, view_records
 
         try:
             items = take_transfer_requests(self._folder.folder)
@@ -1621,7 +1622,8 @@ class TradingLoop:
             _LOG.warning("cannot read transfer requests: %s", type(error).__name__)
             return
         head = "[실전매매]" if self._is_live else "[모의매매]"
-        journal = OrderJournal(self._settings.trading_dir)
+        paths = AccountPaths(self._settings.trading_dir)
+        journal = OrderJournal(paths.folder)
         for taking_path, request, problem in items:
             if problem is not None or request is None:
                 self._post(f"{head} 입출금 요청 파일을 읽지 못해 치웠습니다: {problem}")
@@ -1631,21 +1633,26 @@ class TradingLoop:
                     pass
                 continue
             try:
+                if (foreign := foreign_folder(paths, self._mode)) is not None:
+                    raise ValueError(f"다른 계좌의 폴더에는 적을 수 없습니다: {foreign}")
                 duplicate = False
                 with journal.lock():
                     records = journal.records()
                     wrong = other_account(records, self._mode)
                     if wrong is not None:
-                        raise ValueError(f"다른 계좌({wrong.value})의 기록에는 적을 수 없습니다")
+                        raise ValueError(f"다른 계좌의 기록에는 적을 수 없습니다: {wrong}")
+                    if not view_records(records).adopted:
+                        raise ValueError("계좌를 먼저 받아들인 뒤에 입출금을 기록할 수 있습니다")
                     if any(r.get("type") == "transfer" and r.get("request_id") == request.request_id for r in records):
                         duplicate = True
                     else:
                         journal.append(
                             "transfer",
-                            at=request.requested_at,
+                            at=self._now(),
                             amount=str(request.amount),
                             note=request.note,
                             request_id=request.request_id,
+                            requested_at=request.requested_at.isoformat(),
                         )
             except JournalLockedError:
                 _LOG.info("journal locked; deferring transfer request %s", request.request_id)

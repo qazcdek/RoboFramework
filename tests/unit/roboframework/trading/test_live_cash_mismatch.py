@@ -101,3 +101,21 @@ def test_live_run_allows_small_diff_and_recorded_transfer(make_world, targets, t
     assert world.run("transfer", "--amount", "1500000", "--note", "입금", now=OPEN) == 0
     assert world.run("run", "--targets", world.file, "--dry-run", now=OPEN) == 0
     assert "done (dry run)" in capsys.readouterr().out
+
+
+def test_live_run_fails_closed_when_cash_cannot_be_verified(make_world, targets, tmp_path) -> None:
+    """깨진 체결 줄 등으로 현금 대조가 불가능해도 실전 회차는 우회하지 않고 멈추고 잠근다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#42-규칙
+    """
+    world = _live_world(make_world, targets, tmp_path, broker_cash=9_000_000)
+    with (world.paths.folder / "journal.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write('{"type":"fill","at":"2026-12-24T00:00:00+00:00","order_id":"BAD","client_order_id":"x"}\n')
+    world.broker.cash = Decimal(1_000_000)
+    # 깨진 fill 줄 때문에 check_cash가 problem을 반환해도 실전은 멈춰야 한다.
+    assert world.run("run", "--targets", world.file, now=OPEN) != 0
+    last = world.last()
+    assert last["status"] == RunStatus.RECONCILE_STOPPED.value
+    assert [issue["kind"] for issue in last["issues"]] == [IssueKind.CASH_MISMATCH.value]
+    assert world.broker.placed == []
+    assert world.stop.refusal() is not None

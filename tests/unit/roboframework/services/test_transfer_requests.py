@@ -4,7 +4,7 @@
 """
 
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,13 +26,13 @@ AT = datetime(2027, 1, 1, 9, 0, tzinfo=UTC)
 ALPHA = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
 
 
-def _snapshot(cash: int, *, mode: AccountMode = AccountMode.LIVE, open_orders: list[Order] | None = None) -> AccountSnapshot:
+def _snapshot(cash: int, *, mode: AccountMode = AccountMode.LIVE, open_orders: list[Order] | None = None, taken_at: datetime = AT) -> AccountSnapshot:
     return AccountSnapshot(
         mode=mode,
         balances=[CashBalance(currency=Currency.KRW, cash=Decimal(cash), available=Decimal(cash))],
         positions=[],
         open_orders=open_orders or [],
-        taken_at=AT,
+        taken_at=taken_at,
     )
 
 
@@ -93,12 +93,13 @@ def test_evening_small_cash_diff_auto_adjusts_and_large_diff_only_warns(tmp_path
     assert len(transfers) == 1 and transfers[0]["amount"] == "-120000"
     assert AUTO_ADJUST_PREFIX in transfers[0]["note"]
 
-    # 다시 같은 잔고로 부르면 차액 0이라 중복 기록되지 않는다.
-    _, repeat = reconcile_small_cash_diff(journal, _snapshot(4_880_000), at=AT, account=AccountMode.LIVE)
+    # 다시 같은 잔고로 부르면(이후 시각) 차액 0이라 중복 기록되지 않는다.
+    later = AT + timedelta(minutes=1)
+    _, repeat = reconcile_small_cash_diff(journal, _snapshot(4_880_000, taken_at=later), at=later, account=AccountMode.LIVE)
     assert repeat is None and len([r for r in journal.records() if r["type"] == "transfer"]) == 1
 
     # 5% 초과(1,000,000원 차이) -> 자동 보정하지 않고 경고만 낸다.
-    _, warn = reconcile_small_cash_diff(journal, _snapshot(3_880_000), at=AT, account=AccountMode.LIVE)
+    _, warn = reconcile_small_cash_diff(journal, _snapshot(3_880_000, taken_at=later), at=later, account=AccountMode.LIVE)
     assert warn is not None and "현금 경고" in warn
     assert len([r for r in journal.records() if r["type"] == "transfer"]) == 1
 
@@ -131,3 +132,10 @@ def test_evening_auto_adjust_skips_open_orders_and_wrong_account(tmp_path: Path)
     )
     assert notice_wrong is None
     assert [r for r in journal.records() if r["type"] == "transfer"] == []
+    # 스냅샷 시각 이후에 들어온 입금은 오래된 잔고로 지워 버리지 않는다.
+    journal.append("transfer", at=AT, amount="200000", note="동시 입금")
+    concurrent_chk, notice_concurrent = reconcile_small_cash_diff(
+        journal, _snapshot(5_000_000), at=AT, account=AccountMode.LIVE
+    )
+    assert notice_concurrent is None and concurrent_chk.problem == "concurrent transfer after snapshot"
+    assert len([r for r in journal.records() if r["type"] == "transfer"]) == 1

@@ -31,7 +31,6 @@ PAPER_HOLDINGS_DIR_ENV = "ROBOFRAMEWORK_PAPER_HOLDINGS_DIR"
 PAPER_HOLDINGS_FILE = "paper_holdings.json"
 US_PAPER_HOLDINGS_FILE = "us_paper_holdings.json"
 USD_KRW_RATE_FILE = "usd_krw_rate.json"
-_USD_KRW_MAX_BYTES = 64 * 1024
 _US_PAPER_HOLDINGS_LOCK = ".us_paper_holdings.lock"
 _MAX_BYTES = 1024 * 1024
 _MAX_STOCKS = 10_000
@@ -331,7 +330,10 @@ def publish_usd_krw_rate(folder: Path, quote: "FxQuote") -> Path:
     if not isinstance(quote, FxQuote):
         raise TypeError("quote must be FxQuote")
     path = Path(folder) / USD_KRW_RATE_FILE
-    existing = read_usd_krw_rate(folder)
+    try:
+        existing = read_usd_krw_rate(folder)
+    except (OSError, TypeError, ValueError, ArithmeticError):
+        existing = None
     if existing is not None and quote.as_of < existing.as_of:
         return path
     document = {

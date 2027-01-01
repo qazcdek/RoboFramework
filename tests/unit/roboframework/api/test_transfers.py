@@ -103,6 +103,14 @@ def test_records_live_transfer_and_refuses_wrong_folder(tmp_path: Path) -> None:
     refused = bad_client.post("/v1/accounts/live/transfers", headers=_auth(), json={"amount": "1000"})
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "wrong_account"
 
+    # account.json이 있어도 장부가 모의 계좌면 500이 아닌 409 wrong_account로 거부한다(wrong.value 회귀 방지).
+    mixed = tmp_path / "mixed_live"
+    mixed.mkdir(mode=0o700)
+    record_account(mixed / "account.json", "b" * 64)
+    _seed_journal(mixed, AccountMode.PAPER)
+    mixed_res = _client(tmp_path, live_dir=mixed).post("/v1/accounts/live/transfers", headers=_auth(), json={"amount": "1000"})
+    assert mixed_res.status_code == 409 and mixed_res.json()["error"]["code"] == "wrong_account"
+
 
 @pytest.mark.parametrize(
     "payload",

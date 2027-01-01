@@ -132,3 +132,27 @@ def test_entry_cutoff_blocks_late_entries() -> None:
         capital=Decimal(100_000),
     )
     assert trades == ()
+
+
+def test_force_flat_bar_exits_at_open_before_checking_stop_or_take() -> None:
+    """강제 청산 봉에서는 그 봉의 고가·저가(손절·익절)를 보지 않고 시가로 청산한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#11-분봉-단타-실행-뼈대
+    """
+    bars = [
+        _bar(9, 10, 10_000, 10_000, 10_000, 10_000),
+        _bar(9, 11, 10_000, 10_000, 10_000, 10_000),
+        _bar(15, 20, 10_000, 12_000, 8_000, 10_500),  # 15:20 강제 청산 시가 10,000 우선
+    ]
+    trades = simulate_intraday_day(
+        session=KR_REGULAR_SESSION,
+        bars=bars,
+        entry_times={bars[0].start},
+        stop_loss_rate=Decimal("0.05"),
+        take_profit_rate=Decimal("0.05"),
+        cost_model=ZeroCostModel(),
+        capital=Decimal(100_000),
+    )
+    assert len(trades) == 1
+    assert trades[0].exit_reason == "eod_flat"
+    assert trades[0].exit_price == Decimal(10_000)

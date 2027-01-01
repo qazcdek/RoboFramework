@@ -151,8 +151,12 @@ def simulate_intraday_day(
                 exit_price: Decimal | None = None
                 exit_reason: str | None = None
 
+                # 강제 청산 시각 이상이면 그 봉의 고가·저가를 보지 않고 즉시 시가로 청산한다(미래 정보 차단).
+                if local_time >= session.force_flat_at:
+                    exit_price = bar.open
+                    exit_reason = "eod_flat"
                 # 같은 봉 안에서 손절·익절이 함께 닿으면 보수적으로 손절을 먼저 적용한다.
-                if stop_loss_rate is not None:
+                if exit_price is None and stop_loss_rate is not None:
                     stop_price = entry_price * (Decimal(1) - stop_loss_rate)
                     if bar.low <= stop_price:
                         exit_price = min(bar.open, stop_price)
@@ -162,8 +166,8 @@ def simulate_intraday_day(
                     if bar.high >= take_price:
                         exit_price = max(bar.open, take_price)
                         exit_reason = "take_profit"
-                if exit_price is None and (local_time >= session.force_flat_at or is_last):
-                    exit_price = bar.open if local_time >= session.force_flat_at else bar.close
+                if exit_price is None and is_last:
+                    exit_price = bar.close
                     exit_reason = "eod_flat"
                 if exit_price is None and bar.start in exits:
                     exit_price = bar.close

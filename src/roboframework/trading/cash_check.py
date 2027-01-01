@@ -147,6 +147,8 @@ def reconcile_small_cash_diff(
 
     @doc: knowledge/semantic/design/EngineTrading.md#53-현금의-견줌
     """
+    from datetime import datetime
+
     from roboframework.trading.journal import other_account
 
     actual = _won(snapshot)
@@ -158,6 +160,17 @@ def reconcile_small_cash_diff(
         records = journal.records()
         if other_account(records, account) is not None:
             return CashCheck(actual=actual, problem="journal belongs to another account"), None
+        # 스냅샷 조회 시각 이후에 적힌 입출금이 있으면 오래된 잔고로 보정해 지우지 않는다.
+        for record in records:
+            if record.get("type") == "transfer":
+                try:
+                    recorded_at = datetime.fromisoformat(record["at"])
+                    if recorded_at.utcoffset() is None:
+                        raise ValueError("naive timestamp")
+                    if recorded_at >= snapshot.taken_at:
+                        return CashCheck(actual=actual, problem="concurrent transfer after snapshot"), None
+                except (KeyError, TypeError, ValueError):
+                    return CashCheck(actual=actual, problem="invalid transfer timestamp"), None
         found = check_cash(records, snapshot)
         diff = found.difference
         if diff is None or abs(diff) <= found.allowance:

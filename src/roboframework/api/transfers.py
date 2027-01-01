@@ -89,7 +89,7 @@ class TransferRoutes:
                     records = journal.records()
                     wrong = other_account(records, mode)
                     if wrong is not None:
-                        raise _Refused(409, "wrong_account", f"journal belongs to {wrong.value}, not {mode.value}")
+                        raise _Refused(409, "wrong_account", wrong)
                     if not view_records(records).adopted:
                         raise _Refused(409, "not_adopted", "adopt the account before recording transfers")
                     if request_id is not None:
