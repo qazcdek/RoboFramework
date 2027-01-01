@@ -4,7 +4,7 @@
 version = "1.2.1"
 source = "git+https://github.com/qazcdesnu/ProjInit"
 # 쓰는 코딩 에이전트: claude(Claude Code), codex(Codex). 바꾸면 init --refresh-common을 실행한다.
-agents = ["claude", "codex"]
+agents = ["claude", "codex", "antigravity"]
 
 [paths]
 knowledge = "knowledge"

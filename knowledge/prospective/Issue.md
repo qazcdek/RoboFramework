@@ -272,3 +272,7 @@
   - 연결 작업: M3-T10
 - [x] I124 모델 관리 화면의 시도 목록을 칸마다 오름·내림차순으로 정렬하기(GitHub #17)
   - 등록일: 2027-01-01
+- [x] I125 ProjInit에 Antigravity 에이전트 추가
+  - 등록일: 2027-01-01
+  - 경량: `projinit init --refresh-common --agent claude --agent codex --agent antigravity`로 `projinit.toml`과 `.agents/hooks.json`(및 `.projinit/base/.agents/hooks.json`)을 추가했다.
+  - 완료일: 2027-01-01
