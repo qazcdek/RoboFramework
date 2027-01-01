@@ -18,7 +18,8 @@ src/roboframework/allocation/
 ├── __init__.py        # 공개 심볼을 다시 내보냄
 ├── costs.py           # 매매 방향, 비용 모델
 ├── kis_costs.py       # 한국투자증권 국내 주식의 수수료와 세금
-└── allocator.py       # 배분 결과와 배분 함수
+├── allocator.py       # 원화 단일 통화 배분 결과와 배분 함수
+└── fx.py              # 원화·달러 다중 통화 배분과 환전 계산(M7-T2)
 ```
 
 - 패키지 루트 [roboframework.allocation](../../../src/roboframework/allocation/__init__.py)가 `costs`와 `allocator`의 공개 심볼을 다시 내보내므로 `from roboframework.allocation import allocate`처럼 가져온다.
@@ -183,7 +184,7 @@ src/roboframework/allocation/
 
 ## 5. 아직 정하지 않은 것
 
-- 달러 종목과 환전: M7에서 정한다. 그때 원화가 아닌 비중의 거부를 풀고 원화가 아닌 보유를 배분에 넣으며, 예상 비용의 합을 통화별로 나눌지도 함께 정한다.
+- 달러 종목과 환전: M7-T2에서 별도 순수 모듈 [fx.py](../../../src/roboframework/allocation/fx.py)로 다중 통화 배분과 단일 방향 환전 계산을 추가했다([7. 다중 통화·환전 배분](#7-다중-통화환전-배분)). 기존 [allocate](#42-allocate)는 S10·E3280에 따라 미국 매매가 명시적으로 켜지기 전까지 원화 전용으로 그대로 유지한다. 실제 환율 출처·기준 시각 연결과 해외 주문 집행은 다음 단계다.
 - 옵션·선물: M8에서 정한다. 그때 승수를 넣어 배분한다.
 - 한국투자증권의 비용([3.5](#35-kiscostmodel)): 모의투자의 수수료, 같은 날 체결을 합쳐 끝수를 버리는지는 확인하지 못했다.
 - 레버리지와 종목·시장별 한도: 위험 관리가 정한다. 자금 배분은 원화 현금 안에서만 산다.
@@ -198,3 +199,43 @@ src/roboframework/allocation/
 | [allocation/test_costs](../../../tests/unit/roboframework/allocation/test_costs.py) | [3. 비용 모델](#3-비용-모델): 추상 클래스의 입력·결과 검사, 비용 0 구현, 비율 구현의 매수·매도 값과 비율 검사, 비율에 기본값이 없음, `on(day)`의 기본은 자기 자신 |
 | [allocation/test_kis_costs](../../../tests/unit/roboframework/allocation/test_kis_costs.py) | [3.5 KisCostModel](#35-kiscostmodel): 2019년 인하 전(2016-01-01부터)의 세율, 시장·날짜별 매도 세율(시행 기간의 경계 포함), 코스피·코스닥 합계가 기간마다 같음, 시장 표에 없는 주식은 합계로 잼, 체결일이 없으면 거부, 고정 비율(`trade_rates`), 매수에는 세금이 없음, 원 미만 버림(수수료와 거래세·농특세 따로), ETF는 세금이 없고 ETF 수수료율, 뱅키스 수수료, 날만 바꾼 모델, 종목 정보에서 시장 표 만들기, 옛날·틀린 비율 거부 |
 | [allocation/test_allocator](../../../tests/unit/roboframework/allocation/test_allocator.py) | [4. 자금 배분](#4-자금-배분): 주식 수 내림과 남는 돈의 현금화, 비용을 뗀 뒤 매매 뒤 현금이 음수가 되지 않음(가격이 크고 예산이 빠듯한 경우, 여러 매수를 같은 비율로 줄임, 건너뛴 보유가 현금을 쓴 경우, 수량에 따라 비용이 단조롭지 않은 비용 모델 포함, 매도 비용이 매도 금액과 현금을 넘으면 거부), 0.5%p 미만 차이의 건너뜀과 기준값 경계, 목표 비중 0인 보유 종목의 전량 매도, `kept`의 종목은 시가가 뛰어도 목표 비중이 0이어도 수량을 둠, 달러 종목·달러 현금·옵션 비중 거부, 원화가 아닌 종목과 옵션 보유를 그대로 둠(평가 금액·목표 주식 수·매매 수량에 넣지 않고 가격을 요구하지 않음, 원화가 아닌 음수 현금도 받음), 원화 현금이 음수면 매매하지 않고 미수 금액을 담음(입력 검사는 그대로 함), 가격 누락·0 이하 가격·음수 보유 같은 잘못된 입력, 비용 0 구현과 비율 구현으로 낸 값, 결과 값의 검사와 읽기 전용 복사, Rust 경로와 Python 경로가 무작위 입력에서 `as_tuple()`까지 같은 결과를 냄과 경로를 고르는 조건([4.4](#44-rust로-세는-경로)), 증권사·LLM 패키지를 가져오지 않음 |
+| [allocation/test_fx_allocation](../../../tests/unit/roboframework/allocation/test_fx_allocation.py) | [7. 다중 통화·환전 배분](#7-다중-통화환전-배분): `FxQuote`·`FxConversion`·`MultiCurrencyAllocation` 값 검사, 원화·달러 혼합 목표의 기준 환율 평가와 정수 주식 수, 매도 뒤 단일 방향 환전(KRW→USD, USD→KRW, 왕복 없음), 스프레드 반영과 보수적 반올림(현금이 음수가 되지 않음, 스프레드 비용이 0 이상), `allow_fx=False`·`min_fx_krw`·잉여 한도 제한과 매수 비례 축소, 통화별 비용 모델 필수 검사·통화별 비용 합산·원화 환산 총비용, KRW 또는 USD 미수금 시 전체 매매·환전 중단, 파생상품 보유 보존과 목표 거부, `kept`와 `skip_threshold` 경계, 기존 원화 전용 `allocate` 불변 |
+
+## 7. 다중 통화·환전 배분
+
+원화(`KRW`)와 달러(`USD`) 주식·ETF를 함께 배분하고 부족한 통화만 단일 방향으로 환전하는 순수 모듈이다(M7-T2). [roboframework.allocation.fx](../../../src/roboframework/allocation/fx.py)에 있으며, 기존 원화 전용 [allocate](#42-allocate)와 Rust 경로는 바꾸지 않는다(S10, E3280).
+
+### 7.1 FxQuote
+
+[FxQuote](../../../src/roboframework/allocation/fx.py#FxQuote)는 명시적으로 넘기는 원·달러 환율과 스프레드다. 기본 환율은 두지 않는다.
+
+- 필드: `krw_per_usd`(매매기준율, `Decimal`, 0보다 크고 유한), `as_of`(시간대가 있는 시각), `source`(빈칸 아닌 출처 문자열), `buy_usd_spread_rate`(KRW→USD 환전 스프레드율, 기본 0, `[0, 1)`), `sell_usd_spread_rate`(USD→KRW 환전 스프레드율, 기본 0, `[0, 1)`).
+- [effective_buy_usd_rate](../../../src/roboframework/allocation/fx.py#FxQuote.effective_buy_usd_rate)는 `krw_per_usd × (1 + buy_usd_spread_rate)`, [effective_sell_usd_rate](../../../src/roboframework/allocation/fx.py#FxQuote.effective_sell_usd_rate)는 `krw_per_usd × (1 - sell_usd_spread_rate)`다.
+
+### 7.2 FxDirection과 FxConversion
+
+- [FxDirection](../../../src/roboframework/allocation/fx.py#FxDirection)은 `KRW_TO_USD`(`"krw_to_usd"`)와 `USD_TO_KRW`(`"usd_to_krw"`)다.
+- [FxConversion](../../../src/roboframework/allocation/fx.py#FxConversion)은 환전 한 건이다: `direction`, `from_amount`(차감 금액, > 0), `to_amount`(입금 금액, > 0), `mid_rate`(> 0), `effective_rate`(> 0), `spread_cost_krw`(기준율 대비 스프레드 비용, >= 0). KRW→USD면 `effective_rate >= mid_rate`, USD→KRW면 `effective_rate <= mid_rate`를 검사한다.
+
+### 7.3 MultiCurrencyAllocation
+
+[MultiCurrencyAllocation](../../../src/roboframework/allocation/fx.py#MultiCurrencyAllocation)은 다중 통화 배분 결과다. 매핑 필드는 읽기 전용 복사본(`MappingProxyType`)이다.
+
+- `target_shares`, `trades`: 원화·달러 배분 대상 종목의 매매 뒤 보유 수량과 매매 수량.
+- `fx_conversions`: 0건 또는 1건의 [FxConversion](#72-fxdirection과-fxconversion) 튜플(왕복 환전 없음).
+- `costs`: 통화별 매매 비용(`KRW`, `USD` 포함, 0 이상).
+- `total_cost_krw`: `costs[KRW] + costs[USD] × mid_rate + 환전 스프레드 비용 합`.
+- `cash`: 매매·환전 뒤 현금(`KRW`, `USD` 포함).
+- `total_value_krw`: 매매 전 기준율 환산 총평가액(원화).
+- `unpaid`: 음수 현금 통화의 미수 금액. 하나라도 있으면 매매·환전을 모두 하지 않고 비용은 0이다.
+
+### 7.4 allocate_multi_currency
+
+[allocate_multi_currency](../../../src/roboframework/allocation/fx.py#allocate_multi_currency)`(*, target, holdings, cash, prices, fx, cost_models, skip_threshold=Decimal("0.005"), kept=frozenset(), allow_fx=True, min_fx_krw=Decimal(0)) -> MultiCurrencyAllocation`
+
+1. 입력과 타입을 검사한다. 배분 대상은 `KRW`·`USD` 주식·ETF이고, 옵션·선물은 보유 시 그대로 두며 목표 비중이 0보다 크면 거부한다. 활성 종목이 있는 통화는 `cost_models`에 비용 모델이 반드시 있어야 한다.
+2. `KRW` 또는 `USD` 현금이 음수(미수금)이면 매매·환전을 모두 중단하고 `unpaid`에 담는다.
+3. 기준율(`fx.krw_per_usd`)로 전체 평가액 `V`(원화)를 계산하고, 종목마다 `kept`·전량 매도·`skip_threshold`·내림 규칙을 원화 환산 금액 기준으로 적용해 목표 수량을 정한다.
+4. 통화별 매도를 먼저 계산해 매도 비용을 뺀 뒤 사용 가능한 현금 `available[c]`를 구한다. 매도만으로 현금이 음수가 되면 `ValueError`다.
+5. `allow_fx=True`이고 한 통화가 부족하면서 다른 통화가 남으면 단일 방향으로 환전한다. 수취액은 통화 단위(KRW `1`, USD `0.01`)로 내림하고 차감액은 잉여 한도 안에서 보수적으로 절상해, 환전 뒤 현금이 음수가 되거나 허위 현금이 생기지 않게 한다. 환전 원화 규모가 `min_fx_krw`보다 작으면 건너뛴다.
+6. 통화별 매수는 환전 뒤 `available[c]` 안에서 기존 `_buy` 로직(예산 초과 시 비례 축소와 이분 탐색)으로 계산한다.
