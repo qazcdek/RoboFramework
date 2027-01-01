@@ -880,11 +880,17 @@ def test_steps_on_covers_every_round_b_only_row_and_validates_faults(
         for name, step in practice_steps_on.STEPS_ON.items()
         for item in step.faults(days[: step.days]).get("kis", ())
     ]
+    from roboframework.broker.kis_live import LIVE_ORDER_CALLS
+
+    order_codes = {
+        ("buy" if tr_id.endswith("0012U") else "sell" if tr_id.endswith("0011U") else "cancel"): tr_id
+        for _, tr_id, _ in LIVE_ORDER_CALLS
+    }
     fake_kis.FakeKis({
         "app_key": "PRACTICE-app-key",
         "app_secret": "PRACTICE-app-secret",
         "account_number": "00000001",
-        "order_codes": {"buy": "TTTC0012U", "sell": "TTTC0011U", "cancel": "TTTC0013U"},
+        "order_codes": order_codes,
         "cash": 3_000_000,
         "prices": {practice_seed.stock(1).symbol: 10_000},
         "faults": kis_faults,
