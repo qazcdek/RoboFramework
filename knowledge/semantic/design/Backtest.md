@@ -1299,7 +1299,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 
 - 믿을 수 없는 코드의 격리: 잠긴 구간의 파일을 주지 않는 일은 격리 실행 구성 요소가 맡는다.
 - 지표와 작은 종목군 검사의 합격선: M6에서 정한다.
-- 분봉 단위 실행, 호가 차이와 체결 한도, 배당, 상장폐지 손실.
+- 분봉 단위 실행: [11. 분봉 단타 실행 뼈대](#11-분봉-단타-실행-뼈대)에 정규장 필터·미래 정보 차단·장 마감 강제 청산 뼈대를 두었다(M7-T3). 호가 차이와 체결 한도, 배당, 상장폐지 손실은 남아 있다.
 
 ## 10. 테스트
 
@@ -1346,3 +1346,17 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 2020-01-02 앞의 날이 경계를 옮기지 않음, 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_gate_measure](../../../tests/unit/roboframework/backtest/test_gate_measure.py) | [6.17 관문의 값을 재는 실행](#617-관문의-값을-재는-실행): 씨앗마다의 수익과 지수·초과수익, 시장 몫을 뺀 수익, 겹치는 정답에서 닮은 예측의 배율, 정리매매 안의 매수, 긴 정지 뒤 폐지의 정답 바꾸기, [7.4](#74-관문의-값으로-판정하기)의 날마다의 수익 파일(한 번만 씀, 없음, 깨짐) |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |
+| [backtest/test_intraday](../../../tests/unit/roboframework/backtest/test_intraday.py) | [11. 분봉 단타 실행 뼈대](#11-분봉-단타-실행-뼈대): 정규장·애프터마켓 필터, 진입 마감 시각 제한, 다음 봉 시가 진입(미래 정보 차단), 같은 봉 손절 우선 판정, 장 마감 강제 청산(`eod_flat`), 비용 모델 차감, 입력 검증 |
+
+## 11. 분봉 단타 실행 뼈대
+
+M7-T3의 첫 단계로 [roboframework.backtest.intraday](../../../src/roboframework/backtest/intraday.py)에 순수 분봉 단타 하루 시뮬레이터를 둔다. 저장된 1분봉에는 애프터마켓 봉(16:00~19:59)이 섞여 있으므로([데이터 설계 5절](Data.md#5-1분봉-수집기)), 반드시 정규장 시간대로 걸러 쓴다.
+
+- [IntradaySession](../../../src/roboframework/backtest/intraday.py#IntradaySession): `market`, `regular_open`, `regular_close`, `entry_cutoff`(신규 진입 마감), `force_flat_at`(당일 강제 청산). 기본값 [KR_REGULAR_SESSION](../../../src/roboframework/backtest/intraday.py#KR_REGULAR_SESSION)(09:00~15:30, 진입 마감 15:00, 청산 15:20), [US_REGULAR_SESSION](../../../src/roboframework/backtest/intraday.py#US_REGULAR_SESSION)(09:30~16:00, 진입 마감 15:30, 청산 15:50).
+- [IntradayTrade](../../../src/roboframework/backtest/intraday.py#IntradayTrade): 진입·청산 시각/가격, 수량, `gross_pnl`, `cost`, `net_pnl`, `exit_reason`(`"stop_loss"`, `"take_profit"`, `"eod_flat"`, `"signal"`).
+- [simulate_intraday_day](../../../src/roboframework/backtest/intraday.py#simulate_intraday_day):
+  1. 정규장 봉만 시간순으로 정렬·필터한다(`is_regular_bar`).
+  2. 봉 `t` 마감에서 진입 신호가 나면 봉 `t+1` **시가**로만 진입해 미래 정보 누수를 막는다.
+  3. 같은 1분봉 안에서 손절가와 익절가가 모두 닿으면 보수적으로 **손절을 먼저** 적용한다.
+  4. `force_flat_at` 시각 이상이거나 마지막 정규장 봉에 이르면 전량 청산(`eod_flat`)해 오버나이트 위험이 남지 않게 한다.
+  5. 모든 금액 계산은 `Decimal`이며 매수·매도 비용은 [CostModel](Allocation.md#32-costmodel)을 그대로 쓴다.

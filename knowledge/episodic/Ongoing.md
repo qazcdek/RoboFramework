@@ -850,3 +850,16 @@
 ### 진행 기록
 - 2027-01-01: 작업을 시작했다. `Allocation.md` 7절에 설계를 적고 `src/roboframework/allocation/fx.py`와 `tests/unit/roboframework/allocation/test_fx_allocation.py`를 추가했다. `tests/unit/roboframework/allocation` 152건이 모두 통과했다.
 - 2027-01-01: 기존 `FMP_API_KEY`가 `~/.local/share/roboframework/secrets.json`에 있고 정상 동작함을 확인했다(`list_instruments`, `get_bars`, `/stable/quote?symbol=USDKRW`, `/stable/historical-price-eod/light?symbol=USDKRW` 모두 HTTP 200). `FmpMarketDataSource.get_usd_krw_quote()`, `paper_holdings.py`의 `publish_usd_krw_rate`/`read_usd_krw_rate`(`usd_krw_rate.json`), `api/reading.py`의 `market_snapshot.usd_krw_rate`(`usd_krw_as_of`, `usd_krw_source`) 연결을 구현했다.
+
+## M7-T3 분봉으로 하는 단타
+
+- 시작일: 2027-01-01
+- 근거 문서: [백테스트 설계 11절](../semantic/design/Backtest.md#11-분봉-단타-실행-뼈대)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 정규장 필터(애프터마켓 제외), 다음 봉 시가 진입, 같은 봉 손절 우선, 당일 강제 청산(`eod_flat`), `CostModel` 반영을 갖춘 순수 분봉 단타 실행 뼈대를 만든다.
+
+### 진행 기록
+- 2027-01-01: `Backtest.md` 11절에 설계를 적고 `src/roboframework/backtest/intraday.py`와 `tests/unit/roboframework/backtest/test_intraday.py`를 추가했다.
