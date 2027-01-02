@@ -5,6 +5,7 @@
 import type { AccountAutoOutcome, AccountOutcomes, AccountReachReport, AccountsResult, AccountStopOutcome, LiveToday, TradingAccount } from "./accounts.js";
 import type { AgentScoreboard } from "./agentScoreboard.js";
 import type { ModelCandidates } from "./modelCandidates.js";
+import type { CurrentPortfolio, PortfolioAttempt, PortfolioList } from "./portfolioModels.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export type DataStatus = "ok" | "empty" | "broken";
@@ -542,6 +543,7 @@ export interface CurrentModels {
   }) | null;
   configured_allocation?: Num;
   allocation_mismatch?: boolean | null;
+  portfolio?: CurrentPortfolio | null;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
@@ -556,6 +558,8 @@ export interface ModelSource extends Partial<ModelCandidatesSource> {
   loadCurrentModels(): Promise<ModelResult<CurrentModels>>;
   listAttempts(kind: ModelKind): Promise<ModelResult<AttemptList>>;
   showAttempt(kind: ModelKind, number: number): Promise<ModelResult<AttemptDetail>>;
+  listPortfolios?(): Promise<ModelResult<PortfolioList>>;
+  showPortfolio?(id: string): Promise<ModelResult<PortfolioAttempt>>;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#481-모델-후보-읽기

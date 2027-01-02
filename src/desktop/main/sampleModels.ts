@@ -11,6 +11,7 @@ import type {
   ModelSource,
   ReturnFigure,
 } from "./contract.js";
+import type { PortfolioAttempt } from "./portfolioModels.js";
 
 const VALIDATION_START = "2023-01-02";
 const VALIDATION_END = "2025-05-22";
@@ -316,7 +317,34 @@ function detail(item: AttemptItem, list: AttemptItem[]): AttemptDetail {
   };
 }
 
+const LOW_VOL = { strategy: "low_volatility", parameters: { slots: "20" }, settings: { rebalance: "band", speed: "1" } };
+
+const PORTFOLIOS: PortfolioAttempt[] = [
+  {
+    number: null, id: "1".repeat(64), name: "low_vol", status: "passed", qualification: "provisional",
+    model: { ...LOW_VOL, rules_version: 2, provisional: "1층 미합격" }, is_current: true,
+    gates: { confirmation: true, stress: true, failed_conditions: [] },
+    links: { prediction_experiment_id: "a".repeat(64), allocation_trials: [3], in_use: true },
+    choice: { strategy: LOW_VOL.strategy, parameters: LOW_VOL.parameters },
+    resolved: LOW_VOL, existing_names: ["market"], chosen_on: "2026-12-20", criteria_version: 2, weight: "0.5",
+  },
+  {
+    number: null, id: "2".repeat(64), name: "market", status: "initial", qualification: "initial", is_current: true,
+    model: { strategy: "market_wide", rules_version: 2 },
+    resolved: { strategy: "market_wide", parameters: {}, settings: {} },
+    links: { allocation_trials: [1, 3], in_use: true },
+  },
+  { number: null, id: "3".repeat(64), status: "broken", error: "JSONDecodeError" },
+];
+
 const CURRENT: CurrentModels = {
+  portfolio: {
+    number: null, source: "allocation_trial", allocation_trial: 3, rules_version: 2, count: 2,
+    strategies: [
+      { id: PORTFOLIOS[0].id, name: "low_vol", strategy: "low_volatility", qualification: "provisional", weight: "0.5" },
+      { id: PORTFOLIOS[1].id, name: "market", strategy: "market_wide", qualification: "initial", weight: "0.5" },
+    ],
+  },
   targets_day: "2026-12-28",
   close_day: "2026-12-24",
   created_at: "2026-12-27T22:31:04+00:00",
@@ -370,6 +398,18 @@ export function sampleModels(): ModelSource {
         return { data: null, failure: { code: "attempt_not_found", message: `no ${kind} attempt ${number}` } };
       }
       return { data: detail(item, list), failure: null };
+    },
+    async listPortfolios() {
+      return {
+        data: { kind: "portfolio", attempt_count: PORTFOLIOS.length, broken_count: 1, unreadable: [], attempts: structuredClone(PORTFOLIOS) },
+        failure: null,
+      };
+    },
+    async showPortfolio(id) {
+      const item = PORTFOLIOS.find((entry) => entry.id === id);
+      return item
+        ? { data: structuredClone(item), failure: null }
+        : { data: null, failure: { code: "attempt_not_found", message: "no portfolio with that id" } };
     },
   };
 }

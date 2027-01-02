@@ -10,6 +10,7 @@ import { isTradingAccount, type AccountEntry, type AccountOutcomes, type Account
 import { parseAgentScoreboard } from "./agentScoreboard.js";
 import { SUPPORTED_API_VERSION, type EngineFolders, type InstalledConnection, type InstalledHealth, type InstalledSettings } from "./installedTypes.js";
 import { parseModelCandidates } from "./modelCandidates.js";
+import { isPortfolioId, type PortfolioAttempt, type PortfolioList } from "./portfolioModels.js";
 import type {
   AgentCardItem,
   AgentCardList,
@@ -835,6 +836,19 @@ export function createEngineSource(
 
     showAttempt(kind: ModelKind, number: number): Promise<ModelResult<AttemptDetail>> {
       return modelCall<AttemptDetail>(`/v1/models/attempts/${encodeURIComponent(kind)}/${number}`);
+    },
+
+    listPortfolios(): Promise<ModelResult<PortfolioList>> {
+      return modelCall("/v1/models/attempts?kind=portfolio", (body) =>
+        isRecord(body) && body.kind === "portfolio" && Array.isArray(body.attempts) ? body as unknown as PortfolioList : null);
+    },
+
+    showPortfolio(id: string): Promise<ModelResult<PortfolioAttempt>> {
+      if (!isPortfolioId(id)) {
+        return Promise.resolve({ data: null, failure: { code: "bad_request", message: "2층 전략 ID 형식이 틀렸다." } });
+      }
+      return modelCall(`/v1/models/attempts/portfolio/${id}`, (body) =>
+        isRecord(body) && body.id === id && typeof body.status === "string" ? body as unknown as PortfolioAttempt : null);
     },
 
     async loadKeys(): Promise<KeysResult> {

@@ -5,6 +5,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AttemptItem, ModelSource } from "../../../../src/desktop/main/contract";
+import type { PortfolioAttempt } from "../../../../src/desktop/main/portfolioModels";
+import { createEngineSource } from "../../../../src/desktop/main/engine";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 import App from "../../../../src/desktop/renderer/App.vue";
 import ModelsPanel from "../../../../src/desktop/renderer/ModelsPanel.vue";
@@ -112,11 +114,124 @@ describe("ModelsPanel", () => {
   it("모델을 바꾸는 단추는 없고 바꾸는 방법을 글로 적는다", async () => {
     const wrapper = await panel(createSampleSource());
     const buttons = wrapper.findAll("button:not([aria-label]):not(.models-sort)").map((node) => node.text());
-    expect(buttons).toEqual(["예측 시도", "운용 시도"]);
+    expect(buttons).toEqual(["1층 예측", "2층 포트폴리오", "3층 운용"]);
     // 정렬 단추는 화면의 차례만 바꾼다.
     expect(wrapper.findAll("button.models-sort").map((node) => node.text())).toEqual(["번호", "종류", "모델", "날짜", "상태", "성적", "수익률(비교 기간)", "최종 시험 구간"]);
     expect(wrapper.findAll("button[aria-label]").every((node) => node.attributes("aria-label")?.endsWith("자세히 보기"))).toBe(true);
     expect(wrapper.get("[data-test=models-how]").text()).toContain("ROBOFRAMEWORK_ALLOCATION_TRIAL");
+  });
+
+  it("현재 세 층을 함께 표시하고 2층 예시와 상세를 해시 ID로 읽는다", async () => {
+    const source = createSampleSource();
+    const detail = vi.spyOn(source, "showPortfolio");
+    const wrapper = await panel(source);
+    expect(wrapper.get("[data-test=models-current-prediction]").text()).toContain("예측 33번");
+    expect(wrapper.get("[data-test=models-current-portfolio]").text()).toContain("전략 2개 · 운용 3번 · 규칙 판 2");
+    expect(wrapper.get("[data-test=models-current-portfolio] .warn").text()).toBe("잠정");
+    expect(wrapper.get("[data-test=models-current-allocation]").text()).toContain("운용 3번");
+    await wrapper.get("[data-test=models-kind-portfolio]").trigger("click");
+    await flushPromises();
+    const rows = () => wrapper.findAll("[data-test=portfolio-row]");
+    expect(rows()).toHaveLength(3);
+    expect(rows()[1].text()).toContain("초기 전략");
+    expect(rows()[2].text()).toContain("JSONDecodeError");
+    await wrapper.get("[data-test=portfolio-sort-name]").trigger("click");
+    expect(rows()[0].text()).toContain("low_vol");
+    await wrapper.get("[data-test=portfolio-sort-name]").trigger("click");
+    expect(rows()[0].text()).toContain("market");
+    await rows()[1].get("button").trigger("click");
+    await flushPromises();
+    expect(detail).toHaveBeenLastCalledWith("1".repeat(64));
+    const text = wrapper.get("[data-test=portfolio-detail]").text();
+    for (const value of ["slots", "20", "speed", "2026-12-20", "확인 통과 · 스트레스 통과", "연결 운용 시도", "50.0%"]) {
+      expect(text).toContain(value);
+    }
+    await rows()[2].get("button").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=portfolio-detail]").text()).toContain("깨진 기록이라 읽지 못했습니다. JSONDecodeError");
+  });
+
+  it.each([false, true])("2층 빈 응답과 읽지 못한 자료를 구별한다 (%s)", async (missing) => {
+    const source = createSampleSource();
+    source.listPortfolios = async () => ({
+      data: { kind: "portfolio", attempt_count: 0, broken_count: 0, attempts: [],
+        unreadable: missing ? [{ name: "future_source", why: "future_reason", count: null }] : [] },
+      failure: null,
+    });
+    const wrapper = await panel(source);
+    await wrapper.get("[data-test=models-kind-portfolio]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=portfolio-empty]").exists()).toBe(!missing);
+    if (missing) {
+      expect(wrapper.get("[data-test=portfolio-unreadable]").text()).toContain("future_source (future_reason)");
+      expect(wrapper.get("[data-test=portfolio-panel]").text()).not.toContain("0개");
+    }
+  });
+
+  it("2층의 모르는 상태와 관문 조건을 보존하고 확인·잠근 시험 수치는 그리지 않는다", async () => {
+    const id = "d".repeat(64);
+    const row: PortfolioAttempt = {
+      id, number: null, status: "passed", name: "future", qualification: "under_observation", rules_changed: true,
+      gates: { confirmation: false, stress: null, failed_conditions: ["new_risk_gate"] },
+      links: { allocation_trials: [9], in_use: false }, choice: { strategy: "custom", settings: { speed: "1" } },
+    };
+    const sample = createSampleSource();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/models/current") return Response.json({
+        portfolio: { source: "exploration", count: 1, strategies: [{ name: "future", qualification: "needs_review" }] },
+      });
+      if (url.pathname === `/v1/models/attempts/portfolio/${id}`) return Response.json({
+        ...row, resolved: row.choice, criteria_version: 7,
+        validation: { result: "PRIVATE-TEST-FIGURE" },
+        gates: { ...row.gates, metrics: "PRIVATE-TEST-FIGURE" },
+        holdout: { evaluated: [{ metrics: "PRIVATE-TEST-FIGURE" }] },
+      });
+      return Response.json({ kind: url.searchParams.get("kind"), attempt_count: 1, broken_count: 0, attempts: [row] });
+    });
+    const source = { ...sample, ...createEngineSource({ ROBOFRAMEWORK_ENGINE_TOKEN_FILE: "/fake/token" }, { fetch, readFile: async () => "fake" }) };
+    const wrapper = await panel(source);
+    expect(wrapper.get("[data-test=models-current-portfolio]").text()).toContain("탐색 자리");
+    expect(wrapper.get("[data-test=models-current-portfolio] .warn").text()).toBe("재검토 필요");
+    await wrapper.get("[data-test=models-kind-portfolio]").trigger("click");
+    await flushPromises();
+    const tableRow = wrapper.get("[data-test=portfolio-row]");
+    expect(tableRow.get(".warn").text()).toContain("under_observation · 규칙 바뀜");
+    expect(tableRow.text()).toContain("확인 실패 · 스트레스 모름 · 실패 조건 new_risk_gate");
+    await tableRow.get("button").trigger("click");
+    await flushPromises();
+    const detail = wrapper.get("[data-test=portfolio-detail]").text();
+    expect(detail).toContain("심사 기준 판7");
+    expect(detail).not.toContain("PRIVATE-TEST-FIGURE");
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toContain(`/v1/models/attempts/portfolio/${id}`);
+    expect(fetch.mock.calls.every(([, init]) => init?.method === undefined || init.method === "GET")).toBe(true);
+  });
+
+  it("옛 엔진의 2층 404가 1·3층을 가리지 않는다", async () => {
+    const source = createSampleSource();
+    const base = (await source.loadCurrentModels()).data!;
+    const { portfolio: _portfolio, ...legacy } = base;
+    source.loadCurrentModels = vi.fn(async () => ({ data: legacy, failure: null }));
+    source.listPortfolios = vi.fn(async () => ({ data: null, failure: { code: "http_404", message: "not found" } }));
+    const wrapper = await panel(source);
+    expect(wrapper.get("[data-test=models-current-portfolio]").text()).toContain("자료를 제공하지 않는 엔진");
+    expect(wrapper.get("[data-test=models-current-allocation]").text()).toContain("운용 3번");
+    await wrapper.get("[data-test=models-kind-portfolio]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=portfolio-unsupported]").exists()).toBe(true);
+    await wrapper.get("[data-test=models-kind-allocation]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=models-row-3]").exists()).toBe(true);
+  });
+
+  it.each([
+    ["the first layer is set to none: the targets hold only cash", "현금 전용"],
+    ["the targets folder is not known", "현재 2층 구성 모름"],
+  ])("명시적인 null에서 현금 전용과 모름을 구별한다", async (reason, expected) => {
+    const source = createSampleSource();
+    source.loadCurrentModels = async () => ({ data: { portfolio: null, prediction: null, reason }, failure: null });
+    const wrapper = await panel(source);
+    expect(wrapper.get("[data-test=models-current-portfolio]").text()).toContain(expected);
   });
 
   it("설정과 목표 파일이 다르면 눈에 띄게 알린다", async () => {

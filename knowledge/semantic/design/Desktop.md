@@ -45,7 +45,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 화면(renderer) | 창 안의 웹 페이지. Node.js API를 쓰지 못한다 | Vue로 그리는 사용자 화면. 값의 셈과 글 만들기 |
 
 - **토큰은 주 프로세스만 안다.** 주 프로세스가 엔진의 토큰 파일을 읽어 요청 헤더에 넣고, 화면에는 응답의 자료만 넘긴다. 화면이 받는 값(4.2의 `DashboardResult`, `StopResult`)에는 토큰도 토큰 파일 경로도 없다. 화면은 엔진 주소를 모르고 HTTP를 직접 부르지 않는다(콘텐츠 보안 정책도 막는다).
-- 화면과 주 프로세스는 IPC 채널로만 말한다: `dashboard:load`(인자 없음)와 `safety:stop`(정지 까닭 글 하나), 회원 계정의 `auth:session`, `auth:sign-in`·`auth:sign-up`(이메일과 비밀번호), `auth:sign-out`, 키 관리의 `keys:list`, `keys:set`(이름과 값), `keys:delete`(이름), 모델 관리의 `models:current`, `models:list`(종류), `models:show`(종류와 번호), 시작 화면의 `engine:status`, `engine:start`, `engine:recheck`, `setup:check`(넷 다 인자 없음). 채널 이름은 [contract.ts](../../../src/desktop/main/contract.ts)의 `CHANNELS`, `AUTH_CHANNELS`, `KEY_CHANNELS`, `MODEL_CHANNELS`, `LAUNCH_CHANNELS`에 있다.
+- 화면과 주 프로세스는 IPC 채널로만 말한다: `dashboard:load`(인자 없음)와 `safety:stop`(정지 까닭 글 하나), 회원 계정의 `auth:session`, `auth:sign-in`·`auth:sign-up`(이메일과 비밀번호), `auth:sign-out`, 키 관리의 `keys:list`, `keys:set`(이름과 값), `keys:delete`(이름), 모델 관리의 `models:current`, `models:list`(종류), `models:show`(종류와 번호 또는 ID), 시작 화면의 `engine:status`, `engine:start`, `engine:recheck`, `setup:check`(넷 다 인자 없음). 채널 이름은 [contract.ts](../../../src/desktop/main/contract.ts)의 `CHANNELS`, `AUTH_CHANNELS`, `KEY_CHANNELS`, `MODEL_CHANNELS`, `LAUNCH_CHANNELS`에 있다.
 - **비밀번호는 입력 칸과 그 요청에만 있다.** 화면은 보내기 전에 입력 칸을 비우고, 주 프로세스는 받은 비밀번호를 엔진 요청의 본문에 넣기만 한다. 로그, 오류 글, 결과, 화면 상태, 브라우저 저장소(`localStorage` 등)에 넣지 않는다(S79). 엔진이 돌려주는 이메일은 가린 것(`a***@example.com`)이다. **키 값도 같은 규칙이다.** 넣기·바꾸기의 입력 칸과 그 요청에만 있고, 엔진의 어떤 응답에도 값이 없다(일부, 가린 모양, 길이도 없다).
 
 - 화면은 격리한다. 창의 `webPreferences`는 `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`다. 화면 코드가 Node.js와 파일 시스템에 직접 닿지 못하게 하기 위해서다.
@@ -158,9 +158,10 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - [ModelSource](../../../src/desktop/main/contract.ts#ModelSource): `loadCurrentModels()`, `listAttempts(kind)`, `showAttempt(kind, number)`와 4.8.1의 후보 읽기. `kind`는 [ModelKind](../../../src/desktop/main/contract.ts#ModelKind)(`prediction`, `allocation`). 모두 [ModelResult](../../../src/desktop/main/contract.ts#ModelResult)`{data, failure}`를 돌려준다. `failure`는 `{code, message}`이고 `code`는 엔진의 `code`([EngineApi.md 2.18](EngineApi.md#218-모델-관리-오류)의 `bad_request`, `attempt_not_found`, `models_unreadable`, `models_failed`, `not_configured`, `models_timeout`)이거나 연결 실패의 `LoadFailureKind`, 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`다.
 - 자료의 타입: [CurrentModels](../../../src/desktop/main/contract.ts#CurrentModels), [AttemptList](../../../src/desktop/main/contract.ts#AttemptList), [AttemptItem](../../../src/desktop/main/contract.ts#AttemptItem), [AttemptDetail](../../../src/desktop/main/contract.ts#AttemptDetail), [HoldoutInfo](../../../src/desktop/main/contract.ts#HoldoutInfo), [ReturnFigure](../../../src/desktop/main/contract.ts#ReturnFigure)(수익률 모양 `{value, start, end, after_costs, benchmark}`, 운용 시도의 `net_return`은 `{mean, error, deflated, unit: "return", per: "day", start, end, after_costs, benchmark: {name: "risk_free", already_subtracted: true}}`), [UtilityFigure](../../../src/desktop/main/contract.ts#UtilityFigure)(운용 시도의 `reward`, 효용 `{mean, error, deflated, unit: "utility", per: "day", start, end}`), [Num](../../../src/desktop/main/contract.ts#Num)(숫자는 수나 글), [EarlyData](../../../src/desktop/main/contract.ts#EarlyData)(시도 항목의 `early_data`, 아래). 5.7의 모든 칸을 정하지 않고 화면이 쓰는 칸만 이름 짓는다.
+- 2층은 `listPortfolios()`와 `showPortfolio(id)`로 읽는다. 기존 목록·상세 IPC 채널에서 `portfolio`로 나누고 상세 ID는 [isPortfolioId](../../../src/desktop/main/portfolioModels.ts#isPortfolioId)로 검사한다. 1·3층의 양의 정수 번호는 그대로다. 2층 단계 1의 `number`는 `null`이고 상세는 64자리 소문자 16진수 `id`로 부른다. [PortfolioList](../../../src/desktop/main/portfolioModels.ts#PortfolioList), [PortfolioAttempt](../../../src/desktop/main/portfolioModels.ts#PortfolioAttempt), [CurrentPortfolio](../../../src/desktop/main/portfolioModels.ts#CurrentPortfolio)는 2층의 읽기 자료다.
 - 2020년 앞의 자료를 쓴 표시 `early_data`(I65): 시도 항목(목록과 자세히의 항목, 지금 쓰는 모델의 `prediction.attempt`와 `allocation.attempt`는 모두 같은 항목이다)마다 있고, 값은 `null`이거나 객체 `{"start": "2016-01-04", "backfill_first_day": "2016-01-04", "survivors_only": true, "accepted_survivors_only": true, "delisted_count": 0}`이다. 날짜 둘은 ISO 날짜 글자(`YYYY-MM-DD`), `survivors_only`와 `accepted_survivors_only`는 참·거짓, `delisted_count`는 0 이상의 정수다. 옛 엔진은 키를 주지 않으므로 없으면 `null`로 본다. 화면의 글은 5.7의 "옛 자료 경고"다.
 - 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): `GET /v1/models/current`, `GET /v1/models/attempts?kind=<종류>`, `GET /v1/models/attempts/<종류>/<번호>`를 토큰과 함께 부른다. 기록이 많으면 오래 걸린다. 엔진은 60초가 넘으면 504 `models_timeout`으로 답하므로 앱의 제한 시간은 그보다 긴 75초(`deps.modelTimeoutMs`)다. 엔진의 답이 먼저 오게 하기 위해서다. 엔진은 이 읽기를 따로 돌려 계좌와 긴급 정지를 막지 않는다. 다시 보내지 않는다.
-- IPC([registerModelHandlers](../../../src/desktop/main/ipc.ts#registerModelHandlers)`(ipcMain, source, appUrl)`): 네 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 종류가 `prediction`·`allocation`이 아니거나 번호가 1 이상의 정수가 아니면 엔진을 부르지 않고 `bad_request`로 답한다. 예외는 잡아서 `bad_response`로 바꾼다.
+- IPC([registerModelHandlers](../../../src/desktop/main/ipc.ts#registerModelHandlers)`(ipcMain, source, appUrl)`): 네 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 종류가 `prediction`·`portfolio`·`allocation`이 아니거나 해당 종류의 번호·ID 형식이 틀리면 엔진을 부르지 않고 `bad_request`로 답한다. 예외는 잡아서 `bad_response`로 바꾼다.
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.models`가 있으면 네 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
 - 모델이나 매매 설정을 바꾸는 함수, 채널, 단추는 없다(엔진 API에도 없다).
 
@@ -515,6 +516,10 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 [ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue)가 그리고 [models.ts](../../../src/desktop/renderer/models.ts)가 글을 정한다. **읽기만** 한다. 좋아 보이는 숫자 하나만 보이지 않는다(S42).
 
+**1·2·3층(S88 1단계).** 모델 관리에 ‘1층 예측’, ‘2층 포트폴리오’, ‘3층 운용’ 탭을 둔다. 상단에는 현재 세 층을 함께 보인다. 2층은 전략 수, 규칙 판, 운용 시도 또는 탐색 자리, 전략별 합격 상태와 비중을 보인다. 옛 엔진에서 `portfolio` 키가 없으면 자료 미제공, 현금 전용이면 2층을 쓰지 않음, 목표 파일이 없거나 구성과 이유를 읽지 못하면 모름으로 구분한다.
+
+[PortfolioPanel.vue](../../../src/desktop/renderer/PortfolioPanel.vue)의 2층 목록은 이름, 전략, 규칙 판, 합격 상태, 관문(확인·스트레스와 실패 조건), 연결 운용 시도, 사용 중을 보여 주고 각 칸으로 정렬한다. 깨진 기록은 사유와 함께 남기고, `unreadable`이 있으면 빈 목록이어도 읽지 못한 자료가 있다고 표시한다. `rules_changed`, `provisional`, `needs_review`에는 경고를 보인다. 상태·사유·실패 조건의 모르는 이름을 보존한다. 상세는 선택·해석한 전략의 파라미터와 설정, 기존 이름, 선택 날짜, 심사 기준 판, 연결 정보, 관문과 실패 조건을 보여 준다. 확인·잠근 시험의 수치와 원본 JSON은 그리지 않는다. 계좌나 설정을 바꾸는 단추는 없다. [합격 상태 표시](../../../src/desktop/renderer/models.ts#portfolioQualification)는 현재 조합과 목록에서 함께 쓴다.
+
 **(1) 지금 매매에 쓰는 모델**(맨 위, [currentView](../../../src/desktop/renderer/models.ts#currentView), [CurrentView](../../../src/desktop/renderer/models.ts#CurrentView)). 예측 모델(`예측 <번호>번 · <모델>`)과 고른 까닭, 운용 모델(`운용 <번호>번 · <규칙>`)과 까닭, 그 목표 파일의 날. 엔진의 `why`, `reason`, `benchmark.why`는 영어라 그대로 보이지 않는다.
 
 - 고른 까닭([chosenWhy](../../../src/desktop/renderer/models.ts#chosenWhy))은 `chosen_by`와 `ranking_quarter`로 만든다: `ranking`이면 "2026Q4 분기 순위 1위", `user`면 "사용자가 고름", `policy`면 "다시 배운 정책에 맞춰 고정된 예측 모델"을 보인다.
@@ -564,7 +569,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 값이 없는 시도는 오름차순과 내림차순 모두 맨 아래에 둔다. 값이 없는 경우는 칸에 숫자나 글이 보이지 않는 경우와 같다: 깨진 기록과 실패한 시도의 성적·수익률, 깨진 기록의 모델·최종 시험 구간, 운용 시도의 수익률, 화면이 숫자를 숨긴 수익률(기간이나 견준 지수를 모름), 시각이 없거나 읽을 수 없는 날짜. 화면이 숨긴 숫자로 차례를 정하면 보이지 않는 값이 차례로 드러나기 때문이다.
 - 값이 같은 시도끼리와 값이 없는 시도끼리는 방향과 상관없이 번호가 작은 것부터 둔다([sortAttempts](../../../src/desktop/renderer/models.ts#sortAttempts)).
 - 정렬해도 고른 시도와 자세히는 그대로다. 줄을 번호로 찾기 때문이다.
-- 탭을 바꾸면 정렬 없음으로 돌아간다. 두 탭의 성적이 다른 값(조정 샤프와 하루 평균 수익률)이기 때문이다. 엔진 연결이 끊겼다 돌아와 목록을 다시 읽을 때는 정렬을 그대로 둔다.
+- 탭을 바꾸면 정렬 없음으로 돌아간다. 층마다 목록과 비교하는 값이 다르기 때문이다. 엔진 연결이 끊겼다 돌아와 목록을 다시 읽을 때는 정렬을 그대로 둔다.
 
 **숫자 쓰기.** 음수는 늘 빼기 글자 `−`를 쓴다(수익률은 [formatRate](../../../src/desktop/renderer/models.ts#formatRate), 샤프·정보 비율·상관은 [formatNumber](../../../src/desktop/renderer/models.ts#formatNumber)). 최대 낙폭은 엔진이 크기(양수)로 주든 음수로 주든 [formatDrawdown](../../../src/desktop/renderer/models.ts#formatDrawdown)이 `−14.6%`로 쓴다. 좋은 값처럼 보이지 않게 하기 위해서다. 회전율, 비중, 비용은 방향이 없어 [formatShare](../../../src/desktop/renderer/models.ts#formatShare)가 `+` 없이 쓴다.
 
