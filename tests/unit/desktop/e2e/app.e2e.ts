@@ -38,6 +38,8 @@ const BRIDGE = [
   "loadModelCandidates",
   "listAttempts",
   "showAttempt",
+  "listPortfolios",
+  "showPortfolio",
   "engineStatus",
   "startEngine",
   "recheckEngine",
@@ -624,6 +626,29 @@ describe("진짜 Electron", () => {
     await click(page, "all-auto-off");
     await click(page, "confirm-all-off");
     await until(() => page.eval<boolean>("document.querySelector('[data-test=account-off-results] [data-test=account-result-live]')?.textContent.includes('꺼짐 확인')"), 5000, "실전 끄기 결과");
+    expect(page.errors).toEqual([]);
+  });
+
+  it("좁은 창에서 키보드로 2층 예시 목록과 전략 상세를 연다", async () => {
+    const dir = tempDir();
+    const { page } = await launchApp(dir, baseEnv(dir), ["--sample"], null);
+    if (page === null) throw new Error("페이지가 없다");
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 740, deviceScaleFactor: 1, mobile: false });
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await click(page, "menu-models");
+    await until(() => page.eval<boolean>("document.querySelector('[data-test=models-current-portfolio]')?.textContent.includes('전략 2개')"), 5000, "현재 2층");
+    for (const [selector, result] of [
+      ["[data-test=models-kind-portfolio]", "[data-test=portfolio-list]"],
+      ["[data-test=portfolio-row] button", "[data-test=portfolio-detail] h4"],
+    ]) {
+      await page.eval(`document.querySelector('${selector}').focus()`);
+      expect(await page.eval<boolean>(`document.activeElement === document.querySelector('${selector}')`)).toBe(true);
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      await until(() => page.eval<boolean>(`Boolean(document.querySelector('${result}'))`), 5000, result);
+    }
+    expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+    expect(await page.eval<string>("document.querySelector('[data-test=portfolio-detail]').textContent")).toContain("심사 기준 판");
     expect(page.errors).toEqual([]);
   });
 

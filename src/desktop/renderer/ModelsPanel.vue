@@ -4,6 +4,8 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { AttemptDetail, AttemptItem, AttemptList, CurrentModels, ModelKind, ModelResult, ModelSource } from "../main/contract";
 import type { AttemptSort, AttemptSortColumn } from "./models";
+import type { CurrentPortfolio } from "../main/portfolioModels";
+import PortfolioPanel from "./PortfolioPanel.vue";
 import {
   currentView,
   earlyDataLines,
@@ -17,6 +19,8 @@ import {
   modelLabel,
   multipleTestingLine,
   nextAttemptSort,
+  portfolioQualification,
+  formatShare,
   sortAttempts,
   referenceRows,
   returnLine,
@@ -36,7 +40,7 @@ import { useEngineConnection } from "./engineConnection";
 const props = withDefaults(defineProps<{ models: ModelSource; shownFailure?: string | null }>(), { shownFailure: null });
 
 const current = ref<ModelResult<CurrentModels> | null>(null);
-const kind = ref<ModelKind>("prediction");
+const kind = ref<ModelKind | "portfolio">("prediction");
 const list = ref<ModelResult<AttemptList> | null>(null);
 const detail = ref<ModelResult<AttemptDetail> | null>(null);
 const selected = ref<number | null>(null);
@@ -58,6 +62,22 @@ let detailSeq = 0;
 const engine = useEngineConnection(disconnect, reload);
 
 const now = computed(() => (current.value?.data ? currentView(current.value.data) : null));
+const portfolio = computed(() => current.value?.data?.portfolio);
+const portfolioStrategies = computed(() => readableItems<NonNullable<CurrentPortfolio["strategies"]>[number]>(portfolio.value?.strategies));
+const portfolioSummary = computed(() => {
+  const value = portfolio.value;
+  if (value === undefined) return "2층 자료를 제공하지 않는 엔진";
+  if (value === null) {
+    const data = current.value?.data;
+    const cash = data?.prediction?.chosen_by === "none" || data?.reason === "the first layer is set to none: the targets hold only cash";
+    return cash ? "현금 전용 · 2층 사용 없음" : "현재 2층 구성 모름";
+  }
+  if (value.reason || !Number.isSafeInteger(value.count) || (value.count ?? -1) < 0) return "현재 2층 구성을 확인하지 못함";
+  const source = value.source === "exploration" ? "탐색 자리"
+    : value.source === "allocation_trial" ? (value.allocation_trial == null ? "운용 시도" : `운용 ${value.allocation_trial}번`)
+    : value.source;
+  return [`전략 ${value.count}개`, source, value.rules_version == null ? null : `규칙 판 ${value.rules_version}`].filter(Boolean).join(" · ");
+});
 const folds = computed(() => (detail.value?.data ? foldRows(detail.value.data) : []));
 // 배열이 아니거나 null인 항목은 건너뛰고 그 수를 알린다.
 const attempts = computed(() => readableItems<AttemptItem>(list.value?.data?.attempts));
@@ -85,7 +105,7 @@ async function loadCurrent(): Promise<void> {
 }
 
 async function loadList(): Promise<void> {
-  if (!engine.connected.value) return;
+  if (!engine.connected.value || kind.value === "portfolio") return;
   const seq = ++listSeq;
   list.value = null;
   let result: ModelResult<AttemptList>;
@@ -100,11 +120,10 @@ async function loadList(): Promise<void> {
   }
 }
 
-async function choose(next: ModelKind): Promise<void> {
-  if (kind.value === next) {
-    return;
-  }
+async function choose(next: ModelKind | "portfolio"): Promise<void> {
+  if (kind.value === next) return;
   kind.value = next;
+  listSeq += 1;
   sort.value = null;
   detailSeq += 1;
   selected.value = null;
@@ -113,7 +132,7 @@ async function choose(next: ModelKind): Promise<void> {
 }
 
 async function open(number: number): Promise<void> {
-  if (!engine.connected.value) return;
+  if (!engine.connected.value || kind.value === "portfolio") return;
   const seq = ++detailSeq;
   selected.value = number;
   detail.value = null;
@@ -169,19 +188,38 @@ onUnmounted(disconnect);
         <p v-if="now.note" class="warn" data-test="models-current-note">{{ now.note }}</p>
         <p v-if="now.configuredNote" class="warn small" data-test="models-configured-note">{{ now.configuredNote }}</p>
         <dl class="models-current__grid">
-          <dt>예측 모델</dt>
-          <dd data-test="models-current-prediction">
-            {{ now.prediction }}<span v-if="now.predictionWhy" class="small muted"> — {{ now.predictionWhy }}</span>
-            <span v-for="line in now.predictionEarly" :key="line" class="models-early" data-test="models-current-prediction-early">{{ line }}</span>
-          </dd>
-          <dt>운용 모델</dt>
-          <dd data-test="models-current-allocation">
-            {{ now.allocation }}<span v-if="now.allocationWhy" class="small muted"> — {{ now.allocationWhy }}</span>
-            <span v-if="now.allocationDeployment" class="models-current__deployment small muted" data-test="models-current-deployment">
-              배운 달 {{ now.allocationDeployment.month }} · 배운 자료의 끝 {{ now.allocationDeployment.trainingEnd }} · 바꾼 때 {{ now.allocationDeployment.changedAt }}
-            </span>
-            <span v-for="line in now.allocationEarly" :key="line" class="models-early" data-test="models-current-allocation-early">{{ line }}</span>
-          </dd>
+          <div>
+            <dt>1층 예측</dt>
+            <dd data-test="models-current-prediction">
+              {{ now.prediction }}<span v-if="now.predictionWhy" class="small muted"> — {{ now.predictionWhy }}</span>
+              <span v-for="line in now.predictionEarly" :key="line" class="models-early" data-test="models-current-prediction-early">{{ line }}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>2층 포트폴리오</dt>
+            <dd data-test="models-current-portfolio">
+              {{ portfolioSummary }}
+              <p v-if="portfolio?.reason" class="warn small">{{ portfolio.reason }}</p>
+              <ul v-if="portfolioStrategies.items.length" class="models-current__strategies">
+                <li v-for="(strategy, index) in portfolioStrategies.items" :key="index">
+                  {{ strategy.name ?? strategy.strategy ?? "이름 모름" }} ·
+                  <span :class="{ warn: portfolioQualification(strategy.qualification, strategy.rules_changed).warning }">{{ portfolioQualification(strategy.qualification, strategy.rules_changed).text }}</span>
+                  <template v-if="strategy.weight != null"> · {{ formatShare(strategy.weight) }}</template>
+                </li>
+              </ul>
+              <p v-if="unreadNote(portfolioStrategies.skipped)" class="warn small">{{ unreadNote(portfolioStrategies.skipped) }}</p>
+            </dd>
+          </div>
+          <div>
+            <dt>3층 운용</dt>
+            <dd data-test="models-current-allocation">
+              {{ now.allocation }}<span v-if="now.allocationWhy" class="small muted"> — {{ now.allocationWhy }}</span>
+              <span v-if="now.allocationDeployment" class="models-current__deployment small muted" data-test="models-current-deployment">
+                배운 달 {{ now.allocationDeployment.month }} · 배운 자료의 끝 {{ now.allocationDeployment.trainingEnd }} · 바꾼 때 {{ now.allocationDeployment.changedAt }}
+              </span>
+              <span v-for="line in now.allocationEarly" :key="line" class="models-early" data-test="models-current-allocation-early">{{ line }}</span>
+            </dd>
+          </div>
         </dl>
         <p v-if="now.day" class="small muted">{{ now.day }}</p>
       </template>
@@ -193,13 +231,18 @@ onUnmounted(disconnect);
 
     <div class="models-tabs" role="group" aria-label="시도 종류">
       <button type="button" class="models-tab" :aria-pressed="kind === 'prediction'" :class="{ 'models-tab--active': kind === 'prediction' }" data-test="models-kind-prediction" @click="choose('prediction')">
-        예측 시도
+        1층 예측
+      </button>
+      <button type="button" class="models-tab" :aria-pressed="kind === 'portfolio'" :class="{ 'models-tab--active': kind === 'portfolio' }" data-test="models-kind-portfolio" @click="choose('portfolio')">
+        2층 포트폴리오
       </button>
       <button type="button" class="models-tab" :aria-pressed="kind === 'allocation'" :class="{ 'models-tab--active': kind === 'allocation' }" data-test="models-kind-allocation" @click="choose('allocation')">
-        운용 시도
+        3층 운용
       </button>
     </div>
 
+    <PortfolioPanel v-if="kind === 'portfolio'" :models="models" :shown-failure="shownFailure" />
+    <template v-else>
     <p class="small models-warning" data-test="models-warning">{{ SELECTION_WARNING }}</p>
     <p v-if="list === null" class="muted">{{ engine.connected.value ? "시도 목록을 읽는 중" : "연결되면 시도 목록을 다시 읽는다." }}</p>
     <p v-else-if="list.failure" class="warn" data-test="models-list-failure">{{ repeatedFailure(modelFailure(list.failure.code), [props.shownFailure, current?.failure ? modelFailure(current.failure.code) : null]) }}</p>
@@ -302,6 +345,7 @@ onUnmounted(disconnect);
         </template>
       </template>
     </div>
+    </template>
   </section>
 </template>
 
@@ -318,10 +362,19 @@ onUnmounted(disconnect);
 }
 .models-current__grid {
   display: grid;
-  grid-template-columns: 90px 1fr;
-  gap: 4px 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   margin: 0;
 }
+.models-current__grid > div {
+  border-left: 2px solid #d5dbe5;
+  padding-left: 10px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .models-current__grid { grid-template-columns: 1fr; }
+}
+.models-current__strategies { margin: 4px 0 0; padding-left: 16px; }
 .models-current__grid dt {
   font-weight: 700;
 }
@@ -343,6 +396,7 @@ onUnmounted(disconnect);
 }
 .models-tabs {
   display: flex;
+  flex-wrap: wrap;
   border-bottom: 1px solid #d5dbe5;
   margin-bottom: 8px;
 }
