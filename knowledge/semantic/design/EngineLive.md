@@ -569,6 +569,8 @@ python -m roboframework.trading live revoke
 | --- | --- |
 | `live open` | 장부를 연다(`opened` 한 줄). 첫 허가의 조건이라 계좌 폴더는 보지 않는다 |
 | `live enter --month <달> --paper-trading-dir <폴더>` | [enter](../../../src/roboframework/trading/live_change.py#enter). 5.1의 1~3을 다시 보고 묶음을 넣는다. 모의의 계좌 폴더는 인자로 준다. 실전의 환경 변수에는 모의의 자리가 없기 때문이다 |
+| `live enter --pilot <검증 ID> --paper-trading-dir <폴더>` | [정식 후보](#78-거래일-수로-보는-모의-검증)의 5거래일 운영 검증과 현재 정식 자격을 확인해 묶음을 넣는다 |
+| `live enter --soft-pilot <검증 ID> --paper-trading-dir <폴더>` | [완화 후보](#781-완화-후보의-실전-심사-자료)의 20거래일 증거를 발행하고 같은 후보의 묶음을 넣는다 |
 | `live rollback` | [roll_back](../../../src/roboframework/trading/live_change.py#roll_back). 바로 앞의 묶음을 다시 넣는다 |
 | `live leave --reason <까닭> [--image] [--max-account-value] [--until]` | [leave](../../../src/roboframework/trading/live_change.py#leave) 뒤 `sell` 허가. 세 인자를 주지 않으면 앞 허가의 이미지와 금액, 오늘부터 30일을 쓴다. 앞 허가를 읽을 수 없으면 `--image`와 `--max-account-value`를 달라고 말한다 |
 | `live repair` | [repair](../../../src/roboframework/trading/live_change.py#repair). 쓰다 끊긴 줄을 맞추고 끝맺지 않은 바꾸기를 끝맺는다 |
@@ -591,7 +593,7 @@ python -m roboframework.trading live revoke
 
 - 끝맺지 않은 것이 없는데 가리키는 파일이 장부의 지금 것과 다르면 `repair`는 고치지 않고 1로 끝난다. 백업에서 셋을 함께 되살리거나 `live leave`를 친다. 그동안 회차는 주문하지 않는다(4.2의 3).
 
-**`enter`가 보는 것.** [check_entry](../../../src/roboframework/trading/bundle_month.py#check_entry)가 모의의 기록으로 답하고([EntryCheck](../../../src/roboframework/trading/bundle_month.py#EntryCheck)), 하나라도 아니거나 모르면 까닭을 모두 말하고 거절한다.
+**`enter --month`가 보는 것.** [check_entry](../../../src/roboframework/trading/bundle_month.py#check_entry)가 모의의 기록으로 답하고([EntryCheck](../../../src/roboframework/trading/bundle_month.py#EntryCheck)), 하나라도 아니거나 모르면 까닭을 모두 말하고 거절한다.
 
 - 그달이 이번 달의 바로 앞 달이고, 굳혔고, 결과가 `met`이고, 굳힌 것이 지금 다시 센 것과 다르지 않다. 모의가 받아들인 달부터 그달까지 모두 굳혔다.
 - 모의의 가장 최근 거래일의 목표가 그달과 같은 묶음이고 모든 날로 배운 것이며, **그 파일의 자격을 지금의 판으로 다시 보아도** 있다.

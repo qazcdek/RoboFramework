@@ -3,6 +3,40 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I128 완화·정식 모델 심사와 모의 운용 확인을 연결하기
+
+- 시작일: 2027-01-02
+- 완료일: 2027-01-02
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 두 층의 열린 관문 1을 같은 예측·포트폴리오 조합으로 확인하고, 통과한 후보만 격리된 곳에서 강화학습을 돌린다.
+- 모의 앱과 매매 장부에서 동일한 정책·목표로 대사한 거래일의 증거를 검사한다. 완화의 20거래일과 정식의 5거래일을 따로 판정하고 실전 허가는 기존 절차로 확인한다.
+
+### 진행 기록
+- 2027-01-02: 작업을 시작했다.
+- 2027-01-02: 격리 학습과 모의 목표 받기, 거래일별 장부 대사와 정책 전환을 연결했다. 정식의 모의 판정에 수익률 조건을 두지 않았다. 시도 33은 열린 1층 비교에 필요한 504일보다 짧은 378일의 예측을 지니므로 해당 관문으로 실행하지 않는다. 별도의 시도 34 archive26-v5 후보는 열린 1층을 통과했으나 결합 포트폴리오의 상관 0.908이 2층 상한 0.90을 넘어 학습을 시작하지 않았다.
+- 2027-01-02: 앞 기록에서 archive26-v5와 짝지은 후보는 forecast_size였다. pressure-six의 forecast_size 조합도 2층에서 거절됐다. archive26-v5와 slow_trade는 2층의 조정 샤프 1.636, 추가 기여 점수 0.999, 최대 상관 0.868로 열린 두 관문을 통과했다.
+- 2027-01-02: 같은 시세로 열린 두 관문을 다시 통과하고 RTX 5070 Ti에서 폭 32·씨앗 0의 첫 학습 바퀴를 마쳤다. 결정은 39회, 학습·검증 기록은 94.2초다. 폭과 비용 후 성과는 별도 비교 대상으로 남았다.
+- 2027-01-02: 완료 절차의 `facts` 절차: E3296의 운영 원칙을 S93과 설계에 반영했다.
+- 2027-01-02: 완료 절차의 정본 병합: EngineLive 7.8·7.8.1절, EngineTrading 3.3·9.3절, Experiments 5.9·9.16.1절, Portfolio 11.11·12절과 ResumePlan에 반영했다.
+
+### 결정 사항
+- 완화는 열린 관문 1과 격리 GRPO, 모의 20거래일과 사전 성과다. 정식은 현행 심사 통과 뒤 모의 5거래일 운영 검사만 보며, 두 경로 모두 실전 전환의 별도 승인이 필요하다. (사용자 결정, E3296)
+
+### 변경 파일
+- `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/EngineLive.md`, `knowledge/semantic/design/EngineTrading.md`, `knowledge/semantic/design/Experiments.md`, `knowledge/semantic/design/Portfolio.md`, `src/roboframework/experiments/allocation.py`, `src/roboframework/experiments/candidates.py`, `src/roboframework/experiments/cli.py`, `src/roboframework/experiments/journal.py`, `src/roboframework/experiments/live_pointer.py`, `src/roboframework/experiments/policy_test.py`, `src/roboframework/experiments/replay.py`, `src/roboframework/experiments/research_gate.py`, `src/roboframework/experiments/runner.py`, `src/roboframework/experiments/targets.py`, `src/roboframework/models/allocation_policy.py`, `src/roboframework/services/targets.py`, `src/roboframework/services/trading.py`, `src/roboframework/trading/cli.py`, `src/roboframework/trading/fills.py`, `src/roboframework/trading/live_access.py`, `src/roboframework/trading/live_change.py`, `src/roboframework/trading/live_commands.py`, `src/roboframework/trading/live_days.py`, `src/roboframework/trading/live_ledger.py`, `src/roboframework/trading/paper_import.py`, `src/roboframework/trading/paper_pilot.py`, `src/roboframework/trading/runner.py`, `src/roboframework/trading/soft_live_evidence.py`, `src/roboframework/trading/soft_live_guard.py`, `tests/unit/roboframework/experiments/test_research_gate.py`, `tests/unit/roboframework/experiments/test_tool_columns.py`, `tests/unit/roboframework/services/test_targets_service.py`, `tests/unit/roboframework/trading/test_fills.py`, `tests/unit/roboframework/trading/test_live_change.py`, `tests/unit/roboframework/trading/test_live_ledger.py`, `tests/unit/roboframework/trading/test_open_broker.py`, `tests/unit/roboframework/trading/test_paper_import.py`, `tests/unit/roboframework/trading/test_paper_pilot.py`, `tests/unit/roboframework/trading/test_runner.py`, `tests/unit/roboframework/trading/test_soft_live_evidence.py`, `tests/unit/roboframework/trading/test_soft_live_guard.py`
+
+### 결과
+- 완화 열린 관문과 격리 GRPO, 모의 20거래일 및 사전 성과, 정식 합격 후보의 성과 조건 없는 모의 5거래일을 구현했다. 두 경로가 실제 목표 지문, 주문·체결·마감 대사와 기존 실전 허가를 함께 확인한다. 실제 모의 시작과 실전 전환은 운영에서 따로 승인한다.
+- 명령과 자격의 연결은 [묶음을 바꾸는 명령](../semantic/design/EngineLive.md#75-묶음을-바꾸는-명령), [모의 검증](../semantic/design/EngineLive.md#78-거래일-수로-보는-모의-검증), [연구용 명령](../semantic/design/Experiments.md#9161-완화-심사의-연구용-강화학습)에 정리했다.
+
+### 검증
+- 로컬 관련 통합 시험 934건, 마지막 수정 영역 126건과 PyTorch 없이 증거를 읽는 시험을 통과했다. [GitHub 전체 검사](https://github.com/qazcdek/RoboFramework/actions/runs/53298010208)가 082eaed7에서 성공했다. archive26-v5와 slow_trade가 실제 시세의 열린 두 관문을 통과했고 RTX 5070 Ti에서 학습 첫 바퀴까지 관측했다.
+
+
 ## I127 모델 실험의 환경 명세 저장과 재현
 
 - 시작일: 2027-01-02

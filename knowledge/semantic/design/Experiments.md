@@ -1253,6 +1253,8 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 [roboframework.experiments.cli](../../../src/roboframework/experiments/cli.py)의 [main](../../../src/roboframework/experiments/cli.py#main)이 명령을 실행한다. 진입점은 [\_\_main\_\_](../../../src/roboframework/experiments/__main__.py)이다.
 
+격리된 `research-allocate`와 `research-paper-targets`의 인자와 출력은 [완화 심사의 연구용 강화학습](#9161-완화-심사의-연구용-강화학습)에 있다.
+
 ```text
 python -m roboframework.experiments run <실험 파일> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--parent <실험 ID>] [--proposed-by <제안한 쪽>] [--tool-columns-dir <열 폴더>]
 python -m roboframework.experiments compare-calibration <run과 같은 인자>
