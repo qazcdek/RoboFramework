@@ -311,6 +311,21 @@ class TestConfirm:
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
     """
 
+    def test_parallel_fill_seeds_preserve_measure_and_order(self, early: Early, measured: dict[str, object]) -> None:
+        prepared = measured["prepare_portfolio"]
+        assert isinstance(prepared, portfolio_confirmation.PreparedPortfolio)
+        settings = dataclasses.replace(prepared.settings, fill_model="triangular", fill_seeds=3)
+        prepared = dataclasses.replace(prepared, settings=settings)
+        load_data = functools.partial(
+            StoredDailyMarketData, early.folder, start=FIRST, end=prepared.data.last_day, early_days=True
+        )
+
+        serial = portfolio_confirmation.measure_portfolio(prepared)
+        parallel = portfolio_confirmation.measure_portfolio(prepared, load_data, workers=2)
+
+        assert parallel == serial
+        assert len(parallel["candidate"].seed_returns) == 3
+
     def test_shows_only_the_verdict_and_keeps_the_values_in_the_ledger(self, early: Early, tmp_path: Path) -> None:
         verdict = _runner(early, tmp_path).confirm(early.model, _request())
         assert verdict.outcome == "passed" and verdict.failed_conditions == ()

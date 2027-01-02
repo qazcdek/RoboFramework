@@ -12,11 +12,14 @@ from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
 
+from roboframework._native import quote_window_labels
 from roboframework.market import Instrument, require_decimal
 
 from .formula_text import EXTERNAL_INPUTS
 from .fundamental_inputs import FUNDAMENTAL_INPUTS
 from .windows import MAX_STALE_DAYS
+
+_UNIT_SHARE_FACTOR = Fraction(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,13 +126,15 @@ class DailySeries:
                 raise TypeError(f"share factor must be Fraction, got {type(factor).__name__}")
             if factor.numerator <= 0:
                 raise ValueError(f"share factor must be positive, got {factor}")
-        one = Fraction(1)
+        days = trading_days if isinstance(trading_days, tuple) else tuple(trading_days)
+        parts = (factors if isinstance(factors, dict) else dict(factors)) or None
+        window_days, window_factors = quote_window_labels(rows, days, _UNIT_SHARE_FACTOR, parts)
         series = object.__new__(cls)
         for name, value in (
-            ("days", tuple(trading_days[row] for row in rows)),
+            ("days", window_days),
             ("closes", closes),
             ("volumes", volumes),
-            ("share_factors", tuple(factors.get(row, one) for row in rows)),
+            ("share_factors", window_factors),
             ("opens", opens),
             ("highs", highs),
             ("lows", lows),
