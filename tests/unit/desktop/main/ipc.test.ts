@@ -180,7 +180,7 @@ describe("preload", () => {
   const preload = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
   const [source, installed] = preload.split('if (process.argv.includes("--roboframework-installed")) {');
 
-  it("화면에 허용한 38개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("화면에 허용한 40개 함수를 정해진 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}", account)`);
     expect(source).toContain(`invoke("${CHANNELS.accounts}")`);
@@ -200,6 +200,8 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${MODEL_CHANNELS.candidates}")`);
     expect(source).toContain(`invoke("${MODEL_CHANNELS.list}", kind)`);
     expect(source).toContain(`invoke("${MODEL_CHANNELS.show}", kind, number)`);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.list}", "portfolio")`);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.show}", "portfolio", id)`);
     for (const channel of Object.values(LAUNCH_CHANNELS)) {
       // 시작 화면의 채널은 인자를 넘기지 않는다.
       expect(source).toContain(`invoke("${channel}")`);
@@ -220,7 +222,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${AGENT_CHANNELS.openLink}", url)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.day}", day, account)`);
     expect(source).toContain(`invoke("${FILL_COMPARE_CHANNELS.month}", month, account)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(38);
+    expect(source.match(/invoke\(/g)).toHaveLength(40);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
@@ -435,6 +437,8 @@ describe("registerModelHandlers", () => {
       }),
       listAttempts: vi.fn(),
       showAttempt: vi.fn(),
+      listPortfolios: vi.fn(async () => ({ data: { kind: "portfolio" }, failure: null })),
+      showPortfolio: vi.fn(async (id: string) => ({ data: { id }, failure: null })),
     };
     const handlers = registerModels(source);
     for (const args of [["live"], [{}]]) {
@@ -445,6 +449,15 @@ describe("registerModelHandlers", () => {
     }
     expect(source.listAttempts).not.toHaveBeenCalled();
     expect(source.showAttempt).not.toHaveBeenCalled();
+    for (const id of [3, "a".repeat(63), "A".repeat(64), `${"a".repeat(64)}\n`]) {
+      expect(await handlers.get(MODEL_CHANNELS.show)?.(APP, "portfolio", id)).toMatchObject({ failure: { code: "bad_request" } });
+    }
+    expect(source.showPortfolio).not.toHaveBeenCalled();
+    await expect(handlers.get(MODEL_CHANNELS.list)?.(OTHER, "portfolio")).rejects.toThrow("refused");
+    expect(await handlers.get(MODEL_CHANNELS.list)?.(APP, "portfolio")).toMatchObject({ data: { kind: "portfolio" } });
+    const id = "b".repeat(64);
+    expect(await handlers.get(MODEL_CHANNELS.show)?.(APP, "portfolio", id)).toMatchObject({ data: { id } });
+    expect(source.showPortfolio).toHaveBeenCalledExactlyOnceWith(id);
     expect(await handlers.get(MODEL_CHANNELS.current)?.(APP)).toMatchObject({ data: null, failure: { code: "bad_response" } });
   });
 });

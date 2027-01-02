@@ -193,6 +193,21 @@ export function strategyLabel(name: string): string {
   return STRATEGIES[name] ?? name;
 }
 
+const PORTFOLIO_QUALIFICATIONS = new Map([
+  ["initial", "초기 전략"], ["not_measured", "미측정"], ["choosing_passed", "선택 통과"],
+  ["confirmed", "확인 통과"], ["accepted", "합격"], ["provisional", "잠정"],
+  ["failed", "실패"], ["needs_review", "재검토 필요"], ["rules_changed", "규칙 바뀜"],
+]);
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function portfolioQualification(value: string | null | undefined, rulesChanged?: boolean | null): { text: string; warning: boolean } {
+  const label = typeof value === "string" ? PORTFOLIO_QUALIFICATIONS.get(value) ?? value : "모름";
+  return {
+    text: rulesChanged && value !== "rules_changed" ? `${label} · 규칙 바뀜` : label,
+    warning: rulesChanged === true || value === "provisional" || value === "needs_review" || value === "rules_changed",
+  };
+}
+
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
 export function ruleLabel(name: string): string {
   // 운용 규칙의 이름. 모르는 이름은 그대로 둔다.
@@ -424,13 +439,13 @@ export function holdoutLabel(seen: boolean | null | undefined, item?: AttemptIte
 export type AttemptSortColumn = "number" | "kind" | "model" | "created_at" | "status" | "score" | "return" | "holdout";
 
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
-export interface AttemptSort {
-  column: AttemptSortColumn;
+export interface AttemptSort<Column extends string = AttemptSortColumn> {
+  column: Column;
   direction: "ascending" | "descending";
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
-export function nextAttemptSort(current: AttemptSort | null, column: AttemptSortColumn): AttemptSort | null {
+export function nextAttemptSort<Column extends string>(current: AttemptSort<Column> | null, column: Column): AttemptSort<Column> | null {
   if (current === null || current.column !== column) {
     return { column, direction: "ascending" };
   }

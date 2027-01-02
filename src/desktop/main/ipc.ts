@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 
 import { isTradingAccount } from "./accounts.js";
+import { isPortfolioId } from "./portfolioModels.js";
 
 import {
   AGENT_CHANNELS,
@@ -346,14 +347,21 @@ export function registerModelHandlers(ipcMain: Pick<IpcMain, "handle">, source: 
 
   ipcMain.handle(MODEL_CHANNELS.list, async (event, kind: unknown) => {
     guard(event);
+    if (kind === "portfolio") {
+      return safely(async () => source.listPortfolios?.() ?? modelRefused("not_found", "2층 목록을 읽을 수 없다."));
+    }
     if (!modelKind(kind)) {
-      return modelRefused("bad_request", "시도의 종류는 prediction이나 allocation이다.");
+      return modelRefused("bad_request", "시도의 종류는 prediction, portfolio, allocation 중 하나다.");
     }
     return safely(() => source.listAttempts(kind));
   });
 
   ipcMain.handle(MODEL_CHANNELS.show, async (event, kind: unknown, number: unknown) => {
     guard(event);
+    if (kind === "portfolio") {
+      if (!isPortfolioId(number)) return modelRefused("bad_request", "2층 전략 ID 형식이 틀렸다.");
+      return safely(async () => source.showPortfolio?.(number) ?? modelRefused("not_found", "2층 전략을 읽을 수 없다."));
+    }
     if (!modelKind(kind) || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
       return modelRefused("bad_request", "시도의 종류와 1 이상의 번호가 필요하다.");
     }

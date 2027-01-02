@@ -23,6 +23,8 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   loadModelCandidates: () => electron.ipcRenderer.invoke("models:candidates"),
   listAttempts: (kind: string) => electron.ipcRenderer.invoke("models:list", kind),
   showAttempt: (kind: string, number: number) => electron.ipcRenderer.invoke("models:show", kind, number),
+  listPortfolios: () => electron.ipcRenderer.invoke("models:list", "portfolio"),
+  showPortfolio: (id: string) => electron.ipcRenderer.invoke("models:show", "portfolio", id),
   // 시작 화면의 함수는 인자를 받지 않는다. 앱이 돌리는 명령을 화면이 바꾸지 못하게 하기 위해서다.
   engineStatus: () => electron.ipcRenderer.invoke("engine:status"),
   startEngine: () => electron.ipcRenderer.invoke("engine:start"),
