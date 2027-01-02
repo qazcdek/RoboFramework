@@ -47,6 +47,7 @@ from roboframework.experiments import (
     gate1,
     portfolio_cli,
     prediction_cli,
+    research_gate,
     shadow_targets,
     targets,
 )
@@ -94,11 +95,12 @@ FIVE = PartChoice("forward_return", {"horizon_days": 5})
 TAKES = {"run", "compare-calibration", "screen", "homework", "gate1-common"}
 REFUSES = {
     "targets", "shadow-targets", "compare-returns", "save-model", "policy-test", "deploy-policy", "confirm",
-    "holdout-prediction", "confirm-portfolio", "holdout-portfolio",
+    "holdout-prediction", "confirm-portfolio", "holdout-portfolio", "research-paper-targets",
 }  # fmt: skip
 READS_RECORDS = {
     "compare-predictions", "combine", "compare-strategies", "screenings", "allocate", "allocations", "ranking",
     "diagnose-allocation", "summarize-diagnosis", "choosing-values", "remeasure", "leak-ledger", "catalog", "exploration", "replay",
+    "research-allocate",
 }  # fmt: skip
 
 
@@ -639,7 +641,9 @@ def test_every_command_has_a_policy(capsys: pytest.CaptureFixture[str]) -> None:
     assert commands == TAKES | REFUSES | READS_RECORDS
     assert len(commands) == len(TAKES) + len(REFUSES) + len(READS_RECORDS)
     assert {name for name in commands if "--tool-columns-dir" in _help(capsys, name)} == TAKES
-    assert set(MODEL_COMMANDS) | set(ATTEMPT_COMMANDS) | set(POLICY_COMMANDS) | set(POINTER_COMMANDS) == REFUSES
+    assert set(MODEL_COMMANDS) | set(ATTEMPT_COMMANDS) | set(POLICY_COMMANDS) | set(POINTER_COMMANDS) | {
+        "research-paper-targets",
+    } == REFUSES
 
 
 def _close_market(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -745,6 +749,33 @@ def test_the_commands_on_an_attempt_refuse(
 
 
 POLICY_COMMANDS = {"policy-test": ([], ["--early-only"]), "deploy-policy": (["--rounds", "2"],)}
+
+
+def test_research_targets_refuse_tool_columns_before_loading_market(
+    world: World, column: PartChoice, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],  # noqa: F811
+) -> None:
+    """동결된 연구 시도가 도구 열로 예측했으면 모의 목표도 시세를 열기 전에 거절한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+    """
+    _use_column(world.journal, world.attempt, column)
+    root = world.folder / "research"
+    root.mkdir()
+    settings = world.folder / "settings.json"
+    settings.write_text(world.settings.to_json(), encoding="utf-8")
+    proof = {"settings_id": world.settings.id, "prediction_attempt": world.attempt}
+    frozen = research_gate._VerifiedResearch(proof, {}, world.journal, _setting(), 0)
+    _close_market(monkeypatch)
+    monkeypatch.setenv("ROBOFRAMEWORK_ACCOUNT", "paper")
+    monkeypatch.setattr(research_gate, "_verify_research", lambda *_: frozen)
+    monkeypatch.setattr(research_gate, "read_market_holidays", lambda _: _EveryDay())
+    monkeypatch.setattr(cli, "_kospi_days", lambda *_: pytest.fail("the market data is opened"))
+    assert _refused(capsys, [
+        "research-paper-targets", "1", "--research-dir", str(root), "--data-dir", str(world.data_dir),
+        "--settings", str(settings), "--date", "2024-09-02", "--roll-start", "2024-08-30",
+        "--market-holidays", str(world.folder / "holidays.json"),
+    ]) == 2
+    assert not (root / "paper-targets").exists()
 
 
 @pytest.mark.parametrize("command", POLICY_COMMANDS)

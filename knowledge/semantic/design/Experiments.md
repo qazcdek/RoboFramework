@@ -1180,7 +1180,8 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | 명령 | 열을 읽는 실험이면 |
 | --- | --- |
 | `run`, `compare-calibration`, `screen`, `homework`, `gate1-common` | 받는다(`--tool-columns-dir`) |
-| `targets`, `shadow-targets`, `compare-returns`, `save-model`, `policy-test`, `deploy-policy`, `confirm`, `holdout-prediction`, `confirm-portfolio`, `holdout-portfolio` | **시세를 열기 앞에 거절한다** |
+| `targets`, `shadow-targets`, `compare-returns`, `save-model`, `policy-test`, `deploy-policy`, `confirm`, `holdout-prediction`, `confirm-portfolio`, `holdout-portfolio`, `research-paper-targets` | **시세를 열기 앞에 거절한다** |
+| `research-allocate` | 저장한 예측과 입력 사본으로 열린 관문을 확인한다. 목표를 만들 때는 위의 거절 규칙을 적용한다 |
 | `replay` | 환경 명세에 고정한 입력 사본의 열을 사용한다 |
 | 나머지 | 실험을 계산하지 않는다. 저장한 예측이나 기록만 읽는다 |
 
