@@ -323,6 +323,7 @@ def measure_account(
     end: date,
     rebalance_days: int,
     watch: str | None = None,
+    fills: Sequence[FillModel] | None = None,
 ) -> AccountMeasure:
     """포트폴리오들을 한 계좌(OUR_ACCOUNT_CASH)에서 rule로 나눠 start~end에서 체결 씨앗마다 돌린다.
 
@@ -332,7 +333,7 @@ def measure_account(
     visible = PastMarketData(data, require_day(end, "end"))
     benchmark = dict(run_benchmark(visible, start, end))
     seeds, unbought = [], []
-    for fill in settings.fills():
+    for fill in settings.fills() if fills is None else fills:
         found = run_allocation(
             data=visible,
             portfolios=portfolios,

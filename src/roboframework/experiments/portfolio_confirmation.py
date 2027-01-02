@@ -6,14 +6,19 @@
 import dataclasses
 import hashlib
 import json
+import multiprocessing
 import os
 import statistics
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from roboframework.backtest import (
     DailyMarketData,
@@ -23,6 +28,7 @@ from roboframework.backtest import (
     split_holdout,
 )
 from roboframework.backtest.comparison import BENCHMARK_CASH, EqualWeightStrategy, choose_largest
+from roboframework.backtest.fills import FillModel
 from roboframework.backtest.gate_measure import (
     AccountMeasure,
     DelistingCheck,
@@ -34,7 +40,7 @@ from roboframework.backtest.gate_measure import (
     period_days,
     predict_table,
 )
-from roboframework.backtest.model_strategy import PortfolioModelStrategy
+from roboframework.backtest.model_strategy import PortfolioModelStrategy, reuse_portfolio_inputs
 from roboframework.backtest.references import InverseVolatilityStrategy
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE, make_portfolio_strategies
 from roboframework.backtest.validation import make_schedule
@@ -84,6 +90,7 @@ from .confirmation_run import (
 from .counted_run import (
     LocalSession,
     ProcessSession,
+    _exit_with_parent,
     prepare_folder,
     require_loader,
     returns_file,
@@ -350,7 +357,10 @@ class PortfolioConfirmationRunner:
         )
         # 준비(시세, 예측, 첫날)는 수익을 보지 않는다. 여기서 실패하면 세지 않는다.
         session = (
-            ProcessSession(self._load_data, prepare_portfolio, measure_portfolio, arguments)
+            ProcessSession(
+                self._load_data, prepare_portfolio,
+                partial(measure_portfolio, load_data=self._load_data), arguments,
+            )
             if self._load_data is not None
             else LocalSession(prepare_portfolio(self._data, *arguments), measure_portfolio)
         )
@@ -531,6 +541,7 @@ class PortfolioMeter:
     horizon_days: int
     answer_days: int
     is_calibrated: bool
+    fills: Sequence[FillModel] | None = None
 
     def strategies(self, choice: PortfolioChoice, used: PredictionTable) -> list[PortfolioModelStrategy]:
         """표 used로 고르는, 전략의 몫들."""
@@ -543,7 +554,8 @@ class PortfolioMeter:
     ) -> GateMeasure:
         """전략 하나를 연구 설정의 현금과 건너뛰기로 돌린다."""
         return measure_strategies(
-            self.data, self.strategies(choice, used), settings=self.settings, start=first, end=last, **changes
+            self.data, self.strategies(choice, used), settings=self.settings, start=first, end=last,
+            fills=self.fills, **changes
         )
 
     def account(
@@ -577,14 +589,103 @@ class PortfolioMeter:
             end=last,
             rebalance_days=int(self.portfolio["rebalance_days"]),
             watch=watch,
+            fills=self.fills,
         )
 
 
-def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
-    """후보를 혼자, E, E에 후보를 더한 계좌, 견줄 기준들을 재고 2020년도 잰다. 판정은 하지 않는다.
+def measure_portfolio(
+    prepared: PreparedPortfolio,
+    load_data: Callable[[], DailyMarketData] | None = None,
+    *,
+    workers: int = 3,
+) -> dict[str, object]:
+    """같은 2층 확인을 씨앗마다 나눠 재고, 들어온 씨앗의 순서로 합친다.
 
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
     """
+    fills = prepared.settings.fills()
+    count = min(workers, len(fills), os.cpu_count() or 1)
+    if load_data is None or count < 2:
+        with reuse_portfolio_inputs():
+            return _measure_portfolio(prepared, fills, check_delisting=True)
+    fields = {
+        field.name: getattr(prepared, field.name)
+        for field in dataclasses.fields(prepared)
+        if field.name != "data"
+    }
+    with ProcessPoolExecutor(max_workers=count - 1, mp_context=multiprocessing.get_context("spawn")) as pool:
+        futures = [
+            pool.submit(_measure_loaded_fills, load_data, prepared.data.last_day, fields, fills[index::count])
+            for index in range(1, count)
+        ]
+        parts = [_measure_fill_batch(prepared, fills[::count], primary=True)]
+        parts.extend(future.result() for future in futures)
+    results = [parts[index % count][index // count] for index in range(len(fills))]
+    return _merge_fill_results(results)
+
+
+def _measure_loaded_fills(
+    load_data: Callable[[], DailyMarketData],
+    as_of: date,
+    fields: dict[str, Any],
+    fills: Sequence[FillModel],
+) -> list[dict[str, Any]]:
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
+    data = PastMarketData(load_data(), as_of)
+    return _measure_fill_batch(PreparedPortfolio(data=data, **fields), fills)
+
+
+def _measure_fill_batch(
+    prepared: PreparedPortfolio,
+    fills: Sequence[FillModel],
+    *,
+    primary: bool = False,
+) -> list[dict[str, Any]]:
+    with reuse_portfolio_inputs():
+        return [
+            _measure_portfolio(prepared, (fill,), check_delisting=primary and index == 0)
+            for index, fill in enumerate(fills)
+        ]
+
+
+def _merge_fill_results(results: Sequence[dict[str, Any]]) -> dict[str, object]:
+    def gate(values: Sequence[GateMeasure]) -> GateMeasure:
+        return dataclasses.replace(
+            values[0],
+            seed_returns=tuple(value.seed_returns[0] for value in values),
+            annual_costs=tuple(value.annual_costs[0] for value in values),
+        )
+
+    def account(values: Sequence[AccountMeasure]) -> AccountMeasure:
+        shares = [value.unbought_share for value in values if value.unbought_share is not None]
+        return dataclasses.replace(
+            values[0],
+            seed_returns=tuple(value.seed_returns[0] for value in values),
+            unbought_share=statistics.fmean(shares) if shares else None,
+        )
+
+    merged = dict(results[0])
+    merged["candidate"] = gate([result["candidate"] for result in results])
+    for name in ("existing", "existing_equal", "joined"):
+        merged[name] = account([result[name] for result in results])
+    merged["references"] = {
+        name: statistics.fmean(result["references"][name] for result in results)
+        for name in results[0]["references"]
+    }
+    if merged["stress"] is not None:
+        merged["stress"] = {
+            "candidate": gate([result["stress"]["candidate"] for result in results]),
+            "existing": account([result["stress"]["existing"] for result in results]),
+        }
+    return merged
+
+
+def _measure_portfolio(
+    prepared: PreparedPortfolio,
+    fills: Sequence[FillModel],
+    *,
+    check_delisting: bool,
+) -> dict[str, Any]:
     data, settings, table = prepared.data, prepared.settings, prepared.table
     start, end = prepared.start, prepared.end
     name, candidate = str(prepared.portfolio["name"]), candidate_choice(prepared.portfolio)
@@ -598,6 +699,7 @@ def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
         horizon_days=prepared.horizon_days,
         answer_days=prepared.answer_days,
         is_calibrated=prepared.is_calibrated,
+        fills=fills,
     )
     alone, account = meter.alone, meter.account
     measured = alone(candidate, table, start, end)
@@ -613,6 +715,7 @@ def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
             settings=settings,
             start=start,
             end=end,
+            fills=fills,
             **large,
         ),
         "inverse_volatility": measure_strategies(
@@ -624,6 +727,7 @@ def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
             settings=settings,
             start=start,
             end=end,
+            fills=fills,
             **large,
         ),
         **{
@@ -650,7 +754,7 @@ def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
         },
         "delisting": check_delistings(
             data, measured.backtest, table=table, returns={}, answer_days=prepared.answer_days, start=start, end=end
-        ),
+        ) if check_delisting else None,
         "stress": stress,
         "coverage": prepared.coverage,
     }

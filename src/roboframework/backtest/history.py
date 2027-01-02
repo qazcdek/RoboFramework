@@ -10,7 +10,7 @@ from datetime import date
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from roboframework._native import QuoteColumns
+from roboframework._native import QuoteColumns, quote_window_labels
 from roboframework.features import MAX_STALE_DAYS, DailySeries
 from roboframework.market import Instrument
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .market_data import DailyQuote, HistoryRow
 
 _NOT_READ, _CLOSES_READ, _FULL_BARS_READ = range(3)
+_UNIT_SHARE_FACTOR = Fraction(1)
 
 
 class QuoteHistory:
@@ -37,7 +38,7 @@ class QuoteHistory:
         *,
         rows: Callable[[date], Sequence[HistoryRow] | None] | None = None,
     ) -> None:
-        self._days = days
+        self._days = tuple(days)
         self._read = read
         # 원본이 Bar 없이 주는 그날의 행(DailyMarketData.history_rows). None을 주면 read를 쓴다.
         self._rows = rows
@@ -69,14 +70,16 @@ class QuoteHistory:
             first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
         )
         for item in aligned:
-            number = item[0]
+            number, rows = item[:2]
+            factors = self._factors[number] or None
             result[self._instruments[number]] = DailySeries._from_window_aligned(
                 item,
                 trading_days=self._days,
                 first=first,
                 stop=stop,
                 max_stale_days=MAX_STALE_DAYS,
-                share_factors=self._factors[number] or None,
+                share_factors=factors,
+                labels=quote_window_labels(rows, self._days, _UNIT_SHARE_FACTOR, factors),
             )
         return result
 

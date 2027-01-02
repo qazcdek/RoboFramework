@@ -33,6 +33,23 @@ def _modules():
 MODULES = list(_modules())
 
 
+@pytest.mark.parametrize("module", MODULES)
+def test_quote_window_labels_match_sparse_rows_and_split_factors(module):
+    """원시 행의 날짜와 배율이 두 구현에서 같다.
+
+    @doc: knowledge/semantic/design/Native.md#7-테스트
+    """
+    days = tuple(date(2027, 1, 4) + timedelta(days=step) for step in range(6))
+    rows = (0, 2, 3, 5)
+    unit = Fraction(1)
+    assert module.quote_window_labels(rows, days, unit) == (
+        (days[0], days[2], days[3], days[5]), (unit,) * len(rows)
+    )
+    assert module.quote_window_labels(rows, days, unit, {2: Fraction(3, 2), 4: Fraction(1, 3)}) == (
+        (days[0], days[2], days[3], days[5]), (unit, Fraction(3, 2), unit, unit)
+    )
+
+
 def _exact(values):
     """float를 비트까지 견주도록 바꾼다. -0.0과 0.0도 가린다."""
     if values is None:

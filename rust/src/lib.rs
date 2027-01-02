@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
 
 use align::{Aligned, RatioTooLarge, Row, ShareEvent};
 use allocate::{AllocateError, Line, Rates};
@@ -766,11 +766,36 @@ fn allocate_error(py: Python<'_>, error: AllocateError) -> PyErr {
     }
 }
 
+/// 원래 행 번호로 날짜와 배율을 고른다.
+/// @doc: knowledge/semantic/design/Native.md#4-확장-모듈과-대체-구현
+#[pyfunction]
+#[pyo3(signature = (rows, days, unit_factor, factors=None))]
+fn quote_window_labels<'py>(
+    py: Python<'py>,
+    rows: &Bound<'py, PyTuple>,
+    days: &Bound<'py, PyTuple>,
+    unit_factor: &Bound<'py, PyAny>,
+    factors: Option<&Bound<'py, PyDict>>,
+) -> PyResult<(Bound<'py, PyTuple>, Bound<'py, PyTuple>)> {
+    let mut dates = Vec::with_capacity(rows.len());
+    let mut ratios = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        dates.push(days.get_item(row.extract::<usize>()?)?);
+        let factor = match factors {
+            Some(factors) => factors.get_item(&row)?,
+            None => None,
+        };
+        ratios.push(factor.unwrap_or_else(|| unit_factor.clone()));
+    }
+    Ok((PyTuple::new(py, dates)?, PyTuple::new(py, ratios)?))
+}
+
 /// @doc: knowledge/semantic/design/Native.md#4-확장-모듈과-대체-구현
 #[pymodule]
 fn roboframework_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<QuoteColumns>()?;
     module.add_function(wrap_pyfunction!(align_columns, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_shares, module)?)?;
+    module.add_function(wrap_pyfunction!(quote_window_labels, module)?)?;
     Ok(())
 }

@@ -4,7 +4,10 @@
 @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -116,6 +119,45 @@ STRATEGY_FEATURES = (
 )
 # 결정 시점에서 다시 돌릴 때 다시 쓰는 값의 수. 몫 하나가 한 그룹에서 보는 날보다 넉넉하다.
 _CACHE_SIZE = 64
+_SHARED_FEATURE_DAYS = 320
+
+
+class _SharedPortfolioInputs:
+    def __init__(self) -> None:
+        self.features: OrderedDict[tuple, Any] = OrderedDict()
+        self.series_key: tuple | None = None
+        self.series: Any = None
+
+    def selected_features(self, key: tuple, compute: Callable[[], Any]) -> Any:
+        if key not in self.features:
+            self.features[key] = compute()
+            if len(self.features) > _SHARED_FEATURE_DAYS:
+                self.features.popitem(last=False)
+        self.features.move_to_end(key)
+        return self.features[key]
+
+    def daily_series(self, past: PastMarketData, window: int) -> Any:
+        key = past.origin, past.last_day, window
+        if key != self.series_key:
+            self.series = past.daily_series(window)
+            self.series_key = key
+        return self.series
+
+
+_SHARED_INPUTS: ContextVar[_SharedPortfolioInputs | None] = ContextVar("portfolio_inputs", default=None)
+
+
+@contextmanager
+def reuse_portfolio_inputs() -> Iterator[None]:
+    """같은 2층 확인 작업 안에서 시세와 특성 계산을 재사용한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    token = _SHARED_INPUTS.set(_SharedPortfolioInputs())
+    try:
+        yield
+    finally:
+        _SHARED_INPUTS.reset(token)
 
 
 class PortfolioModelStrategy(HoldingStrategy):
@@ -153,6 +195,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         manifest = strategy.manifest
         self._features = strategy_feature_choices(manifest.features)
         self._feature_names = manifest.features
+        self._feature_key = tuple(choice.sort_key for choice in self._features)
         self._uses_forecast = strategy.uses_forecast
         if self._uses_forecast:
             predicted, expected = predictions.prediction_name, manifest.prediction_name
@@ -279,27 +322,36 @@ class PortfolioModelStrategy(HoldingStrategy):
 
         숫자 하나인 값은 float로 바꾸고, 여러 날의 흐름(return_path)은 바꾸지 않고 그대로 넘긴다.
         """
-        window = self.history_days
-        trading_days = past.trading_days()[-window:]
-        names = self.index_names
-        # 지수를 쓰는 통계량이 없으면 앞과 같이 지수를 넘기지 않는다.
-        indexes = (
-            {name: past.named_index_closes(name, trading_days[0], past.last_day) for name in names}
-            if names
-            else None
-        )
         requested = tuple(instruments)
-        held_by_day = {past.last_day: requested} if past.last_day == self._expanded_day else None
-        rows = compute_selected_features(
-            trading_days,
-            past.daily_series(window),
-            [past.last_day],
-            universe=BASE_UNIVERSE,
-            features=self._features,
-            horizon_days=self._horizon_days,
-            indexes=indexes,
-            held_by_day=held_by_day,
-        )[past.last_day]
+        held = requested if past.last_day == self._expanded_day else None
+        shared = _SHARED_INPUTS.get()
+
+        def select() -> Any:
+            window = self.history_days
+            trading_days = past.trading_days()[-window:]
+            names = self.index_names
+            indexes = (
+                {name: past.named_index_closes(name, trading_days[0], past.last_day) for name in names}
+                if names
+                else None
+            )
+            return compute_selected_features(
+                trading_days,
+                past.daily_series(window) if shared is None else shared.daily_series(past, window),
+                [past.last_day],
+                universe=BASE_UNIVERSE,
+                features=self._features,
+                horizon_days=self._horizon_days,
+                indexes=indexes,
+                held_by_day={past.last_day: held} if held is not None else None,
+            )[past.last_day]
+
+        # 장기간 수익률 경로는 종목마다 큰 배열을 담으므로 공유 캐시에 쌓지 않는다.
+        if shared is None or any(choice.name == "return_path" for choice in self._features):
+            rows = select()
+        else:
+            key = past.origin, past.last_day, self._horizon_days, self._feature_key, held
+            rows = shared.selected_features(key, select)
         return {
             item: {name: _plain_value(rows[item][name]) for name in self._feature_names}
             for item in requested

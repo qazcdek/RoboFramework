@@ -18,6 +18,9 @@ from .formula_text import EXTERNAL_INPUTS
 from .fundamental_inputs import FUNDAMENTAL_INPUTS
 from .windows import MAX_STALE_DAYS
 
+_UNIT_SHARE_FACTOR = Fraction(1)
+type _Labels = tuple[tuple[date, ...], tuple[Fraction, ...]]
+
 
 @dataclass(frozen=True, slots=True)
 class _Prealigned:
@@ -111,6 +114,7 @@ class DailySeries:
         *,
         trading_days: Sequence[date],
         share_factors: Mapping[int, Fraction] | None = None,
+        labels: _Labels | None = None,
     ) -> "DailySeries":
         """QuoteColumns.window가 검사를 마친 한 열로 만든다. 값을 다시 바꾸거나 검사하지 않는다.
 
@@ -123,13 +127,18 @@ class DailySeries:
                 raise TypeError(f"share factor must be Fraction, got {type(factor).__name__}")
             if factor.numerator <= 0:
                 raise ValueError(f"share factor must be positive, got {factor}")
-        one = Fraction(1)
+        if labels is None:
+            labels = (
+                tuple(trading_days[row] for row in rows),
+                tuple(factors.get(row, _UNIT_SHARE_FACTOR) for row in rows),
+            )
+        window_days, window_factors = labels
         series = object.__new__(cls)
         for name, value in (
-            ("days", tuple(trading_days[row] for row in rows)),
+            ("days", window_days),
             ("closes", closes),
             ("volumes", volumes),
-            ("share_factors", tuple(factors.get(row, one) for row in rows)),
+            ("share_factors", window_factors),
             ("opens", opens),
             ("highs", highs),
             ("lows", lows),
@@ -149,12 +158,13 @@ class DailySeries:
         stop: int,
         max_stale_days: int,
         share_factors: Mapping[int, Fraction] | None = None,
+        labels: _Labels | None = None,
     ) -> "DailySeries":
         """QuoteColumns.window_aligned의 한 열(16개 값)로 만든다. 행의 값을 다시 고르지 않는다.
 
         @doc: knowledge/semantic/design/Features.md#31-dailyseries
         """
-        series = cls._from_window(item[:7], trading_days=trading_days, share_factors=share_factors)
+        series = cls._from_window(item[:7], trading_days=trading_days, share_factors=share_factors, labels=labels)
         prealigned = _Prealigned(
             days=tuple(trading_days[first:stop]),
             max_stale_days=max_stale_days,
