@@ -334,7 +334,7 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
   }
   if (typeof source.recordTransfer === "function") {
     const record = source.recordTransfer.bind(source);
-    wrapped.recordTransfer = (account, amount, note) => tracker.track("transfer", record(account, amount, note), transferOutcome);
+    wrapped.recordTransfer = (account, amount, note, requestId) => tracker.track("transfer", record(account, amount, note, requestId), transferOutcome);
   }
   // 원래 객체의 다른 함수(읽기 등)는 그대로 쓴다.
   return new Proxy(source, {

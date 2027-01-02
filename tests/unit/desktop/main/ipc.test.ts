@@ -152,13 +152,15 @@ describe("입출금 기록 채널", () => {
       ["paper", "1000", " 앞 빈칸"],
       ["paper", "1000", "[자동보정] 흉내"],
       ["paper", "1000", null],
+      ["paper", "1000", "", "a\nb"],
+      ["paper", "1000", "", "a".repeat(65)],
     ];
     for (const args of bad) {
       await expect(send(APP, ...args)).resolves.toMatchObject({ outcome: "refused", code: "bad_request" });
     }
     expect(recordTransfer).not.toHaveBeenCalled();
-    await expect(send(APP, "live", "-500000", "출금")).resolves.toEqual(recorded);
-    expect(recordTransfer).toHaveBeenCalledExactlyOnceWith("live", "-500000", "출금");
+    await expect(send(APP, "live", "-500000", "출금", "fixture-1")).resolves.toEqual(recorded);
+    expect(recordTransfer).toHaveBeenCalledExactlyOnceWith("live", "-500000", "출금", "fixture-1");
   });
 
   it("기록 함수가 없는 연결은 보내지 않고, 예외는 모름으로 바꾸며 예외 글을 넘기지 않는다", async () => {
@@ -188,7 +190,7 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${CHANNELS.today}")`);
     expect(source).toContain(`invoke("${CHANNELS.reach}", notBefore)`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
-    expect(source).toContain(`invoke("${CHANNELS.transfer}", account, amount, note)`);
+    expect(source).toContain(`invoke("${CHANNELS.transfer}", account, amount, note, requestId)`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.session}")`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.signIn}", email, password)`);
     expect(source).toContain(`invoke("${AUTH_CHANNELS.signUp}", email, password)`);

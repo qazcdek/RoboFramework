@@ -201,7 +201,7 @@ export interface DashboardSource {
   loadAccountReach?(notBefore?: number | null): Promise<AccountReachReport>;
   stopTrading(reason: string, observeCredentials?: (id: number) => void): Promise<StopResult>;
   // 입출금을 그 계좌의 주문 기록에 남긴다(Desktop.md 9.2). 계좌를 고르는 엔진에만 있다.
-  recordTransfer?(account: TradingAccount, amount: string, note: string): Promise<TransferResult>;
+  recordTransfer?(account: TradingAccount, amount: string, note: string, requestId?: string): Promise<TransferResult>;
   // 주 프로세스 안에서만 쓴다. 안전 상태를 읽기 시작할 때마다 begin()을 부르고, 돌려받은 함수에 읽은 `정지됨`을 준다.
   // 다른 읽기가 실패해 loadDashboard의 data가 null이어도 안전 상태를 듣기 위해서다(4.1).
   watchSafety?(begin: () => (halted: boolean | null) => void): void;
@@ -230,6 +230,12 @@ export interface TransferResult {
   recordedAt: string | null;
   code: string | null;
   message: string | null;
+  duplicate?: true;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#92-입출금-기록
+export function isTransferRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 64 && !/[^A-Za-z0-9._-]/.test(value);
 }
 
 // 메모의 최대 길이(EngineApi.md 2.32).

@@ -3,7 +3,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 
 import type { TradingAccount } from "../main/accounts";
-import type { HistoryResponse, TransferResult } from "../main/contract";
+import type { DashboardSource, HistoryResponse, TransferResult } from "../main/contract";
 import { MAX_TRANSFER_NOTE_LENGTH } from "../main/contract";
 import { accountName, checkTransferInput, transferOutcomeLine, transferRows, type TransferCheck, type TransferDirection } from "./transfers";
 
@@ -11,7 +11,7 @@ const props = defineProps<{
   history: HistoryResponse | null;
   // 계좌를 고르는 엔진이면 고른 계좌, 기존 모의 전용 엔진이면 undefined(입력 칸 없음).
   account: TradingAccount | undefined;
-  record: ((account: TradingAccount, amount: string, note: string) => Promise<TransferResult>) | null;
+  record: NonNullable<DashboardSource["recordTransfer"]> | null;
   // 엔진이 꺼졌거나 연결을 확인하지 못했으면 보내지 않는다.
   blocked: boolean;
   connectionKey?: string;
@@ -28,6 +28,7 @@ const sending = ref(false);
 const result = ref<TransferResult | null>(null);
 const resultConnection = ref<string | undefined>();
 const awaitingHistory = shallowRef<Partial<Record<TradingAccount, { connection: string | undefined; history: HistoryResponse | null }>>>({});
+const uncertainRequests = new Map<string, string>();
 
 const rows = computed(() => transferRows(props.history?.transfers));
 const canRecord = computed(() => props.history !== null && props.account !== undefined && props.record !== null);
@@ -91,9 +92,11 @@ async function send(): Promise<void> {
   // 두 번 눌러도 한 번만 보낸다.
   if (check === null || account === null || account !== props.account || props.record === null || !canRecord.value ||
       sending.value || props.blocked || checkingHistory.value) return;
+  const payload = JSON.stringify([account, check.amount, check.note]);
+  const requestId = uncertainRequests.get(payload) ?? crypto.randomUUID();
   sending.value = true;
   try {
-    result.value = await props.record(account, check.amount, check.note);
+    result.value = await props.record(account, check.amount, check.note, requestId);
   } catch {
     result.value = { outcome: "unknown", account, amount: check.amount, note: check.note, recordedAt: null, code: "bad_response", message: null };
   } finally {
@@ -104,8 +107,10 @@ async function send(): Promise<void> {
   resultConnection.value = connection;
   const sameAccount = props.account === account && props.connectionKey === connection;
   if (result.value.outcome === "unknown") {
+    uncertainRequests.set(payload, requestId);
     awaitingHistory.value = { ...awaitingHistory.value, [account]: { connection, history: sameAccount ? props.history : null } };
   }
+  if (result.value.outcome === "recorded") uncertainRequests.delete(payload);
   if (result.value.outcome === "recorded" || !sameAccount) reset();
   emit("recorded");
 }

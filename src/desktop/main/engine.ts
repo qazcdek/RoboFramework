@@ -1,6 +1,7 @@
 // 엔진 API(EngineApi.md)를 부르는 쪽이다. 토큰은 이 파일 안에서만 다루고 결과에 넣지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
 
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -737,7 +738,7 @@ export function createEngineSource(
       }
     },
 
-    async recordTransfer(account: TradingAccount, amount: string, note: string): Promise<TransferResult> {
+    async recordTransfer(account: TradingAccount, amount: string, note: string, requestId: string = randomUUID()): Promise<TransferResult> {
       const result = (outcome: TransferResult["outcome"], code: string | null, message: string | null, recordedAt: string | null = null): TransferResult =>
         ({ outcome, account, amount, note, recordedAt, code, message });
       let status: number;
@@ -745,7 +746,7 @@ export function createEngineSource(
       try {
         ({ status, body } = await call(accountPath(account, "transfers"), {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
           body: JSON.stringify(note === "" ? { amount } : { amount, note }),
         }));
       } catch (error) {
@@ -754,15 +755,21 @@ export function createEngineSource(
         const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
         return result(certain ? "refused" : "unknown", failure.kind, failure.message);
       }
-      if (status === 201) {
+      if (status === 201 || status === 200) {
         // 다른 계좌나 다른 금액의 답은 무엇을 기록했는지 모른다.
-        return isRecord(body) && body.status === "ok" && body.account === account && body.amount === amount
-          ? result("recorded", null, null, textOrNull(body.recorded_at))
-          : result("unknown", "bad_response", MESSAGES.bad_response);
+        if (!isRecord(body) || body.status !== "ok" || body.account !== account || body.amount !== amount) {
+          return result("unknown", "bad_response", MESSAGES.bad_response);
+        }
+        const recorded = result("recorded", null, null, textOrNull(body.recorded_at));
+        if (status === 200 && body.duplicate === true && body.request_id === requestId && body.note === note) {
+          return { ...recorded, duplicate: true };
+        }
+        if (status === 201 && (!Object.hasOwn(body, "request_id") || body.request_id === requestId)) return recorded;
+        return result("unknown", "bad_response", MESSAGES.bad_response);
       }
       const { code, message } = engineError(body, status);
       const refused = status === 401 || (status === 400 && code === "invalid_request") || (status === 404 && code === "not_found") ||
-        (status === 409 && (code === "wrong_account" || code === "journal_locked")) ||
+        (status === 409 && (code === "wrong_account" || code === "journal_locked" || code === "idempotency_conflict" || code === "not_adopted")) ||
         (status === 503 && (code === "not_configured" || code === "account_not_configured"));
       // 계좌가 적힌 거절이 다른 계좌의 것이면 그 거절을 믿지 않는다.
       const foreign = isRecord(body) && Object.hasOwn(body, "account") && body.account !== account;

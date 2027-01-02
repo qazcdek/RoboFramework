@@ -707,6 +707,7 @@
 - 2027-01-01: `fd5510ab` 기준으로 운영 배포를 마쳤다(E3289). `trading`(`8aba76fce6c0`, 8마운트)·`targets`(`bd5ba215bc0d`, 9마운트)·`telegram`(`b54471ceb709`, 7마운트)을 `m3-fd5510ab` 이미지로 교체하고(`realtime`·`collection` 미변경, 전체 5개 `healthy`, 롤백 이미지 유지), `engine-api`를 `b` 슬롯(`fd5510ab08e0`, `a` 슬롯 `bf68dcc5` 롤백 유지)으로 업데이트했다. 스모크 확인(`GET /v1/health` 200, `GET /v1/accounts/paper/balance` 200, `POST /v1/accounts/paper/transfers {}` 400, 텔레그램 `/transfer` 인식, `LIVE_ORDERS_RELEASED=False`) 통과, 빌드 캐시 13.37GB 정리(여유 39GB / 92%). 최신 데스크톱 `.deb`(`out/install/fd5510ab/roboframework-desktop_0.1.0_amd64.deb`, sha256 `6e3590fd…`, `verify.mjs`+`gitleaks` 통과)는 `sudo dpkg -i` 설치 대기 중.
 - 2027-01-01: I126 앱 담당: Desktop.md 9.2에 입출금 칸을 먼저 적고, 계좌 화면에 입출금 목록([자동보정] 표시)과 기록 입력·확인 칸을 더했다. 엔진 API 2.32를 부르는 recordTransfer, IPC 채널 accounts:transfer의 입력 검사, 보내는 중 창을 닫을 때의 알림(transfer)을 넣었다. 변경 파일은 src/desktop/, tests/unit/desktop/, Desktop.md다. 앱 단위 시험 685건, Electron 시험 10건, 타입 검사와 빌드를 통과했다.
 - 2027-01-01: I126 앱 후속 검토에서 계좌·메뉴 이동 뒤에도 보낸 계좌의 입출금 결과를 남기고, 연결을 잃거나 바꾸면 열린 확인을 거두었다. 정황을 모르는 요청 뒤에는 같은 계좌의 최신 이력을 확인하기 전까지 추가 전송을 막는다. Mac 앱 단위 688건, 타입 검사와 빌드, Electron 11건(가짜 루프백 HTTP 1건 포함)이 통과했다. 엔진 `11cb84b`의 채택 전 모의 장부는 201과 기록 한 줄을 남겨도 이력에 빈 목록을 주는 것을 확인해 PR #20에 재현을 남겼다.
+- 2027-01-02: I126 앱에서 운영 엔진 `fd5510ab`의 입출금 요청 번호에 맞췄다. 새 기록에 `Idempotency-Key`를 보내고, 같은 앱 창에서 결과를 모르는 기록을 같은 내용으로 다시 확인하면 번호를 재사용한다. 200 중복 응답과 409 번호 충돌·미채택을 구분하며 I126 상태는 진행 중이다.
 
 ### 결정 사항
 - 격리된 가짜 증권사 상자 안에서만 주문 스위치를 켜고 바퀴 나 연습을 진행해도 된다. 실제 코드의 LIVE_ORDERS_RELEASED와 실전 주문 금지는 그대로 유지한다. (사용자 결정, E3275)
