@@ -6,6 +6,7 @@
 import hashlib
 import json
 from argparse import Namespace
+from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,8 +25,8 @@ from roboframework.experiments.portfolio_confirmation import portfolio_candidate
 from roboframework.experiments.replay import _require_source_recipe
 from roboframework.experiments.targets import TargetsRefused, choose_policy
 from roboframework.experiments.trade_gate import TrainingNotAllowed, require_trade_gate
-from roboframework.models import AllocationPolicy, Experiment
-from roboframework.models.allocation_policy import WEIGHTS_FILE
+from roboframework.models import Experiment
+from roboframework.models.allocation_policy import FORMAT_VERSION, POLICY_FILE, WEIGHTS_FILE, _policy_state
 from roboframework.trading.targets import TargetsError, validate_target_header
 
 _NOW = datetime(2027, 1, 2, 11, tzinfo=UTC)
@@ -204,7 +205,9 @@ def test_research_policy_proof_is_bound_to_tested_weights_and_gate_input(
     folder = fold_folder(allocations.finished_folder(number), 1)
     policy = folder / "policy"
     policy.mkdir(parents=True)
-    files = AllocationPolicy(setting.grpo_settings(), device="cpu").to_files()
+    grpo = setting.grpo_settings()
+    metadata = {"format_version": FORMAT_VERSION, "settings": asdict(grpo), **_policy_state(grpo)}
+    files = {POLICY_FILE: json.dumps(metadata).encode(), WEIGHTS_FILE: b"tested weights"}
     for name, content in files.items():
         (policy / name).write_bytes(content)
     (folder / "tests").mkdir()
@@ -214,6 +217,11 @@ def test_research_policy_proof_is_bound_to_tested_weights_and_gate_input(
     assert proof["prediction_experiment_id"] == forecast.experiment_id
     assert proof["allocation_setting_id"] == setting.id
     assert proof["policy_fingerprint"] == research_gate.policy_fingerprint(files)
+    metadata["settings"]["hidden"] *= 2
+    (policy / POLICY_FILE).write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="settings differ"):
+        research_gate.verify_research_policy(allocations, number)
+    (policy / POLICY_FILE).write_bytes(files[POLICY_FILE])
     (policy / WEIGHTS_FILE).write_bytes(b"changed")
     with pytest.raises(ValueError, match="weights differ"):
         research_gate.verify_research_policy(allocations, number)

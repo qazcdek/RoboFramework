@@ -502,9 +502,7 @@ class AllocationPolicy:
         document = {
             "format_version": FORMAT_VERSION,
             "settings": _settings_document(self.settings),
-            "portfolio_size": PORTFOLIO_SIZE,
-            "overall_size": overall_size(self.settings.state_version),
-            "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
+            **_policy_state(self.settings),
             "torch_version": _torch.library_version(),
         }
         weights = save(
@@ -526,24 +524,11 @@ class AllocationPolicy:
         from safetensors.torch import load
 
         try:
-            document = json.loads(files[POLICY_FILE])
+            metadata = files[POLICY_FILE]
             tensors = load(files[WEIGHTS_FILE])
         except (KeyError, ValueError, SafetensorError) as error:
             raise ValueError(f"not a saved allocation policy: {error}") from error
-        if not isinstance(document, dict) or document.get("format_version") != FORMAT_VERSION:
-            raise ValueError("unknown allocation policy format")
-        # advantage와 state_version이 없는 옛 파일(운용 시도 3)은 기본값으로 읽는다.
-        try:
-            settings = GrpoSettings(**document["settings"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"bad policy settings: {error}") from error
-        expected = {
-            "portfolio_size": PORTFOLIO_SIZE,
-            "overall_size": overall_size(settings.state_version),
-            "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
-        }
-        if any(document.get(key) != value for key, value in expected.items()):
-            raise ValueError("the saved policy reads a different state")
+        settings = read_policy_settings(metadata)
         policy = cls(settings, device=device)
         shapes = policy._shapes()
         if {name: tuple(value.shape) for name, value in tensors.items()} != shapes:
@@ -629,6 +614,35 @@ def _starting_equity(value: Any) -> tuple[int, int]:
     if not 0 < low <= high:
         raise ValueError(f"starting_equity must satisfy 0 < low <= high, got {value!r}")
     return (low, high)
+
+
+def read_policy_settings(metadata: bytes) -> GrpoSettings:
+    """가중치를 열지 않고 저장한 정책의 형식과 입력 상태 및 설정을 읽는다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+    try:
+        document = json.loads(metadata)
+    except ValueError as error:
+        raise ValueError(f"not a saved allocation policy: {error}") from error
+    if not isinstance(document, dict) or document.get("format_version") != FORMAT_VERSION:
+        raise ValueError("unknown allocation policy format")
+    # advantage와 state_version이 없는 옛 파일(운용 시도 3)은 기본값으로 읽는다.
+    try:
+        settings = GrpoSettings(**document["settings"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"bad policy settings: {error}") from error
+    if any(document.get(key) != value for key, value in _policy_state(settings).items()):
+        raise ValueError("the saved policy reads a different state")
+    return settings
+
+
+def _policy_state(settings: GrpoSettings) -> dict[str, Any]:
+    return {
+        "portfolio_size": PORTFOLIO_SIZE,
+        "overall_size": overall_size(settings.state_version),
+        "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
+    }
 
 
 def _settings_document(settings: GrpoSettings) -> dict[str, Any]:

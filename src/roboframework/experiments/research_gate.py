@@ -21,8 +21,8 @@ from roboframework.backtest.gate_measure import excess_mean
 from roboframework.backtest.metrics import excess_correlation
 from roboframework.backtest.model_strategy import strategy_feature_choices
 from roboframework.market import Market
-from roboframework.models import AllocationPolicy, InverseVolatilityRule, experiment_to_json
-from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
+from roboframework.models import InverseVolatilityRule, experiment_to_json
+from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE, read_policy_settings
 from roboframework.storage import StorageError
 from roboframework.storage.files import write_atomically, write_lock
 
@@ -201,7 +201,7 @@ def _verify_research(allocations: ExperimentJournal, number: int) -> _VerifiedRe
         files = {name: _local_read(root, place / POLICY_FOLDER / name) for name in (POLICY_FILE, WEIGHTS_FILE)}
         if tested["key"]["policy"] != hashlib.sha256(files[WEIGHTS_FILE]).hexdigest():
             raise ValueError("research policy weights differ from the evaluated policy")
-        if AllocationPolicy.from_files(files, device="cpu").settings != setting.grpo_settings():
+        if read_policy_settings(files[POLICY_FILE]) != setting.grpo_settings():
             raise ValueError("research policy settings differ from the evaluated allocation")
     except (IndexError, KeyError, TypeError) as error:
         raise ValueError("research policy does not have a recorded open-window test") from error

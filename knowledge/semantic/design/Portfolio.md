@@ -823,6 +823,8 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 **저장과 읽기** `to_files() -> Mapping[str, bytes]`, `AllocationPolicy.from_files(files, *, device=None)`: `policy.json`(형식 버전, 설정, 묶음의 크기와 어휘, PyTorch 버전)과 `weights.safetensors`(배정밀도. 읽은 정책이 저장한 정책과 같은 결정을 내게 한다). 설정에 `advantage`와 `state_version`이 없는 옛 파일은 기본값(`group_std`, 1)으로 읽고, `overall_size`는 그 상태 판의 길이와 맞아야 한다. 형식 버전은 1 그대로다. 읽으면 기준 정책은 읽은 정책이고, Adam의 상태는 새로 시작한다(이으려면 아래의 학습 상태를 되돌린다). 모양이 맞지 않거나 숫자가 유한하지 않으면 `ValueError`다.
 
+[read_policy_settings](../../../src/roboframework/models/allocation_policy.py#read_policy_settings)는 모의 검증에서 정책의 형식과 상태 및 설정만 읽는다. 가중치의 SHA-256을 시험 기록과 대조하며 모델 계산은 목표를 만들 때 그 가중치를 연다.
+
 **학습 상태** `training_state() -> dict[str, Tensor]`, `load_training_state(state: Mapping[str, Tensor]) -> None`: 끊은 학습을 잇는 데 드는 Adam의 상태를 내고 되돌린다(M5-T6). 정책 파일에는 들지 않으므로 부르는 쪽이 정책의 두 파일과 함께 보관한다.
 
 - **이름과 값.** 이름은 `adam.<번호>.<칸>`이다. 번호는 가중치를 만든 차례(0부터)이고 칸은 `step`(배운 횟수, 크기 없는 숫자), `exp_avg`, `exp_avg_sq`(그 가중치와 같은 모양)다. 값은 CPU에 둔 복사본이라, 낸 뒤에 더 배워도 바뀌지 않는다. 운용 시도의 `latest/training.safetensors`가 담는 `adam.` 숫자와 이름, 값, 꼴이 같다. 이미 쓴 파일을 그대로 읽는다.

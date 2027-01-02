@@ -4,6 +4,7 @@
 """
 
 import ast
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -859,7 +860,7 @@ def test_a_live_switch_that_is_on_places_no_order(switch, ordering, monkeypatch)
 
 
 def test_only_a_live_run_records_its_release(live, make_world, targets) -> None:
-    """실전의 회차는 첫 줄에 주문 코드의 번호를 남긴다. 모의의 줄은 앞과 같은 칸뿐이다.
+    """회차 첫 줄에 실전은 주문 코드의 번호를, 모의는 읽은 목표 파일의 지문을 남긴다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#33-기록-종류
     """
@@ -875,8 +876,11 @@ def test_only_a_live_run_records_its_release(live, make_world, targets) -> None:
     assert first(live)["release"] == LIVE_RELEASE
     paper = make_world("paper")
     paper.begin()
-    assert paper.run("run", "--targets", targets()) == 0
-    assert set(first(paper)) == {"type", "at", "run", "day"}
+    paper_target = targets()
+    assert paper.run("run", "--targets", paper_target) == 0
+    paper_start = first(paper)
+    assert set(paper_start) == {"type", "at", "run", "day", "target_sha256"}
+    assert paper_start["target_sha256"] == hashlib.sha256(Path(paper_target).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("by", CHANGED_BY)
