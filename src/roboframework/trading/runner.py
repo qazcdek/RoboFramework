@@ -113,6 +113,24 @@ _LOCKING = frozenset({
 })  # fmt: skip
 
 
+def _only_paper_snapshot_failure(rows: list[dict[str, Any]], day: date, run_id: str) -> bool:
+    """첫 모의 계좌 읽기가 주문을 만들기 전에 알려진 제한으로 끝났는지 확인한다."""
+
+    if len(rows) != 4 or any(row.get("run") != run_id for row in rows):
+        return False
+    started, first_error, stopped, finished = rows
+    error = str(first_error.get("error", ""))
+    return (
+        started["type"] == "run_started" and started.get("day") == day.isoformat()
+        and "recovered" not in started
+        and first_error["type"] == "error"
+        and (error == _PAPER_LEDGER_LIMIT or error.startswith(f"{_PAPER_LEDGER_LIMIT} "))
+        and stopped["type"] == "error" and stopped.get("error") == "snapshot failed: KisBrokerError"
+        and finished["type"] == "run_finished" and finished.get("status") == RunStatus.BROKER_ERROR
+        and type(finished.get("placed")) is int and finished["placed"] == 0
+    )
+
+
 class _Stop(Exception):
     """회차를 멈추는 예상된 실패."""
 
@@ -301,7 +319,7 @@ class OrderRunner:
         """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
 
         adjust가 있으면 자금 배분 뒤, 주문을 만들기 전에 매수를 줄이기만 한다(9.10).
-        targets_sha256(목표 파일 전체의 해시)은 실전의 승인과 견주는 데만 쓴다(8.2).
+        targets_sha256(목표 파일 전체의 해시)은 실전의 승인과 견주거나 모의 회차가 읽은 목표를 기록하는 데 쓴다.
         모의 회차 복구는 운영자가 같은 날의 원래 승인과 목표를 확인한 때만 요청한다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
@@ -344,6 +362,7 @@ class OrderRunner:
                     result = self._locked_run(
                         target, checked, run_name, run_id, day, adjust, None,
                         recovering=recover_paper_snapshot, holdings_review=holdings_review,
+                        paper_target_sha256=targets_sha256,
                     )
                 else:
                     result = self._guarded_run(target, checked, run_name, run_id, day, adjust, live)
@@ -407,6 +426,7 @@ class OrderRunner:
         *,
         recovering: bool = False,
         holdings_review: HoldingsReview | None = None,
+        paper_target_sha256: str | None = None,
     ) -> RunResult:
         try:
             view = self._journal.view()
@@ -443,12 +463,12 @@ class OrderRunner:
             )
         if not view.adopted:
             return RunResult(status=RunStatus.NOT_ADOPTED, message="adopt the account first")
-        release = {}
+        origin = {} if paper_target_sha256 is None else {"target_sha256": paper_target_sha256}
         if live is not None and not self._dry_run:
-            # 실전은 어느 번호의 주문 코드로 돌았는지 남긴다. 모의의 줄은 앞과 같다.
+            # 실전은 어느 번호의 주문 코드로 돌았는지 남긴다.
             from roboframework.trading.live_release import LIVE_RELEASE
 
-            release = {"release": LIVE_RELEASE}
+            origin["release"] = LIVE_RELEASE
             # 끝나지 않으면 잠긴 채 남도록 먼저 적는다. 적지 못하면 시작하지 않는다.
             from roboframework.trading.live_guard import LivePermitError
 
@@ -457,8 +477,8 @@ class OrderRunner:
             except LivePermitError as error:
                 return RunResult(status=RunStatus.LIVE_REFUSED, message=f"live trading cannot be locked first: {error}")
         if recovering:
-            release["recovered"] = True
-        self._write("run_started", run=run_id, day=day.isoformat(), **release)
+            origin["recovered"] = True
+        self._write("run_started", run=run_id, day=day.isoformat(), **origin)
         progress = _Progress(run_id, live, holdings_review)
         try:
             self._steps(progress, view, target, prices, run_name, day, adjust, recovering=recovering)
@@ -475,19 +495,7 @@ class OrderRunner:
     def _paper_snapshot_failed_before_order(self, day: date, run_id: str) -> bool:
         prefix = f"{day.isoformat()}-"
         rows = [row for row in self._journal.records() if str(row.get("run", "")).startswith(prefix)]
-        if len(rows) != 4 or any(row.get("run") != run_id for row in rows):
-            return False
-        started, first_error, stopped, finished = rows
-        error = str(first_error.get("error", ""))
-        return (
-            started["type"] == "run_started" and started.get("day") == day.isoformat()
-            and "recovered" not in started
-            and first_error["type"] == "error"
-            and (error == _PAPER_LEDGER_LIMIT or error.startswith(f"{_PAPER_LEDGER_LIMIT} "))
-            and stopped["type"] == "error" and stopped.get("error") == "snapshot failed: KisBrokerError"
-            and finished["type"] == "run_finished" and finished.get("status") == RunStatus.BROKER_ERROR
-            and type(finished.get("placed")) is int and finished["placed"] == 0
-        )
+        return _only_paper_snapshot_failure(rows, day, run_id)
 
     def _steps(
         self,

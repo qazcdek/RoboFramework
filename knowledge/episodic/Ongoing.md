@@ -867,6 +867,7 @@
 - 2027-01-01: 작업을 시작했다. `Allocation.md` 7절에 설계를 적고 `src/roboframework/allocation/fx.py`와 `tests/unit/roboframework/allocation/test_fx_allocation.py`를 추가했다. `tests/unit/roboframework/allocation` 152건이 모두 통과했다.
 - 2027-01-01: 기존 `FMP_API_KEY`가 `~/.local/share/roboframework/secrets.json`에 있고 정상 동작함을 확인했다(`list_instruments`, `get_bars`, `/stable/quote?symbol=USDKRW`, `/stable/historical-price-eod/light?symbol=USDKRW` 모두 HTTP 200). `FmpMarketDataSource.get_usd_krw_quote()`, `paper_holdings.py`의 `publish_usd_krw_rate`/`read_usd_krw_rate`(`usd_krw_rate.json`), `api/reading.py`의 `market_snapshot.usd_krw_rate`(`usd_krw_as_of`, `usd_krw_source`) 연결을 구현했다.
 
+
 ## M7-T3 분봉으로 하는 단타
 
 - 시작일: 2027-01-01
@@ -879,6 +880,7 @@
 
 ### 진행 기록
 - 2027-01-01: `Backtest.md` 11절에 설계를 적고 `src/roboframework/backtest/intraday.py`와 `tests/unit/roboframework/backtest/test_intraday.py`를 추가했다.
+
 
 ## M10-T2 강화학습 운용 모델의 학습 방법 고도화: 실제 계좌 크기와 실제 현금을 반영하고(I73), 모의 계좌를 여러 프로세스에 나눠 굴려 학습을 빠르게 하기
 
@@ -893,3 +895,22 @@
 
 ### 진행 기록
 - 2027-01-02: 모의 정책 등록에 홀드아웃 이력 예열을 연결했다. 모의 목표, 월간 비교와 정책 후보의 기록에 예열을 표시하며, 실전으로 옮기기 앞에 확인한다. 시도 33의 고정 예측으로 돌릴 폭 비교는 정식 장부에서 두 층의 통과를 기다린다.
+
+
+## I128 완화·정식 모델 심사와 모의 운용 확인을 연결하기
+
+- 시작일: 2027-01-02
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 두 층의 열린 관문 1을 같은 예측·포트폴리오 조합으로 확인하고, 통과한 후보만 격리된 곳에서 강화학습을 돌린다.
+- 모의 앱과 매매 장부에서 동일한 정책·목표로 대사한 거래일의 증거를 검사한다. 완화의 20거래일과 정식의 5거래일을 따로 판정하고 실전 허가는 기존 절차로 확인한다.
+
+### 진행 기록
+- 2027-01-02: 작업을 시작했다.
+- 2027-01-02: 격리 학습과 모의 목표 받기, 거래일별 장부 대사와 정책 전환을 연결했다. 정식의 모의 판정에 수익률 조건을 두지 않았다. 시도 33은 열린 1층 비교에 필요한 504일보다 짧은 378일의 예측을 지니므로 해당 관문으로 실행하지 않는다. 별도의 시도 34 archive26-v5 후보는 열린 1층을 통과했으나 결합 포트폴리오의 상관 0.908이 2층 상한 0.90을 넘어 학습을 시작하지 않았다.
+
+### 결정 사항
+- 완화는 열린 관문 1과 격리 GRPO, 모의 20거래일과 사전 성과다. 정식은 현행 심사 통과 뒤 모의 5거래일 운영 검사만 보며, 두 경로 모두 실전 전환의 별도 승인이 필요하다. (사용자 결정, E3296)

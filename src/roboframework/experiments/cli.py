@@ -124,6 +124,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
         from .replay import run_replay
 
         return run_replay(options)
+    if options.command == "research-allocate":
+        from .research_gate import run_research_allocation
+
+        return run_research_allocation(options)
+    if options.command == "research-paper-targets":
+        from .research_gate import run_research_paper_targets
+
+        return run_research_paper_targets(options)
     if options.command in ("run", "screen") and options.early_start is not None:
         # 시도로 세기 전에 거부한다. 2016~2019의 1층 성적은 확인 구간이라 고르기에서 보이면 안 된다.
         return _fail(ValueError(_EARLY_REFUSAL))
@@ -438,6 +446,24 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="stop a GRPO trial before a round or a test that would not end by this time (ISO 8601 with an "
         "offset); exit code 3, the same command continues it",
     )
+    research = commands.add_parser(
+        "research-allocate", parents=[common, attempt], help="train offline GRPO after both open gates pass",
+    )
+    research.add_argument("number", type=int)
+    research.add_argument("setting", type=Path)
+    research.add_argument("--research-dir", type=Path, required=True)
+    research.add_argument("--baseline-allocation-dir", type=Path, required=True)
+    research.add_argument("--baseline-allocation", type=int, required=True)
+    research.add_argument("--candidate", required=True)
+    research.add_argument("--stop-at", type=_aware_time)
+    research_targets = commands.add_parser("research-paper-targets", help="write an isolated paper research preview")
+    research_targets.add_argument("trial", type=int)
+    research_targets.add_argument("--research-dir", type=Path, required=True)
+    research_targets.add_argument("--settings", type=Path, required=True)
+    research_targets.add_argument("--data-dir", type=Path, required=True)
+    research_targets.add_argument("--date", type=date.fromisoformat, required=True)
+    research_targets.add_argument("--roll-start", type=date.fromisoformat, required=True)
+    research_targets.add_argument("--market-holidays", type=Path, required=True)
     commands.add_parser(
         "allocations",
         parents=[common, allocation],

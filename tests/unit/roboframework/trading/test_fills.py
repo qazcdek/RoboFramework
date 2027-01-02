@@ -296,3 +296,16 @@ def test_same_order_number_on_another_day(account) -> None:
     broker.fill_summaries = [_summary("B1", BETA, OrderSide.SELL, 100, 10_000)]
     again = record_fills(account["journal"], broker, day=TRADE_DAY, cost_model=COSTS, at=DAY2)
     assert again.issues == () and again.unchanged == 1 and again.written == ()
+
+
+def test_paper_pilot_requires_the_complete_broker_order_inventory(account, monkeypatch):
+    """모의 검증의 증거를 확인한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#78-거래일-수로-보는-모의-검증
+    """
+    broker = account["broker"]
+    monkeypatch.setattr(broker, "get_day_orders", lambda day: ())
+    ordinary = _record(account)
+    assert ordinary.issues == ()
+    pilot = record_fills(account["journal"], broker, day=TRADE_DAY, cost_model=COSTS, at=DAY2, paper_pilot=True)
+    assert {(issue.kind, issue.order_id) for issue in pilot.issues} == {("missing_order", "B1"), ("missing_order", "B2")}

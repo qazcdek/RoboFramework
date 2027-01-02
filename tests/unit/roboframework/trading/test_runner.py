@@ -103,6 +103,20 @@ def test_normal_flow_sells_first_and_records(setup) -> None:
     assert records[-1]["status"] == "done" and records[-1]["placed"] == 2
 
 
+def test_paper_round_records_the_target_bytes_it_used(setup) -> None:
+    """모의 회차가 실제 읽은 목표 파일의 지문을 회차의 첫 줄에 기록한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    """
+    runner, _, journal, _, _ = setup()
+    digest = "a" * 64
+    preview = runner.run_once(target=TARGET, prices=PRICES, targets_sha256=digest, dry_run=True)
+    assert preview.status is RunStatus.DONE and _types(journal) == ["adopted"]
+    result = runner.run_once(target=TARGET, prices=PRICES, targets_sha256=digest)
+    assert result.status is RunStatus.DONE
+    assert journal.records()[1]["target_sha256"] == digest
+
+
 def test_risk_rejection_skips_only_rejected(setup) -> None:
     """위험 관리가 거부한 주문은 내지 않고, 판정을 기록한다.
 

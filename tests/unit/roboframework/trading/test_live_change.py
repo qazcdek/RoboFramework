@@ -934,3 +934,107 @@ def test_the_ledger_is_opened_once(live, tmp_path: Path, monkeypatch) -> None:
         patch.setattr("roboframework.trading.terminal.is_terminal", lambda: False)
         assert all(live.run(*words) == 1 for words in (("open",), *COMMANDS.values())) and not any(new.iterdir())
     assert live.run("open") == 0 and live_ledger.read_ledger(new).current is None
+
+
+def test_a_strict_pilot_uses_the_existing_enter_command_and_preserves_the_read_permit(live, monkeypatch):
+    """모의 검증의 증거를 확인한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#78-거래일-수로-보는-모의-검증
+    """
+    from roboframework.trading import paper_pilot
+
+    pilot = "d" * 64
+    permit = live.desk.folders["permits"] / "live-permit.json"
+    before = permit.read_bytes()
+    args = ("enter", "--pilot", pilot, "--paper-trading-dir", str(live.paper.paths.folder))
+    assert live.run(*args) == 1
+    assert live.state() == (["opened"], None, None)
+    assert permit.read_bytes() == before
+    seen = []
+
+    def qualified(sources, calendar, identifier, current, *, today, last_day):
+        assert sources.paths == live.paper.paths
+        assert identifier == pilot and current is None
+        seen.extend((today, last_day))
+        target = {
+            "attempt": 90, "experiment_id": EXP1, "settings_id": "5" * 64,
+            "allocation": {"rule": "equal_weight", "trial": 7, "roll_start": "2019-01-02"},
+        }
+        return target, bm.read_bundle(target, sources)
+
+    monkeypatch.setattr(paper_pilot, "check_strict_entry", qualified)
+    assert live.run(*args) == 0
+    assert len(seen) == 2 and permit.read_bytes() == before
+    found = live_ledger.read_ledger(live.ledger).current
+    assert found is not None and found.by == "pilot" and found.pilot == pilot and found.month is None
+    assert live.state() == (["opened", "planned", "entered"], EXP1, True)
+
+
+def test_soft_pilot_entry_binds_the_proof_without_changing_order_permit(live, monkeypatch):
+    """완화 증거가 없으면 거절하고, 있으면 같은 증거와 모델만 장부에 기록한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#781-완화-후보의-실전-심사-자료
+    """
+    import hashlib
+    from types import SimpleNamespace
+
+    from roboframework.experiments.allocation import AllocationSetting
+    from roboframework.experiments.live_pointer import LivePointer, PointerKind
+    from roboframework.experiments.portfolio_choice import PortfolioChoice
+    from roboframework.experiments.targets import ChosenPolicy, _rule_setting
+    from roboframework.trading import paper_import, soft_live_evidence
+
+    pilot, evidence_id, settings = "a" * 64, "b" * 64, "5" * 64
+    permit = live.desk.folders["permits"] / "live-permit.json"
+    before = permit.read_bytes()
+    args = ("enter", "--soft-pilot", pilot, "--paper-trading-dir", str(live.paper.paths.folder))
+
+    def unqualified(*args, **kwargs):
+        raise ValueError("paper reconciliation is incomplete")
+
+    monkeypatch.setattr(soft_live_evidence, "export_soft_live_evidence", unqualified)
+    assert live.run(*args) == 1
+    assert live.state() == (["opened"], None, None)
+    assert permit.read_bytes() == before
+
+    day = date(2026, 12, 1)
+    copies = live.paper.paths.service_targets_dir
+    copies.mkdir(parents=True, exist_ok=True)
+    target = copies / f"{day}.json"
+    allocation = AllocationSetting(rule="grpo", portfolios={"top": PortfolioChoice(strategy="cost_aware_top_equal")})
+    policy = ChosenPolicy(trial=7, setting=allocation, learned_on={"experiment_id": EXP1})
+    content = json.dumps({
+        "account": "paper", "day": day.isoformat(), "attempt": 90, "experiment_id": EXP1, "chosen_by": "fixed",
+        "settings_id": settings, "allocation": {
+            "rule": "grpo", "trial": 7, "roll_start": "2019-01-02", "weights": {"top": "1"},
+            "choices": allocation.choices(), "rule_setting": _rule_setting(policy),
+        },
+    }).encode()
+    target.write_bytes(content)
+    target.chmod(0o600)
+    copies.chmod(0o700)
+    evidence = SimpleNamespace(id=evidence_id, manifest={
+        "candidate": {"prediction_attempt": 90, "prediction_experiment_id": EXP1, "settings_id": settings,
+                      "trial": 7, "roll_start": "2019-01-02"},
+        "sessions": [{"day": day.isoformat(), "target_sha256": hashlib.sha256(content).hexdigest()}],
+    })
+    monkeypatch.setattr(soft_live_evidence, "export_soft_live_evidence", lambda *args, **kwargs: evidence)
+    monkeypatch.setattr(paper_import, "admitted_target", lambda *args: (target, hashlib.sha256(content).hexdigest()))
+    seen = []
+    real = live_change._records
+
+    def records(environ):
+        return real(environ) | {"settings": SimpleNamespace(id=settings)}
+
+    def write(folder, pointer, **kwargs):
+        seen.append(pointer)
+        (folder / "current.json").write_text(json.dumps(pointer.to_document()))
+
+    monkeypatch.setattr(live_change, "_records", records)
+    monkeypatch.setattr(live_change, "write_live_pointer", write)
+    assert live.run(*args) == 0
+    assert permit.read_bytes() == before
+    assert len(seen) == 1 and isinstance(seen[0], LivePointer)
+    assert seen[0].kind is PointerKind.PILOT and seen[0].pilot.evidence_id == evidence_id
+    current = live_ledger.read_ledger(live.ledger).current
+    assert current is not None and current.pilot == pilot and current.is_pointer(seen[0].to_document())

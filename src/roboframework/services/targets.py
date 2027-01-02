@@ -58,7 +58,8 @@ _POINTER_OVERLAY = "deploy/compose.trading.policy-pointer.yaml"
 _DEPLOYED = "deployed"
 # 실전의 가리키는 파일의 kind(실험 쪽 PointerKind와 같은 글).
 _CASH = "cash"
-_LIVE_KINDS = ("policy", "rule", _CASH)
+_PILOT = "pilot"
+_LIVE_KINDS = ("policy", _PILOT, "rule", _CASH)
 _MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 
 # 이 서비스의 계좌. 비면 이름을 적지 않고 모의로 본다. 주문 명령과 목표 명령도 같은 변수를 읽는다.
@@ -759,8 +760,9 @@ class UsedAttempt:
     # 가리키는 파일의 다시 배운 정책으로 만든 목표인가(allocation.source)와, 그 정책의 달(YYYY-MM, 모르면 None).
     is_deployed: bool = False
     month: str | None = None
-    # 실전의 가리키는 파일로 만든 목표면 그 종류(policy, rule, cash).
+    # 실전의 가리키는 파일로 만든 목표면 그 종류(policy, pilot, rule, cash).
     live_kind: str | None = None
+    is_soft_pilot: bool = False
 
     @property
     def differs(self) -> bool:
@@ -800,6 +802,7 @@ def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
         is_deployed=is_deployed,
         month=_month_text(deployed.get("month")) if isinstance(deployed, Mapping) else None,
         live_kind=_live_kind(content.get("pointer")),
+        is_soft_pilot=isinstance(allocation, Mapping) and allocation.get("source") == "soft_pilot",
     )
 
 
@@ -867,7 +870,11 @@ def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
         # 지금의 가리키는 파일로 만든 것인지는 목표 명령이 본다. 여기서는 종류와 내용이 맞는지만 본다.
         if used.live_kind == _CASH:
             return used.is_cash
-        return used.live_kind is not None and used.attempt is not None and not used.has_no_layer1
+        if used.live_kind == _PILOT:
+            return used.is_soft_pilot and used.attempt is not None and not used.has_no_layer1 and not used.has_full_history
+        return used.live_kind is not None and used.attempt is not None and not used.has_no_layer1 and not used.is_soft_pilot
+    if used.live_kind == _PILOT or used.is_soft_pilot:
+        return False
     if settings.attempt == NO_LAYER1:
         return used.is_cash
     if used.has_no_layer1 or used.is_deployed != (_pointer(settings) is not None):

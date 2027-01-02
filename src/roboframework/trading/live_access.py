@@ -163,11 +163,12 @@ class LiveAccess:
         if change.first_day > day:
             return f"the bundle in the live ledger starts on {change.first_day}"
         try:
-            if not change.is_pointer(json.loads(self._pointer())):
+            pointed = json.loads(self._pointer())
+            if not change.is_pointer(pointed):
                 return "the live policy pointer is not the one in the live ledger"
         except (OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
             return f"the live policy pointer is unknown: {type(error).__name__}"
-        return self._other_bundle(change, path, sha256)
+        return self._other_bundle(change, path, sha256, pointed, day)
 
     def leaving(self) -> str | None:
         """낮에 친 물러나기의 요청이 장부의 폴더에 남아 있거나, 있는지 볼 수 없으면 까닭.
@@ -192,7 +193,9 @@ class LiveAccess:
         with open(os.open(Path(folder) / _POINTER_FILE, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
             return stream.read()
 
-    def _other_bundle(self, change: LiveChange, path: Path, sha256: str | None) -> str | None:
+    def _other_bundle(
+        self, change: LiveChange, path: Path, sha256: str | None, pointed: dict, day: date,
+    ) -> str | None:
         from roboframework.trading.bundle_sources import read_target_bundle
 
         try:
@@ -200,6 +203,13 @@ class LiveAccess:
             if hashlib.sha256(content).hexdigest() != sha256:
                 return "the targets changed while they were read"
             file = json.loads(content)
+            if pointed.get("kind") == "pilot":
+                from roboframework.experiments.live_pointer import LivePointer
+                from roboframework.trading.soft_live_guard import require_soft_live
+
+                require_soft_live(
+                    Path(self._environ[POINTER_DIR_ENV]), change, LivePointer.from_document(pointed), target=file, day=day,
+                )
             if change.bundle is None:
                 return "the live ledger holds cash, but the targets name stocks" if file["target"]["weights"] else None
             holidays = Path(self._environ.get(HOLIDAYS_ENV, ""))

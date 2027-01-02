@@ -505,6 +505,7 @@ class ExperimentRunner:
         proposed_by: str,
         stop_at: datetime | None = None,
         before_training: Callable[[], None] | None = None,
+        research_evidence: str | None = None,
     ) -> Attempt:
         """성공한 시도의 예측으로 포트폴리오들을 운용 규칙으로 함께 굴리고 운용 시도 기록에 적는다.
 
@@ -535,6 +536,7 @@ class ExperimentRunner:
             setting=setting,
             # 숨긴 표의 시도는 같은 설정의 다른 시도와 서로 찾아지지 않는다.
             is_table=proposed_by == TABLE_PROPOSER,
+            research_evidence=research_evidence,
         )
         done = self._allocations.find_result(trial.id, self._settings.id, quarter)
         if done is not None:

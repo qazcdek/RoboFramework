@@ -47,6 +47,7 @@ from .portfolio_choice import (
 
 SETTING_FORMAT = "roboframework.allocation-setting"
 TRIAL_FORMAT = "roboframework.allocation-trial"
+RESEARCH_TRIAL_FORMAT = "roboframework.research-allocation-trial"
 _FORMAT_VERSION = 1
 _KEYS = {
     "format",
@@ -424,6 +425,7 @@ class AllocationTrial:
     setting: AllocationSetting
     rules_version: int = PORTFOLIO_RULES_VERSION
     is_table: bool = False
+    research_evidence: str | None = None
 
     def __post_init__(self) -> None:
         require_rules_version(self.rules_version)
@@ -433,6 +435,11 @@ class AllocationTrial:
             raise ValueError(f"experiment_id must be 64 hex digits, got {self.experiment_id!r}")
         if not isinstance(self.setting, AllocationSetting):
             raise TypeError(f"setting must be AllocationSetting, got {type(self.setting).__name__}")
+        if self.research_evidence is not None:
+            if not isinstance(self.research_evidence, str) or not _ID.fullmatch(self.research_evidence):
+                raise ValueError("research evidence must be a SHA-256 digest")
+            if self.is_table or self.setting.rule != "grpo":
+                raise ValueError("open research evidence belongs to a research GRPO attempt")
 
     @property
     def id(self) -> str:
@@ -440,16 +447,21 @@ class AllocationTrial:
 
         숨긴 표의 시도(is_table)면 낸 쪽도 넣어, 같은 설정의 다른 시도와 서로 찾아지지 않게 한다.
         """
-        content = {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id}
+        content = {"format": self._format(), "predictions": self.experiment_id, "setting": self.setting.id}
         return _digest(with_rules_version(content | self._source(), self.rules_version))
 
+    def _format(self) -> str:
+        return TRIAL_FORMAT if self.research_evidence is None else RESEARCH_TRIAL_FORMAT
+
     def _source(self) -> dict[str, str]:
+        if self.research_evidence is not None:
+            return {"gate1_evidence": self.research_evidence}
         return {"proposed_by": TABLE_PROPOSER} if self.is_table else {}
 
     def to_document(self) -> dict[str, object]:
         """운용 시도 기록에 실험 대신 적을 값."""
         return {
-            "format": TRIAL_FORMAT,
+            "format": self._format(),
             "format_version": _FORMAT_VERSION,
             "predictions": {"number": self.number, "experiment_id": self.experiment_id},
             "setting": self.setting.to_document(),
@@ -464,6 +476,14 @@ def is_allocation_document(document: Mapping[str, object]) -> bool:
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
     return document.get("format") == TRIAL_FORMAT
+
+
+def is_research_allocation_document(document: object) -> bool:
+    """열린 연구에만 쓸 운용 시도이면 참.
+
+    @doc: knowledge/semantic/design/Experiments.md#9161-완화-심사의-연구용-강화학습
+    """
+    return isinstance(document, Mapping) and document.get("format") == RESEARCH_TRIAL_FORMAT
 
 
 def summarize_allocation(

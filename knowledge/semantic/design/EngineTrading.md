@@ -79,7 +79,7 @@ src/roboframework/trading/
 | --- | --- | --- |
 | `adopted` | [계좌 받아들이기](#43-계좌-받아들이기) | `snapshot`, `baseline_equity`, `note` |
 | `transfer` | [입출금 기록](#52-입출금) | `amount`(입금은 양수, 출금은 음수), `note` |
-| `run_started` | 회차 시작 | `run`, `day`. 실전의 회차만 `release`(주문 코드의 번호, [실전 절차 3.4](EngineLive.md#34-허가와-실전-연결의-코드))를 더한다. 모의의 줄은 그대로다 |
+| `run_started` | 회차 시작 | `run`, `day`. 실전의 회차만 `release`(주문 코드의 번호, [실전 절차 3.4](EngineLive.md#34-허가와-실전-연결의-코드))를 더한다. 모의의 주문 명령은 실제로 읽은 목표 파일의 `target_sha256`을 기록한다 |
 | `snapshot` | 회차의 계좌 조회 | `run`, `phase`(`before`·`after`), `snapshot` |
 | `reconciled` | 맞춰 보기 | `run`, `issues`(문제마다 `kind`, `symbol`, `detail`) |
 | `account_state` | 위험 관리에 넘긴 계좌 상태 | `run`, `state`(`AccountState`의 모든 필드) |
@@ -459,6 +459,9 @@ src/roboframework/trading/
 판 2는 명시적으로 `account: "paper"`와 `holdings_review`를 갖는다. [목표 파일 머리 검사](../../../src/roboframework/trading/targets.py#validate_target_header)가 종가일의 온전한 모의 보유 코드 목록 `known`과 그중 재검토할 코드 목록 `review`를 [보유 검토 자료](../../../src/roboframework/trading/targets.py#HoldingsReview)로 읽는다. 각 목록은 중복 없는 숫자·영문 대문자 6자리 코드다. 검토할 주식은 주문 비중에 들어갈 수 없으며 주문 엔진은 [검토 종목 비중 검사](../../../src/roboframework/trading/targets.py#HoldingsReview.check_weights)로 그 조건을 다시 확인한다. 판 1은 이 필드를 받을 수 없으며, 판 2는 비중만 돌려주는 `load_targets`에서 거절한다. 기존 엔진은 판 2의 버전에서 멈춘다.
 
 같은 목표 사본의 해시로 미리 보기와 주문을 연결한다. 모의 주문 엔진은 실행 시점 장부와 대조한 국내 주식에서 `review`에 들거나 `known`에 없던 보유를 찾아 배분의 `kept`로 전달한다. 이런 보유는 현재 수량을 유지한다. `known`에 있던 주식을 실행 시점 계좌가 이미 모두 팔았다면 그 종목의 목표 비중을 현금으로 돌리고 재매수를 건너뛴다. 자료가 충분한 보유의 명시적 비중 0은 전량 매도로 계산한다. 보유의 가격까지 없으면 기존 계좌 평가 검사에서 주문 전에 중단한다. 검토로 거래하지 않은 종목 코드는 배분 장부와 미리 보기의 `review_holdings`에 기록한다. [보유 판단에 쓰는 예측](Experiments.md#567-모의-보유-종목의-추가-예측)
+
+- 완화 후보의 모의 확인에는 운영자가 [paper-pilot admit](../../../src/roboframework/trading/paper_import.py#admit)으로 발행한 SHA-256을 함께 받아 격리된 연구 목표를 해당 사전 등록의 날짜에 한 번 적용한다. 적용 때 기록한 사본의 파일 지문을 주문 파일을 고르기 전에 다시 확인한다. 연구 정책과 심사 기록의 지문, 예측과 연구 설정을 확인한 목표만 모의 계좌에 둔다. 해당 날짜에는 매매 서비스가 [받은 목표를 읽으며](../../../src/roboframework/trading/paper_import.py#scheduled_target) 다른 목표로 대체하지 않는다. 실전 서비스는 이 입구를 쓰지 않고, 모의 서비스의 주문·위험 검사와 중지 동작은 그대로 적용된다. [등록 후 사본 지문 검증](../../../src/roboframework/trading/paper_import.py#admitted_target)과 [입력 시험](../../../tests/unit/roboframework/trading/test_paper_import.py)으로 날짜와 계좌의 경계를 확인한다.
+
 
 ### 9.4 명령
 
@@ -1007,4 +1010,4 @@ src/roboframework/trading/
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_live_cash_mismatch](../../../tests/unit/roboframework/trading/test_live_cash_mismatch.py) | [4.2 규칙](#42-규칙)·[5.3 현금의 견줌](#53-현금의-견줌): 실전 계좌의 큰 현금 불일치(`max(allowance, |기록 현금| × 5%)` 초과) 멈춤·잠금(`CASH_MISMATCH`), 기록 현금 0원 계좌, 작은 차이(`look_other_near`)와 기록된 `transfer` 통과 |
 | [services/test_transfer_requests](../../../tests/unit/roboframework/services/test_transfer_requests.py) | [5.3 현금의 견줌](#53-현금의-견줌): 저녁 조회 소액 차액(5% 이하) `[자동보정]` 기록·보고, 큰 차액(5% 초과)·미체결 주문·다른 계좌 건너뜀, 텔레그램 `/transfer` 대기열과 매매 서비스 처리 |
-| [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 모의 잔고의 `EGW00215` 뒤 회복하면 주문 한 번, 한도까지 거절되면 주문 없이 회차 종료, 두 경우 모두 같은 회차 재호출에서 추가 HTTP 요청 없음, 운영 복구가 원래 회차 ID에서 한 번만 돌아 주문을 내는지와 원래 오류·미확인 증권사 주문·주문 전송 흔적이 있는 경우의 구분, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, 하루 손실의 기준(하루 한 번 도는 회차에서 매수만 막힘, 첫 회차, 쉰 뒤, 막힌 다음 날, 입출금, 다시 받아들이기, 같은 날 여러 회차, 기준이 0 이하), `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |
+| [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용, [모의 주문 회차의 목표 해시](../../../tests/unit/roboframework/trading/test_runner.py#test_paper_round_records_the_target_bytes_it_used)), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 모의 잔고의 `EGW00215` 뒤 회복하면 주문 한 번, 한도까지 거절되면 주문 없이 회차 종료, 두 경우 모두 같은 회차 재호출에서 추가 HTTP 요청 없음, 운영 복구가 원래 회차 ID에서 한 번만 돌아 주문을 내는지와 원래 오류·미확인 증권사 주문·주문 전송 흔적이 있는 경우의 구분, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, 하루 손실의 기준(하루 한 번 도는 회차에서 매수만 막힘, 첫 회차, 쉰 뒤, 막힌 다음 날, 입출금, 다시 받아들이기, 같은 날 여러 회차, 기준이 0 이하), `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

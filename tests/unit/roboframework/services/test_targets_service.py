@@ -27,6 +27,7 @@ from roboframework.services.targets import (
     POLICY_POINTER_ENV,
     RETRYABLE_REASONS,
     FullHistorySettings,
+    LiveTargetsSettings,
     TargetsLoop,
     TargetsServiceSettings,
     another_account,
@@ -1134,6 +1135,28 @@ def test_only_the_targets_of_the_account_pass(
             assert read["status"] == status["status"]
         else:
             assert set(read) == {"status", "detail"} and read["status"] == "failed" and "결과 파일이" in read["detail"]
+
+
+@pytest.mark.parametrize("source", ["soft_pilot", "deployed", None])
+def test_the_target_service_knows_the_soft_live_pointer(tmp_path: Path, source: str | None) -> None:
+    """완화 포인터에는 같은 출처의 실전 목표를 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1376-정한-계좌의-목표만-쓰기켤-때만
+    """
+    setup = Setup(tmp_path)
+    live = LiveTargetsSettings(
+        pointer=tmp_path, allocation_dir=tmp_path, models_dir=tmp_path,
+        confirmation_dir=tmp_path, holdout_dir=tmp_path,
+    )
+    pointer = {"kind": "pilot"}
+    (live.pointer / "current.json").write_text(json.dumps(pointer))
+    assert live.shown() == "pilot"
+    target = setup.settings.targets_dir / f"{DAY}.json"
+    target.write_text(json.dumps({"account": "live", "pointer": pointer, "attempt": 33, "allocation": {"source": source}}))
+    live_settings = dataclasses.replace(setup.settings, live=live, account="live")
+    assert (made_with_another(live_settings, _kst(DAY, 8)) is None) is (source == "soft_pilot")
+    target.write_text(json.dumps({"account": "paper", "pointer": pointer, "attempt": 33, "allocation": {"source": source}}))
+    assert made_with_another(setup.settings, _kst(DAY, 8)) is not None
 
 
 def test_an_unreadable_file_is_not_live(tmp_path: Path) -> None:

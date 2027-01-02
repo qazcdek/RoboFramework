@@ -164,6 +164,10 @@ def main(
             return _compare(paths, env, args, now)
         if args.command == "bundle":
             return _bundle(paths, env, args, now())
+        if args.command == "paper-pilot":
+            if account is not AccountMode.PAPER:
+                raise WrongAccountError("paper-pilot is only for the paper account")
+            return _paper_pilot(paths, env, args, now())
         if args.command in ("sync", "sign-in", "sign-out", "check-session"):
             return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt, now=now)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
@@ -306,6 +310,25 @@ def _build_parser() -> argparse.ArgumentParser:
     period = compare.add_mutually_exclusive_group(required=True)
     period.add_argument("--date", help="exchange date YYYY-MM-DD: one row per order")
     period.add_argument("--month", help="month YYYY-MM: rows of every run day and the calibration summary")
+    pilot = commands.add_parser("paper-pilot", help="plan or inspect a fixed-candidate paper pilot")
+    pilot_actions = pilot.add_subparsers(dest="action", required=True)
+    plan = pilot_actions.add_parser("plan", help="register a paper pilot before its first trading day")
+    plan.add_argument("--start", required=True, type=date.fromisoformat)
+    plan.add_argument("--tier", required=True, choices=("soft", "strict"))
+    plan.add_argument("--experiment-id", required=True)
+    plan.add_argument("--trial", required=True, type=int)
+    plan.add_argument("--fingerprint", required=True)
+    plan.add_argument("--benchmark", help="soft only, predeclared cumulative after-cost return (0.01 means 1%%)")
+    plan.add_argument("--research-allocations", type=Path, help="soft only, absolute isolated allocation journal")
+    pilot_status = pilot_actions.add_parser("status", help="recheck the pilot without accessing the broker")
+    pilot_status.add_argument("pilot_id")
+    pilot_admit = pilot_actions.add_parser("admit", help="admit a verified research preview to the paper-only pilot")
+    pilot_admit.add_argument("pilot_id")
+    pilot_admit.add_argument("--preview", required=True, type=Path)
+    pilot_export = pilot_actions.add_parser("export-live-evidence", help="freeze the completed soft pilot evidence")
+    pilot_export.add_argument("pilot_id")
+    pilot_export.add_argument("--output", required=True, type=Path)
+    pilot_admit.add_argument("--sha256", required=True, help="checksum from research-paper-targets")
     bundle = commands.add_parser("bundle", help="count the paper account's month of one bundle, settle it, or record the two marks")
     bundle.add_argument("action", choices=("status", "reviewed", "settle", "close"))
     bundle.add_argument("--month", help="month YYYY-MM (status: default this month in Seoul)")
@@ -474,6 +497,56 @@ def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespac
         return EXIT_STOPPED
     print(f"{'closed' if is_new else 'already closed'}: the bundle of {month}")
     return EXIT_OK
+
+
+def _paper_pilot(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespace, now: datetime) -> int:
+    """기록에 있는 모의 검증을 등록하거나, 실제 모의 증거를 다시 확인한다."""
+    from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
+    from roboframework.trading.paper_pilot import PilotPlan, Tier, evaluate_pilot, read_plan, register_plan
+
+    holidays = env.get(HOLIDAYS_ENV, "").strip()
+    if not holidays:
+        raise _UsageError(f"{HOLIDAYS_ENV} is not set")
+    calendar = MarketCalendar(Path(holidays))
+    if args.action == "plan":
+        plan = PilotPlan(
+            start=args.start, registered_at=now, tier=Tier(args.tier), experiment_id=args.experiment_id,
+            trial=args.trial, fingerprint=args.fingerprint,
+            benchmark=None if args.benchmark is None else _amount(args.benchmark, "--benchmark"),
+            research_allocations=args.research_allocations,
+        )
+        try:
+            print(register_plan(paths, plan, calendar))
+        except MarketCalendarError as error:
+            raise _UsageError(str(error)) from None
+        return EXIT_OK
+    if args.action == "admit":
+        from roboframework.trading.paper_import import admit
+
+        try:
+            print(admit(
+                paths, args.pilot_id, args.preview, expected_sha256=args.sha256, calendar=calendar, now=now,
+            ))
+        except MarketCalendarError as error:
+            raise _UsageError(str(error)) from None
+        return EXIT_OK
+    if args.action == "export-live-evidence":
+        from roboframework.storage.files import StorageError
+        from roboframework.trading.soft_live_evidence import export_soft_live_evidence
+
+        try:
+            evidence = export_soft_live_evidence(paths, args.pilot_id, calendar, args.output, now=now)
+        except (MarketCalendarError, OSError, StorageError) as error:
+            raise _UsageError(str(error)) from None
+        print(evidence.id)
+        return EXIT_OK
+    plan = read_plan(paths, args.pilot_id)
+    try:
+        report, _ = evaluate_pilot(paths, plan, calendar, today=now.astimezone(_SEOUL).date())
+    except MarketCalendarError as error:
+        raise _UsageError(str(error)) from None
+    print(json.dumps(report, ensure_ascii=False))
+    return EXIT_OK if report["paper_requirements_met"] else EXIT_STOPPED
 
 
 def _amount(text: str, name: str) -> Decimal:
@@ -856,26 +929,68 @@ def _fills(
         if live is not None:
             live.stop.lock_waiting(f"fills-{day}", "fills", str(error), now())
         raise
+    # 장 마감 뒤 모의 검증일에는 증권사의 전체 주문과 체결을 대조한다.
+    pilot = _paper_close(paths, env, day, now()) if account is AccountMode.PAPER else None
+    journal = OrderJournal(paths.folder)
     report = record_fills(
-        OrderJournal(paths.folder),
+        journal,
         broker,
         day=day,
         cost_model=KisCostModel.bankis(),
         at=now(),
         account=account,
         stop=None if live is None else live.stop,
+        paper_pilot=pilot is not None,
     )
     code = _print_fills(report, day)
-    if code == EXIT_OK and getattr(args, "adjust_small_cash", False):
+    if pilot is not None and report.issues:
+        from roboframework.trading.paper_pilot import record_order_incident
+
+        with journal.lock():
+            record_order_incident(paths, day, {issue.kind for issue in report.issues}, at=now())
+    if code == EXIT_OK and (getattr(args, "adjust_small_cash", False) or pilot is not None):
         from roboframework.trading.cash_check import reconcile_small_cash_diff
 
         snapshot = broker.snapshot()
-        _, notice = reconcile_small_cash_diff(
-            OrderJournal(paths.folder), snapshot, at=now(), account=account
-        )
-        if notice is not None:
-            print(notice)
+        if getattr(args, "adjust_small_cash", False):
+            _, notice = reconcile_small_cash_diff(journal, snapshot, at=now(), account=account)
+            if notice is not None:
+                print(notice)
+        if pilot is not None:
+            from roboframework.trading.paper_pilot import record_close
+
+            calendar, needs_nav = pilot
+            try:
+                with journal.lock():
+                    record_close(paths, day, calendar, snapshot, journal.records(),
+                                 data=_data_dir(env) if needs_nav else None)
+            except (OSError, ValueError, LivePermitError) as error:
+                print(f"stopped: paper pilot reconciliation: {type(error).__name__}: {error}", file=sys.stderr)
+                return EXIT_STOPPED
     return code
+
+
+def _paper_close(paths: AccountPaths, env: Mapping[str, str], day: date, at: datetime):
+    """검증의 정산 증거를 모을 날이면 그날의 달력과 성과 측정 여부를 준다."""
+    if day != at.astimezone(_SEOUL).date() or not (paths.folder / "paper-pilots").is_dir():
+        return None
+    from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
+    from roboframework.services.trading import AFTER_CLOSE_DELAY
+    from roboframework.trading.paper_pilot import Tier, tracked
+
+    holidays = env.get(HOLIDAYS_ENV, "").strip()
+    if not holidays:
+        raise _UsageError(f"{HOLIDAYS_ENV} is not set for a paper pilot")
+    calendar = MarketCalendar(Path(holidays))
+    try:
+        tiers = tracked(paths, day, calendar)
+        if not tiers:
+            return None
+        opening = datetime.combine(day, calendar.open_time(day), tzinfo=_SEOUL)
+    except MarketCalendarError as error:
+        raise _UsageError(str(error)) from None
+    return (calendar, Tier.SOFT in tiers) if at >= opening + AFTER_CLOSE_DELAY else None
+
 
 
 def _compare(

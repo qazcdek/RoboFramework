@@ -36,7 +36,7 @@ _LOCK_POLL_SECONDS = 0.05
 
 _START = "0" * 64  # 첫 줄의 앞줄 해시
 _CASH = {"cash": True}
-_BY = ("command", "button", "rollback", "leave")
+_BY = ("command", "button", "rollback", "leave", "pilot")
 _SEOUL = ZoneInfo("Asia/Seoul")
 # 이때부터 적은 것은 그날의 목표에 쓰이지 않는다(EngineLive.md 4.3).
 _MORNING = time(7, 0)
@@ -81,6 +81,7 @@ class LiveChange:
     month: str | None
     reason: str | None
     by: str
+    pilot: str | None = None
 
     def is_pointer(self, document: Mapping[str, Any]) -> bool:
         """가리키는 파일의 내용이 이 줄이 넣으려던 것인지. 내용의 해시와, 파일에 적힌 이 줄의 해시를 함께 본다.
@@ -185,7 +186,14 @@ class _Replay:
 
     def add(self, record: Mapping[str, Any]) -> None:
         kind = record["type"]
-        if kind not in _FIELDS or set(record) != _COMMON | _FIELDS[kind]:
+        if kind not in _FIELDS:
+            raise ValueError("the line has an unknown type")
+        fields = set(record)
+        if kind == "planned" and "pilot" in fields:
+            fields.remove("pilot")
+            if not isinstance(record["pilot"], str) or not _HASH.fullmatch(record["pilot"]):
+                raise ValueError("pilot must be a sha256")
+        if fields != _COMMON | _FIELDS[kind]:
             raise ValueError("the line has wrong fields")
         # 값으로 견주면 2.0과 true가 2와 1로 보인다.
         body = {name: record[name] for name in set(record) - {"number", "previous", "sha256"}}
@@ -217,17 +225,23 @@ class _Replay:
         if self.pending is not None and not (self.pending.bundle is None and bundle is None):
             raise ValueError(f"the change planned in line {self.pending.number} is not finished")
         month, reason, by = record["month"], record["reason"], record["by"]
+        pilot = record.get("pilot")
         if bundle is None:
             _text(reason)
-            if month is not None:
-                raise ValueError("cash needs a reason, not a month")
+            if month is not None or pilot is not None:
+                raise ValueError("cash needs a reason, not a month or pilot")
         else:
             if bundle.choices is None or bundle.setting is None:
                 raise ValueError("the portfolios and the setting of the bundle must be known")
-            _days(month)
+            if pilot is None:
+                _days(month)
+                if by == "pilot":
+                    raise ValueError("a pilot entry needs its evidence ID")
+            elif month is not None or by not in ("pilot", "rollback"):
+                raise ValueError("a pilot entry uses one evidence ID and no paper month")
             if reason is not None:
-                raise ValueError("a bundle needs a month, not a reason")
-        if by not in _BY or (by == "leave" and bundle is not None):
+                raise ValueError("a bundle needs a month or pilot, not a reason")
+        if by not in _BY or (by == "leave" and bundle is not None) or (by == "pilot" and bundle is None):
             raise ValueError("wrong name of who changes the bundle")
         if not isinstance(record["pointer"], str) or not _HASH.fullmatch(record["pointer"]):
             raise ValueError("pointer must be a sha256")
@@ -245,6 +259,7 @@ class _Replay:
             month=month,
             reason=reason,
             by=by,
+            pilot=pilot,
         )
 
     def _finish(self, record: Mapping[str, Any]) -> None:
@@ -339,15 +354,18 @@ def plan_change(
     at: datetime,
     month: str | None = None,
     reason: str | None = None,
+    pilot: str | None = None,
 ) -> LiveChange:
     """묶음(None이면 현금)을 first_day부터 넣으려 한다고 적는다(`planned`). pointer는 넣을 가리키는 파일의 pointer_digest다.
-    묶음은 근거가 된 달(month), 현금은 까닭(reason)이 있어야 한다. 끝맺지 않은 현금은 새 현금이 대신한다. 돌려준 것의 sha256을 가리키는 파일의 `planned`에 적는다.
+    묶음은 근거가 된 달 또는 모의 검증 ID가 필요하고, 현금은 까닭이 있어야 한다. 끝맺지 않은 현금은 새 현금이 대신한다. 돌려준 것의 sha256을 가리키는 파일의 `planned`에 적는다.
 
     @doc: knowledge/semantic/design/EngineLive.md#61-장부의-코드
     """
     document = _CASH if bundle is None else bundle.to_document()
     record = {"type": "planned", "from": first_day.isoformat(), "bundle": document, "pointer": pointer,
               "month": month, "reason": reason, "by": by}  # fmt: skip
+    if pilot is not None:
+        record["pilot"] = pilot
     found = _add(folder, record, at).pending
     assert found is not None
     return found

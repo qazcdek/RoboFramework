@@ -56,7 +56,7 @@ from roboframework.models import (
 )
 from roboframework.storage.files import StorageError, write_atomically
 
-from .allocation import AllocationSetting, _metrics_since
+from .allocation import AllocationSetting, _metrics_since, is_research_allocation_document
 from .deploy_steps import (
     BROKEN_FILE,
     PROGRESS_FILE,
@@ -796,6 +796,8 @@ def run_policy_command(
 
     now = clock or (lambda: datetime.now(UTC))
     attempt = allocations.read(trial)
+    if is_research_allocation_document(attempt.experiment):
+        raise ValueError("a research-only allocation cannot be used for a policy test or deployment")
     if not attempt.is_allocation_trial or attempt.result is None:
         raise ValueError(f"allocation attempt {trial} did not succeed")
     if attempt.settings_id != settings.id:

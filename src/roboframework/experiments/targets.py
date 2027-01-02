@@ -3,6 +3,8 @@
 @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 """
 
+from __future__ import annotations
+
 import enum
 import json
 import multiprocessing
@@ -13,6 +15,7 @@ from datetime import UTC, date, datetime
 from decimal import ROUND_FLOOR, Decimal
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from roboframework.backtest import (
     DailyMarketData,
@@ -59,10 +62,21 @@ from .live_allocation import (
     load_policy,
     policy_fingerprint,
 )
-from .live_pointer import LivePointer, LivePrediction, PointerKind, read_live_policy, read_live_pointer
+from .live_pointer import (
+    LivePointer,
+    LivePrediction,
+    PointerKind,
+    read_live_pilot,
+    read_live_policy,
+    read_live_pointer,
+    require_pilot_target,
+)
 from .policy_pointer import PointedPolicy, PointerUnusable, read_policy_pointer
 from .runner import _describe, _work
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, CalendarUnknown, TradingCalendar
+
+if TYPE_CHECKING:
+    from roboframework.trading.soft_live_evidence import SoftLiveEvidence
 
 type LoadQuotes = Callable[[date], DailyMarketData]
 type ReadIndexDays = Callable[[date], Sequence[date]]
@@ -499,7 +513,7 @@ def make_daily_targets(
         account != "paper" or paper_holdings_file is None or cash_only or live_pointer is not None
     ):
         raise ValueError("applying paper holdings requires an explicit paper account, a holdings file, and a forecast")
-    ledger, live = None, None
+    ledger, live, pilot = None, None, None
     if live_pointer is not None:
         if cash_only or account not in (None, _LIVE) or any(
             item is not None for item in (number, allocation, roll_start, policy_pointer, close)
@@ -522,6 +536,9 @@ def make_daily_targets(
             cash_only, full_history = True, None
         else:
             number, roll_start = live.prediction.attempt, live.prediction.roll_start
+            if live.pilot is not None:
+                pilot = _read_live_pilot(live_pointer, live)
+                _require_pilot_ledger(live_ledger, live, pilot, day)
             if not live.prediction.full_history:
                 full_history = None
             elif full_history is None:
@@ -565,6 +582,9 @@ def make_daily_targets(
                 f"the targets of {day} were made with another live pointer; "
                 f"move {book.path(day)} away to make them again"
             )
+        if pilot is not None:
+            assert live is not None
+            require_pilot_target(live, pilot, saved)
         if not cash_only and saved["chosen_by"] == NO_LAYER1:
             # 그대로 돌려주면 "없음"을 푼 날에 보유를 모두 파는 목표가 성공으로 보인다.
             raise ValueError(
@@ -623,9 +643,12 @@ def make_daily_targets(
     policy = None
     if live is not None:
         assert live_pointer is not None and allocations is not None
-        chosen, policy = choose_live(
-            live_pointer, live, day, journal=journal, allocations=allocations, settings=settings
-        )
+        if pilot is None:
+            chosen, policy = choose_live(
+                live_pointer, live, day, journal=journal, allocations=allocations, settings=settings
+            )
+        else:
+            chosen, policy = _choose_live_pilot(live, pilot, day, settings)
     else:
         chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
     if pointed is not None:
@@ -665,6 +688,11 @@ def make_daily_targets(
             holdings,
         )
     else:
+        if pilot is None:
+            trial_count = journal.count()
+        else:
+            candidate = pilot.manifest["candidate"]
+            trial_count, retrain_days, models_dir = candidate["prediction_trial_count"], candidate["retrain_days"], None
         work = partial(
             _allocate_in_process,
             load_data,
@@ -677,7 +705,7 @@ def make_daily_targets(
             experiment_id=chosen.attempt.experiment_id,
             roll_start=roll_start,
             retrain_days=retrain_days,
-            trial_count=journal.count(),
+            trial_count=trial_count,
             models_dir=None if models_dir is None else str(models_dir),
             lengths=lengths,
             holdings=holdings,
@@ -705,11 +733,16 @@ def make_daily_targets(
                 **explored,
                 **({"holdout_warm_start": True} if pointed is not None and pointed.holdout_warm_start else {}),
                 **({} if policy.deployed is None else {"source": _DEPLOYED, "deployed": dict(policy.deployed)}),
+                **({} if pilot is None else {"source": "soft_pilot", "soft_live_evidence": pilot.id}),
             },
         }
     if lengths is not None:
         outcome = _save_lengths(book, day, chosen, lengths, outcome)
     document = _document(day, chosen, settings, outcome, _created(clock)) | named
+    if pilot is not None:
+        assert live is not None
+        _require_pilot_ledger(live_ledger, live, pilot, day)
+        require_pilot_target(live, pilot, document)
     book.write(day, document)
     return document
 
@@ -761,6 +794,8 @@ def choose_live(
     first = pointer.prediction
     if first is None:
         raise ValueError("the live pointer holds only cash")
+    if pointer.kind is PointerKind.PILOT:
+        return _choose_live_pilot(pointer, _read_live_pilot(folder, pointer), day, settings)
     chosen = choose_attempt(journal, settings, day, first.attempt, allows_early_data=first.full_history)
     chosen = _pointed_attempt(chosen, first)
     if pointer.kind is PointerKind.POLICY:
@@ -791,6 +826,51 @@ def choose_live(
         )
     _require_after_holdout(chosen.attempt, first.roll_start)
     return chosen, policy
+
+
+def _read_live_pilot(folder: str | os.PathLike[str], pointer: LivePointer) -> SoftLiveEvidence:
+    try:
+        return read_live_pilot(folder, pointer)
+    except PointerUnusable as unusable:
+        raise TargetsRefused(RefusalReason.NO_POLICY, str(unusable)) from None
+
+
+def _choose_live_pilot(
+    pointer: LivePointer, evidence: SoftLiveEvidence, day: date, settings: ResearchSettings,
+) -> tuple[ChosenAttempt, ChosenPolicy]:
+    first = pointer.prediction
+    assert first is not None
+    candidate = evidence.manifest["candidate"]
+    if day <= date.fromisoformat(evidence.manifest["sessions"][-1]["day"]):
+        raise TargetsRefused(RefusalReason.NO_POLICY, "the live pilot starts after its last paper session")
+    chosen = choose_attempt(ExperimentJournal(evidence.folder / "journal"), settings, day, first.attempt)
+    chosen = _pointed_attempt(chosen, first)
+    _require_after_holdout(chosen.attempt, first.roll_start)
+    return chosen, ChosenPolicy(
+        trial=candidate["trial"], setting=AllocationSetting.from_document(candidate["setting"]),
+        fold=candidate["fold"], files=evidence.policy, fingerprint=candidate["policy_fingerprint"],
+        learned_on=_learned_on(first),
+    )
+
+
+def _require_pilot_ledger(
+    folder: str | os.PathLike[str], pointer: LivePointer, evidence: SoftLiveEvidence, day: date,
+) -> None:
+    from roboframework.trading.live_ledger import LiveLedgerError, read_ledger
+
+    try:
+        current = read_ledger(Path(folder)).current
+    except (LiveLedgerError, OSError, ValueError) as error:
+        raise TargetsRefused(RefusalReason.NO_LEDGER, f"the live pilot ledger cannot be read: {error}") from None
+    first = pointer.prediction
+    assert first is not None
+    if (
+        current is None or current.bundle is None or current.first_day > day
+        or current.pilot != evidence.manifest["pilot"] or not current.is_pointer(pointer.to_document())
+        or (current.bundle.experiment_id, current.bundle.rule, current.bundle.trial)
+        != (first.experiment_id, "grpo", evidence.manifest["candidate"]["trial"])
+    ):
+        raise TargetsRefused(RefusalReason.NO_LEDGER, "the live pilot has no matching entered ledger change")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

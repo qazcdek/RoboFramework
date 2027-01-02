@@ -6,6 +6,7 @@
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -171,6 +172,91 @@ def enter(desk: LiveDesk, month: str, paper: Path, *, retrain: Path | None = Non
         return _change(desk, found.bundle, pointer, by="command", month=month, records=records)
 
 
+def enter_pilot(desk: LiveDesk, pilot_id: str, paper: Path, *, retrain: Path | None = None) -> LiveChange:
+    """정식 후보의 모의 5거래일과 현재 자격을 확인한 뒤, 사람이 지정한 묶음을 장부에 적는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#78-거래일-수로-보는-모의-검증
+    """
+    from roboframework.trading.paper_pilot import check_strict_entry
+
+    at = desk.clock()
+    first_day = _first_day(at)
+    with _alone(desk):
+        ledger = _finished(desk)
+        current = ledger.current
+        live = None if current is None else current.bundle
+        if live is None:
+            _require_ready_account(desk)
+        calendar = _calendar(desk.environ)
+        source = _paper(desk, paper)
+        try:
+            sources = month_sources(source, calendar, desk.environ)
+            last_day = _trading_day(calendar, first_day - timedelta(days=1), step=-1)
+            file, bundle = check_strict_entry(
+                sources, calendar, pilot_id, live, today=at.astimezone(_SEOUL).date(), last_day=last_day,
+            )
+        except (AttributeError, OSError, ValueError, KeyError, TypeError, JournalError, LivePermitError, MarketCalendarError) as error:
+            raise NotChanged(f"모의 검증으로 실전에 넣을 수 없다: {error}") from None
+        records = _records(desk.environ)
+        pointer = _pointer_from(file, records, desk.clock(), desk=desk, first_day=first_day, retrain=retrain)
+        return _change(desk, bundle, pointer, by="pilot", pilot=pilot_id, records=records)
+
+
+def enter_soft_pilot(desk: LiveDesk, pilot_id: str, paper: Path) -> LiveChange:
+    """사람이 고른 모의 20거래일의 증거를 발행해 같은 후보로 가리키고 장부에 적는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#781-완화-후보의-실전-심사-자료
+    """
+    from roboframework.experiments.live_pointer import SOFT_PILOTS_FOLDER, LivePilot
+    from roboframework.trading.bundle_month import BundleMonthError
+    from roboframework.trading.bundle_sources import read_target_bundle
+    from roboframework.trading.live_permit import read_own_bytes, without_twins
+    from roboframework.trading.paper_import import admitted_target
+    from roboframework.trading.soft_live_evidence import export_soft_live_evidence
+
+    at = desk.clock()
+    _first_day(at)
+    with _alone(desk):
+        ledger = _finished(desk)
+        current = ledger.current
+        if current is None or current.bundle is None:
+            _require_ready_account(desk)
+        try:
+            calendar = _calendar(desk.environ)
+            source = _paper(desk, paper)
+            evidence = export_soft_live_evidence(source, pilot_id, calendar, desk.pointer / SOFT_PILOTS_FOLDER, now=at)
+            last = evidence.manifest["sessions"][-1]
+            entered = admitted_target(source, pilot_id, date.fromisoformat(last["day"]))
+            if entered is None or entered[1] != last["target_sha256"]:
+                raise ValueError("the last reconciled paper target does not match the admitted file")
+            path, digest = entered
+            data = read_own_bytes(path.parent, path.name, 2 * 1024 * 1024)
+            if data is None or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("the last reconciled paper target differs from its verified evidence")
+            target = json.loads(data, object_pairs_hook=without_twins)
+            bundle = read_target_bundle(target, source, calendar)
+            candidate = evidence.manifest["candidate"]
+            if (bundle.experiment_id, bundle.rule, bundle.trial) != (
+                candidate["prediction_experiment_id"], "grpo", candidate["trial"],
+            ):
+                raise ValueError("the last reconciled paper bundle differs from the soft pilot evidence")
+            records = _records(desk.environ)
+            if candidate["settings_id"] != records["settings"].id:
+                raise ValueError("the live research settings differ from those tested by the paper pilot")
+            pointer = LivePointer(
+                changed_at=at,
+                prediction=LivePrediction(
+                    attempt=candidate["prediction_attempt"], experiment_id=candidate["prediction_experiment_id"],
+                    settings_id=candidate["settings_id"], roll_start=date.fromisoformat(candidate["roll_start"]),
+                    full_history=False,
+                ),
+                pilot=LivePilot(evidence_id=evidence.id),
+            )
+        except (BundleMonthError, OSError, ValueError, KeyError, TypeError, JournalError, LivePermitError, MarketCalendarError) as error:
+            raise NotChanged(f"완화 모의 검증으로 실전에 넣을 수 없다: {error}") from None
+        return _change(desk, bundle, pointer, by="pilot", pilot=pilot_id, records=records)
+
+
 def roll_back(desk: LiveDesk) -> LiveChange:
     """장부의 바로 앞 묶음을 다시 넣는다. 앞이 현금이거나 이미 되돌렸으면 NotChanged다.
 
@@ -191,7 +277,10 @@ def _go_back(desk: LiveDesk, ledger: LiveLedger) -> LiveChange:
     if before is None or before.bundle is None:
         raise NotChanged("앞이 현금이다. 모두 팔려면 live leave를 친다")
     pointer = _kept_pointer(desk, before)
-    return _change(desk, before.bundle, pointer, by="rollback", month=before.month, records=_records(desk.environ))
+    return _change(
+        desk, before.bundle, pointer, by="rollback", month=before.month, pilot=before.pilot,
+        records=_records(desk.environ),
+    )
 
 
 def leave(desk: LiveDesk, reason: str) -> bool:
@@ -290,6 +379,7 @@ def _change(
     by: str,
     month: str | None = None,
     reason: str | None = None,
+    pilot: str | None = None,
     records: Mapping[str, Any] | None = None,
 ) -> LiveChange:
     """planned → 가리키는 파일 → entered. pointer가 None이면 현금이다. 사이에 죽으면 planned가 남아 모름이 된다."""
@@ -304,7 +394,7 @@ def _change(
     new = LivePointer(changed_at=at) if pointer is None else replace(pointer, changed_at=at, planned=None)
     planned = plan_change(
         desk.ledger, bundle=bundle, first_day=first_day, pointer=pointer_digest(new.to_document()),
-        by=by, at=at, month=month, reason=reason,
+        by=by, at=at, month=month, reason=reason, pilot=pilot,
     )  # fmt: skip
     _put_pointer(desk, new, planned, records)
     return planned

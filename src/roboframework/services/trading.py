@@ -860,7 +860,24 @@ class TradingLoop:
         """목표 서비스의 결과 파일을 본다. 아직 없으면 state를 그대로 돌려준다."""
         day = state.day
         settings = self._settings
-        result = read_result(settings.targets_dir, day, settings.account)
+        imported_path = expected_digest = None
+        result = None
+        if not self._is_live:
+            from roboframework.trading.live_permit import LivePermitError
+            from roboframework.trading.paper_import import scheduled_target
+
+            try:
+                scheduled = scheduled_target(AccountPaths(settings.trading_dir), day, self._calendar)
+            except (LivePermitError, MarketCalendarError, OSError, ValueError) as error:
+                result = {"status": "failed", "detail": str(error)}
+            else:
+                if scheduled is not None:
+                    if scheduled[1] is None:
+                        return state
+                    imported_path, expected_digest = scheduled[1]
+                    result = {"status": "done", "file": imported_path.name}
+        if result is None:
+            result = read_result(settings.targets_dir, day, settings.account)
         if result is None:
             return state
         if result["status"] == WAITING:
@@ -879,11 +896,13 @@ class TradingLoop:
         name = result.get("file")
         if result["status"] == "done" and not _is_plain_file_name(name):
             result = {"status": "failed", "detail": f"결과 파일의 목표 파일 이름 {name!r}이 파일 이름이 아님"}
-        path = settings.targets_dir / str(result.get("file", ""))
+        path = imported_path or settings.targets_dir / str(result.get("file", ""))
         # 원본을 한 번만 읽어 계좌 폴더의 사본에 쓴다. 미리 보기와 주문은 사본만 쓴다(E997).
         copy = self._copy_file(day)
         digest = _copy_targets(path, copy) if result["status"] == "done" else None
-        if digest is not None and (problem := another_account(copy, settings.account)) is not None:
+        if expected_digest is not None and digest != expected_digest:
+            result = {"status": "failed", "detail": "등록한 모의 검증 목표의 파일 지문이 바뀜"}
+        if result["status"] == "done" and digest is not None and (problem := another_account(copy, settings.account)) is not None:
             # 목표 서비스가 이미 보았어도 주문에 쓸 사본을 여기서 따로 본다(13.7.6).
             result = {"status": "failed", "detail": f"목표 파일이 {problem}"}
         if result["status"] == "done" and digest is not None:

@@ -631,3 +631,20 @@ def test_the_live_policy_is_found_on_the_live_side(tmp_path: Path) -> None:
     folder = live / "policies/2027-02-0123456789ab"
     folder.mkdir(parents=True)
     assert bundle_sources._policy_folder(live, "x", file) == folder
+
+
+
+def test_strict_paper_pilot_is_distinct_from_the_legacy_month(ledger):
+    """모의 검증의 증거를 확인한다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#78-거래일-수로-보는-모의-검증
+    """
+    day = date(2027, 2, 1)
+    pilot = "d" * 64
+    change = _plan(ledger, day, month=None, by="pilot", pilot=pilot)
+    ll.enter_change(ledger, change.number, at=_evening(day))
+    found = ll.read_ledger(ledger).current
+    assert found is not None
+    assert found.month is None and found.pilot == pilot and found.by == "pilot"
+    with pytest.raises(ll.LiveLedgerError, match="no paper month"):
+        _plan(ledger, date(2027, 2, 2), by="pilot", pilot=pilot)

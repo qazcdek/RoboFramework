@@ -25,7 +25,7 @@ from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
 
-from .allocation import AllocationTrial, is_allocation_document
+from .allocation import AllocationTrial, is_allocation_document, is_research_allocation_document
 from .combination import Combination
 from .portfolio_choice import PortfolioTrial, is_trial_document
 from .prediction_file import DailyValues, SavedPredictions, read_predictions, write_predictions
@@ -134,7 +134,7 @@ class Attempt:
     @property
     def is_allocation_trial(self) -> bool:
         """같은 예측으로 포트폴리오 여럿에 돈을 나눈 운용 시도이면 참."""
-        return is_allocation_document(self.experiment)
+        return is_allocation_document(self.experiment) or is_research_allocation_document(self.experiment)
 
     @property
     def members(self) -> tuple[int, ...]:

@@ -112,8 +112,11 @@ def add_parser(commands: argparse._SubParsersAction) -> None:
     clear = actions.add_parser("clear", help="open the lock the engine put on itself after a trouble")
     clear.add_argument("--reason", required=True, help="what was found and done (up to 200 characters)")
     actions.add_parser("open", help="open the live ledger (once)")
-    enter = actions.add_parser("enter", help="put the bundle that met a paper month into the live account; places no order")
-    enter.add_argument("--month", required=True, help="the paper month YYYY-MM that was met; the last month that ended")
+    enter = actions.add_parser("enter", help="register a qualified bundle using paper evidence; places no order")
+    evidence = enter.add_mutually_exclusive_group(required=True)
+    evidence.add_argument("--month", help="the paper month YYYY-MM that was met; the last month that ended")
+    evidence.add_argument("--pilot", help="ID of a strict five-trading-day paper pilot")
+    evidence.add_argument("--soft-pilot", help="ID of the verified twenty-session soft paper pilot")
     enter.add_argument("--paper-trading-dir", required=True, type=Path, help="the account folder of the paper account")
     enter.add_argument("--retrain-dir", type=Path, help="retraining folder holding paper live/ pointer for a deployed RL policy")
     actions.add_parser("rollback", help="put the bundle before this one back")
@@ -237,6 +240,12 @@ def _change_bundle(args: argparse.Namespace, environ: Mapping[str, str], clock: 
             print(f"{live_change.repair(desk)}.")
         elif args.action == "rollback":
             print(f"앞 묶음을 다시 넣었다. {live_change.roll_back(desk).first_day}부터 쓰인다.")
+        elif getattr(args, "soft_pilot", None) is not None:
+            change = live_change.enter_soft_pilot(desk, args.soft_pilot, args.paper_trading_dir)
+            print(f"완화 모의 검증을 통과한 묶음을 실전 장부에 적었다. 첫날은 {change.first_day}이다.")
+        elif args.pilot is not None:
+            change = live_change.enter_pilot(desk, args.pilot, args.paper_trading_dir, retrain=args.retrain_dir)
+            print(f"정식 모의 검증을 통과한 묶음을 실전 장부에 적었다. 첫날은 {change.first_day}이다.")
         else:
             change = live_change.enter(desk, args.month, args.paper_trading_dir, retrain=args.retrain_dir)
             print(f"{args.month}의 묶음을 실전에 넣었다. {change.first_day}부터 쓰인다. 주문을 켠 것은 아니다.")

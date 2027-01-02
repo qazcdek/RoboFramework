@@ -28,7 +28,7 @@ from roboframework.models.architecture import Architecture, choose_architecture_
 from roboframework.models.devices import Library, choose_device
 from roboframework.storage import StorageError
 
-from .allocation import AllocationSetting, is_allocation_document
+from .allocation import AllocationSetting, is_allocation_document, is_research_allocation_document
 from .cli_common import fail, print_json
 from .environment import ENVIRONMENT_FORMAT, ENVIRONMENT_VERSION
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal
@@ -201,6 +201,8 @@ def _context(value: object) -> dict[str, Any]:
 
 
 def _require_source_recipe(kind: str, experiment: dict[str, Any], sources: tuple[int, ...]) -> None:
+    if is_research_allocation_document(experiment):
+        raise ValueError("research-only allocations must be re-run with research-allocate")
     if kind in {"prediction", "calibration"}:
         if sources:
             raise ValueError("a prediction or calibration does not take a saved source attempt")

@@ -693,6 +693,26 @@ python -m roboframework.trading live revoke
 - **소액 계좌 안내**: 총자산이 [SMALL_ACCOUNT_WARNING_WON](../../../src/roboframework/trading/transition_blend.py#SMALL_ACCOUNT_WARNING_WON)(2,000만 원) 미만이면 반반 분산 시 정수 주식 내림 왜곡이 커질 수 있다는 경고를 돌려준다([small_account_warning](../../../src/roboframework/trading/transition_blend.py#small_account_warning)). 막지는 않는다.
 - **구현 범위**: 순수 합산·검증 함수([blend_weights](../../../src/roboframework/trading/transition_blend.py#blend_weights), [blend_target_documents](../../../src/roboframework/trading/transition_blend.py#blend_target_documents)), CLI 명령 `python -m roboframework.trading blend-targets`([cli.py](../../../src/roboframework/trading/cli.py)), 목표 서비스 전환기 설정 연동([targets_transition.py](../../../src/roboframework/services/targets_transition.py), `ROBOFRAMEWORK_TRANSITION_CONFIG`), 단위 시험([test_transition_blend.py](../../../tests/unit/roboframework/trading/test_transition_blend.py), [test_targets_transition.py](../../../tests/unit/roboframework/services/test_targets_transition.py))을 두었다. `live_pointer.json` 판 올림은 나중에 따로 잇는다.
 
+### 7.8 거래일 수로 보는 모의 검증
+
+한 모의 계좌에서 같은 거래일에 둘 이상의 검증을 등록할 수 없다.
+
+완화 심사 경로는 같은 예측 실험과 운용 시도 및 정책 지문으로 모의 20거래일을 확인한다. 현행 정식 심사를 통과한 경로는 같은 후보로 5거래일의 운영 검증을 확인한다. 두 경로 모두 하루의 목표·주문·장 마감 정산을 확인한다. 회차가 읽은 목표의 해시를 회차 시작 기록에서 대조한다. 정식 경로는 다섯 날 모두 정식 자격에 해당하는 전체 기간 학습 예측을 사용해야 한다. 증권사의 주문·체결 및 마감 계좌 스냅샷을 대사한다. 중대한 주문 문제나 누락이 있으면 해당 검증의 증거가 부족하다. 첫 계좌 조회가 증권사의 호출 제한으로 끝난 경우에는 제출 흔적이 없는 장부와 같은 목표를 읽은 단 한 번의 복구 회차를 확인해 거래일을 센다. 주문이 필요 없는 날에는 정상적으로 마친 회차와 장 마감 대사가 있어야 한다.
+
+완화 경로는 시작 전에 정해 둔 누적 비용 후 수익률 기준도 넘어야 한다. 처음 회차의 계좌 평가액과 마지막 거래일의 마감 평가액을 같은 통화로 비교한다. 평가액이나 비용 반영을 확인할 수 없는 자료, 기간 중 입출금이나 계좌 재채택이 있는 자료는 완화 경로의 성과 증거로 쓸 수 없다. 정식 경로는 수익률을 판정 조건으로 쓰지 않는다.
+
+`paper-pilot plan`으로 시작 전에 모의 검증을 등록하고 `paper-pilot status`로 거래일별 증거를 다시 센다. 증거는 모의 계좌 폴더 안에 둔다. 정식 후보는 5일 증거를 검증한 뒤 사람이 터미널에서 `live enter --pilot`로 검증 ID를 지정할 수 있다. 이 명령은 현재의 정식 자격과 동일한 정책도 다시 검사하고, 검증 ID를 실전 장부에 기록한다. 완화 경로의 등록과 판정은 격리 학습의 관문 증거와 정책 지문을 검증한다. 완화 경로의 목표는 계좌를 명시적으로 모의로 정하고 격리 관문의 해시를 `allocation.paper_research_gate`에 기록해야 한다. 격리 실험이 만든 모의 전용 목표는 사람이 `paper-pilot admit`으로 개장 전에 받는다. 판정할 때는 받은 자료의 해시와 당일 실제 사용한 모의 목표 사본의 해시를 대조한다. 완화 후보는 모의 검증을 통과한 뒤 사람이 `live enter --soft-pilot`로 등록한다. 실전 목표와 장부가 그 모의 검증 증거를 함께 지킨다. 자격 판단과 별개로 실전 전환에는 사용자 승인과 기존 실전 허가가 필요하다. 과거 월간 장부도 기존 명령으로 읽을 수 있다. [모의 검증 코드](../../../src/roboframework/trading/paper_pilot.py)
+
+#### 7.8.1 완화 후보의 실전 심사 자료
+
+완화 경로에서 `paper-pilot export-live-evidence PILOT --output DIR`는 완료된 20거래일과 비용 후 수익률을 다시 검증해 후보 자료를 별도 폴더에 동결한다. 날마다 실제 사용한 목표, 주문 장부와 마감 대사의 해시를 남긴다. 격리 관문의 ID와 정책 파일의 지문, 예측 시도의 제안·결과·예측 자료, 포트폴리오와 강화학습 설정을 같은 증거에 묶는다. 정책이나 목표의 굴리기 첫날이 달라지면 증거를 만들지 않는다. 장 마감 대사의 시각보다 이른 증거도 거절한다. [export_soft_live_evidence](../../../src/roboframework/trading/soft_live_evidence.py#export_soft_live_evidence)가 만든 자료는 해시 이름을 가지며 [read_soft_live_evidence](../../../src/roboframework/trading/soft_live_evidence.py#read_soft_live_evidence)는 이름과 파일의 해시, 형식과 후보의 짝을 다시 검사해 [SoftLiveEvidence](../../../src/roboframework/trading/soft_live_evidence.py#SoftLiveEvidence)를 돌려준다. 별도 저장과 검증은 실전 정책을 선택하거나 주문을 허가하는 작업과 분리한다. [완화 증거 시험](../../../tests/unit/roboframework/trading/test_soft_live_evidence.py)
+
+- [심사 경로](../../../src/roboframework/trading/paper_pilot.py#Tier), [모의 대사 대상](../../../src/roboframework/trading/paper_pilot.py#tracked)과 [주문 사고 기록](../../../src/roboframework/trading/paper_pilot.py#record_order_incident)을 확인한다. [모의 검증 시험](../../../tests/unit/roboframework/trading/test_paper_pilot.py), [주문 대사 시험](../../../tests/unit/roboframework/trading/test_fills.py#test_paper_pilot_requires_the_complete_broker_order_inventory), [정식 전환 시험](../../../tests/unit/roboframework/trading/test_live_change.py#test_a_strict_pilot_uses_the_existing_enter_command_and_preserves_the_read_permit), [전환 장부 시험](../../../tests/unit/roboframework/trading/test_live_ledger.py#test_strict_paper_pilot_is_distinct_from_the_legacy_month)이 이를 검사한다.
+
+
+- 사람은 [live enter --soft-pilot](../../../src/roboframework/trading/live_change.py#enter_soft_pilot)으로 확인한 모의 검증을 지정한다. 명령은 실제 모의 기록으로 증거를 다시 발행하고 실전의 가리키는 파일과 장부에 같은 지문을 기록한다. 매일의 자격 검사와 주문 파일 검사 모두 [증거를 다시 대조한다](../../../src/roboframework/trading/soft_live_guard.py#require_soft_live). [주문 자격 시험](../../../tests/unit/roboframework/trading/test_soft_live_guard.py)은 다른 정책 지문·증거·증권사 계좌의 목표를 거절하는지 확인한다. 기존 실전 허가, 계좌의 짝, 스위치와 주문 잠금을 쓰며 이 명령으로 주문이 켜지지 않는다. [완화 전환 시험](../../../tests/unit/roboframework/trading/test_live_change.py#test_soft_pilot_entry_binds_the_proof_without_changing_order_permit)이 확인한다.
+
+
 ## 8. 만드는 단계
 
 앞 단계가 받아들여져야 다음으로 간다. 단계마다 **실전 키 없이** 시험한다. 12 앞에는 진짜 실전 주소를 한 번도 부르지 않는다.

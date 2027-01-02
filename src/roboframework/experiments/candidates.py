@@ -19,7 +19,7 @@ from roboframework.backtest import HoldoutAttempt, HoldoutLedger, ResearchSettin
 from roboframework.market import Market, require_aware
 
 from .acceptance import CRITERIA, PORTFOLIO_CRITERIA, AcceptanceCriteria, may_enter
-from .allocation import AllocationSetting, excess_t
+from .allocation import AllocationSetting, excess_t, is_research_allocation_document
 from .catalog import CatalogSources, _allocation_validation, _Reader
 from .choosing import DEFAULT_REFERENCE
 from .confirmation import ConfirmationAttempt, ConfirmationLedger, PortfolioConfirmationAttempt
@@ -340,7 +340,7 @@ class _Records:
         found: dict[int, tuple[Attempt, AllocationSetting, str]] = {}
         for number in () if self.allocations is None else self.allocations.numbers:
             attempt = self.allocations.read(number)  # type: ignore[union-attr]
-            if not isinstance(attempt, Attempt):
+            if not isinstance(attempt, Attempt) or is_research_allocation_document(attempt.experiment):
                 continue
             try:
                 setting = AllocationSetting.from_document(attempt.experiment["setting"])  # type: ignore[arg-type]
@@ -601,6 +601,9 @@ class _Records:
         configured = self.sources.allocation_trial
         if bundle.trial not in numbers or (configured is not None and configured not in numbers):
             # 기록에 없는 번호다. 시험이 필요 없는 규칙이라고 목표 파일이 적었어도 확인할 수 없다.
+            return [unknown]
+        trial = self.allocations.read(bundle.trial)
+        if isinstance(trial, Attempt) and is_research_allocation_document(trial.experiment):
             return [unknown]
         if bundle.rule == "equal_weight":
             return []

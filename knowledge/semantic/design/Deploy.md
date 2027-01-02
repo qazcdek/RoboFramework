@@ -1683,7 +1683,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - 정하지 않은 때도 모의로 보고 `live`의 것을 거절한다. 지금 배포에는 그런 파일이 없다.
 - 두 서비스 가운데 하나만 `paper`로 정해도 그날이 이어진다. 켜는 차례를 맞추지 않아도 된다.
 - **다른 계좌의 결과를 덮지 않는다.** 그날 결과 파일이 다른 계좌의 것이면 목표 서비스는 기다리는 것(`waiting`)이라도 다시 만들지 않고 둔다. 계좌마다 목표 폴더가 따로여야 하며, 띄울 때 오늘의 파일이 다른 계좌의 것이면 시작 로그에 경고한다.
-- **`live`인 목표 서비스**([LiveTargetsSettings](../../../src/roboframework/services/targets.py#LiveTargetsSettings))는 `--attempt`, `--allocation`, `--policy-pointer` 대신 `--live <실전의 가리키는 폴더>`를 넘긴다. 무엇으로 만들지는 그 폴더의 `current.json`만 정한다.
+- **`live`인 목표 서비스**([LiveTargetsSettings](../../../src/roboframework/services/targets.py#LiveTargetsSettings))는 `--attempt`, `--allocation`, `--policy-pointer` 대신 `--live <실전의 가리키는 폴더>`를 넘긴다. 무엇으로 만들지는 그 폴더의 `current.json`만 정한다. 완화 경로의 `pilot` 포인터는 `soft_pilot` 출처의 실전 목표를 받는다. [목표 서비스 시험](../../../tests/unit/roboframework/services/test_targets_service.py#test_the_target_service_knows_the_soft_live_pointer)
   - 가리키는 폴더([LIVE_POINTER_ENV](../../../src/roboframework/services/targets.py#LIVE_POINTER_ENV)), 장부([LIVE_LEDGER_ENV](../../../src/roboframework/services/targets.py#LIVE_LEDGER_ENV)), 운용 시도, 모델, 1층 확인, 홀드아웃의 폴더가 모두 있어야 한다. 목표 폴더는 꼭 적는다(기본은 모의의 것). 1층이나 3층을 정하는 다른 변수가 있거나 목표 폴더가 모의의 것이면 `2`다.
   - `current.json`이 아직 없어도 뜬다. 그날은 `no_policy`로 실패하고 까닭을 결과 파일에 적는다.
   - 목표 파일의 `pointer.kind`(`policy`, `rule`, `cash`)가 없거나, 현금이라면서 종목이 있거나, 현금이 아닌데 1층이 없으면 `failed`다.

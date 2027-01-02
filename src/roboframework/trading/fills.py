@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from roboframework.allocation import CostModel, TradeSide
-from roboframework.broker import AccountMode, BrokerClient, BrokerError, DayOrder, OrderFillSummary, OrderSide
+from roboframework.broker import AccountMode, BrokerClient, BrokerError, DayOrder, OrderFillSummary, OrderSide, OrderStatus
 from roboframework.market import require_aware
 from roboframework.trading.journal import JournalError, OrderJournal, other_account
 from roboframework.trading.records import decode_request, encode_instrument
@@ -63,6 +63,7 @@ def record_fills(
     at: datetime,
     account: AccountMode = AccountMode.PAPER,
     stop: "LiveStop | None" = None,
+    paper_pilot: bool = False,
 ) -> FillReport:
     """그날 체결을 읽어 합친 수량이 늘어난 주문만 fill 줄로 더한다.
 
@@ -75,9 +76,16 @@ def record_fills(
         raise TypeError(f"day must be a date, got {type(day).__name__}")
     if broker.mode is not account:
         raise WrongAccountError(f"refusing to read fills of a {broker.mode.value} account")
+    if paper_pilot and account is not AccountMode.PAPER:
+        raise WrongAccountError("pilot reconciliation is only for a paper account")
     with journal.lock():
         if stop is None:
-            return _record(journal, broker, day=day, cost_model=cost_model, at=at, account=account)
+            report = _record(journal, broker, day=day, cost_model=cost_model, at=at, account=account)
+            if paper_pilot:
+                others = [issue for issue in report.issues if issue.kind != "overfilled"]
+                orders = _order_issues(journal, broker, day, report, require_terminal=True)
+                report = replace(report, issues=(*others, *_overfilled(journal.records(), day), *orders))
+            return report
         run_id = f"fills-{day.isoformat()}"
         is_armed = stop.arm(run_id, at)
         try:
@@ -206,7 +214,9 @@ def _record(
     return FillReport(written=tuple(written), unchanged=unchanged, issues=tuple(issues))
 
 
-def _order_issues(journal: OrderJournal, broker: BrokerClient, day: date, report: FillReport) -> list[FillIssue]:
+def _order_issues(
+    journal: OrderJournal, broker: BrokerClient, day: date, report: FillReport, *, require_terminal: bool = False,
+) -> list[FillIssue]:
     """증권사의 그날 주문과 기록의 placed 줄이 서로 빠짐없이 같은지. 다 읽지 못하면 BrokerError다."""
     try:
         orders = broker.get_day_orders(day)
@@ -228,6 +238,27 @@ def _order_issues(journal: OrderJournal, broker: BrokerClient, day: date, report
     for order_id, request in ours.items():
         if order_id not in seen:
             issues.append(FillIssue("missing_order", order_id, request["instrument"]["symbol"], "the broker does not know this order"))
+    if require_terminal:
+        issues.extend(_terminal_issues(orders, records, day))
+    return issues
+
+
+def _terminal_issues(
+    orders: Iterable[DayOrder], records: list[dict[str, Any]], day: date,
+) -> list[FillIssue]:
+    """모의 검증에는 주문 목록의 최종 체결 수량도 장부와 같아야 한다."""
+    fills = {
+        record["order_id"]: Decimal(record["filled_quantity"])
+        for record in records if record["type"] == "fill" and record["day"] == day.isoformat()
+    }
+    issues = []
+    for item in orders:
+        order = item.order
+        if order.status.is_open or order.status is OrderStatus.REJECTED:
+            issues.append(FillIssue("not_settled", order.order_id, order.request.instrument.symbol, order.status.value))
+        elif order.filled_quantity != fills.get(order.order_id, _ZERO):
+            issues.append(FillIssue("fill_quantity_mismatch", order.order_id, order.request.instrument.symbol,
+                                    "the broker's terminal quantity differs from the journal"))
     return issues
 
 

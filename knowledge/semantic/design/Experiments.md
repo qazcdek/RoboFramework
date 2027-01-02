@@ -780,20 +780,25 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 #### 5.6.6 실전 계좌의 목표
 
-실전 계좌의 목표를 만드는 길이다(M7-T4의 7단계, [EngineLive.md 4.3](EngineLive.md#43-실전-목표를-만드는-길)). `make_daily_targets`에 `live_pointer`(실전의 `live-account/` 폴더)와 `live_ledger`(실전 장부의 폴더)를, 명령에는 `--live <실전의 폴더>`를 준다. **서비스와 구성에는 아직 잇지 않았다.** 주지 않으면 앞과 바이트까지 같다. 다만 `account`에 `"live"`를 적는 것은 이 길만 한다.
+완화 모의 검증으로 전환한 묶음에는 별도 형식 판 3의 `pilot` 포인터를 쓴다. 포인터는 `soft-pilots/`에 동결한 20거래일 증거의 해시와 예측 시도 및 시작일을 가리킨다. 종전의 정책, 단순 규칙과 현금은 판 2를 쓴다. [LivePilot](../../../src/roboframework/experiments/live_pointer.py#LivePilot), [SOFT_PILOTS_FOLDER](../../../src/roboframework/experiments/live_pointer.py#SOFT_PILOTS_FOLDER), [read_live_pilot](../../../src/roboframework/experiments/live_pointer.py#read_live_pilot)
 
-**실전의 가리키는 파일.** `<실전의 폴더>/current.json`이다. 모의의 것([5.6.4](#564-가리키는-파일의-1층과-정책))과 형식 이름이 같고 판이 2라서, 모의의 길은 이 파일을 읽지 못하고 실전의 길은 모의의 파일을 읽지 못한다. [LivePointer](../../../src/roboframework/experiments/live_pointer.py#LivePointer)가 그 내용이고 [read_live_pointer](../../../src/roboframework/experiments/live_pointer.py#read_live_pointer)`(folder)`가 읽는다. 칸은 늘 아래의 모두이고, 쓰지 않는 묶음은 `null`이다.
+장부에 반영한 뒤에 증거에 든 예측과 정책으로 목표를 만든다. 모의 때의 굴리기 시작일, 예측 시도 수, 다시 배우는 간격을 쓰고 목표 파일에 `soft_pilot` 출처와 증거의 해시를 적는다. 이미 만들어 둔 목표도 같은 증거와 장부를 다시 확인한다. [require_pilot_target](../../../src/roboframework/experiments/live_pointer.py#require_pilot_target)
+
+실전 계좌의 목표를 만드는 길이다(M7-T4의 7단계, [EngineLive.md 4.3](EngineLive.md#43-실전-목표를-만드는-길)). `make_daily_targets`에 `live_pointer`(실전의 `live-account/` 폴더)와 `live_ledger`(실전 장부의 폴더)를, 명령에는 `--live <실전의 폴더>`를 준다. 주지 않으면 앞과 바이트까지 같다. 다만 `account`에 `"live"`를 적는 것은 이 길만 한다.
+
+**실전의 가리키는 파일.** `<실전의 폴더>/current.json`이다. 모의의 것([5.6.4](#564-가리키는-파일의-1층과-정책))과 형식 이름이 같고 계좌와 형식 판이 실전의 것을 확인한다. [LivePointer](../../../src/roboframework/experiments/live_pointer.py#LivePointer)가 그 내용이고 [read_live_pointer](../../../src/roboframework/experiments/live_pointer.py#read_live_pointer)`(folder)`가 읽는다. 쓰지 않는 묶음은 `null`이고, `pilot` 칸은 판 3에만 있다.
 
 | 칸 | 내용 |
 | --- | --- |
-| `format`, `format_version` | `"roboframework.policy-pointer"`, 2 |
+| `format`, `format_version` | `"roboframework.policy-pointer"`, 종전은 2, 완화는 3 |
 | `account` | `"live"`. 다른 이름이면 [WrongAccount](#56-그날의-목표-비중)(명령은 2) |
-| `kind` | [PointerKind](../../../src/roboframework/experiments/live_pointer.py#PointerKind): `"policy"`(다시 배운 정책), `"rule"`(`equal_weight`의 운용 시도), `"cash"`(모두 팔 때의 현금 1) |
+| `kind` | [PointerKind](../../../src/roboframework/experiments/live_pointer.py#PointerKind): `"policy"`(다시 배운 정책), `"pilot"`(완화 모의 검증의 정책), `"rule"`(`equal_weight`의 운용 시도), `"cash"`(모두 팔 때의 현금 1) |
 | `planned` | 이 파일을 넣은 장부의 `planned` 줄의 해시(64자). 장부가 적는 파일의 해시는 이 칸을 빼고 셈한다 |
 | `changed_at` | 바꾼 때(시간대가 있는 시각) |
 | `prediction` | 1층([LivePrediction](../../../src/roboframework/experiments/live_pointer.py#LivePrediction)): `attempt`, `experiment_id`, `settings_id`, `roll_start`, `full_history`(모든 날로 다시 배우면 참). 현금이면 `null` |
 | `policy` | [LivePolicy](../../../src/roboframework/experiments/live_pointer.py#LivePolicy): `name`(`policies/` 아래의 폴더), `fingerprint`, `test_id`, `setting_id`, `training_end`, `month`. `kind`가 `policy`일 때만 |
 | `rule` | [LiveRule](../../../src/roboframework/experiments/live_pointer.py#LiveRule): `name`([LIVE_RULE](../../../src/roboframework/experiments/live_pointer.py#LIVE_RULE), `"equal_weight"`), `allocation_trial`(운용 시도 번호), `setting_id`(`AllocationSetting.id`). `kind`가 `rule`일 때만 |
+| `pilot` | `evidence_id`(완화 모의 검증 증거의 해시). `kind`가 `pilot`일 때만 |
 
 **읽기.** 다음이면 [PointerUnusable](#564-가리키는-파일의-1층과-정책)이고 목표는 `no_policy`다. 앞의 것이나 현금으로 바꾸지 않는다.
 
@@ -1784,6 +1789,17 @@ CSCV([backtest_overfitting](../../../src/roboframework/experiments/gate1.py#back
 - **옛 코드가 쓴 표시.** 모양이 같아, 확인만 보고 쓴 옛 표시도 읽는 쪽에서는 가를 수 없다. 새 코드의 네 명령 가운데 하나를 부르면 지워진다. 이 명령들을 도는 이미지는 새 코드로 먼저 올린다.
 - 합격한 후보를 읽는 것은 [accepted_candidates](../../../src/roboframework/experiments/trade_gate.py#accepted_candidates)이고, [모든 날로 다시 배우기](#562-모든-날로-다시-배운-모델)의 자격도 이것을 쓴다. 그래서 판을 올리면 그 목표도 거절된다.
 - **기준의 판을 올린 뒤**에는 네 명령 가운데 하나를 바로 한 번 부른다(이미 시험한 후보로 불러도 된다. 다시 재지 않고 2로 끝난다). 읽는 쪽은 판을 보지 않으므로, 그때까지는 옛 판의 표시가 남아 강화학습이 열려 있다.
+
+#### 9.16.1 완화 심사의 연구용 강화학습
+
+`research-allocate NUMBER SETTING --research-dir DIR --baseline-allocation-dir DIR --baseline-allocation NUMBER --candidate NAME`은 사람이 명시적으로 부르는 열린 구간 전용 명령이다. [run_research_allocation](../../../src/roboframework/experiments/research_gate.py#run_research_allocation)은 예측 기록, 시세, 연구 설정과 실행 이유도 `allocate`와 같이 받는다. 기존 운용 시도의 성공 기록을 읽고, 그 시도의 포트폴리오 구성을 그대로 둔 채 이름을 지정한 후보 하나를 더한 GRPO 설정만 받는다. 기준 시도와 연구 설정 및 리밸런싱 주기가 같아야 한다.
+
+- 1층은 이 학습에 실제 쓰는 예측 시도를 `measure_choosing`으로 다시 재서 현행 관문 1을 확인한다. 2층도 같은 예측과 연구 설정으로 열린 구간의 마지막 비교 기간을 재서 `S > 0`, `m₂ ≥ 0.5`, 기존 전략 각각과 초과수익 상관 `< 0.9`를 확인한다. 미매수와 상대 거래비용은 판정을 바꾸지 않는다. 통과 주장만 담은 파일은 입력으로 받지 않는다.
+- 입출력과 겹치지 않는 명시적 `--research-dir`만 쓴다. `$DIR/gate1.json`에 실제 측정, 기준 운용 시도, 두 층의 식별자, 예측 파일과 연구 설정의 지문을 남긴다. `$DIR/allocations`에는 `roboframework.research-allocation-trial` 형식과 그 증거의 지문을 적는다. 같은 폴더에 다시 실행하면 증거를 다시 계산하여 값이 맞고 해당 시도의 장부만 있을 때 잇는다. 같은 저장 파일에서 실험할 씨앗은 폴더를 나눈다.
+- 연구용 결과는 표준 `allocate`와 정식 관문에서 분리한다. [is_research_allocation_document](../../../src/roboframework/experiments/allocation.py#is_research_allocation_document)로 형식을 가른다. 자동학습, `replay`, `policy-test`, `deploy-policy`, 일반 목표·운용 정책 읽기, 탐색 자리, 정식 후보 심사에서 연구용 시도를 운용 시도로 받아들이지 않는다. 정식 확인·잠근 시험·`trade_gate.json`은 건드리지 않는다. 모의투자 시험과 실전 전환은 별도로 확인한다.
+- [verify_research_policy](../../../src/roboframework/experiments/research_gate.py#verify_research_policy)는 마친 연구의 동결 입력과 증거, 마지막 열린 시험에 쓰인 정책을 읽고 각각 대조한다. 결과는 두 내역을 잇는 지문이고 계좌의 권한은 여기서 만들지 않는다.
+- `research-paper-targets TRIAL --research-dir DIR --settings FILE --data-dir DIR --date DAY --roll-start DAY --market-holidays FILE`의 [run_research_paper_targets](../../../src/roboframework/experiments/research_gate.py#run_research_paper_targets)는 증거를 확인한 연구 정책으로 모의용 목표를 같은 연구 폴더의 `paper-targets/DAY.json`에 만든다. 학습에 쓰인 예측의 동결된 기록을 읽고, 저장 시세에서 새 목표를 계산한다. `account`는 `paper`이고, `allocation.paper_research_gate`와 `allocation.fingerprint`가 연구 증거와 정책을 가리킨다. 평가 구간이 끝난 뒤의 굴리기만 받는다. 원본 형식 `roboframework.paper-research-targets`는 일반 목표 읽기에서 거절한다. 지정된 전용 모의 계좌에서만 운영자가 [paper-pilot admit](../../../src/roboframework/trading/paper_import.py#admit)으로 그날 파일의 정확한 SHA-256을 지정해 받아들인다. 연구용 목표를 받아들이는 실전 명령은 없다.
+- [완화 심사 시험](../../../tests/unit/roboframework/experiments/test_research_gate.py)은 두 관문의 계산, 분리한 장부, 바뀐 증거·정책, 모의용 목표와 일반 주문 경로의 경계를 검증한다.
 
 ### 9.17 2층의 확인 명령
 

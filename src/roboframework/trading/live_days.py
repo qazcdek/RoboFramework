@@ -147,7 +147,7 @@ def qualified_problem(environ: Mapping[str, str], now: datetime) -> str | None:
 
     @doc: knowledge/semantic/design/EngineLive.md#34-허가와-실전-연결의-코드
     """
-    from roboframework.experiments.live_pointer import read_live_pointer
+    from roboframework.experiments.live_pointer import PointerKind, read_live_pointer
     from roboframework.experiments.policy_pointer import WrongAccount
     from roboframework.trading.live_buttons import require_qualified
     from roboframework.trading.live_change import NotChanged, open_desk
@@ -164,6 +164,11 @@ def qualified_problem(environ: Mapping[str, str], now: datetime) -> str | None:
         pointer = read_live_pointer(desk.pointer)
         if not current.is_pointer(pointer.to_document()):
             return "가리키는 파일이 실전 장부의 지금 것이 아니다"
+        if pointer.kind is PointerKind.PILOT:
+            from roboframework.trading.soft_live_guard import require_soft_live
+
+            require_soft_live(desk.pointer, current, pointer)
+            return None
         policy = None if pointer.policy is None else pointer.policy.fingerprint
         is_first = all(change.bundle is None for change in ledger.entered[:-1])
         today = now.astimezone(_SEOUL).date()
