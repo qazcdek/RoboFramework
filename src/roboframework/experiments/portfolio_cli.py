@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from roboframework.backtest import (
@@ -57,6 +58,7 @@ from .locked_run import read_tested, require_not_tested
 from .portfolio_choice import PortfolioChoice, read_choice
 from .portfolio_confirmation import PortfolioConfirmationRunner, make_request, portfolio_candidate
 from .portfolio_holdout import PortfolioHoldoutRunner
+from .replay_inputs import capture_inputs, verify_inputs
 from .trade_gate import refresh_from_ledgers
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, read_market_holidays
 
@@ -233,24 +235,30 @@ def _confirm(options: argparse.Namespace) -> int:
         taken=used_names(slot),
         review=options.review,
     )
-    runner = PortfolioConfirmationRunner(
-        data=StoredDailyMarketData(options.data_dir, end=today),
-        settings=settings,
-        directory=options.confirmation_dir,
-        layer1_directory=options.layer1_dir,
-        backfill_status=status,
-        reference=(reference.experiment_id, reference.settings_id),
-        load_data=functools.partial(
-            StoredDailyMarketData, options.data_dir, end=today, start=status.first_day, early_days=True
-        ),
-        create_ledger=options.new_ledger,
-    )
-    try:
-        verdict = runner.confirm(options.model, request)
-    except ConfirmationRunError:
-        # 실패한 확인도 장부에 적혔다.
-        report_leaks(options.layer1_dir, options.confirmation_dir)
-        raise
+    # 원본을 다시 열어 씨앗마다 다른 정정분을 읽지 않도록 확인 하나의 사본을 쓴다.
+    with TemporaryDirectory(prefix="roboframework-portfolio-confirmation-") as temporary:
+        store = Path(temporary)
+        snapshot = capture_inputs(store, options.data_dir, {})
+        fixed = verify_inputs(store, snapshot) / "data"
+        status = require_merged(read_backfill_status(fixed, Market.KR), CONFIRMATION_FIRST_DAY)
+        runner = PortfolioConfirmationRunner(
+            data=StoredDailyMarketData(fixed, end=today),
+            settings=settings,
+            directory=options.confirmation_dir,
+            layer1_directory=options.layer1_dir,
+            backfill_status=status,
+            reference=(reference.experiment_id, reference.settings_id),
+            load_data=functools.partial(
+                StoredDailyMarketData, fixed, end=today, start=status.first_day, early_days=True
+            ),
+            create_ledger=options.new_ledger,
+        )
+        try:
+            verdict = runner.confirm(options.model, request)
+        except ConfirmationRunError:
+            # 실패한 확인도 장부에 적혔다.
+            report_leaks(options.layer1_dir, options.confirmation_dir)
+            raise
     mark = refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
     document = verdict.to_document() | {"trade_gate": mark, "queued": _after_confirmation(options, candidate, today)}
     print_json(document)
