@@ -31,7 +31,7 @@ from roboframework.backtest.baselines import BASELINE_NAMES
 from roboframework.backtest.holdout import read_returns
 from roboframework.experiments import cli as experiments_cli
 from roboframework.experiments import confirmation_run
-from roboframework.experiments.acceptance import CRITERIA
+from roboframework.experiments.acceptance import CRITERIA, SeedSharpes
 from roboframework.experiments.agent_window import AgentWindowError
 from roboframework.experiments.choosing import choosing_report
 from roboframework.experiments.cli import main
@@ -327,6 +327,44 @@ class TestConfirm:
         assert saved is not None and len(saved["benchmark"]) == confirmation["day_count"]
         assert ConfirmationLedger(tmp_path / "confirm").count() == 1
 
+    @pytest.mark.parametrize(
+        ("wins", "complete", "passes_reference_check"),
+        [(4, True, True), (3, True, False), (4, False, False)],
+    )
+    def test_four_strict_wins_are_required_with_all_five_references(
+        self, early: StoredDailyMarketData, models: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        wins: int, complete: bool, passes_reference_check: bool,
+    ) -> None:
+        unmodified_measure = confirmation_run.measure_confirmation
+        unmodified_sharpes = confirmation_run.seed_sharpes
+        scores: dict[int, float] = {}
+
+        def measure(*args: object) -> dict[str, object]:
+            found = unmodified_measure(*args)
+            candidate = found["candidate"]
+            baselines = found["baselines"]
+            scores[id(candidate.seed_returns)] = 1.0
+            if not complete:
+                del baselines[BASELINE_NAMES[-1]]
+            for name, reference in baselines.items():
+                scores[id(reference.seed_returns)] = 0.0 if name in BASELINE_NAMES[:wins] else 1.0
+            return found
+
+        def seed_sharpes(returns: object, benchmark: object) -> SeedSharpes:
+            score = scores.get(id(returns))
+            if score is None:
+                return unmodified_sharpes(returns, benchmark)
+            return SeedSharpes(values=(score,), mean=score)
+
+        monkeypatch.setattr(confirmation_run, "measure_confirmation", measure)
+        monkeypatch.setattr(confirmation_run, "seed_sharpes", seed_sharpes)
+        verdict = _runner(early, tmp_path).confirm(models["candidate"])
+
+        assert ("references" not in verdict.failed_conditions) is passes_reference_check
+        record = _only(tmp_path)
+        assert record["criteria_version"] == 4
+        assert record["gates"]["confirmation"]["reference_wins"] == wins
+
     def test_the_same_candidate_counts_once_even_after_a_failure(
         self, early: StoredDailyMarketData, models: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -334,8 +372,9 @@ class TestConfirm:
             raise RuntimeError("secret 2017 sharpe 9.9")
 
         monkeypatch.setattr(confirmation_run, "measure_confirmation", broken)
+        previous = dataclasses.replace(_LOOSE, version=3, min_reference_wins=5)
         with pytest.raises(ConfirmationRunError) as raised:
-            _runner(early, tmp_path).confirm(models["candidate"])
+            _runner(early, tmp_path, criteria=previous).confirm(models["candidate"])
         assert "9.9" not in str(raised.value)
         record = _only(tmp_path)
         assert record["passed"] is None and "RuntimeError" in record["error"]

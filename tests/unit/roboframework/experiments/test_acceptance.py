@@ -55,12 +55,13 @@ class TestCriteria:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    def test_the_defaults_are_version_3_with_the_user_answers(self) -> None:
+    def test_the_defaults_are_version_4_with_the_user_answers(self) -> None:
         assert CRITERIA.to_document() == {
-            "version": 3,
+            "version": 4,
             "min_validation_days": 504,
             "choosing_m": 0.5,
             "confirmation_m": 1.645,
+            "min_reference_wins": 4,
             "holdout_m": 0.0,
             "quarter_share": 0.5,
             "year_t_floor": -2.0,
@@ -77,7 +78,7 @@ class TestCriteria:
         }
 
     def test_a_user_answer_changes_one_field(self) -> None:
-        strict = replace(CRITERIA, version=4, confirmation_m=2.576)
+        strict = replace(CRITERIA, version=CRITERIA.version + 1, confirmation_m=2.576)
         gate = confirmation_gate(
             sharpe=1.0, m=2.0, quarter_share=0.6, yearly_t={2016: 1.0}, beats_references=True,
             delisting_ok=True, criteria=strict,
@@ -90,6 +91,8 @@ class TestCriteria:
             ({"version": 0}, ValueError),
             ({"version": True}, TypeError),
             ({"choosing_m": math.nan}, ValueError),
+            ({"min_reference_wins": 0}, ValueError),
+            ({"min_reference_wins": 6}, ValueError),
             ({"choosing_m": "1"}, TypeError),
             ({"cost_multiple": 0.5}, ValueError),
             ({"quarter_share": 1.5}, ValueError),

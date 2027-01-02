@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from roboframework.backtest import adjusted_sharpe
+from roboframework.backtest.baselines import BASELINE_NAMES
 from roboframework.models import daily_mean
 
 # 연 Sharpe를 날 수의 t값으로 바꾸는 한 해의 거래일 수.
@@ -28,10 +29,11 @@ class AcceptanceCriteria:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    version: int = 3
+    version: int = 4
     min_validation_days: int = 504
     choosing_m: float = 0.5
     confirmation_m: float = 1.645
+    min_reference_wins: int = 4
     holdout_m: float = 0.0
     quarter_share: float = 0.5
     year_t_floor: float = -2.0
@@ -60,6 +62,8 @@ class AcceptanceCriteria:
                     raise TypeError(f"{field.name} must be a number, got {type(value).__name__}")
                 if not math.isfinite(value):
                     raise ValueError(f"{field.name} must be finite, got {value}")
+        if self.min_reference_wins > len(BASELINE_NAMES):
+            raise ValueError(f"min_reference_wins must not exceed {len(BASELINE_NAMES)}")
         if self.cost_multiple < 1:
             raise ValueError(f"cost_multiple must be at least 1, got {self.cost_multiple}")
         if not 0 <= self.value_day_share <= 1:
@@ -74,13 +78,13 @@ class AcceptanceCriteria:
         return {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
 
 
-# 기준 판 3의 문턱(9.3)과 사용자의 답(S68: 비용 1.5배, 나머지는 추천대로). 바꾸면 판을 올린다.
+# 1층 기준 판 4(9.3, S89)의 문턱. 문턱을 바꾸면 판을 올린다.
 # @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
 CRITERIA = AcceptanceCriteria()
 # 2층의 기준 판 2(Portfolio.md 12.3)의 문턱. 값은 1층과 같은 필드에 있다: confirmation_m은 m₂의 문턱,
 # stress_ic_t_floor는 2020년의 t_더함의 문턱이다. 한도와 잰 구간의 문턱도 1층과 같다.
 # @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
-PORTFOLIO_CRITERIA = AcceptanceCriteria(version=2)
+PORTFOLIO_CRITERIA = AcceptanceCriteria(version=2, min_reference_wins=len(BASELINE_NAMES))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -338,7 +342,7 @@ def confirmation_gate(
         ),
         (not bad_years, f"years with IC t <= {criteria.year_t_floor}: {bad_years}"),
         (not missing_years, f"years without IC: {missing_years}"),
-        (beats_references is True, "does not beat every reference"),
+        (beats_references is True, f"does not beat at least {criteria.min_reference_wins} references"),
         (delisting_ok is True, "fails the delisting checks"),
     )
 

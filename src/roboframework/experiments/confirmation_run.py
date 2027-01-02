@@ -20,7 +20,7 @@ from roboframework.backtest import (
     ResearchSettings,
     split_holdout,
 )
-from roboframework.backtest.baselines import baseline_tables
+from roboframework.backtest.baselines import BASELINE_NAMES, baseline_tables
 from roboframework.backtest.gate_measure import (
     NULL_SCALE_COUNT,
     DelistingCheck,
@@ -431,7 +431,8 @@ class ConfirmationRunner:
         references = {
             name: seed_sharpes(item.seed_returns, item.benchmark).mean for name, item in found["baselines"].items()
         }
-        beats = all(sharpe > value for value in references.values())
+        reference_wins = sum(sharpe > value for value in references.values())
+        beats = references.keys() == set(BASELINE_NAMES) and reference_wins >= criteria.min_reference_wins
         rewritten_ok = True
         if check.rewritten_daily_ic:
             again = _ic_values(check.rewritten_daily_ic, candidate, answer_days, scale, criteria)
@@ -482,6 +483,7 @@ class ConfirmationRunner:
                 "quarter_share": values["quarter_share"],
                 "yearly_t": {str(year): value for year, value in values["yearly_t"].items()},
                 "references": references,
+                "reference_wins": reference_wins,
                 "reference_stock_counts": dict(found["baseline_counts"]),
                 "coverage": dict(found.get("coverage") or {}),
                 "delisting": check.to_document(),
