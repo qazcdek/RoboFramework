@@ -1176,6 +1176,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | --- | --- |
 | `run`, `compare-calibration`, `screen`, `homework`, `gate1-common` | 받는다(`--tool-columns-dir`) |
 | `targets`, `shadow-targets`, `compare-returns`, `save-model`, `policy-test`, `deploy-policy`, `confirm`, `holdout-prediction`, `confirm-portfolio`, `holdout-portfolio` | **시세를 열기 앞에 거절한다** |
+| `replay` | 환경 명세에 고정한 입력 사본의 열을 사용한다 |
 | 나머지 | 실험을 계산하지 않는다. 저장한 예측이나 기록만 읽는다 |
 
 - `targets`, `shadow-targets`, `compare-returns`, `save-model`은 시도를 고르는 자리(`choose_attempt`)에서 거절한다. 앞의 셋의 까닭은 있던 `cannot_rerun`(`compare-returns`는 `unknown_bundle`)이다. 순위 1위가 그런 시도면 다음 순위로 내려가지 않고 거절한다. 합친 시도가 1위일 때와 같다.
@@ -1225,6 +1226,22 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - [choose_stocks](../../../src/roboframework/experiments/practice_data.py#choose_stocks): 결정하는 날(앞 거래일)까지 20거래일을 하루도 쉬지 않고 거래됐고 종가가 [MAX_PRICE](../../../src/roboframework/experiments/practice_data.py#MAX_PRICE)(10만 원)까지인 주식 가운데 거래대금의 합이 큰 [STOCK_COUNT](../../../src/roboframework/experiments/practice_data.py#STOCK_COUNT)(5)종목을 [STOCK_WEIGHT](../../../src/roboframework/experiments/practice_data.py#STOCK_WEIGHT)(16%)씩 든다. 나머지 20%는 현금이다. 300만 원이면 한 종목에 48만 원이다.
 - 거래가 멈춘 종목은 그다음 거래일의 목표부터 빠진다. 다섯이 안 되거나, 20거래일이 모자라거나, [수정주가가 모자라면](#56-그날의-목표-비중) 거절한다.
 - 실전의 목표는 `account`가 `live`이고, `--live-pointer`를 주면 그 가리키는 파일이 정한 규칙이나 현금을 내고 내용을 `pointer`에 적는다. 다시 배운 정책은 받지 않는다.
+
+### 5.11 실험 환경 명세와 재현
+
+저장 시세를 쓰는 새 예측, 예측 합치기, 보정 비교의 새 후보, 전략 비교, 운용 시도마다 `environment.json`을 시도 폴더에 쓴다. 주말 숙제가 이 실행기로 만든 예측에도 같은 기록이 남는다. 이미 성공한 시도를 돌려줄 때는 기존 기록을 사용한다. 통계량 사전 검사, 정식 확인, 잠근 시험과 배포는 각각의 명령과 장부를 쓴다.
+
+- 계산 전에 모델과 연구 설정의 원문, 쓴 코드와 파일 지문, 패키지·장치·실행 변수, 실행 시각과 시세 경계, 예측 및 체결 씨앗을 고정한다. 전략·운용의 설정에는 구성 포트폴리오와 원래 예측 시도가 포함된다. 끝나면 재현 결과와 비교할 예측·정답·일별 결과 지문을 더한다.
+- 국내 연구 시세와 사용한 원래 예측, 통계량 열은 시도 장부 옆의 `experiment-inputs`에 내용별로 보존한다. 바이트가 같은 파일은 함께 보관하고, 계산기는 그 사본을 읽는다. 에이전트의 계산 열은 그 실험이 참조하는 파일만 보존한다. 사본을 보존할 수 없으면 실행 전에 오류를 낸다.
+- `replay SPEC --output-dir NEW_PATH`는 새 실행 환경에 기록된 변수를 적용하고 코드, 장치, 설치 환경과 사본의 지문을 검사한 뒤 기록 시각과 설정으로 다시 계산한다. 사본의 보관 위치가 바뀌면 `--inputs-dir`로 지정한다. 소스 코드가 다르면 로컬에 있는 기록 커밋의 소스와 의존성 잠금 파일을 임시 폴더에 펼치고 지문을 확인한다. 원래 커밋이 없거나 커밋 전 변경을 복원할 수 없으면 같은 소스를 준비하라고 오류를 낸다. 새 출력 폴더에는 결과와 새 명세를 적고 이미 있는 예측 장부에는 적지 않는다.
+- GRPO 재현은 현재 시각의 실제 학습 관문을 통과해야 한다. 기록 시각은 연구 구간 선택에 쓴다. 실행기를 쓰던 옛 중단 시도에 명세가 없으면 종전의 이어 가기를 유지하고, 명세가 있는 시도는 같은 환경과 사본에서 잇는다.
+- 장부의 조건이 같아도 계산 결과의 지문이 다르면 오류로 보고한다. 중단되거나 실패한 시도의 명세에는 비교할 결과 지문이 없을 수 있다.
+
+[실행 환경 모듈](../../../src/roboframework/experiments/environment.py)은 [명세](../../../src/roboframework/experiments/environment.py#ExperimentEnvironment)를 [기록](../../../src/roboframework/experiments/environment.py#capture_environment)하고, [중단 시도](../../../src/roboframework/experiments/environment.py#resume_environment)의 입력과 [완료 결과 지문](../../../src/roboframework/experiments/environment.py#record_environment_outputs)을 다룬다. [입력 사본 모듈](../../../src/roboframework/experiments/replay_inputs.py)은 파일을 [보존](../../../src/roboframework/experiments/replay_inputs.py#capture_inputs)하고 그 지문을 [검증](../../../src/roboframework/experiments/replay_inputs.py#verify_inputs)한다.
+
+[재현 모듈](../../../src/roboframework/experiments/replay.py)의 [명령](../../../src/roboframework/experiments/replay.py#run_replay)은 [실행 환경 모듈](../../../src/roboframework/experiments/replay_runtime.py)이 [기록](../../../src/roboframework/experiments/replay_runtime.py#capture_runtime)한 조건을 [검사](../../../src/roboframework/experiments/replay_runtime.py#verify_runtime)한다. [코드 복원](../../../src/roboframework/experiments/replay_runtime.py#prepare_replay_code)은 이미 로컬에 있는 커밋을 읽고, [변수 복원](../../../src/roboframework/experiments/replay_runtime.py#replay_environment)은 새 프로세스를 시작할 때 적용한다.
+
+[입력 사본 시험](../../../tests/unit/roboframework/experiments/test_replay_inputs.py), [실행 환경 시험](../../../tests/unit/roboframework/experiments/test_replay_runtime.py), [재현 시험](../../../tests/unit/roboframework/experiments/test_replay.py)에서 사본 무결성, 환경 차이 거절, 새 장부의 결과 지문 일치를 확인한다.
 
 ## 6. 명령줄
 

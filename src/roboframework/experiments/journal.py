@@ -32,6 +32,7 @@ from .prediction_file import DailyValues, SavedPredictions, read_predictions, wr
 
 _FORMAT_VERSION = 1
 _PROPOSAL = "proposal.json"
+ENVIRONMENT_FILE = "environment.json"
 _RESULT = "result.json"
 _PREDICTIONS = "predictions.parquet"
 _LINES = "lines.jsonl"
@@ -184,7 +185,10 @@ class ExperimentJournal:
         """기록 폴더. 시도에 들지 않는 파일(탐색 자리, 통계량 상관)을 바로 아래에 둔다."""
         return self._directory
 
-    def begin(self, proposal: Proposal, settings: ResearchSettings, started_at: datetime) -> int:
+    def begin(
+        self, proposal: Proposal, settings: ResearchSettings, started_at: datetime, *,
+        environment: Mapping[str, object] | None = None,
+    ) -> int:
         """학습하기 전에 시도를 적고 번호를 준다."""
         require_aware(started_at, "started_at")
         content = {
@@ -206,7 +210,13 @@ class ExperimentJournal:
             # 열을 읽지 않는 시도의 파일은 전과 같다.
             content["tool_columns"] = column_hashes(proposal.experiment.features)
         number = self._make_folder()
-        _write(self._folder(number) / _PROPOSAL, content)
+        folder = self._folder(number)
+        if environment is not None:
+            keys = ("experiment", "reason", "proposed_by", "parent", "early_data")
+            original = {key: content[key] for key in keys if key in content}
+            _write(folder / ENVIRONMENT_FILE, dict(environment) | {"proposal": original})
+        # 제안을 읽을 수 있는 시도에는 계산보다 앞서 적은 명세도 있다.
+        _write(folder / _PROPOSAL, content)
         return number
 
     def tool_columns(self, number: int) -> dict[str, str]:

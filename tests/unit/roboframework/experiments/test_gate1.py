@@ -127,7 +127,7 @@ class TestCommonValues:
         assert journal.read_file(1, gate1.GATE1_FILE) is None
         assert gate1.read_feature_correlations(journal.directory) is None
         assert sorted(path.name for path in (journal.directory / "000001").iterdir()) == [
-            "predictions.parquet", "proposal.json", "result.json",
+            "environment.json", "predictions.parquet", "proposal.json", "result.json",
         ]  # fmt: skip
         plain = journal.read(1).result
         # 옛 시도를 빼고 다시 돌린다.

@@ -537,6 +537,9 @@ def test_grpo_trains_saves_and_resumes(
         settings,
         NOW,
     )
+    # 첫 바퀴 앞에서 멈췄어도 제안의 씨앗을 지킨다.
+    with pytest.raises(ValueError, match="seed 5"):
+        make().allocate(base.number, replace(longer, seed=6), reason="다른 씨앗", proposed_by="user")
     work = stop(stopped)
     # 씨앗은 ID에 들지 않아 같은 시도로 찾아지지만, 다른 씨앗으로는 이어 가지 않고 기록도 그대로 둔다.
     with pytest.raises(ValueError, match="seed 5"):

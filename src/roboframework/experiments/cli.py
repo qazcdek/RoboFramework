@@ -120,6 +120,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
     options = _parse(arguments)
+    if options.command == "replay":
+        from .replay import run_replay
+
+        return run_replay(options)
     if options.command in ("run", "screen") and options.early_start is not None:
         # 시도로 세기 전에 거부한다. 2016~2019의 1층 성적은 확인 구간이라 고르기에서 보이면 안 된다.
         return _fail(ValueError(_EARLY_REFUSAL))
@@ -334,6 +338,12 @@ def _refuse_early(command: argparse.ArgumentParser) -> None:
 def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m roboframework.experiments")
     commands = parser.add_subparsers(dest="command", required=True)
+    replay = commands.add_parser("replay", help="replay an open model experiment from its environment specification")
+    replay.add_argument("specification", type=Path)
+    replay.add_argument("--output-dir", type=Path, required=True, help="a new output directory")
+    replay.add_argument("--inputs-dir", type=Path, help="override the stored location of the verified input snapshots")
+    replay.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
+    _trade_gate_argument(replay)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--journal-dir", type=Path, required=True)
     common.add_argument("--settings", type=Path, required=True)

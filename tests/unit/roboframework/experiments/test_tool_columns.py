@@ -98,7 +98,7 @@ REFUSES = {
 }  # fmt: skip
 READS_RECORDS = {
     "compare-predictions", "combine", "compare-strategies", "screenings", "allocate", "allocations", "ranking",
-    "diagnose-allocation", "summarize-diagnosis", "choosing-values", "remeasure", "leak-ledger", "catalog", "exploration",
+    "diagnose-allocation", "summarize-diagnosis", "choosing-values", "remeasure", "leak-ledger", "catalog", "exploration", "replay",
 }  # fmt: skip
 
 

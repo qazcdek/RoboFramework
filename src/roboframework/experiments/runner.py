@@ -65,6 +65,7 @@ from roboframework.models import (
 )
 from roboframework.models.architecture import choose_architecture_device
 from roboframework.models.calibration import EVIDENCE
+from roboframework.models.devices import Library, choose_device
 
 from . import gate1
 from .allocation import (
@@ -78,6 +79,12 @@ from .allocation import (
 )
 from .column_files import newest_columns
 from .combination import load_members
+from .environment import (
+    ExperimentEnvironment,
+    capture_environment,
+    record_environment_outputs,
+    resume_environment,
+)
 from .exploration_slot import compare_accounts
 from .grpo import TrainingPaused, check_resumable, run_grpo_trial
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at, refuse_early_data
@@ -183,6 +190,8 @@ class ExperimentRunner:
         early_data: Mapping[str, object] | None = None,
         tool_columns_dir: str | os.PathLike[str] | None = None,
         trading_days: Callable[[], Sequence[date]] | None = None,
+        environment_store: Path | None = None,
+        replay_context: Mapping[str, object] | None = None,
     ) -> None:
         if early_data is not None and not isinstance(early_data, Mapping):
             raise TypeError(f"early_data must be a mapping, got {type(early_data).__name__}")
@@ -210,6 +219,8 @@ class ExperimentRunner:
         self._journal = journal
         self._settings = settings
         self._load_data = load_data
+        self._environment_store = None if environment_store is None else environment_store.resolve()
+        self._replay_context = dict(replay_context or {})
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def run(self, proposal: Proposal) -> Attempt:
@@ -228,9 +239,12 @@ class ExperimentRunner:
         done = None if self._early_data else self._find_result(proposal, started_at)
         if done is not None:
             return done
-        _require_device(proposal.experiment)
+        device = _require_device(proposal.experiment)
         self._check_indexes(proposal.experiment.indexes)
-        return self._record(proposal, started_at, self._experiment_work(proposal, started_at))[0]
+        prepared = self._capture_environment(
+            started_at, "prediction", devices={"prediction": device}, features=proposal.experiment.features,
+        )
+        return self._record(proposal, started_at, self._experiment_work(proposal, started_at), prepared)[0]
 
     def combine(self, numbers: Sequence[int], *, reason: str, proposed_by: str) -> Attempt:
         """이미 성공한 시도들의 예측을 학습 없이 합쳐 시도 하나로 평가한다.
@@ -247,6 +261,9 @@ class ExperimentRunner:
         done = self._find_result(proposal, started_at)
         if done is not None:
             return done
+        prepared = self._capture_environment(started_at, "combination", sources=numbers)
+        if prepared is not None:
+            members = load_members(prepared.source_journal, numbers, self._settings, quarter_at(started_at))
         agreement = compare_predictions(members.tables, members.returns)
         table = combine_predictions(members.tables)
         returns = {
@@ -282,7 +299,7 @@ class ExperimentRunner:
             start=members.start,
             details=details,
         )
-        return self._record(proposal, started_at, work)[0]
+        return self._record(proposal, started_at, work, prepared)[0]
 
     def screen(
         self,
@@ -388,6 +405,26 @@ class ExperimentRunner:
             trial.id: self._journal.find_result(trial.id, self._settings.id, quarter_at(started_at))
             for trial in trials
         }
+        pending = [trial for trial in trials if found[trial.id] is None]
+        if not pending:
+            return tuple(found[trial.id] for trial in trials)
+        chosen = cast(Mapping[str, str], self._replay_context.get("chosen_on", {}))
+        chosen_on = {
+            trial.id: date.fromisoformat(chosen[trial.id]) if trial.id in chosen
+            else _chosen_on(self._journal, source, trial, started_at)
+            for trial in pending
+        }
+        trial_count = int(self._replay_context.get("trial_count", self._journal.count() + len(pending)))
+        features = [
+            feature for trial in pending
+            for feature in strategy_feature_choices(trial.choice.build(source.horizon_days).manifest.features)
+        ]
+        prepared = self._capture_environment(
+            started_at, "strategy", sources=(number,), features=features,
+            context={"trial_count": trial_count, "chosen_on": {key: value.isoformat() for key, value in chosen_on.items()}},
+        )
+        if prepared is not None:
+            source = _load_source(prepared.source_journal, number, self._settings, quarter_at(started_at))
         numbers = {
             trial.id: self._journal.begin(
                 Proposal(
@@ -398,12 +435,11 @@ class ExperimentRunner:
                 ),
                 self._settings,
                 started_at,
+                environment=None if prepared is None else prepared.document,
             )
-            for trial in trials
-            if found[trial.id] is None
+            for trial in pending
         }
-        if numbers:
-            self._run_strategies(source, trials, numbers, started_at)
+        self._run_strategies(source, pending, numbers, started_at, trial_count, chosen_on, prepared)
         return tuple(
             found[trial.id] or self._journal.read(numbers[trial.id]) for trial in trials
         )
@@ -414,6 +450,9 @@ class ExperimentRunner:
         trials: Sequence[PortfolioTrial],
         numbers: dict[str, int],
         started_at: datetime,
+        trial_count: int,
+        chosen_on: Mapping[str, date],
+        prepared: ExperimentEnvironment | None,
     ) -> None:
         names = {trial.id: str(numbers[trial.id]) for trial in trials if trial.id in numbers}
         work = partial(
@@ -432,15 +471,13 @@ class ExperimentRunner:
             is_calibrated=source.is_calibrated,
             experiment_id=source.attempt.experiment_id,
             model_days=source.model_days,
-            trial_count=self._journal.count(),
+            trial_count=trial_count,
             returns=source.returns,
             answer_days=source.answer_days,
-            chosen_on={
-                names[trial.id]: _chosen_on(self._journal, source, trial, started_at)
-                for trial in trials
-                if trial.id in names
-            },
+            chosen_on={names[trial.id]: chosen_on[trial.id] for trial in trials},
         )
+        if prepared is not None:
+            work = prepared.bind(work)
         began = time.monotonic()
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
@@ -448,11 +485,14 @@ class ExperimentRunner:
             number = numbers[trial_id]
             if outcome.error is None:
                 self._journal.save_lines(number, outcome.lines[name])
+            result = None if outcome.summary is None else outcome.summary[name]
+            if prepared is not None:
+                record_environment_outputs(self._journal, number, result)
             self._journal.finish(
                 number,
                 finished_at=self._clock(),
                 seconds=seconds,
-                result=None if outcome.summary is None else outcome.summary[name],
+                result=result,
                 error=outcome.error,
             )
 
@@ -507,14 +547,30 @@ class ExperimentRunner:
             if setting.rule == "grpo"
             else None
         )
+        devices = {"allocation": choose_device(Library.TORCH).device.value} if setting.rule == "grpo" else {}
+        trial_count = int(self._replay_context.get("trial_count", self._journal.count()))
         if stopped is not None:
-            # 씨앗은 ID에 들지 않는다. 다른 씨앗으로 배운 바퀴는 이어 가지 않고 기록을 그대로 둔다.
-            check_resumable(
-                self._allocations.work_folder(stopped.number),
-                0 if setting.seed is None else setting.seed,
-            )
+            # 씨앗은 ID에 들지 않는다. 첫 바퀴의 파일이 없어도 원래 제안과 견준다.
+            original_seed = stopped.experiment["setting"].get("seed") or 0
+            if original_seed != (setting.seed or 0):
+                raise ValueError(f"cannot resume allocation with another seed; the proposal used seed {original_seed}")
+            if stopped.experiment["predictions"]["number"] != number:
+                raise ValueError("cannot resume allocation with another saved prediction attempt")
+            check_resumable(self._allocations.work_folder(stopped.number), setting.seed or 0)
             recorded = stopped.number
+            prepared = resume_environment(self._allocations, recorded, devices=devices)
+            if prepared is not None:
+                started_at = stopped.started_at
+                trial_count = int(prepared.document["context"]["trial_count"])
         else:
+            features = [
+                feature for choice in setting.run_portfolios.values()
+                for feature in strategy_feature_choices(choice.build(source.horizon_days).manifest.features)
+            ]
+            prepared = self._capture_environment(
+                started_at, "allocation", sources=(number,), devices=devices, features=features,
+                context={"trial_count": trial_count}, output_journal=self._allocations,
+            )
             recorded = self._allocations.begin(
                 Proposal(
                     experiment=trial,
@@ -524,7 +580,10 @@ class ExperimentRunner:
                 ),
                 self._settings,
                 started_at,
+                environment=None if prepared is None else prepared.document,
             )
+        if prepared is not None:
+            source = _load_source(prepared.source_journal, number, self._settings, quarter)
         folder = self._allocations.work_folder(recorded) if setting.rule == "grpo" else None
         work = partial(
             _run_allocation_setting,
@@ -539,10 +598,12 @@ class ExperimentRunner:
             is_calibrated=source.is_calibrated,
             experiment_id=source.attempt.experiment_id,
             model_days=source.model_days,
-            trial_count=self._journal.count(),
+            trial_count=trial_count,
             folder=None if folder is None else str(folder),
             stop_at=stop_at,
         )
+        if prepared is not None:
+            work = prepared.bind(work)
         began = time.monotonic()
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
@@ -554,6 +615,8 @@ class ExperimentRunner:
                 proposer = self._allocations.read(recorded).proposed_by
                 outcome.summary["allocation"]["proposed_by"] = proposer  # type: ignore[index]
             self._allocations.save_lines(recorded, outcome.account_lines)
+        if prepared is not None:
+            record_environment_outputs(self._allocations, recorded, outcome.summary)
         self._allocations.finish(
             recorded,
             finished_at=self._clock(),
@@ -578,9 +641,9 @@ class ExperimentRunner:
             parent=plain.experiment.id,
         )
         self._check_tool_columns(proposal.experiment.features)
-        _require_device(proposal.experiment)
+        device = _require_device(proposal.experiment)
         self._check_indexes(proposal.experiment.indexes)
-        attempt, ours = self._record_or_repeat(plain, started_at)
+        attempt, ours = self._record_or_repeat(plain, started_at, device=device)
         if attempt.status is not AttemptStatus.SUCCEEDED:
             return CalibrationComparison(
                 plain=attempt,
@@ -589,7 +652,7 @@ class ExperimentRunner:
                 calibrated_matches_record=True,
                 t_value=None,
             )
-        other, theirs = self._record_or_repeat(calibrated, started_at)
+        other, theirs = self._record_or_repeat(calibrated, started_at, device=device)
         t_value = None
         if other.status is AttemptStatus.SUCCEEDED:
             try:
@@ -612,13 +675,17 @@ class ExperimentRunner:
         )
 
     def _record_or_repeat(
-        self, proposal: Proposal, started_at: datetime
+        self, proposal: Proposal, started_at: datetime, *, device: str | None = None,
     ) -> tuple[Attempt, _Outcome]:
         """이미 성공한 시도가 있으면 시도를 적지 않고 다시 돌린다."""
         done = self._find_result(proposal, started_at)
         work = self._experiment_work(proposal, started_at)
         if done is None:
-            return self._record(proposal, started_at, work)
+            prepared = self._capture_environment(
+                started_at, "calibration", devices={"prediction": device or _require_device(proposal.experiment)},
+                features=proposal.experiment.features,
+            )
+            return self._record(proposal, started_at, work, prepared)
         outcome = self._run_process(work)
         if outcome.error is not None:
             raise RuntimeError(f"cannot repeat attempt {done.number}: {outcome.error}")
@@ -668,13 +735,32 @@ class ExperimentRunner:
             except Exception as error:  # noqa: BLE001 - 더하는 값 때문에 끝난 실험이 끝나지 않은 것으로 남지 않게 한다.
                 _LOG.warning("cannot write the common gate values of attempt %d: %r", number, error)
 
+    def _capture_environment(
+        self, started_at: datetime, kind: str, *, devices: Mapping[str, str] | None = None,
+        sources: Sequence[int] = (), features: Sequence[PartChoice] = (),
+        context: Mapping[str, object] | None = None,
+        output_journal: ExperimentJournal | None = None,
+    ) -> ExperimentEnvironment | None:
+        destination = self._journal if output_journal is None else output_journal
+        store = self._environment_store or (destination.directory.parent / "experiment-inputs").resolve()
+        return capture_environment(
+            load_data=self._load_data, journal=self._journal, settings=self._settings,
+            started_at=started_at, store=store, tool_columns=self._tool_columns_dir,
+            kind=kind, devices=devices or {}, sources=sources, features=features, context=context,
+        )
+
     def _record(
-        self, proposal: Proposal, started_at: datetime, work: "_Work"
+        self, proposal: Proposal, started_at: datetime, work: partial,
+        prepared: ExperimentEnvironment | None,
     ) -> tuple[Attempt, _Outcome]:
         if self._early_data:
             # 시작할 때 표시를 적어, 실패하거나 끊긴 시도에도 남긴다.
             proposal = replace(proposal, early_data=self._early_data)
-        number = self._journal.begin(proposal, self._settings, started_at)
+        number = self._journal.begin(
+            proposal, self._settings, started_at, environment=None if prepared is None else prepared.document,
+        )
+        if prepared is not None:
+            work = prepared.bind(work)
         began = time.monotonic()
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
@@ -684,6 +770,8 @@ class ExperimentRunner:
         result = outcome.summary
         if result is not None and self._early_data:
             result = {**result, "early_data": self._early_data}
+        if prepared is not None:
+            record_environment_outputs(self._journal, number, result)
         self._journal.finish(
             number,
             finished_at=self._clock(),
@@ -852,11 +940,11 @@ def _plain(values: DailyValues) -> DailyValues:
     return {day: dict(row) for day, row in values.items()}
 
 
-def _require_device(experiment: Experiment) -> None:
+def _require_device(experiment: Experiment) -> str:
     """설정 실수가 실패한 시도로 세어져 우연의 기준을 올리지 않게, 적기 전에 장치를 확인한다."""
     architecture = find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
     try:
-        choose_architecture_device(cast(Architecture, architecture))
+        return choose_architecture_device(cast(Architecture, architecture)).device.value
     except (ImportError, ValueError) as error:
         raise DeviceError(f"cannot choose a device: {error}") from error
 
