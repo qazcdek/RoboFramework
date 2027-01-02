@@ -28,6 +28,7 @@ import {
   isAllowedLink,
   isTransferAmount,
   isTransferNote,
+  isTransferRequestId,
 } from "./contract.js";
 import type {
   AgentCardList,
@@ -152,9 +153,10 @@ export function registerDashboardHandlers(
     return source.loadAccountReach?.(notBefore) ?? { status: "unknown", accounts: {} };
   });
 
-  ipcMain.handle(CHANNELS.transfer, async (event, account: unknown, amount: unknown, note: unknown): Promise<TransferResult> => {
+  ipcMain.handle(CHANNELS.transfer, async (event, account: unknown, amount: unknown, note: unknown, requestId: unknown): Promise<TransferResult> => {
     if (!fromApp(event)) throw new Error("refused: not the app page");
-    if (!isTradingAccount(account) || !isTransferAmount(amount) || !isTransferNote(note)) {
+    if (!isTradingAccount(account) || !isTransferAmount(amount) || !isTransferNote(note) ||
+        (requestId !== undefined && !isTransferRequestId(requestId))) {
       // 보내지 않는다. 계좌를 모르면 모의로 적지 않고 글로만 알린다.
       return {
         outcome: "refused",
@@ -163,14 +165,14 @@ export function registerDashboardHandlers(
         note: typeof note === "string" ? note : "",
         recordedAt: null,
         code: "bad_request",
-        message: "계좌, 0이 아닌 15자리 이하의 정수 금액, 200자 이하의 메모가 필요하다.",
+        message: "계좌, 금액, 메모 또는 입출금 요청 번호가 올바르지 않습니다.",
       };
     }
     if (source.recordTransfer === undefined) {
       return { outcome: "refused", account, amount, note, recordedAt: null, code: "not_found", message: "이 연결은 입출금 기록을 모른다." };
     }
     try {
-      return await source.recordTransfer(account, amount, note);
+      return await source.recordTransfer(account, amount, note, requestId);
     } catch {
       return { outcome: "unknown", account, amount, note, recordedAt: null, code: "bad_response", message: "입출금을 보내다가 앱 안에서 오류가 났다." };
     }

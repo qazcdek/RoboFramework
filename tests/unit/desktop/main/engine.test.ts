@@ -143,6 +143,7 @@ describe("createEngineSource", () => {
     expect(fetchImpl.mock.calls[1][1]?.body).toBeUndefined();
   });
 
+
   it("stop_not_applied와 연결 실패는 정지되지 않았다고 안내하고 다시 보내지 않는다", async () => {
     const failed = engineFetch({
       "/v1/safety/stop": () => json({ error: { code: "stop_not_applied", message: "x" } }, 500),
@@ -595,10 +596,20 @@ describe("입출금 기록(POST /v1/accounts/{account}/transfers)", () => {
     const [input, init] = fetchImpl.mock.calls[0];
     expect(new URL(String(input)).pathname).toBe(PATH);
     expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Idempotency-Key")).toMatch(/^[a-f0-9-]{36}$/);
     expect(JSON.parse(String(init?.body))).toEqual({ amount: "-500000", note: "출금" });
     const paper = engineFetch({ "/v1/accounts/paper/transfers": () => json({ ...OK, account: "paper", amount: "1000", note: "" }, 201) });
     await source(paper).recordTransfer!("paper", "1000", "");
     expect(JSON.parse(String(paper.mock.calls[0][1]?.body))).toEqual({ amount: "1000" });
+  });
+
+  it("같은 요청 번호의 중복 응답을 이미 기록된 결과로 읽는다", async () => {
+    const requestId = "test-transfer-key";
+    const fetchImpl = engineFetch({ [PATH]: () => json({ ...OK, request_id: requestId, duplicate: true }, 200) });
+    const engine = source(fetchImpl);
+    expect(await engine.recordTransfer!("live", "-500000", "출금", requestId)).toMatchObject({ outcome: "recorded", duplicate: true, recordedAt: OK.recorded_at });
+    expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("Idempotency-Key")).toBe(requestId);
+    expect(await engine.recordTransfer!("live", "-500000", "출금", "other-key")).toMatchObject({ outcome: "unknown", code: "bad_response" });
   });
 
   it("다른 계좌나 다른 금액의 201, 읽을 수 없는 답은 기록됐는지 모른다", async () => {
@@ -613,6 +624,8 @@ describe("입출금 기록(POST /v1/accounts/{account}/transfers)", () => {
     [404, "not_found"],
     [409, "wrong_account"],
     [409, "journal_locked"],
+    [409, "idempotency_conflict"],
+    [409, "not_adopted"],
     [503, "not_configured"],
     [503, "account_not_configured"],
   ])("%i %s는 기록하지 않은 것이 확실하다", async (status, code) => {

@@ -11,7 +11,7 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   loadLiveToday: () => electron.ipcRenderer.invoke("accounts:today"),
   loadAccountReach: (notBefore?: number | null) => electron.ipcRenderer.invoke("accounts:reach", notBefore),
   stopTrading: (reason: string) => electron.ipcRenderer.invoke("safety:stop", reason),
-  recordTransfer: (account: string, amount: string, note: string) => electron.ipcRenderer.invoke("accounts:transfer", account, amount, note),
+  recordTransfer: (account: string, amount: string, note: string, requestId: string) => electron.ipcRenderer.invoke("accounts:transfer", account, amount, note, requestId),
   loadSession: () => electron.ipcRenderer.invoke("auth:session"),
   signIn: (email: string, password: string) => electron.ipcRenderer.invoke("auth:sign-in", email, password),
   signUp: (email: string, password: string) => electron.ipcRenderer.invoke("auth:sign-up", email, password),

@@ -110,7 +110,7 @@ describe("TransfersPanel", () => {
     const send = wrapper.get("[data-test=transfers-send]");
     await send.trigger("click");
     await send.trigger("click");
-    expect(record).toHaveBeenCalledExactlyOnceWith("live", "-500000", "");
+    expect(record).toHaveBeenCalledExactlyOnceWith("live", "-500000", "", expect.any(String));
     expect(wrapper.get("[data-test=transfers-send]").attributes("disabled")).toBeDefined();
     expect(wrapper.get("[data-test=transfers-cancel]").attributes("disabled")).toBeDefined();
     answer(result("recorded", { account: "live", amount: "-500000" }));
@@ -169,6 +169,7 @@ describe("TransfersPanel", () => {
 describe("계좌 화면의 입출금", () => {
   it.each(["정상 응답", "기록 후 연결 끊김"] as const)("가짜 엔진의 %s 뒤 올바른 계좌에서 기록 한 줄을 다시 읽는다", async (scenario) => {
     const stored: Array<{ day: string; amount: string; note: string }> = [];
+    const keys: string[] = [];
     let finishPost: (() => void) | undefined;
     let historyStatus: HistoryResponse["status"] = "ok";
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -177,13 +178,18 @@ describe("계좌 화면의 입출금", () => {
       if (path === "/v1/accounts") return reply({ accounts: [{ account: "paper", setup: "ready", missing: [] }, { account: "live", setup: "ready", missing: [] }] });
       if (path === "/v1/accounts/paper/transfers") {
         const body = JSON.parse(String(init?.body)) as { amount: string; note?: string };
+        const key = new Headers(init?.headers).get("Idempotency-Key")!;
+        const duplicate = keys.includes(key);
+        keys.push(key);
+        const recorded = { status: "ok", account: "paper", amount: body.amount, note: body.note ?? "", recorded_at: "2027-01-01T09:00:00+00:00", request_id: key };
+        if (duplicate) return reply({ ...recorded, duplicate: true }, 200);
         stored.push({ day: "2027-01-01", amount: body.amount, note: body.note ?? "" });
-        if (scenario === "기록 후 연결 끊김") {
+        if (scenario === "기록 후 연결 끊김" && keys.length === 1) {
           return await new Promise<Response>((_resolve, reject) => {
             finishPost = () => reject(new TypeError("fixture dropped the reply after writing"));
           });
         }
-        return reply({ status: "ok", account: "paper", amount: body.amount, note: body.note ?? "", recorded_at: "2027-01-01T09:00:00+00:00" }, 201);
+        return reply(recorded, 201);
       }
       const scope = /^\/v1\/accounts\/(paper|live)\//.exec(path)?.[1];
       const resource = scope === undefined ? path.slice(4) : path.split("/").slice(4).join("/");
@@ -238,6 +244,25 @@ describe("계좌 화면의 입출금", () => {
     expect(sent?.[1]?.method).toBe("POST");
     expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ amount: "1000000", note: "월급" });
     expect(wrapper.findAll("[data-test=transfers-row]").map((row) => row.text())).toEqual(["2027-01-01입금+1,000,000원 월급"]);
+    if (scenario === "기록 후 연결 끊김") {
+      const sendAnother = async () => {
+        await wrapper.get("[data-test=transfers-deposit]").setValue(true);
+        await wrapper.get("[data-test=transfers-amount]").setValue("1000000");
+        await wrapper.get("[data-test=transfers-note]").setValue("월급");
+        await wrapper.get("[data-test=transfers-form]").trigger("submit");
+        await wrapper.get("[data-test=transfers-send]").trigger("click");
+        await flushPromises();
+      };
+      // 같은 내용으로 다시 확인한 요청은 기존 기록을 받고, 그 다음 새 기록은 새 번호를 쓴다.
+      await sendAnother();
+      expect(keys).toEqual([keys[0], keys[0]]);
+      expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/);
+      expect(stored).toHaveLength(1);
+      expect(wrapper.get("[data-test=transfers-result]").text()).toContain("이미 기록되어 있습니다");
+      await sendAnother();
+      expect(keys[2]).not.toBe(keys[0]);
+      expect(stored).toHaveLength(2);
+    }
     wrapper.unmount();
   });
 });

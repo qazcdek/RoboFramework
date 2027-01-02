@@ -84,6 +84,8 @@ const REFUSED: Record<string, string> = {
   not_found: "이 엔진은 입출금 기록을 모른다. 엔진을 새 판으로 바꾼다.",
   wrong_account: "다른 계좌의 폴더나 기록이라 엔진이 받지 않았다.",
   journal_locked: "다른 프로그램이 주문 기록을 쓰는 중이다. 잠시 뒤 다시 보낸다.",
+  not_adopted: "아직 받아들이지 않은 계좌라 기록할 수 없습니다.",
+  idempotency_conflict: "같은 요청 번호로 다른 입출금이 이미 기록됐습니다. 해당 계좌의 이력을 확인해 주세요.",
   not_configured: "엔진에 모의 계좌 폴더가 없다.",
   account_not_configured: "엔진에 실전 계좌 폴더 설정이 없다.",
 };
@@ -95,6 +97,7 @@ export function transferOutcomeLine(result: TransferResult): string {
     const value = Number(result.amount);
     const kind = value < 0 ? "출금" : "입금";
     const when = result.recordedAt === null ? "" : `(${formatKst(result.recordedAt)})`;
+    if (result.duplicate === true) return `${name}의 ${kind} ${formatWon(String(Math.abs(value)))}이 이미 기록되어 있습니다${when}.`;
     return `${name}에 ${kind} ${formatWon(String(Math.abs(value)))}을 기록했다${when}.`;
   }
   if (result.outcome === "refused") {
@@ -104,5 +107,5 @@ export function transferOutcomeLine(result: TransferResult): string {
       : known ?? result.message ?? "까닭 모름";
     return `${name}에 기록하지 않았다. ${why}`;
   }
-  return `${name}에 기록됐는지 모른다. 해당 엔진과 계좌의 최신 입출금 목록에서 확인한 뒤에만 다시 보낸다. 그대로 다시 보내면 두 번 기록될 수 있다.`;
+  return `${name}에 기록됐는지 모른다. 해당 엔진과 계좌의 최신 입출금 목록에서 확인한 뒤에만 다시 보낸다. 구버전 엔진에서 그대로 다시 보내면 두 번 기록될 수 있다.`;
 }
