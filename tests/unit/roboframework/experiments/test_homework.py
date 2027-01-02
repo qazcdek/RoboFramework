@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.backtest.external import require_stored_external
 from roboframework.experiments import (
     AttemptStatus,
     ExperimentJournal,
@@ -120,7 +121,7 @@ def short(settings: ResearchSettings) -> ResearchSettings:
 
 
 @pytest.fixture
-def world(data_dir: Path, short: ResearchSettings, experiment: Callable, tmp_path: Path) -> SimpleNamespace:
+def world(data_dir: Path, short: ResearchSettings, experiment: Callable, tmp_path: Path, in_process: None) -> SimpleNamespace:
     """임시 폴더의 기록, 검사 기록, 숙제 폴더와 실행기, 바탕 실험 파일.
 
     @doc: knowledge/semantic/design/ExperimentsHomework.md#13-테스트
@@ -534,3 +535,119 @@ def test_alpha_slot_takes_several_from_the_pool(
     world.book.update(WEEK, "variant-1", **fields)
     left, _ = alpha_candidates(world.book, WEEK, world.screenings, base=base)
     assert [item["name"] for item in left] == ["return_4d_skip_1d"]
+
+
+_FAMILIES = [
+    {
+        "family": "new_data",
+        "alphas": 11,
+        "sources": {"public_list": 1, "variation": 0},
+        "level": 1,
+        "make_pairs": False,
+        "references": ["fundamentals", "base"],
+    },
+    {
+        "family": "fundamentals",
+        "alphas": 5,
+        "sources": {"public_list": 1, "variation": 0},
+        "level": 1,
+        "make_pairs": False,
+        "references": ["new_data", "base"],
+    },
+]
+
+
+def test_family_screenings_are_off_until_the_plan_names_them(world: SimpleNamespace) -> None:
+    """계획의 screening.families가 없으면 앞과 같은 계획과 숙제이고, 틀린 계열 설정은 거부한다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#55-계열-검사
+    """
+    plain = world.book.plan()
+    assert plain.families == ()
+    assert "families" not in plain.to_document()["screening"]
+    assert [task["id"] for task in _begin(world)["tasks"]][:2] == ["screening-1", "variant-1"]
+    plan = plain.changed(screening={"families": _FAMILIES})
+    assert HomeworkPlan.from_json(plan.to_json()) == plan
+    assert [item["family"] for item in plan.families] == ["new_data", "fundamentals"]
+    wrong = [
+        "new_data",
+        [{**_FAMILIES[0], "extra": 1}],
+        [{**_FAMILIES[0], "family": "base"}],
+        [{**_FAMILIES[0], "alphas": 0}],
+        [{**_FAMILIES[0], "level": 5}],
+        [{**_FAMILIES[0], "make_pairs": 1}],
+        [{**_FAMILIES[0], "sources": {"public_list": 0, "variation": 0}}],
+        [{**_FAMILIES[0], "references": ["nowhere"]}],
+        [{**_FAMILIES[0], "references": ["new_data"]}],
+        [{**_FAMILIES[0], "references": ["base", "base"]}],
+        [{**_FAMILIES[0], "references": []}, {**_FAMILIES[0], "references": []}],
+    ]
+    for families in wrong:
+        with pytest.raises(ValueError):
+            plain.changed(screening={"families": families})
+    with pytest.raises(ValueError, match="unknown alpha family"):
+        ModelProposers().family_catalog("nowhere")
+
+
+def test_a_family_screening_proposes_its_catalog_and_gives_references(
+    world: SimpleNamespace, data_dir: Path
+) -> None:
+    """계열 검사는 그 계열의 카탈로그에서 막지 않은 알파만 내고(새 자료 11개, 변형 없음), 서로의 알파와
+    바탕 실험의 통계량을 겹침만 잴 알파로 넘긴다. 낼 것이 없는 계열은 건너뛰고, 자료가 없으면 세기 전에 실패한다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#55-계열-검사
+    """
+    plan = world.book.plan().changed(screening={"families": _FAMILIES}, weekly={"variants": 0, "alpha_slots": 0})
+    world.book.save_plan(plan)
+    world.proposers = ModelProposers()
+    tasks = _begin(world)
+    assert [task["id"] for task in tasks["tasks"]] == [
+        "screening-1", "screening-new_data", "screening-fundamentals",
+    ]  # fmt: skip
+    main_task, new_data, fundamentals = tasks["tasks"]
+    request = ScreeningRequest.from_document(new_data["request"])
+    assert len(request.alphas) == 11 and not request.make_pairs
+    assert {item["origin"] for item in new_data["alphas"]} == {"public_list"}
+    texts = [choice.params["text"] for choice in request.alphas]
+    assert not any("short_volume" in text for text in texts)
+    assert new_data["family"] == "new_data" and new_data["level"] == 1
+    # 공개 목록의 검사는 그대로다: 계열의 알파가 섞이지 않고 넘기는 비교용 알파도 없다.
+    assert "references" not in main_task and "family" not in main_task
+    assert not any("foreign_net" in json.dumps(item) for item in main_task["alphas"])
+    # 분기 재무는 모두 막혀 낼 것이 없다.
+    assert fundamentals["request"] is None and "no alpha left" in fundamentals["skip_reason"]
+    base = experiment_from_json(json.dumps(tasks["base"]["experiment"]))
+    stock = [{"name": choice.name, "params": dict(choice.params)} for choice in base.computed_features]
+    assert new_data["references"] == stock
+    assert fundamentals["references"] == [*new_data["request"]["alphas"], *stock]
+    assert plan_week(
+        plan, journal=world.journal, screenings=world.screenings, settings=world.settings,
+        week=WEEK, quarter=QUARTER, proposers=ModelProposers(),
+    ) == tasks  # fmt: skip
+
+    calls: list[tuple[ScreeningRequest, dict]] = []
+
+    inner = ExperimentRunner(
+        journal=world.journal,
+        settings=world.settings,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+        clock=lambda: NOW,
+        screenings=world.screenings,
+        require_external=functools.partial(require_stored_external, data_dir),
+    )
+
+    def screen(request: ScreeningRequest, **options: object) -> object:
+        calls.append((request, options))
+        return inner.screen(request, **options)
+
+    world.runner = SimpleNamespace(screen=screen)
+    done = _run(world)
+    assert done.status("screening-1") == "done"
+    assert "references" not in calls[0][1]
+    assert [choice.name for choice in calls[1][1]["references"]] == [item["name"] for item in stock]
+    # 가짜 저장소에는 시세 밖의 자료가 없다: 검사 번호를 받지 않고 할 일만 실패한다.
+    assert done.status("screening-new_data") == "failed"
+    assert "data is stored" in done.progress["screening-new_data"]["error"]
+    assert done.status("screening-fundamentals") == "skipped"
+    assert world.screenings.count() == 1
+    assert [item["id"] for item in done.summary["screening"]] == [task["id"] for task in tasks["tasks"]]

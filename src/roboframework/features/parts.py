@@ -40,6 +40,13 @@ class DataKind(enum.StrEnum):
     RISK_FREE_RATE = "cd91_rate"
     # 지수의 일별 종가. 어느 지수인지는 부품의 indexes(params)가 밝힌다.
     INDEX_CLOSES = "index_closes"
+    # 시세 밖의 자료(11.1). 식이 읽는 입력에 따라 부품의 data_for(params)가 밝힌다.
+    INVESTOR_FLOWS = "investor_flows"
+    SHORT_SELLING = "short_selling"
+    CREDIT = "credit"
+    LENDING = "lending"
+    # DART의 분기 재무(12절). 부품 fundamental이 밝힌다.
+    QUARTERLY_FINANCIALS = "quarterly_financials"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -174,6 +181,14 @@ class Feature(Part):
     def indexes(self, params: Parameters) -> tuple[str, ...]:
         """종가가 필요한 지수의 이름. 있으면 data에 지수 종가가 든다."""
         return ()
+
+    def external_inputs(self, params: Parameters) -> tuple[str, ...]:
+        """읽는 시세 밖의 입력(Features.md 11.1)의 이름. 이름순이고 없으면 빈 튜플이다."""
+        return ()
+
+    def data_for(self, params: Parameters) -> frozenset[DataKind]:
+        """이 설정값으로 쓰는 자료의 종류. 기본은 부품의 data다."""
+        return self.data
 
     @abc.abstractmethod
     def window(self, params: Parameters) -> int:

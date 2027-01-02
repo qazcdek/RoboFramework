@@ -23,4 +23,9 @@ except ImportError:
 else:
     NATIVE = True
 
-__all__ = ["NATIVE", "QuoteColumns", "align_columns", "allocate_shares"]
+try:
+    from roboframework_native import quote_window_labels
+except ImportError:
+    from roboframework._native_fallback import quote_window_labels
+
+__all__ = ["NATIVE", "QuoteColumns", "align_columns", "allocate_shares", "quote_window_labels"]

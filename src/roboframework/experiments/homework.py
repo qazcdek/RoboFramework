@@ -19,13 +19,15 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from roboframework.backtest import MissingIndexError, ResearchSettings
-from roboframework.features import Feature, PartChoice, PartKind, Target, find_part
+from roboframework.features import Feature, PartChoice, PartKind, StockFeature, Target, find_part
 from roboframework.market import Market, require_aware
 from roboframework.models import (
     DeviceError,
     Experiment,
     PastAlpha,
     alpha_catalog,
+    fundamentals_catalog,
+    new_data_catalog,
     propose_alphas,
     propose_variants,
     experiment_from_json,
@@ -54,6 +56,10 @@ _PLAN_KEYS = {
     "review_weeks",
 }
 _SOURCES = ("public_list", "variation")
+# 계열 검사가 겹침을 재려고 받는 것의 이름: 그 주의 바탕 실험의 통계량.
+_BASE_REFERENCE = "base"
+_FAMILY_KEYS = {"family", "alphas", "sources", "level", "make_pairs", "references"}
+_FAMILY_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _KINDS = ("hyperparameter", "features", "training", "architecture")
 _WIDTHS = ("small", "wide")
 _MAX_LEVEL = 4
@@ -97,11 +103,16 @@ class HomeworkPlan:
         given = dict(_require_mapping(self.screening, "screening"))
         given.setdefault("pool_batch", _POOL_BATCH)
         object.__setattr__(self, "screening", given)
+        # families는 계열 검사를 켤 때만 둔다. 없는 계획 파일은 앞과 같은 글로 남는다.
+        families = given.pop("families", None)
         screening = _require_keys(
             given,
             {"alphas", "sources", "target", "make_pairs", "explore_rate", "level", "pool_batch"},
             "screening",
         )
+        if families is not None:
+            _require_families(families)
+            given["families"] = families
         _require_count(screening["pool_batch"], "screening.pool_batch", minimum=1)
         _require_count(screening["alphas"], "screening.alphas", minimum=1)
         _require_ratios(screening["sources"], _SOURCES, "screening.sources")
@@ -144,6 +155,11 @@ class HomeworkPlan:
         _require_count(self.review_weeks, "review_weeks", minimum=1)
         for name in ("weekly", "screening", "variants", "schedule", "budget"):
             object.__setattr__(self, name, MappingProxyType(json.loads(json.dumps(getattr(self, name)))))
+
+    @property
+    def families(self) -> tuple[Mapping[str, Any], ...]:
+        """계열 검사의 설정. 계획에 없으면 비어 있다."""
+        return tuple(self.screening.get("families", ()))
 
     @property
     def target(self) -> PartChoice:
@@ -267,6 +283,8 @@ class Proposers(Protocol):
 
     def alpha_catalog(self) -> Sequence[Any]: ...
 
+    def family_catalog(self, family: str) -> Sequence[Any]: ...
+
     def propose_alphas(self, catalog: Sequence[Any], screened_keys: frozenset[str], past_alphas: Sequence[Any], **options: Any) -> Sequence[Any]: ...
 
     def past_alpha(self, choice: PartChoice, t: float) -> Any: ...
@@ -283,6 +301,13 @@ class ModelProposers:
     def alpha_catalog(self) -> Sequence[Any]:
         """공개 알파 목록을 옮긴 카탈로그."""
         return alpha_catalog()
+
+    def family_catalog(self, family: str) -> Sequence[Any]:
+        """계열의 카탈로그: new_data(시세 밖의 자료), fundamentals(분기 재무). 모르는 계열이면 ValueError."""
+        catalogs = {"new_data": new_data_catalog, "fundamentals": fundamentals_catalog}
+        if family not in catalogs:
+            raise ValueError(f"unknown alpha family {family!r}; known: {sorted(catalogs)}")
+        return catalogs[family]()
 
     def propose_alphas(
         self, catalog: Sequence[Any], screened_keys: frozenset[str], past_alphas: Sequence[Any], **options: Any
@@ -475,7 +500,8 @@ def plan_week(
     catalog = proposers.alpha_catalog()
     for number in range(1, plan.weekly["screenings"] + 1):
         alphas_seed = slot_seed(seed, "screening" if number == 1 else f"screening-{number}")
-        past, overlaps = _past_alphas(screenings, proposers)
+        # 시세 밖의 입력을 읽는 알파는 계열 검사의 것이라 여기서 바꾸지 않는다(자동 변형을 끔).
+        past, overlaps = _past_alphas(screenings, proposers, lambda choice: not _external_inputs(choice))
         proposed = proposers.propose_alphas(
             catalog,
             screenings.screened_keys(),
@@ -504,7 +530,8 @@ def plan_week(
                 "seed": alphas_seed,
             }
         )
-    known = {attempt.experiment_id for attempt in journal.attempts()}
+    tasks.extend(_family_tasks(plan, base, screenings, proposers, seed))
+    known = _tried(journal)
     for slot in range(1, plan.weekly["variants"] + 1):
         if slot <= plan.weekly["alpha_slots"]:
             tasks.append(
@@ -525,6 +552,80 @@ def plan_week(
         "counts": {"attempts": journal.count(), "tested": screenings.tested_count()},
         "tasks": tasks,
     }
+
+
+def _family_tasks(
+    plan: HomeworkPlan,
+    base: Document,
+    screenings: ScreeningJournal,
+    proposers: Proposers,
+    seed: int,
+) -> list[Document]:
+    """계열 검사의 할 일. 계열마다 그 계열의 카탈로그와 단계로 후보를 만들고, 서로의 알파와 바탕
+    실험의 통계량을 겹침만 잴 알파로 준다. 낼 알파가 없으면 건너뛸 할 일로 남긴다.
+    """
+    tasks: list[Document] = []
+    chosen: dict[str, list[Document]] = {}
+    for family in plan.families:
+        name = family["family"]
+        catalog = proposers.family_catalog(name)
+        inputs = {input_name for item in catalog for input_name in _external_inputs(item.choice)}
+        past: list[Any] = []
+        overlaps: dict[frozenset[str], float] = {}
+        if family["sources"]["variation"] > 0:
+            # 이 계열의 입력을 읽는 지난 식만 이 계열의 바탕이다.
+            past, overlaps = _past_alphas(
+                screenings, proposers, lambda choice, inputs=inputs: bool(inputs & set(_external_inputs(choice)))
+            )
+        family_seed = slot_seed(seed, f"screening-{name}")
+        proposed = proposers.propose_alphas(
+            catalog,
+            screenings.screened_keys(),
+            past,
+            count=family["alphas"],
+            sources=dict(family["sources"]),
+            level=min(family["level"], _MAX_LEVEL - 1),
+            horizon_days=_horizon(plan),
+            seed=family_seed,
+            overlaps=overlaps,
+            answer_days=_answer_days(plan),
+        )
+        task: Document = {
+            "id": f"screening-{name}",
+            "kind": "screening",
+            "family": name,
+            "request": None,
+            "alphas": [_alpha_document(item) for item in proposed],
+            "level": family["level"],
+            "seed": family_seed,
+            "references": [],
+        }
+        if proposed:
+            request = ScreeningRequest(
+                alphas=tuple(item.choice for item in proposed),
+                target=plan.target,
+                make_pairs=family["make_pairs"],
+            )
+            task["request"] = request.to_document()
+            chosen[name] = list(request.to_document()["alphas"])  # type: ignore[arg-type]
+        else:
+            task["skip_reason"] = f"the {name} catalog has no alpha left to screen"
+        tasks.append(task)
+    experiment = experiment_from_json(json.dumps(base["experiment"]))
+    stock = [
+        {"name": choice.name, "params": dict(choice.params)}
+        for choice in experiment.computed_features
+        if isinstance(find_part(PartKind.FEATURE, choice.name), StockFeature)
+    ]
+    for task, family in zip(tasks, plan.families, strict=True):
+        for name in family["references"]:
+            task["references"].extend(stock if name == _BASE_REFERENCE else chosen.get(name, []))
+    return tasks
+
+
+def _external_inputs(choice: PartChoice) -> tuple[str, ...]:
+    part = cast(Feature, find_part(PartKind.FEATURE, choice.name))
+    return tuple(part.external_inputs(choice.params))
 
 
 def choose_base(
@@ -668,13 +769,25 @@ def _run_task(
     task_id = task["id"]
     started = clock()
     if task["kind"] == "screening":
+        if task["request"] is None:
+            book.update(week, task_id, status="skipped", reason=task.get("skip_reason"))
+            return
         book.update(
             week, task_id, status="running", started_at=_iso(started), retries=retries,
             tested_before=screenings.tested_count(),
         )
         request = ScreeningRequest.from_document(task["request"])
+        # 계열 검사만 겹침을 잴 알파를 넘긴다. 다른 검사는 앞과 같은 부름이다.
+        given = {}
+        if task.get("references"):
+            given["references"] = tuple(
+                PartChoice(item["name"], dict(item["params"])) for item in task["references"]
+            )
         attempt = runner.screen(
-            request, reason=reason_of(week, task_id, "alpha screening"), proposed_by=_PROPOSED_BY
+            request,
+            reason=reason_of(week, task_id, "alpha screening"),
+            proposed_by=_PROPOSED_BY,
+            **given,
         )
         finished = clock()
         status = "done" if attempt.status is AttemptStatus.SUCCEEDED else "failed"
@@ -731,7 +844,7 @@ def _decide_experiment(
         why = f"{task['variant_kind']} ({task['width']}): {json.dumps(task['change'], ensure_ascii=False, sort_keys=True)}"
         return experiment_from_json(json.dumps(task["experiment"])), why, {}
     base = experiment_from_json(json.dumps(recorded.tasks["base"]["experiment"]))
-    known = {attempt.experiment_id for attempt in journal.attempts()}
+    known = _tried(journal)
     pooled, explored = alpha_candidates(book, week, screenings, base=base)
     batch = plan.screening["pool_batch"]
     for source, candidates in (("pool", pooled), ("explored", explored)):
@@ -1334,9 +1447,9 @@ def _alpha_document(item: Any) -> Document:
 
 
 def _past_alphas(
-    screenings: ScreeningJournal, proposers: Proposers
+    screenings: ScreeningJournal, proposers: Proposers, keep: Callable[[PartChoice], bool]
 ) -> tuple[list[Any], dict[frozenset[str], float]]:
-    """성공한 검사의 알파와 예측력의 깎은 t값(가장 큰 것), 알파 둘의 값의 순위 상관."""
+    """성공한 검사의 알파(keep이 참인 것)와 예측력의 깎은 t값(가장 큰 것), 알파 둘의 값의 순위 상관."""
     found: dict[str, tuple[PartChoice, float]] = {}
     overlaps: dict[frozenset[str], float] = {}
     for attempt in screenings.attempts():
@@ -1350,7 +1463,7 @@ def _past_alphas(
                 found[key] = (choice, t)
         for item in attempt.result["comparisons"]:
             overlaps[frozenset({item["first"], item["second"]})] = item["value_correlation"]
-    return [proposers.past_alpha(choice, t) for choice, t in found.values()], overlaps
+    return [proposers.past_alpha(choice, t) for choice, t in found.values() if keep(choice)], overlaps
 
 
 def _answer_days(plan: HomeworkPlan) -> int:
@@ -1402,6 +1515,39 @@ def _require_keys(value: object, keys: set[str], name: str) -> Mapping[str, Any]
     return value
 
 
+def _require_families(value: object) -> None:
+    """screening.families: 계열 검사의 목록. 틀리면 ValueError."""
+    if not isinstance(value, list):
+        raise ValueError("screening.families must be a list")
+    names: list[str] = []
+    for position, item in enumerate(value):
+        label = f"screening.families[{position}]"
+        family = _require_keys(item, _FAMILY_KEYS, label)
+        name = family["family"]
+        if not (isinstance(name, str) and _FAMILY_NAME.fullmatch(name)) or name == _BASE_REFERENCE:
+            raise ValueError(f"{label}.family must be a family name, got {name!r}")
+        names.append(name)
+        _require_count(family["alphas"], f"{label}.alphas", minimum=1)
+        _require_ratios(family["sources"], _SOURCES, f"{label}.sources")
+        level = _require_count(family["level"], f"{label}.level", minimum=1)
+        if level > _MAX_LEVEL:
+            raise ValueError(f"{label}.level must be at most {_MAX_LEVEL}, got {level}")
+        if not isinstance(family["make_pairs"], bool):
+            raise ValueError(f"{label}.make_pairs must be true or false")
+        references = family["references"]
+        if not isinstance(references, list) or not all(isinstance(entry, str) for entry in references):
+            raise ValueError(f"{label}.references must be a list of names")
+    if len(set(names)) != len(names):
+        raise ValueError(f"screening.families must not repeat a family, got {names}")
+    for position, item in enumerate(value):
+        unknown = sorted(set(item["references"]) - set(names) - {_BASE_REFERENCE})
+        if unknown or item["family"] in item["references"] or len(set(item["references"])) != len(item["references"]):
+            raise ValueError(
+                f"screening.families[{position}].references must name other families or "
+                f"{_BASE_REFERENCE!r} once each, got {item['references']}"
+            )
+
+
 def _require_ratios(value: object, names: Sequence[str], name: str) -> None:
     ratios = _require_keys(value, set(names), name)
     for key, ratio in ratios.items():
@@ -1425,3 +1571,7 @@ def _read(path: Path) -> Document:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise StorageError(f"cannot read {path}: {error!r}") from error
 
+
+def _tried(journal: ExperimentJournal) -> set[str]:
+    """이미 해 본 실험의 ID. 2020년 앞의 날을 쓴 표시가 있는 시도는 기본 자료로 해 본 것이 아니라 뺀다."""
+    return {attempt.experiment_id for attempt in journal.attempts() if attempt.early_data is None}

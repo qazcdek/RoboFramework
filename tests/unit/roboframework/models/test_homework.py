@@ -117,6 +117,16 @@ class TestProposeAlphas:
             assert len(item.parents) == 1 and item.parents[0] in [p.choice for p in past]
             assert ";" not in item.change
 
+    def test_ema_period_is_varied(self) -> None:
+        # ema도 기간 연산자다(13.10): 기간만 다른 식이 변형으로 나온다.
+        past = [PastAlpha(choice=PartChoice("formula", {"text": "rank(ema(close, 10))"}), t=3.0)]
+        proposed = propose_alphas(
+            [], _screened(past), past, count=4,
+            sources={"public_list": 0.0, "variation": 1.0}, level=1, horizon_days=20, seed=1,
+        )
+        changes = {item.change for item in proposed}
+        assert changes & {f"window ema 10->{days}" for days in (5, 7, 15, 20)}
+
     def test_level_two_uses_new_operators_for_half(self) -> None:
         past = _past()
         proposed = propose_alphas(

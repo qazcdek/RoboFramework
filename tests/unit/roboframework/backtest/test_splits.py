@@ -7,7 +7,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from roboframework.backtest import HoldoutSplit, split_holdout, walk_forward
+from roboframework.backtest import (
+    HOLDOUT_COUNT_FROM,
+    HoldoutSplit,
+    split_holdout,
+    walk_forward,
+)
 
 DAYS = [date(2026, 1, 1) + timedelta(days=offset) for offset in range(200)]
 
@@ -36,6 +41,23 @@ class TestSplitHoldout:
 
         assert split_on(date(2026, 4, 1)) == split_on(date(2026, 6, 30))
         assert split_on(date(2026, 7, 1)).holdout_end == date(2026, 6, 30)
+
+    def test_days_before_2020_do_not_move_the_boundary(self) -> None:
+        """2016년부터의 시세를 받아도 같은 분기의 홀드아웃, 간격, 열린 구간의 끝은 2020년부터만 줄 때와 같다."""
+        weekdays = [date(2016, 1, 4) + timedelta(days=n) for n in range(3950)]
+        weekdays = [day for day in weekdays if day.weekday() < 5]
+        recent = [day for day in weekdays if day >= HOLDOUT_COUNT_FROM]
+        long = split_holdout(weekdays, as_of=date(2026, 12, 20), gap_days=210)
+        short = split_holdout(recent, as_of=date(2026, 12, 20), gap_days=210)
+        assert HOLDOUT_COUNT_FROM == date(2020, 1, 2)
+        assert long.open_start == weekdays[0] and short.open_start == recent[0]
+        assert (long.open_end, long.holdout_start, long.holdout_end) == (
+            short.open_end, short.holdout_start, short.holdout_end
+        )
+        # 그날부터의 날이 없는 가짜 자료는 받은 날을 모두 센다.
+        old = [day for day in weekdays if day.year == 2017]
+        locked = -(-len(old) // 5)
+        assert split_holdout(old, as_of=date(2018, 1, 2), gap_days=10).holdout_start == old[-locked]
 
     def test_holdout_is_never_shorter_than_a_fifth(self) -> None:
         split = split_holdout(DAYS[:11], as_of=date(2026, 4, 1), gap_days=2)

@@ -3,16 +3,17 @@
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
+import hashlib
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
 import pytest
 
-from roboframework.allocation import RateCostModel, ZeroCostModel
+from roboframework.allocation import KisCostModel, RateCostModel, ZeroCostModel
 from roboframework.backtest import (
     LockedDataError,
     check_universe,
@@ -387,3 +388,85 @@ class TestCheckUniverse:
         data = market_data({A: [(100, 100)] * 2, B: [(100, 100)] * 2})
         with pytest.raises(ValueError, match="outside"):
             _run(data, strategy(lambda m: {B: "0.5"}), universe={A})
+
+
+class TestDailyCostModel:
+    """날마다의 비용 모델: 비율 모델은 앞과 같고, 한국투자증권 모델은 그날의 세율을 쓴다.
+
+    @doc: knowledge/semantic/design/Backtest.md#52-run_backtest
+    """
+
+    def test_rate_costs_give_the_results_from_before_the_cost_kinds(
+        self, market_data: Callable, strategy: Callable, random_walk: Callable
+    ) -> None:
+        from roboframework.backtest import FillModel
+
+        data = market_data(random_walk(6, 40, seed=7))
+        names = sorted(data.prices, key=lambda i: i.symbol)
+
+        def choose(market: object) -> dict:
+            count = data.days.index(market.last_day) + 1  # type: ignore[attr-defined]
+            return {i: "0.3" for i in names[count % 3 : count % 3 + 3]}
+
+        cost = RateCostModel(
+            buy_fee_rate=Decimal("0.00015"), sell_fee_rate=Decimal("0.00015"), sell_tax_rate=Decimal("0.002")
+        )
+        # 비용 모델의 종류가 생기기 전(M3-T7 앞)에 같은 시세와 전략으로 낸 값.
+        expected = {
+            None: ("3538297.07795", "99084587.92205", "ef99b67c5466f8d2f16bc81f98b1dfa9e02d60cda0afb60051f1cd02d9d16530"),
+            3: ("3429379.02640", "93221326.97360", "29ffd0559d9e090b1f37db1ea25194eb10eb2086cff9617f347e86e7a4dcdf7b"),
+        }
+        for seed, (total, equity, digest) in expected.items():
+            fill = {} if seed is None else {"fill": FillModel(kind="triangular", seed=seed)}
+            result = _run(
+                data, strategy(choose), initial_cash=Decimal(100_000_000), cost_model=cost, **fill
+            )
+            text = repr([(r.day, r.cash, r.equity) for r in result.records]) + repr(
+                sorted((d, str(c)) for d, c in result.costs.items())
+            )
+            assert (str(result.total_cost), str(result.records[-1].equity)) == (total, equity)
+            assert hashlib.sha256(text.encode()).hexdigest() == digest
+
+    def _year_end(self, market_data: Callable, instrument: Instrument) -> object:
+        data = market_data({instrument: [(10000, 10000)] * 5})
+        data.days = (
+            date(2025, 12, 26),
+            date(2025, 12, 29),
+            date(2025, 12, 30),
+            date(2026, 1, 2),
+            date(2026, 1, 5),
+        )
+        return data
+
+    def test_the_sell_tax_changes_on_the_first_trading_day_of_2026(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        # 시장 정보가 없는 주식이라 코스피·코스닥 합계(2025년 0.15%, 2026년 0.20%)로 잰다.
+        data = self._year_end(market_data, A)
+        model = KisCostModel.bankis()
+        costs = {}
+        for held in (1, 2):
+            hold = set(data.days[:held])
+            result = _run(
+                data,
+                strategy(lambda m, hold=hold: {A: "0.5"} if m.last_day in hold else {}),
+                initial_cash=Decimal(10_000_000),
+                cost_model=model,
+            )
+            assert list(result.trades.values()) == [{A: 500}, {A: -500}]
+            costs[held] = list(result.costs.items())
+        # 5,000,000원의 수수료 702원(0.0140527%), 매도세 7,500원(2025)과 10,000원(2026).
+        assert costs[1] == [(date(2025, 12, 29), 702), (date(2025, 12, 30), 702 + 7500)]
+        assert costs[2] == [(date(2025, 12, 29), 702), (date(2026, 1, 2), 702 + 10000)]
+
+    def test_an_etf_sell_pays_no_tax(self, market_data: Callable, strategy: Callable) -> None:
+        data = self._year_end(market_data, B)
+        hold = {data.days[0]}
+        result = _run(
+            data,
+            strategy(lambda m: {B: "0.5"} if m.last_day in hold else {}),
+            initial_cash=Decimal(10_000_000),
+            cost_model=KisCostModel.bankis(),
+        )
+        # ETF 수수료 0.0146527%: 5,000,000원에 732원, 매도에도 732원만.
+        assert list(result.costs.values()) == [732, 732]

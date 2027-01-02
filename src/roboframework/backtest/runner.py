@@ -18,15 +18,33 @@ from roboframework.allocation import Allocation, CostModel, TradeSide, allocate
 from roboframework.market import Currency, Instrument, require_decimal
 from roboframework.models import HeldWeights, Moving, PortfolioDecision, TargetWeights
 
+from .external import ExternalSource
 from .fills import OPEN_FILL, FillModel
-from .market_data import DailyMarketData, DailyQuote, PastMarketData, require_day
-from .metrics import DailyRecord, PerformanceMetrics, compute_metrics, require_annualization
+from .market_data import (
+    DailyMarketData,
+    DailyQuote,
+    HistoryRow,
+    PastMarketData,
+    require_day,
+)
+from .metrics import (
+    DailyRecord,
+    PerformanceMetrics,
+    compute_metrics,
+    require_annualization,
+)
 from .price_limits import LockedInstruments, find_locked
 
 _PRECISION = 60
 _WEIGHT_UNIT = Decimal("1e-20")
 _DEFAULT_SKIP_THRESHOLD = Decimal("0.005")
 _DEFAULT_ANNUALIZATION = 252
+# 마지막 거래 뒤 이 거래일 수를 넘게 정지된 채 행이 끝나면 0으로 본다. 긴 정지 뒤 크게 뛴 보유를 자르는 기준이기도 하다.
+# @doc: knowledge/semantic/design/Backtest.md#522-상장폐지된-보유
+DELISTED_HALT_DAYS = 40
+# 긴 정지 뒤 첫 봉의 시가나 종가가 마지막 평가 가격의 이 배수를 넘으면 정지 앞의 가격으로 자른다.
+# @doc: knowledge/semantic/design/Backtest.md#522-상장폐지된-보유
+JUMP_LIMIT = 5
 
 
 class Strategy(abc.ABC):
@@ -82,6 +100,64 @@ type AnyStrategy = Strategy | HoldingStrategy
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Delisting:
+    """상장폐지로 현금이나 0이 된 보유 하나.
+
+    @doc: knowledge/semantic/design/Backtest.md#522-상장폐지된-보유
+    """
+
+    instrument: Instrument
+    day: date
+    last_traded: date | None
+    halted_days: int
+    quantity: int
+    price: Decimal
+    value: Decimal
+    is_zeroed: bool
+    unpriced_day: date | None
+
+    def to_document(self) -> dict[str, object]:
+        """결과의 요약에 적을 JSON 값."""
+        return {
+            "instrument": self.instrument.symbol,
+            "day": self.day.isoformat(),
+            "last_traded": None if self.last_traded is None else self.last_traded.isoformat(),
+            "halted_days": self.halted_days,
+            "quantity": self.quantity,
+            "price": float(self.price),
+            "value": float(self.value),
+            "is_zeroed": self.is_zeroed,
+            "unpriced_day": None if self.unpriced_day is None else self.unpriced_day.isoformat(),
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CappedJump:
+    """긴 정지 뒤 크게 뛰어 정지 앞의 가격으로 자른 보유 하나.
+
+    @doc: knowledge/semantic/design/Backtest.md#522-상장폐지된-보유
+    """
+
+    instrument: Instrument
+    day: date
+    halted_days: int
+    before: Decimal
+    open: Decimal
+    close: Decimal
+
+    def to_document(self) -> dict[str, object]:
+        """결과의 요약에 적을 JSON 값."""
+        return {
+            "instrument": self.instrument.symbol,
+            "day": self.day.isoformat(),
+            "halted_days": self.halted_days,
+            "before": float(self.before),
+            "open": float(self.open),
+            "close": float(self.close),
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class BacktestResult:
     """백테스트 한 번의 자세한 결과.
 
@@ -100,6 +176,14 @@ class BacktestResult:
     blocked_sells: Mapping[date, Mapping[Instrument, int]]
     holdings: Mapping[Instrument, int]
     moving: tuple[Mapping[date, Mapping[Instrument, Moving]], ...] = ()
+    delisted: tuple[Delisting, ...] = ()
+    capped: tuple[CappedJump, ...] = ()
+    reappeared: frozenset[Instrument] = frozenset()
+
+    @property
+    def reappeared_count(self) -> int:
+        """행이 끊겼다 다시 나와 폐지로 보지 않은 보유 종목의 수."""
+        return len(self.reappeared)
 
     @property
     def blocked_buy_count(self) -> int:
@@ -110,6 +194,21 @@ class BacktestResult:
     def blocked_sell_count(self) -> int:
         """하한가로 잠겨 팔지 못한 횟수."""
         return sum(sum(orders.values()) for orders in self.blocked_sells.values())
+
+
+def delisting_document(result: BacktestResult) -> dict[str, object]:
+    """결과의 요약에 더할 폐지 셈의 값. 있는 것만 넣어, 없으면 빈 dict다.
+
+    @doc: knowledge/semantic/design/Backtest.md#522-상장폐지된-보유
+    """
+    found: dict[str, object] = {}
+    if result.delisted:
+        found["delisted"] = [item.to_document() for item in result.delisted]
+    if result.capped:
+        found["capped"] = [item.to_document() for item in result.capped]
+    if result.reappeared:
+        found["reappeared_count"] = result.reappeared_count
+    return found
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -149,7 +248,7 @@ def run_backtest(
     _require_fill(fill)
     run = _Run(strategy, _Portfolio(initial_cash, cost_model, skip_threshold, fill), allowed)
     days = _days_with_previous(visible.trading_days(), start, end)
-    _step_through(visible, days, [run])
+    _step_through(visible, days, [run], _Listings(data))
     return run.finish(visible.index_close(days[0]), annualization)
 
 
@@ -184,7 +283,7 @@ def run_tranches(
         )
     ]
     # 함께 실행해야 하루의 시세를 몫마다 다시 만들지 않는다.
-    _step_through(visible, days, runs)
+    _step_through(visible, days, runs, _Listings(data))
     initial_index = visible.index_close(days[0])
     results = [run.finish(initial_index, annualization) for run in runs]
     return results[0] if len(results) == 1 else _merge(results, annualization)
@@ -264,6 +363,11 @@ class _Run:
         self._halted: dict[date, frozenset[Instrument]] = {}
         self._blocked_buys: dict[date, Mapping[Instrument, int]] = {}
         self._blocked_sells: dict[date, Mapping[Instrument, int]] = {}
+        self._delisted: list[Delisting] = []
+        self._capped: list[CappedJump] = []
+        self._reappeared: set[Instrument] = set()
+        # 앞 거래일 장 마감에 봉이 없던 보유. 긴 정지 뒤 크게 뛴 것을 찾는 데 쓴다.
+        self._unpriced: frozenset[Instrument] = frozenset()
 
     def decide(self, past: PastMarketData) -> "_Decided | None":
         """다음 거래일에 매매할 목표 비중과 그대로 둘 종목. 매매하지 않으면 None."""
@@ -292,19 +396,26 @@ class _Run:
     ) -> None:
         """그날의 배율을 적용하고 시가로 체결해 종가로 평가한다."""
         portfolio = self._portfolio
+        # 세율이 날마다 다른 비용 모델은 그날의 것으로 바꾼다. 아니면 그대로다.
+        portfolio.use_day(day)
         with localcontext() as context:
             context.prec = _PRECISION
             portfolio.apply_share_factors(market.quotes)
+            if market.listings is not None:
+                self._settle(day, market, market.listings)
+            # 자른 보유가 없으면 받은 매핑 그대로다.
+            opens = portfolio.capped(market.opens)
+            closes = portfolio.capped(market.closes)
             paid = portfolio.total_cost
             orders = (
-                portfolio.sell_leftovers(market.opens, market.locked, day, market.quotes)
+                portfolio.sell_leftovers(opens, market.locked, day, market.quotes)
                 if decided is None
                 else portfolio.rebalance(
-                    decided.target, market.opens, market.locked, decided.kept, day, market.quotes
+                    decided.target, opens, market.locked, decided.kept, day, market.quotes
                 )
             )
             if isinstance(self._strategy, HoldingStrategy):
-                self._keep_moving(day, decided, orders, market.opens)
+                self._keep_moving(day, decided, orders, opens)
             traded = orders.trades
             if traded:
                 self._trades[day] = MappingProxyType(traded)
@@ -314,11 +425,52 @@ class _Run:
                 self._blocked_sells[day] = _count_once(orders.blocked_sells)
             if portfolio.total_cost != paid:
                 self._costs[day] = portfolio.total_cost - paid
-            portfolio.mark(market.closes)
+            portfolio.mark(closes)
             without_price = frozenset(portfolio.holdings.keys() - market.closes.keys())
             if without_price:
                 self._halted[day] = without_price
+            self._unpriced = without_price
             self._records.append(_record(day, portfolio, traded, orders.prices, index_value))
+
+    def _settle(self, day: date, market: "_OpenMarket", listings: "_Listings") -> None:
+        """행이 끝나 다시 나오지 않는 보유를 현금이나 0으로 바꾸고, 긴 정지 뒤 크게 뛴 보유의 가격을 자른다."""
+        portfolio = self._portfolio
+        for instrument in [i for i in portfolio.holdings if i not in market.quotes]:
+            ending = listings.ending(instrument, day)
+            if ending is None:
+                self._reappeared.add(instrument)
+                continue
+            quantity = portfolio.holdings[instrument]
+            price = portfolio.mark_of(instrument)
+            is_zeroed = ending.halted_days > DELISTED_HALT_DAYS
+            value = Decimal(0) if is_zeroed else quantity * price
+            portfolio.delist(instrument, value)
+            self._delisted.append(
+                Delisting(
+                    instrument=instrument, day=day, last_traded=ending.last_traded,
+                    halted_days=ending.halted_days, quantity=quantity, price=price, value=value,
+                    is_zeroed=is_zeroed, unpriced_day=ending.unpriced_day,
+                )
+            )  # fmt: skip
+        returned = sorted(
+            (i for i in self._unpriced if i in portfolio.holdings and i in market.opens),
+            key=lambda item: item.symbol,
+        )
+        for instrument in returned:
+            halted_days = listings.halted_days(instrument, day)
+            if halted_days <= DELISTED_HALT_DAYS:
+                continue
+            bar = market.quotes[instrument].bar
+            before = portfolio.mark_of(instrument)
+            if bar is None or max(bar.open, bar.close) <= before * JUMP_LIMIT:
+                continue
+            portfolio.cap(instrument, before)
+            self._capped.append(
+                CappedJump(
+                    instrument=instrument, day=day, halted_days=halted_days, before=before,
+                    open=bar.open, close=bar.close,
+                )
+            )  # fmt: skip
 
     def finish(self, initial_index: Decimal, annualization: int) -> BacktestResult:
         """지금까지의 기록과 지표."""
@@ -340,6 +492,9 @@ class _Run:
             blocked_sells=MappingProxyType(self._blocked_sells),
             holdings=MappingProxyType(dict(self._portfolio.holdings)),
             moving=(MappingProxyType(self._moving_by_day),),
+            delisted=tuple(self._delisted),
+            capped=tuple(self._capped),
+            reappeared=frozenset(self._reappeared),
         )
 
     def _keep_moving(
@@ -423,6 +578,57 @@ class _OpenMarket:
     opens: Mapping[Instrument, Decimal]
     closes: Mapping[Instrument, Decimal]
     locked: LockedInstruments
+    # 상장폐지된 보유를 가리는 시세 전체. None이면 폐지를 셈하지 않는다.
+    listings: "_Listings | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Ending:
+    """행이 끝나 다시 나오지 않는 종목의 마지막 거래와 그 뒤 정지한 거래일 수."""
+
+    last_traded: date | None
+    halted_days: int
+    unpriced_day: date | None
+
+
+class _Listings:
+    """실행기가 받은 시세 전체에서 보유의 행이 다시 나오는지와 마지막 거래를 찾는다. 전략에는 주지 않는다."""
+
+    def __init__(self, data: DailyMarketData) -> None:
+        self._data = data
+        self._days: Sequence[date] | None = None
+        self._positions: dict[date, int] = {}
+        self._endings: dict[tuple[Instrument, date], _Ending | None] = {}
+
+    def ending(self, instrument: Instrument, day: date) -> _Ending | None:
+        """day에 행이 없는 종목이 뒤에 다시 나오면 None, 아니면 마지막 거래."""
+        key = (instrument, day)
+        if key not in self._endings:
+            ending = None
+            if self._data.next_listed_day(instrument, day) is None:
+                last, halted_days = self._last_trade(instrument, day)
+                unpriced = None
+                if last is not None:
+                    quote = self._data.quotes(last).get(instrument)
+                    if quote is None or quote.bar is None:
+                        unpriced = last
+                ending = _Ending(last, halted_days, unpriced)
+            self._endings[key] = ending
+        return self._endings[key]
+
+    def halted_days(self, instrument: Instrument, day: date) -> int:
+        """원주가로 마지막 거래된 날 다음 날부터 day 앞날까지의 거래일 수."""
+        return self._last_trade(instrument, day)[1]
+
+    def _last_trade(self, instrument: Instrument, day: date) -> tuple[date | None, int]:
+        if self._days is None:
+            self._days = self._data.trading_days()
+            self._positions = {item: number for number, item in enumerate(self._days)}
+        position = self._positions[day]
+        last = self._data.last_traded_day(instrument, self._days[position - 1]) if position else None
+        if last is None:
+            return None, position
+        return last, position - self._positions[last] - 1
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -436,7 +642,9 @@ class _Orders:
     prices: Mapping[Instrument, Decimal]
 
 
-def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[_Run]) -> None:
+def _step_through(
+    visible: PastMarketData, days: Sequence[date], runs: Sequence[_Run], listings: _Listings | None = None
+) -> None:
     before = visible.quotes(days[0])
     for previous, day in pairwise(days):
         past = PastMarketData(visible, previous)
@@ -448,6 +656,7 @@ def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[
             {instrument: bar.open for instrument, bar in bars.items()},
             {instrument: bar.close for instrument, bar in bars.items()},
             find_locked(quotes, before),
+            listings,
         )
         before = quotes
         index_value = visible.index_close(day)
@@ -501,6 +710,9 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
         blocked_sells=_add_by_day([result.blocked_sells for result in results]),
         holdings=_add_shares(result.holdings for result in results),
         moving=tuple(marks for result in results for marks in result.moving),
+        delisted=tuple(item for result in results for item in result.delisted),
+        capped=tuple(item for result in results for item in result.capped),
+        reappeared=frozenset().union(*(result.reappeared for result in results)),
     )
 
 
@@ -558,6 +770,15 @@ class _UniverseMarketData(DailyMarketData):
         quotes = self._source.quotes(day)
         return {i: quote for i, quote in quotes.items() if i in self._universe}
 
+    def external_source(self) -> ExternalSource | None:
+        return self._source.external_source()
+
+    def history_rows(self, day: date) -> Sequence[HistoryRow] | None:
+        rows = self._source.history_rows(day)
+        if rows is None:
+            return None
+        return [row for row in rows if row[0] in self._universe]
+
     def index_close(self, day: date) -> Decimal:
         return self._source.index_close(day)
 
@@ -587,6 +808,8 @@ class _Portfolio:
         self._marks = {}
         # 하한가로 팔지 못한 종목과, 다 팔고 난 뒤에 남길 수량.
         self._unsold: dict[Instrument, int] = {}
+        # 긴 정지 뒤 크게 뛰어 자른 보유의 가격 상한(그날 기준의 한 주 가격).
+        self._caps: dict[Instrument, Decimal] = {}
         self._cost_model = cost_model
         self._skip_threshold = skip_threshold
         self._fill = fill
@@ -594,6 +817,10 @@ class _Portfolio:
     @property
     def skip_threshold(self) -> Decimal:
         return self._skip_threshold
+
+    def use_day(self, day: date) -> None:
+        """그날 체결하는 주문의 비용 모델로 바꾼다."""
+        self._cost_model = self._cost_model.on(day)
 
     @property
     def cash(self) -> Decimal:
@@ -643,10 +870,32 @@ class _Portfolio:
             mark = self._marks[instrument] * factor.denominator / factor.numerator
             self.cash += _multiply(exact - whole, mark)
             self._marks[instrument] = mark
+            if instrument in self._caps:
+                self._caps[instrument] = self._caps[instrument] * factor.denominator / factor.numerator
             self._changed()
             if instrument in self._unsold:
                 self._unsold[instrument] = int(self._unsold[instrument] * factor)
             self._set_holding(instrument, whole)
+
+    def delist(self, instrument: Instrument, value: Decimal) -> None:
+        """상장폐지된 보유를 value의 현금으로 바꾼다. 비용은 매기지 않는다."""
+        self.cash += value
+        self._set_holding(instrument, 0)
+
+    def cap(self, instrument: Instrument, price: Decimal) -> None:
+        """그 보유의 가격을 price로 자른다. 다 팔거나 폐지로 바꿀 때까지 이어진다."""
+        self._caps[instrument] = price
+
+    def capped(self, prices: Mapping[Instrument, Decimal]) -> Mapping[Instrument, Decimal]:
+        """자른 보유의 가격을 상한으로 낮춘 매핑. 자른 것이 없으면 받은 매핑 그대로다."""
+        if not self._caps:
+            return prices
+        changed = {i: min(prices[i], cap) for i, cap in self._caps.items() if i in prices}
+        return {**prices, **changed}
+
+    def _capped_price(self, instrument: Instrument, price: Decimal) -> Decimal:
+        cap = self._caps.get(instrument)
+        return price if cap is None else min(price, cap)
 
     def rebalance(
         self,
@@ -701,11 +950,14 @@ class _Portfolio:
         """시가로 정한 수량을 뽑은 가격에 체결한다. 돈이 모자라면 사는 수량을 줄여 현금을 음수로 두지 않는다."""
         day, quotes = market
         prices = {
-            i: self._fill.price(
-                day=day,
-                instrument=i,
-                side=TradeSide.BUY if change > 0 else TradeSide.SELL,
-                bar=quotes[i].bar,  # type: ignore[arg-type]
+            i: self._capped_price(
+                i,
+                self._fill.price(
+                    day=day,
+                    instrument=i,
+                    side=TradeSide.BUY if change > 0 else TradeSide.SELL,
+                    bar=quotes[i].bar,  # type: ignore[arg-type]
+                ),
             )
             for i, change in trades.items()
         }
@@ -771,8 +1023,11 @@ class _Portfolio:
             price = opens[instrument]
             if not self._fill.is_open:
                 found, bars = _require_day_quotes(day, quotes)
-                price = self._fill.price(
-                    day=found, instrument=instrument, side=TradeSide.SELL, bar=bars[instrument].bar  # type: ignore[arg-type]
+                price = self._capped_price(
+                    instrument,
+                    self._fill.price(
+                        day=found, instrument=instrument, side=TradeSide.SELL, bar=bars[instrument].bar  # type: ignore[arg-type]
+                    ),
                 )
                 prices[instrument] = price
             cost = self._cost_model.estimate(
@@ -864,6 +1119,7 @@ class _Portfolio:
             del self.holdings[instrument]
             del self._marks[instrument]
             self._unsold.pop(instrument, None)
+            self._caps.pop(instrument, None)
         self._changed()
 
 

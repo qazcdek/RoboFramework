@@ -1,0 +1,282 @@
+# 실전 연습의 상자. 실전의 구성에 덧붙여 지어낸 증권사와 텔레그램, 봇, 가짜 시계를 더한다. 진짜 계좌에는 쓰지 않는다.
+# 직접 부르지 않는다: deploy/practice/box.py의 start가 사본을 만들어 부르고, 뜨기 앞과 뒤에 하나씩 본다.
+# 붙이는 것은 모두 연습의 뿌리 안이고, 나가는 길이 없는 네트워크 하나뿐이다. GPU를 쓰지 않는다.
+# 설계: knowledge/semantic/design/Deploy.md 13.16절, knowledge/semantic/design/EngineLive.md 8.2절
+x-practice: &practice
+  LD_PRELOAD: /practice/faketime.so
+  FAKETIME_TIMESTAMP_FILE: /practice/clock/shift
+  FAKETIME_NO_CACHE: "1"
+  FAKETIME_DONT_FAKE_MONOTONIC: "1"
+  SSL_CERT_FILE: /practice/certs/practice-authority.pem
+  SSL_CERT_DIR: /practice/certs/no-certificates
+  PYTHONDONTWRITEBYTECODE: "1"
+
+x-mounts:
+  - &shared
+    type: bind
+    source: ${ROBOFRAMEWORK_PRACTICE_BOX:?start it with the practice command}/shared
+    target: /practice
+    read_only: true
+    bind:
+      create_host_path: false
+  - &servers
+    type: bind
+    source: ${ROBOFRAMEWORK_PRACTICE_BOX}/servers
+    target: /servers
+    read_only: true
+    bind:
+      create_host_path: false
+
+x-server: &server
+  image: ${ROBOFRAMEWORK_LIVE_COLLECTION_IMAGE:?set the image to rehearse}
+  pull_policy: never
+  user: "${ROBOFRAMEWORK_COLLECTION_USER:?set the owner of the practice folder}"
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: "no"
+  stop_grace_period: 10s
+
+services:
+  fake-kis:
+    <<: *server
+    entrypoint: ["python", "/servers/fake_kis.py"]
+    command:
+      - --config
+      - /server/config.json
+      - --folder
+      - /record
+      - --certificate
+      - /server/practice-server.pem
+      - --key
+      - /server/practice-server.key
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "9443"
+    environment: *practice
+    volumes:
+      - *shared
+      - *servers
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/kis
+        target: /server
+        read_only: true
+        bind:
+          create_host_path: false
+      - &record
+        type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_RECORD:?set the folder of this round}
+        target: /record
+        bind:
+          create_host_path: false
+    networks:
+      default:
+        aliases:
+          - openapi.koreainvestment.com
+
+  fake-telegram:
+    <<: *server
+    entrypoint: ["python", "/servers/fake_telegram.py"]
+    command:
+      - --config
+      - /server/config.json
+      - --folder
+      - /record
+      - --certificate
+      - /server/practice-server.pem
+      - --key
+      - /server/practice-server.key
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "443"
+    environment: *practice
+    volumes:
+      - *shared
+      - *servers
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/telegram
+        target: /server
+        read_only: true
+        bind:
+          create_host_path: false
+      - *record
+    networks:
+      default:
+        aliases:
+          - api.telegram.org
+
+  # 매매를 띄우기 앞에 나가는 길, 이름, 인증서를 본다.
+  probe:
+    <<: *server
+    profiles: ["probe"]
+    entrypoint: ["python", "/servers/probe.py"]
+    environment: *practice
+    volumes:
+      - *shared
+      - *servers
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/stranger
+        target: /stranger
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # 모의의 구성(compose.trading.yaml)과 봇의 덧붙임 구성의 봇과 같은 자리를 붙인다. 모의의 폴더도 지어낸 것이다.
+  telegram:
+    <<: *server
+    command: ["run", "telegram"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    environment:
+      <<: *practice
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: "1"
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/risk.toml
+      ROBOFRAMEWORK_LIVE_TELEGRAM_DIR: /live-telegram
+      ROBOFRAMEWORK_LIVE_HALT_DIR: /live-halt
+      TELEGRAM_CHAT_ID: ${ROBOFRAMEWORK_PRACTICE_CHAT:?set the made up chat}
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
+    volumes:
+      - *shared
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/telegram
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_PAPER:?set the made up paper account}
+        target: /trading
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/risk
+        target: /risk
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/risk/risk.toml
+        target: /risk/risk.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR}
+        target: /live-telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_HALT_DIR}
+        target: /live-halt
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_KEY_FILE}
+        target: /run/roboframework/secrets.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/secrets.json
+        target: /run/roboframework/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # 지어낸 모의의 계좌를 보는 매매. 모의의 구성(compose.trading.yaml)의 매매와 같은 자리다. 줄 셋(EngineLive.md 8.2.5)만 한 번씩 부른다.
+  paper:
+    <<: *server
+    profiles: ["paper"]
+    command: ["python", "-m", "roboframework.services", "run", "trading"]
+    environment:
+      <<: *practice
+      ROBOFRAMEWORK_ACCOUNT: ""
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/risk.toml
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
+    volumes:
+      - *shared
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/targets
+        target: /targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_PAPER}
+        target: /trading
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/bot/risk
+        target: /risk
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/telegram
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_KEY_FILE}
+        target: /run/roboframework/secrets.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_PRACTICE_BOX}/paper-run/secrets.json
+        target: /run/roboframework/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default:
+        aliases:
+          - openapivts.koreainvestment.com
+
+  # 아래 둘은 실전의 구성 그대로이고 가짜 시계와 연습용 인증서만 더한다.
+  targets: &rehearsed
+    restart: "no"
+    environment: *practice
+    volumes:
+      - *shared
+  trading: *rehearsed
+
+networks:
+  default:
+    internal: true
+    driver_opts:
+      # 호스트의 주소도 붙이지 않는다. 컨테이너가 이 컴퓨터의 다른 서비스에 닿지 못한다.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

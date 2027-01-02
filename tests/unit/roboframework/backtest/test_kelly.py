@@ -6,13 +6,14 @@
 import math
 import statistics
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 
-from roboframework.backtest import KellyReference, PastMarketData, run_walk_forward
-from roboframework.backtest.kelly import measure_kelly
+from roboframework.backtest import KellyReference, PastMarketData, run_walk_forward, validation
+from roboframework.backtest.kelly import MIN_RAW_DAYS, measure_kelly
 from roboframework.models import Calibration, MarketShare, StockShare
 
 HORIZON = 20
@@ -83,6 +84,8 @@ def test_range_is_calculated_by_hand(
         portfolio_stock_share=0.7,
         lower=pytest.approx(upper / 2),
         upper=pytest.approx(upper),
+        raw_lower=pytest.approx(upper / 2),
+        raw_upper=pytest.approx(upper),
         premium=pytest.approx(0.003),
         error=pytest.approx(error),
         variance=pytest.approx(variance),
@@ -103,10 +106,86 @@ def test_range_stops_at_one_and_zero(
     weights = dict.fromkeys(items, Decimal("0.05"))
     high = _measure(source, calibration, 100, weights, dict.fromkeys(items, 0.5))
     assert (high.lower, high.upper) == (0.5, 1.0)
+    # 자르기 전의 값은 그대로 남는다.
+    assert high.raw_upper == pytest.approx(0.5 / (high.variance + high.error**2)) and high.raw_upper > 1
+    assert high.raw_lower == high.raw_upper / 2
     low = _measure(source, calibration, 100, weights, dict.fromkeys(items, -0.01))
-    assert (low.lower, low.upper) == (0.0, 0.0)
+    assert (low.lower, low.upper, low.raw_lower, low.raw_upper) == (0.0,) * 4
     none = _measure(source, calibration, 100, {}, dict.fromkeys(items, -0.01))
     assert (none.lower, none.upper, none.premium, none.chosen_stock_share) == (0.0, 0.0, None, 0.0)
+    assert (none.raw_lower, none.raw_upper) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(("listed", "is_measured"), [(101 - MIN_RAW_DAYS, False), (100 - MIN_RAW_DAYS, True)])
+def test_a_raw_value_from_few_days_is_not_measured(
+    market_data: Callable, random_walk: Callable, calibration: Calibration, listed: int, is_measured: bool
+) -> None:
+    """일수익률이 MIN_RAW_DAYS보다 적으면 자르기 전의 값만 없고, 있던 범위는 그대로다.
+
+    @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
+    """
+    prices = random_walk(1, 120)
+    (item,) = prices
+    prices[item][:listed] = [None] * listed
+    found = _measure(market_data(prices), calibration, 100, {item: Decimal("0.05")}, {item: 0.01})
+    assert found.upper is not None and found.lower == found.upper / 2
+    assert (found.raw_upper is not None) is (found.raw_lower is not None) is is_measured
+
+
+def test_a_raw_value_with_almost_no_risk_is_not_measured(
+    market_data: Callable, random_walk: Callable, calibration: Calibration
+) -> None:
+    """멈춘 종목뿐이라 분산이 0이어도 오차가 있으면 내고, 한도를 넘거나 위험이 0이면 없다. 있던 범위는 1에서 멈춘다.
+
+    @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
+    """
+    prices = random_walk(1, 120)
+    (item,) = prices
+    prices[item][41:] = [None] * 79
+    source = market_data(prices)
+
+    def measure(error: float) -> KellyReference:
+        changed = replace(
+            calibration,
+            market=replace(calibration.market, error=error),
+            stock=replace(calibration.stock, rank_errors=(0.0, 0.0)),
+        )
+        return _measure(source, changed, 100, {item: Decimal("0.05")}, {item: 0.01})
+
+    fair = measure(0.03)
+    assert fair.variance == 0 and fair.raw_upper == pytest.approx(0.01 / 0.03**2)
+    for error in (0.0, 1e-200, 0.0099):
+        found = measure(error)
+        assert (found.lower, found.upper, found.raw_lower, found.raw_upper) == (0.5, 1.0, None, None)
+    assert measure(0.0101).raw_upper == pytest.approx(0.01 / 0.0101**2)
+
+
+def test_the_range_changes_no_trade(
+    market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """범위가 터무니없어도 예측, 백테스트, 견준 성과가 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
+    """
+    source = market_data(random_walk(12, 280))
+
+    def call() -> object:
+        return run_walk_forward(
+            data=source, as_of=source.days[-1] + timedelta(days=100),
+            experiment=experiment(training_days=90, calibration="evidence"), settings=settings(tranche_count=2),
+        )  # fmt: skip
+
+    def absurd(*arguments: object, **options: object) -> tuple[KellyReference, ...]:
+        return tuple(replace(item, raw_lower=1e9, raw_upper=2e9) for item in measure_kelly(*arguments, **options))
+
+    plain = call()
+    monkeypatch.setattr(validation, "measure_kelly", absurd)
+    changed = call()
+    assert changed.folds[0].kelly[0].raw_upper == 2e9
+    assert changed.whole.backtest == plain.whole.backtest and changed.predictions.fingerprint == plain.predictions.fingerprint
+    assert changed.comparison == plain.comparison
+    assert [replace(fold, kelly=None) for fold in changed.folds] == [replace(fold, kelly=None) for fold in plain.folds]
 
 
 def test_halted_days_are_still_and_unlisted_days_are_left_out(
@@ -170,6 +249,8 @@ def test_experiment_shows_the_range_next_to_the_real_share(
             assert one.chosen_stock_share == pytest.approx(len(chosen) / 3, abs=1e-5)
             assert 0 <= one.lower == one.upper / 2 <= 0.5
             assert (one.upper > 0) is bool(chosen)
+            if one.raw_upper is not None:
+                assert one.upper == min(1, one.raw_upper) and one.raw_lower == one.raw_upper / 2
             after = position(one.day) + 1
             if after > position(result.split.open_end):
                 assert one.portfolio_stock_share is None

@@ -1,0 +1,299 @@
+# 실전 계좌의 목표와 매매 서비스의 Compose 구성. 실제 돈의 계좌다.
+# 사용자가 동의하기 앞에는 띄우지 않는다. 띄우고 끄고 되돌리는 차례: knowledge/semantic/design/Deploy.md 13.15.1절
+# 모의의 구성(compose.trading.yaml)에 덧붙이는 파일이 아니다. 혼자 주고, 실전만의 환경 변수 파일을 준다. .env를 주지 않는다.
+# 구성과 이미지의 이름이 모의의 것과 달라, 여기서 띄우거나 내려도 모의는 그대로다. 이름을 바꾸면 봇의 안내(docker stop …)가 틀린다.
+# 주문은 코드의 상수, 키, 허가, 계좌의 짝, 그날의 승인이 모두 있어야 나간다. 지금은 상수가 거짓이라 나가지 않는다.
+# 실행: docker compose -p roboframework-trading-live --env-file <실전의 환경 변수 파일> -f deploy/compose.trading-live.yaml up --no-build --detach --wait
+name: roboframework-trading-live
+# 이름이 이것이 아니면 파일이 없어 띄우지 못한다. 모의의 이름으로 띄우면 도는 모의 컨테이너가 갈아치워지기 때문이다. 내릴 때도 -p를 꼭 준다.
+include:
+  - ./live-project/${COMPOSE_PROJECT_NAME}.yaml
+
+x-common: &common
+  restart: unless-stopped
+  init: true
+  user: "${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}"
+  read_only: true
+  tmpfs:
+    - /tmp
+    # 데이터 폴더에 든 시세용 접근 토큰(services/collection)을 빈 폴더로 가린다.
+    - /data/services
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  labels:
+    # 모의의 .env를 잘못 주면 이 값이 없어 구성부터 거절된다. 컨테이너 안의 계좌는 늘 live다.
+    org.roboframework.account: ${ROBOFRAMEWORK_ACCOUNT:?set live in the env file of the live account}
+  healthcheck:
+    test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+    start_interval: 1s
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  # 실전의 그날 목표만 만든다. 1층과 3층은 실전의 가리키는 파일만 정한다. 계좌 폴더, 한도, 허가, 텔레그램 폴더, 키는 붙이지 않는다.
+  targets:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: gpu
+    image: ${ROBOFRAMEWORK_LIVE_GPU_IMAGE:-roboframework-gpu:live}
+    pull_policy: never
+    command: ["run", "targets"]
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_RESEARCH_SETTINGS:?set the research settings file}
+        target: /research_settings.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_EXPERIMENTS_DIR:?set the folder of experiment and settings files}
+        target: ${ROBOFRAMEWORK_EXPERIMENTS_DIR}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_JOURNAL_DIR:?set the journal folder}
+        target: /research/attempts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_ALLOCATION_DIR:?set the allocation journal folder}
+        target: /research/allocations
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_CONFIRMATION_DIR:?set the layer 1 confirmation ledger folder}
+        target: /layer1-confirmations
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_HOLDOUT_DIR:?set the holdout ledger folder}
+        target: /holdouts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_LEDGER_DIR:?set the folder of the live ledger}
+        target: /live-ledger
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_POLICY_POINTER:?set the live-account folder of the retrained policy}
+        target: /live-policy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS:-./market-days-kr.json}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 이 컨테이너가 쓰는 곳은 실전의 목표 폴더와 1층 모델의 폴더뿐이다. 모의의 것이면 뜨지 않는다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder of the live account}
+        target: /targets
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_MODELS_DIR:?set the model folder of the live account}
+        target: /models
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_ACCOUNT: live
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_RESEARCH_SETTINGS: /research_settings.json
+      ROBOFRAMEWORK_JOURNAL_DIR: /research/attempts
+      ROBOFRAMEWORK_ALLOCATION_DIR: /research/allocations
+      ROBOFRAMEWORK_CONFIRMATION_DIR: /layer1-confirmations
+      ROBOFRAMEWORK_HOLDOUT_DIR: /holdouts
+      ROBOFRAMEWORK_LIVE_LEDGER_DIR: /live-ledger
+      ROBOFRAMEWORK_LIVE_POLICY_POINTER: /live-policy
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_TARGETS_MODELS_DIR: /models
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cpu}
+      # 실전에서는 쓰지 않는 값이다. 적혀 있으면 조용히 버리지 않고 뜨지 않게 그대로 넘긴다.
+      ROBOFRAMEWORK_TARGETS_ATTEMPT: ${ROBOFRAMEWORK_TARGETS_ATTEMPT:-}
+      ROBOFRAMEWORK_ALLOCATION_TRIAL: ${ROBOFRAMEWORK_ALLOCATION_TRIAL:-}
+      ROBOFRAMEWORK_ALLOCATION_START: ${ROBOFRAMEWORK_ALLOCATION_START:-}
+      ROBOFRAMEWORK_POLICY_POINTER: ${ROBOFRAMEWORK_POLICY_POINTER:-}
+    mem_limit: ${ROBOFRAMEWORK_TARGETS_MEMORY:-6g}
+
+  # 실전의 주문, 승인 글, 물러나기와 단추의 처리. 모의의 폴더와 시세용·모의용 키는 붙이지 않는다.
+  trading:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: collection
+    image: ${ROBOFRAMEWORK_LIVE_COLLECTION_IMAGE:-roboframework-collection:live}
+    pull_policy: never
+    command: ["run", "trading"]
+    # 주문 프로세스를 끊지 않고 기다린다.
+    stop_grace_period: 120s
+    volumes:
+      # 쓰는 곳 넷: 실전의 계좌 폴더, 텔레그램 폴더, 장부, 가리키는 파일의 폴더.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TRADING_DIR:?set the account folder of the live account}
+        target: /trading
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder of the live account}
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_LEDGER_DIR:?set the folder of the live ledger}
+        target: /live-ledger
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_POLICY_POINTER:?set the live-account folder of the retrained policy}
+        target: /live-policy
+        bind:
+          create_host_path: false
+      # 읽기만 하는 것.
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder of the live account}
+        target: /targets
+        read_only: true
+        bind:
+          create_host_path: false
+      # 한도 파일의 폴더 안에 빈 폴더 halt가 있어야 하고, 한도 파일에 halt_file = "halt/HALT"라고 적는다. 정지 파일은 봇만 쓴다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_RISK_DIR:?set the folder of the risk settings file of the live account}
+        target: /risk
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_HALT_DIR:?set the folder that has only the halt file of the live account}
+        target: /risk/halt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_PERMIT_DIR:?set the folder of the live permit}
+        target: /live-permit
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS:-./market-days-kr.json}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 실전 주문용 셋만 든 저장 파일(secrets-trading-live.json, Deploy.md 4.1.2). 키는 환경 변수로 받지 않는다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_KEY_FILE:-${XDG_CONFIG_HOME:-${HOME:?set HOME}/.config}/roboframework/secrets.key}
+        target: /run/roboframework/secrets.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_FILE:?set the path of secrets-trading-live.json}
+        target: /run/roboframework/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 아래는 "실전에 넣기"의 자격만 본다. 폴더가 없어도 넣기만 거절되고 매매와 긴급 정지는 그대로여야 하므로 빈 폴더로라도 뜨게 한다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_RETRAIN_DIR:?set the retraining folder}
+        target: /retrain
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ROBOFRAMEWORK_JOURNAL_DIR:?set the journal folder}
+        target: /research/attempts
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ROBOFRAMEWORK_ALLOCATION_DIR:?set the allocation journal folder}
+        target: /research/allocations
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ROBOFRAMEWORK_CONFIRMATION_DIR:?set the layer 1 confirmation ledger folder}
+        target: /layer1-confirmations
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR:?set the layer 2 confirmation ledger folder}
+        target: /layer2-confirmations
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${ROBOFRAMEWORK_HOLDOUT_DIR:?set the holdout ledger folder}
+        target: /holdouts
+        read_only: true
+        bind:
+          create_host_path: true
+      # 폴더가 아니라 파일이라 Docker가 만들게 두지 않는다(만들면 그 이름의 폴더가 생긴다).
+      - type: bind
+        source: ${ROBOFRAMEWORK_RESEARCH_SETTINGS:?set the research settings file}
+        target: /research_settings.json
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_ACCOUNT: live
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_LIVE_LEDGER_DIR: /live-ledger
+      ROBOFRAMEWORK_LIVE_POLICY_POINTER: /live-policy
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
+      ROBOFRAMEWORK_LIVE_HALT_DIR: /risk/halt
+      ROBOFRAMEWORK_LIVE_PERMIT_DIR: /live-permit
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
+      ROBOFRAMEWORK_RETRAIN_DIR: /retrain
+      ROBOFRAMEWORK_JOURNAL_DIR: /research/attempts
+      ROBOFRAMEWORK_ALLOCATION_DIR: /research/allocations
+      ROBOFRAMEWORK_CONFIRMATION_DIR: /layer1-confirmations
+      ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR: /layer2-confirmations
+      ROBOFRAMEWORK_HOLDOUT_DIR: /holdouts
+      ROBOFRAMEWORK_RESEARCH_SETTINGS: /research_settings.json
+      # 실전에서는 켤 수 없는 기능이다. 적혀 있으면 조용히 버리지 않고 뜨지 않게 그대로 넘긴다.
+      ROBOFRAMEWORK_TELEGRAM_FEEDBACK: ${ROBOFRAMEWORK_TELEGRAM_FEEDBACK:-}

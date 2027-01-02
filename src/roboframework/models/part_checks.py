@@ -1,21 +1,39 @@
 """새 부품을 등록하기 전의 자동 검사.
 
 @doc: knowledge/semantic/design/Features.md#84-자동-검사
+@doc: knowledge/semantic/design/Models.md#114-부품의-판과-코드
 """
 
 import ast
+import builtins
+import codecs
+import collections.abc
 import inspect
+import io
+import itertools
 import math
 import random
+import statistics
+import sys
 import time
+import tokenize
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
-from fractions import Fraction
 from multiprocessing import get_context
 from pathlib import Path
+from types import (
+    AsyncGeneratorType,
+    CodeType,
+    CoroutineType,
+    FrameType,
+    GeneratorType,
+    ModuleType,
+    TracebackType,
+)
 from typing import cast
 
 from roboframework.features import (
@@ -41,6 +59,8 @@ from roboframework.features import (
     find_part,
     register_part,
 )
+from roboframework.features.formula_text import BLOCKED_INPUTS, EXTERNAL_INPUTS
+from roboframework.features.fundamental_inputs import FUNDAMENTAL_INPUTS, fundamentals_blocked
 from roboframework.features.history import StockTrack
 from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
@@ -54,20 +74,58 @@ from .architecture import (
 )
 from .devices import Device
 from .experiment_folder import check_model_files
+from .fake_market import FakeMarket, make_fake_market
 
-_ALLOWED_MODULES = {
-    "abc",
-    "collections",
-    "collections.abc",
-    "dataclasses",
-    "enum",
-    "itertools",
-    "json",
-    "math",
-    "statistics",
-    "types",
-    "typing",
+def _public_names(module: ModuleType) -> frozenset[str]:
+    return frozenset(name for name in dir(module) if not name.startswith("_"))
+
+
+# 부품이 쓸 수 있는 모듈과 그 안의 이름. 허락한 모듈도 sys 같은 다른 모듈을 품고 있어 이름까지 정한다.
+# math와 itertools는 다른 모듈을 품지 않는 C 모듈이다.
+_ALLOWED_MODULES: dict[str, frozenset[str]] = {
+    "__future__": frozenset({"annotations"}),
+    "abc": frozenset({"ABC", "abstractmethod"}),
+    "collections": frozenset({"ChainMap", "Counter", "OrderedDict", "defaultdict", "deque"}),
+    "collections.abc": frozenset(collections.abc.__all__),
+    "dataclasses": frozenset({"dataclass", "field"}),
+    "enum": frozenset({"Enum", "IntEnum", "StrEnum", "auto", "unique"}),
+    "itertools": _public_names(itertools),
+    "json": frozenset({"JSONDecodeError", "dumps", "loads"}),
+    "math": _public_names(math),
+    "statistics": frozenset(statistics.__all__),
+    "types": frozenset({"MappingProxyType"}),
+    "typing": frozenset(
+        {
+            "Annotated",
+            "Any",
+            "Callable",
+            "ClassVar",
+            "Dict",
+            "Final",
+            "FrozenSet",
+            "Generic",
+            "Iterable",
+            "Iterator",
+            "List",
+            "Literal",
+            "Mapping",
+            "NamedTuple",
+            "Optional",
+            "Protocol",
+            "Self",
+            "Sequence",
+            "Set",
+            "Tuple",
+            "TypeVar",
+            "Union",
+            "cast",
+            "final",
+            "override",
+        }
+    ),
 }
+# 기본 제공 부품만 더 쓰는 이름. 글자로 적은 이름의 값을 읽는 함수다.
+_INNER_NAMES = {"dataclasses": frozenset({"asdict", "replace"})}
 # 패키지 맨 위에서 가져올 수 있는, 부품을 만드는 데 쓰는 이름. 저장 함수 등은 파일에 닿는다.
 _ALLOWED_NAMES = {
     "roboframework.features": {
@@ -97,7 +155,15 @@ _ALLOWED_NAMES = {
 }
 # 패키지 안의 기본 제공 부품은 맨 위에서 가져오면 서로 물리므로, 계산만 하는 모듈을 직접 가져온다.
 _INNER_MODULES = {
-    "roboframework.features": {"formula_text", "history", "pairs", "parts", "table", "windows"},
+    "roboframework.features": {
+        "formula_text",
+        "fundamental_inputs",
+        "history",
+        "pairs",
+        "parts",
+        "table",
+        "windows",
+    },
     "roboframework.models": {
         "_checks",
         "_least_squares",
@@ -110,19 +176,139 @@ _INNER_MODULES = {
         "universe_return",
     },
 }
-_FORBIDDEN_NAMES = {
-    "__builtins__",
-    "__import__",
-    "compile",
-    "eval",
-    "exec",
-    "getattr",
-    "globals",
-    "locals",
-    "open",
-    "setattr",
-    "vars",
+# 부품이 쓸 수 있는 내장 이름. 예외는 Exception의 하위 클래스를 모두 쓴다.
+_ALLOWED_BUILTINS = {
+    "False",
+    "None",
+    "NotImplemented",
+    "True",
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "classmethod",
+    "complex",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "object",
+    "pow",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "zip",
+} | {
+    name
+    for name, value in vars(builtins).items()
+    if isinstance(value, type) and issubclass(value, Exception)
 }
+_FORBIDDEN_BUILTINS = vars(builtins).keys() - _ALLOWED_BUILTINS
+_ALLOWED_DUNDER_NAMES = {"__all__", "__name__", "__slots__"}
+# 부품의 클래스가 정의할 수 있는 특수 메서드. 클래스를 만드는 일에 끼어드는 것(__new__, __prepare__ 등)과
+# 남의 계산에 끼어드는 것(__rsub__, __index__ 등)은 없다.
+_ALLOWED_DUNDER_METHODS = {
+    "__bool__",
+    "__call__",
+    "__contains__",
+    "__eq__",
+    "__ge__",
+    "__getitem__",
+    "__gt__",
+    "__hash__",
+    "__init__",
+    "__iter__",
+    "__le__",
+    "__len__",
+    "__lt__",
+    "__next__",
+    "__post_init__",
+    "__repr__",
+    "__str__",
+}
+# 글자로 적은 속성 이름을 읽는 메서드와, 실행 중인 코드의 안쪽을 여는 속성(gi_frame, f_globals 등).
+_FORBIDDEN_ATTRIBUTES = {"format", "format_map"} | {
+    name
+    for kind in (
+        AsyncGeneratorType,
+        CodeType,
+        CoroutineType,
+        FrameType,
+        GeneratorType,
+        TracebackType,
+    )
+    for name in dir(kind)
+    if name.startswith(("ag_", "co_", "cr_", "f_", "gi_", "tb_"))
+}
+
+# 파이썬 문법의 마디마다 이름을 글자로 담는 칸. 이름의 규칙은 모두 _find_names가 여기서 모은 것을 본다.
+# 여기 없는 마디는 거절하므로, 새 파이썬이 더한 문법이 검사를 비켜 가지 못한다.
+_NAME_FIELDS: dict[str, tuple[str, ...]] = {
+    "AsyncFunctionDef": ("name",),
+    "Attribute": ("attr",),
+    "ClassDef": ("name",),
+    "ExceptHandler": ("name",),
+    "FunctionDef": ("name",),
+    "Global": ("names",),
+    "ImportFrom": ("module",),
+    "MatchAs": ("name",),
+    "MatchClass": ("kwd_attrs",),
+    "MatchMapping": ("rest",),
+    "MatchStar": ("name",),
+    "Name": ("id",),
+    "Nonlocal": ("names",),
+    "ParamSpec": ("name",),
+    "TypeVar": ("name",),
+    "TypeVarTuple": ("name",),
+    "alias": ("name", "asname"),
+    "arg": ("arg",),
+    "keyword": ("arg",),
+}
+_NODES_WITHOUT_NAMES = frozenset(
+    """
+    Add And AnnAssign Assert Assign AsyncFor AsyncWith AugAssign Await BinOp BitAnd BitOr
+    BitXor BoolOp Break Call Compare Constant Continue Del Delete Dict DictComp Div Eq Expr
+    FloorDiv For FormattedValue GeneratorExp Gt GtE If IfExp Import In Invert Is IsNot
+    JoinedStr LShift Lambda List ListComp Load Lt LtE MatMult Match MatchOr MatchSequence
+    MatchSingleton MatchValue Mod Module Mult NamedExpr Not NotEq NotIn Or Pass Pow RShift
+    Raise Return Set SetComp Slice Starred Store Sub Subscript Try TryStar Tuple TypeAlias
+    UAdd USub UnaryOp While With Yield YieldFrom arguments comprehension match_case withitem
+    """.split()
+)
+
+# 부품 하나인 소스의 한도. 외운 답의 표를 숨기지 못하게 개수가 아니라 길이로 센다.
+_MAX_SOURCE_BYTES = 32_768
+_MAX_NUMBER_LENGTH = 400
+_MAX_TEXT_BYTES = 2_000
+_MAX_NAMES_BYTES = 2_000
+_MAX_ITEMS = 64
 
 _STOCKS = 12
 _EXTRA_DAYS = 15
@@ -135,10 +321,14 @@ type _Answer = float | None | tuple[float, ...]
 
 
 class PartCheckError(ValueError):
-    """부품이 자동 검사를 통과하지 못함.
+    """부품이 자동 검사를 통과하지 못함. 소스 검사의 거절이면 code가 까닭의 이름이다.
 
     @doc: knowledge/semantic/design/Features.md#84-자동-검사
     """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def add_part(
@@ -180,7 +370,7 @@ def check_part(
             else:
                 raise PartCheckError("part must be one of the four kinds")
     except PartCheckError as error:
-        raise PartCheckError(f"{part.name}: {error}") from error
+        raise PartCheckError(f"{part.name}: {error}", code=error.code) from error
     except Exception as error:
         # 부품의 코드가 무슨 예외를 내든 등록하지 않을 이유 하나로 알린다.
         raise PartCheckError(f"{part.name} failed: {error!r}") from error
@@ -189,101 +379,407 @@ def check_part(
         raise PartCheckError(f"{part.name}: took {elapsed:.1f}s, limit is {time_limit}s")
 
 
+def check_part_source(source: str, *, package: str = "") -> None:
+    """부품의 소스가 허락한 모듈과 이름만 쓰는지 본다. 어기면 PartCheckError.
+
+    글을 읽기만 하고 가져오거나 실행하지 않는다. 실수를 잡는 첫 거름이고, 막는 것은 격리다.
+    package는 기본 제공 부품의 패키지 이름이고, 에이전트의 부품은 비워 둔다.
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+    try:
+        _check_text(source, package)
+    except PartCheckError:
+        raise
+    except Exception as error:
+        # 깊이 겹친 글이나 읽을 수 없는 글자로 검사가 죽지 않게, 무슨 오류든 읽지 못한 글로 본다.
+        raise PartCheckError(
+            f"the source cannot be read: {type(error).__name__}", code="source_syntax"
+        ) from error
+
+
+def _check_text(source: str, package: str) -> None:
+    is_builtin = package in _INNER_MODULES
+    if not is_builtin and len(source) > _MAX_SOURCE_BYTES:
+        raise PartCheckError(
+            f"the source is longer than {_MAX_SOURCE_BYTES} bytes", code="source_too_big"
+        )
+    # 홀로 선 \r은 줄바꿈으로도 아닌 것으로도 읽혀, 글자 방식을 적은 줄을 숨길 수 있다.
+    if "\r" in source.replace("\r\n", "\n"):
+        raise PartCheckError("the source must not have a lone carriage return", code="source_syntax")
+    data = source.encode("utf-8")
+    # 파이썬은 첫 두 줄에 적힌 글자 방식으로 파일을 읽는다. 다르게 적으면 여기서 본 글과 달라진다.
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    if codecs.lookup(encoding).name != "utf-8":
+        raise PartCheckError(f"the source must be utf-8, not {encoding}", code="source_syntax")
+    with warnings.catch_warnings():
+        # "\\d" 같은 글의 경고가 부르는 쪽에 나가거나 오류로 바뀌지 않게 한다.
+        warnings.simplefilter("ignore")
+        nodes = list(ast.walk(ast.parse(source)))
+    names = _find_names(nodes)
+    if not is_builtin:
+        _check_size(len(data), nodes, names)
+    modules: dict[str, str] = {}
+    dataclass_names: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _add_module(modules, alias)
+        elif isinstance(node, ast.ImportFrom):
+            _check_import_from(node, package)
+            if node.module == "dataclasses":
+                dataclass_names |= {a.asname or a.name: a.name for a in node.names}
+    _check_dataclasses(nodes, modules, dataclass_names)
+    _check_type_calls(nodes)
+    _check_self(nodes, names)
+    _check_names(names)
+    owners = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)}
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            if node.id in modules and id(node) not in owners:
+                raise PartCheckError(
+                    f"must use the module {node.id} only as {node.id}.<name>",
+                    code="name_not_allowed",
+                )
+        elif isinstance(node, ast.Attribute):
+            _check_attribute(node, modules, package)
+        elif isinstance(node, ast.ClassDef):
+            if any(keyword.arg in (None, "metaclass") for keyword in node.keywords):
+                raise PartCheckError("must not choose a metaclass", code="name_not_allowed")
+        elif isinstance(node, ast.MatchClass):
+            raise PartCheckError("must not use a class pattern in match", code="private_attribute")
+
+
+def _find_names(nodes: Sequence[ast.AST]) -> list[tuple[ast.AST, str, str]]:
+    """소스에 적힌 모든 이름을 (마디, 칸, 이름)으로 모은다. 모르는 마디나 글자 칸이 있으면 거절한다."""
+    found = []
+    for node in nodes:
+        kind = type(node).__name__
+        fields = _NAME_FIELDS.get(kind, ())
+        if not fields and kind not in _NODES_WITHOUT_NAMES:
+            raise PartCheckError(f"must not use the syntax {kind}", code="name_not_allowed")
+        if isinstance(node, ast.Constant):
+            continue
+        for field, value in ast.iter_fields(node):
+            for item in value if isinstance(value, list) else (value,):
+                if isinstance(item, str):
+                    if field not in fields:
+                        raise PartCheckError(
+                            f"must not use the syntax {kind}.{field}", code="name_not_allowed"
+                        )
+                    found.append((node, field, item))
+    return found
+
+
+def _check_names(names: Sequence[tuple[ast.AST, str, str]]) -> None:
+    """모든 이름에 같은 규칙을 건다. 속성과 가져오는 이름은 저마다의 규칙이 보고, 클래스 꼴은 통째로 거절한다."""
+    for node, field, name in names:
+        if isinstance(node, ast.Attribute | ast.ImportFrom | ast.MatchClass) or (
+            isinstance(node, ast.alias) and field == "name"
+        ):
+            continue
+        if isinstance(node, ast.keyword):
+            if name.startswith("_"):
+                raise PartCheckError(
+                    f"must not use the private argument {name}", code="private_attribute"
+                )
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and name.startswith("__"):
+            if name not in _ALLOWED_DUNDER_METHODS:
+                raise PartCheckError(f"must not define {name}", code="name_not_allowed")
+        else:
+            _check_name(name)
+
+
+def _check_dataclasses(
+    nodes: Sequence[ast.AST], modules: Mapping[str, str], names: Mapping[str, str]
+) -> None:
+    """dataclass와 field를 정해진 자리에서만 쓴다. 다른 데서 쓰면 칸의 이름을 코드로 돌린다.
+
+    dataclass는 class 문에 바로 붙은 장식이고, field는 그 class 문 바로 안의 `이름: 타입 = field(…)`이다.
+    names는 dataclasses에서 가져온 이름마다의 본래 이름이다.
+    """
+
+    def name_of(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return names.get(node.id)
+        if isinstance(node, ast.Attribute) and _module_of(node.value, modules) == "dataclasses":
+            return node.attr
+        return None
+
+    decorators, fields = set(), set()
+    for node in nodes:
+        if not isinstance(node, ast.ClassDef) or not node.decorator_list:
+            continue
+        # 마지막 장식이 클래스에 바로 붙는다. 앞의 장식은 다른 장식이 준 것을 받는다.
+        last = node.decorator_list[-1]
+        decorator = last.func if isinstance(last, ast.Call) else last
+        decorators.add(id(decorator))
+        if name_of(decorator) != "dataclass":
+            # dataclass가 아니면 Field가 클래스에 그대로 남아 꺼낼 수 있다.
+            continue
+        made = set()
+        for item in node.body:
+            if (
+                isinstance(item, ast.AnnAssign)
+                and isinstance(item.target, ast.Name)
+                and isinstance(item.value, ast.Call)
+                and name_of(item.value.func) == "field"
+            ):
+                # dataclass는 글로 적은 타입을 풀어 읽는다. "dataclasses.KW_ONLY"면 Field가 남는다.
+                if any(
+                    isinstance(part, ast.JoinedStr)
+                    or (isinstance(part, ast.Constant) and isinstance(part.value, str))
+                    for part in ast.walk(item.annotation)
+                ):
+                    raise PartCheckError(
+                        f"must not write text in the type of the field {item.target.id}",
+                        code="name_not_allowed",
+                    )
+                fields.add(id(item.value.func))
+                made.add(item.target.id)
+        # dataclass가 거두어 가기 앞의 class 문의 몸에서는 그 이름이 Field다.
+        read = made & _read_in_class_body(node) if made else set()
+        if read:
+            raise PartCheckError(
+                f"must not read the field {min(read)} in the class body", code="name_not_allowed"
+            )
+    for node in nodes:
+        name = name_of(node)
+        if name == "dataclass" and id(node) not in decorators:
+            raise PartCheckError(
+                "must use dataclass only as the decorator right above a class",
+                code="name_not_allowed",
+            )
+        if name == "field" and id(node) not in fields:
+            raise PartCheckError(
+                "must use field only as <name>: <type> = field(...) right inside a dataclass",
+                code="name_not_allowed",
+            )
+
+
+def _read_in_class_body(owner: ast.ClassDef) -> set[str]:
+    """class 문의 몸이 돌 때 읽는 이름. 함수의 몸은 나중에 돌고 클래스의 이름을 보지 못하므로 뺀다."""
+    read = set()
+    waiting: list[ast.AST] = list(owner.body)
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            read.add(node.id)
+        inside: list[ast.AST] = []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inside = list(node.body)
+        elif isinstance(node, ast.Lambda):
+            inside = [node.body]
+        skipped = {id(item) for item in inside}
+        waiting.extend(item for item in ast.iter_child_nodes(node) if id(item) not in skipped)
+    return read
+
+
+def _check_type_calls(nodes: Sequence[ast.AST]) -> None:
+    """type은 type(x)를 견주는 데만 쓴다. 클래스를 만들거나 클래스의 클래스를 꺼내지 못한다."""
+    compared = {
+        id(side.func)
+        for node in nodes
+        if isinstance(node, ast.Compare)
+        for side in (node.left, *node.comparators)
+        if isinstance(side, ast.Call)
+        and len(side.args) == 1
+        and not isinstance(side.args[0], ast.Starred)
+        and not side.keywords
+    }
+    if any(
+        isinstance(node, ast.Name) and node.id == "type" and id(node) not in compared
+        for node in nodes
+    ):
+        raise PartCheckError("must use type only to compare type(x)", code="name_not_allowed")
+
+
+def _check_self(
+    nodes: Sequence[ast.AST], names: Sequence[tuple[ast.AST, str, str]]
+) -> None:
+    """self와 cls는 class 문 바로 안의 함수의 첫 인자로만 만든다. 다른 것을 담아 속성을 바꾸지 못한다."""
+    firsts = set()
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                    arguments = [*item.args.posonlyargs, *item.args.args]
+                    firsts |= {id(argument) for argument in arguments[:1]}
+    for node, _, name in names:
+        if name not in ("self", "cls") or isinstance(node, ast.Attribute):
+            continue
+        is_read = isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        if not is_read and id(node) not in firsts:
+            raise PartCheckError(
+                "self and cls must be the first argument of a method", code="name_not_allowed"
+            )
+
+
+def _check_size(
+    size: int, nodes: Sequence[ast.AST], names: Sequence[tuple[ast.AST, str, str]]
+) -> None:
+    """소스에 표를 숨길 만한 자리의 길이를 잰다."""
+    numbers = texts = 0
+    different = {name for _, _, name in names}
+    for node in nodes:
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                texts += len(node.value.encode("utf-8", "surrogatepass"))
+            elif isinstance(node.value, bytes):
+                texts += len(node.value)
+            else:
+                # 수는 한 줄에 적히므로 칸의 차이가 적힌 글자 수다.
+                numbers += (node.end_col_offset or 0) - node.col_offset
+            continue
+        if isinstance(node, ast.expr | ast.pattern) and any(
+            isinstance(value, list) and len(value) > _MAX_ITEMS
+            for _, value in ast.iter_fields(node)
+        ):
+            raise PartCheckError(
+                f"one expression has more than {_MAX_ITEMS} items", code="too_many_constants"
+            )
+    for what, length, limit in (
+        ("source bytes", size, _MAX_SOURCE_BYTES),
+        ("numbers", numbers, _MAX_NUMBER_LENGTH),
+        ("texts", texts, _MAX_TEXT_BYTES),
+        ("names", sum(len(name.encode("utf-8")) for name in different), _MAX_NAMES_BYTES),
+    ):
+        if length > limit:
+            code = "source_too_big" if what == "source bytes" else "too_many_constants"
+            raise PartCheckError(f"the {what} are too long: {length}, limit is {limit}", code=code)
+
+
 def _check_source(part: Part) -> None:
-    """부품의 소스 파일이 허락한 모듈만 가져오는지 본다."""
+    """부품의 소스 파일을 찾아 check_part_source로 본다."""
     module = inspect.getmodule(type(part))
     path = inspect.getsourcefile(type(part))
     if module is None or path is None:
         raise PartCheckError("the source file cannot be found")
     package = module.__package__ or ""
-    for node in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                _require_allowed(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            _check_import_from(node, package)
-        elif isinstance(node, ast.Name) and node.id in _FORBIDDEN_NAMES:
-            raise PartCheckError(f"must not use {node.id}")
-        elif isinstance(node, ast.Attribute) and not _is_open_attribute(node):
-            raise PartCheckError(f"must not use the private attribute {node.attr}")
+    # read_text는 줄바꿈을 바꿔 읽어 홀로 선 \r을 가린다.
+    check_part_source(Path(path).read_bytes().decode("utf-8"), package=package)
+
+
+def _names_of(module: str, package: str) -> frozenset[str]:
+    """그 패키지의 부품이 그 모듈에서 쓸 수 있는 이름."""
+    if module not in _ALLOWED_MODULES:
+        raise PartCheckError(f"must not import {module}", code="module_not_allowed")
+    extra = _INNER_NAMES.get(module, frozenset()) if package in _INNER_MODULES else frozenset()
+    return _ALLOWED_MODULES[module] | extra
+
+
+def _add_module(modules: dict[str, str], alias: ast.alias) -> None:
+    """import 한 줄이 만드는 이름과 모듈을 적는다."""
+    _names_of(alias.name, "")
+    # import collections.abc는 collections를, import collections.abc as c는 collections.abc를 담는다.
+    name = alias.asname or alias.name.partition(".")[0]
+    module = alias.name if alias.asname else name
+    if modules.setdefault(name, module) != module:
+        raise PartCheckError(f"must not import two modules as {name}", code="name_not_allowed")
 
 
 def _check_import_from(node: ast.ImportFrom, package: str) -> None:
+    source = node.module or ""
     if node.level:
         inner = _INNER_MODULES.get(package, set())
-        if node.level != 1 or node.module not in inner:
-            raise PartCheckError(f"must not import {'.' * node.level}{node.module or ''}")
+        if node.level != 1 or source not in inner:
+            raise PartCheckError(
+                f"must not import {'.' * node.level}{source}", code="module_not_allowed"
+            )
+        for alias in node.names:
+            if alias.name.startswith(("_", "*")) or alias.name in sys.stdlib_module_names:
+                raise PartCheckError(
+                    f"must not import {alias.name} from .{source}", code="name_not_allowed"
+                )
         return
-    source = node.module or ""
-    if source not in _ALLOWED_NAMES:
-        _require_allowed(source)
-        return
+    allowed = _ALLOWED_NAMES.get(source)
+    if allowed is None:
+        allowed = _names_of(source, package)
     for alias in node.names:
-        if alias.name not in _ALLOWED_NAMES[source]:
-            raise PartCheckError(f"must not import {alias.name} from {source}")
+        if alias.name not in allowed:
+            raise PartCheckError(
+                f"must not import {alias.name} from {source}", code="name_not_allowed"
+            )
 
 
-def _require_allowed(module: str) -> None:
-    if module not in _ALLOWED_MODULES:
-        raise PartCheckError(f"must not import {module}")
+def _check_name(name: str) -> None:
+    # 가려진 이름인지 진짜 내장 함수인지 가리지 않고 같은 이름이면 거절한다.
+    if name in _FORBIDDEN_BUILTINS and name not in _ALLOWED_DUNDER_NAMES:
+        raise PartCheckError(f"must not use {name}", code="name_not_allowed")
+    if name.startswith("__") and name not in _ALLOWED_DUNDER_NAMES:
+        raise PartCheckError(f"must not use {name}", code="name_not_allowed")
 
 
-def _is_open_attribute(node: ast.Attribute) -> bool:
-    """밑줄로 시작하지 않거나 자기 것인 속성이면 참."""
-    if not node.attr.startswith("_"):
-        return True
+def _check_attribute(node: ast.Attribute, modules: Mapping[str, str], package: str) -> None:
     owner = node.value
-    if isinstance(owner, ast.Call) and node.attr == "__init__":
-        return isinstance(owner.func, ast.Name) and owner.func.id == "super"
-    return isinstance(owner, ast.Name) and owner.id in ("self", "cls")
+    if node.attr.startswith("_") and not (
+        node.attr == "__init__"
+        and isinstance(owner, ast.Call)
+        and isinstance(owner.func, ast.Name)
+        and owner.func.id == "super"
+    ):
+        raise PartCheckError(
+            f"must not use the private attribute {node.attr}", code="private_attribute"
+        )
+    module = _module_of(owner, modules)
+    if module is not None:
+        inner = f"{module}.{node.attr}" in _ALLOWED_MODULES
+        if not inner and node.attr not in _names_of(module, package):
+            raise PartCheckError(f"must not use {module}.{node.attr}", code="name_not_allowed")
+    elif node.attr in _FORBIDDEN_ATTRIBUTES:
+        raise PartCheckError(f"must not use the attribute {node.attr}", code="name_not_allowed")
+    if not isinstance(node.ctx, ast.Load) and not (
+        isinstance(owner, ast.Name) and owner.id == "self"
+    ):
+        raise PartCheckError(
+            f"must not change the attribute {node.attr} of another object", code="name_not_allowed"
+        )
+
+
+def _module_of(node: ast.expr, modules: Mapping[str, str]) -> str | None:
+    """그 식이 가리키는 모듈의 이름. 모듈이 아니면 None."""
+    if isinstance(node, ast.Name):
+        return modules.get(node.id)
+    # 두 겹까지만 본다(collections.abc). 끝까지 따라가면 긴 줄에서 검사가 죽는다.
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        name = f"{modules.get(node.value.id)}.{node.attr}"
+        return name if name in _ALLOWED_MODULES else None
+    return None
 
 
 # 종목의 지난 자료를 받는 부품
 
 
-@dataclass(frozen=True, slots=True)
-class _Market:
-    """가짜 종목들의 가격, 거래량, 주식 수 배율. 가격이 None이면 거래가 없던 날이다."""
+def _make_market(window: int) -> FakeMarket:
+    return make_fake_market(_SEED, window + _EXTRA_DAYS, stocks=_STOCKS)
 
-    # 하루의 값은 (시가, 고가, 저가, 종가)다.
-    prices: list[list[tuple[int, int, int, int] | None]]
-    volumes: list[list[int]]
-    factors: list[list[Fraction]]
-    # 지수의 종가. 부품이 어느 이름을 물어도 이 값을 준다.
-    index: list[float | None]
 
-    def tracks(self, first: int = 0) -> list[StockTrack]:
-        """first번째 날부터의 자료만 있는, 한 시장의 종목들."""
-        days = [_FIRST_DAY + timedelta(days=offset) for offset in range(len(self.prices[0]))]
-        calendar = Calendar(days[first:])
-        tracks = [
-            StockTrack(
-                AlignedSeries(
-                    calendar,
-                    DailySeries(
-                        days=days[first:],
-                        volumes=[
-                            None if bar is None else Decimal(volume)
-                            for bar, volume in zip(bars[first:], volumes[first:], strict=True)
-                        ],
-                        share_factors=factors[first:],
-                        **{
-                            name: [None if bar is None else Decimal(bar[i]) for bar in bars[first:]]
-                            for i, name in enumerate(("opens", "highs", "lows", "closes"))
-                        },
-                    ),
-                )
+def _tracks(market: FakeMarket) -> list[StockTrack]:
+    """한 시장의 종목들. 가짜 시장에는 날짜가 없어 정해 둔 날부터 하루씩 붙인다."""
+    days = [_FIRST_DAY + timedelta(days=offset) for offset in range(market.days)]
+    calendar = Calendar(days)
+    tracks = [
+        StockTrack(
+            AlignedSeries(
+                calendar,
+                DailySeries(
+                    days=days,
+                    volumes=[None if volume is None else Decimal(volume) for volume in volumes],
+                    share_factors=factors,
+                    external=external,
+                    **{
+                        name: [None if bar is None else Decimal(bar[i]) for bar in bars]
+                        for i, name in enumerate(("opens", "highs", "lows", "closes"))
+                    },
+                ),
             )
-            for bars, volumes, factors in zip(
-                self.prices, self.volumes, self.factors, strict=True
-            )
-        ]
-        MarketTrack(tracks, indexes=_AnyIndex(tuple(self.index[first:])))
-        return tracks
-
-    def backwards(self) -> "_Market":
-        """종목의 순서만 거꾸로인 시장."""
-        return _Market(self.prices[::-1], self.volumes[::-1], self.factors[::-1], self.index)
+        )
+        for bars, volumes, factors, external in zip(
+            market.prices, market.volumes, market.factors, market.external, strict=True
+        )
+    ]
+    MarketTrack(tracks, indexes=_AnyIndex(market.index))
+    return tracks
 
 
 class _AnyIndex(Mapping[str, Sequence[float | None]]):
@@ -305,75 +801,100 @@ class _AnyIndex(Mapping[str, Sequence[float | None]]):
         return 0
 
 
-def _make_market(days: int) -> _Market:
-    rng = random.Random(_SEED)
-    prices: list[list[tuple[int, int, int, int] | None]] = []
-    volumes, factors = [], []
-    # 종목의 가짜 값이 바뀌지 않게 지수는 따로 뽑는다.
-    index_rng = random.Random(_SEED + 1)
-    level, index = 2_500.0, []
-    for _ in range(days):
-        level *= 1 + index_rng.gauss(0, 0.01)
-        index.append(None if index_rng.random() < 0.02 else round(level, 2))
-    for stock in range(_STOCKS):
-        price = 10_000_000.0
-        row: list[tuple[int, int, int, int] | None] = []
-        for _ in range(days):
-            opened = price * (1 + rng.gauss(0, 0.01))
-            price *= 1 + rng.gauss(0, 0.02)
-            high = max(opened, price) * (1 + abs(rng.gauss(0, 0.01)))
-            low = min(opened, price) * (1 - abs(rng.gauss(0, 0.01)))
-            # 짝수로 두면 2:1 분할 뒤의 가격도 정수라 값이 정확히 같다.
-            bar = tuple(2 * round(value / 2) for value in (opened, high, low, price))
-            row.append(None if stock % 3 == 0 and rng.random() < 0.05 else bar)
-        prices.append(row)
-        volumes.append([rng.randrange(1_000, 100_000) for _ in range(days)])
-        factors.append([Fraction(1)] * days)
-    return _Market(prices, volumes, factors, index)
-
-
-def _change_after(market: _Market, position: int) -> _Market:
-    """그날 뒤의 값을 모두 다르게 바꾼 시장."""
+def _change_after(market: FakeMarket, position: int) -> FakeMarket:
+    """그날 뒤의 값을 모두 다르게 바꾼 시장. 새로 뽑으면 우연히 같은 값이 남을 수 있어 곱해서 바꾼다."""
     cut = position + 1
-    return _Market(
-        [
-            row[:cut] + [None if bar is None else tuple(v * 3 for v in bar) for bar in row[cut:]]
+    return replace(
+        market,
+        prices=tuple(
+            row[:cut]
+            + tuple(
+                None if bar is None else (bar[0] * 3, bar[1] * 3, bar[2] * 3, bar[3] * 3)
+                for bar in row[cut:]
+            )
             for row in market.prices
-        ],
-        [row[:cut] + [value * 7 for value in row[cut:]] for row in market.volumes],
-        market.factors,
-        market.index[:cut] + [None if v is None else v * 3 for v in market.index[cut:]],
-    )
-
-
-def _list_later(market: _Market, position: int) -> _Market:
-    """그날 뒤에야 처음 거래되는 종목 셋을 맨 앞에 더한 시장."""
-    cut = position + 1
-    return _Market(
-        [[None] * cut + row[cut:] for row in market.prices[:3]] + market.prices,
-        market.volumes[:3] + market.volumes,
-        market.factors[:3] + market.factors,
-        market.index,
-    )
-
-
-def _split_at(market: _Market, position: int) -> _Market:
-    """모든 종목이 그날 2:1로 분할한 시장."""
-    return _Market(
-        [
-            [
-                bar if bar is None or i < position else tuple(value // 2 for value in bar)
-                for i, bar in enumerate(row)
-            ]
-            for row in market.prices
-        ],
-        [
-            [v if i < position else v * 2 for i, v in enumerate(row)]
+        ),
+        volumes=tuple(
+            row[:cut] + tuple(None if v is None else v * 7 for v in row[cut:])
             for row in market.volumes
-        ],
-        [[Fraction(2) if i == position else f for i, f in enumerate(r)] for r in market.factors],
-        market.index,
+        ),
+        index=market.index[:cut] + tuple(None if v is None else v * 3 for v in market.index[cut:]),
+        external=tuple(
+            {
+                name: values[:cut] + tuple(None if v is None else v * 5 + 2 for v in values[cut:])
+                for name, values in columns.items()
+            }
+            for columns in market.external
+        ),
     )
+
+
+class _WatchedInputs(Mapping[str, list[float | None]]):
+    """밝힌 바깥 입력만 보이는 열 묶음. 밝히지 않은 이름을 물으면 적어 두고 없는 열처럼 군다.
+
+    부품이 그 물음의 예외를 삼켜도 적은 것은 남으므로 검사가 끝난 뒤 거절할 수 있다(Features.md 8.4).
+    """
+
+    def __init__(
+        self, columns: Mapping[str, list[float | None]], declared: frozenset[str], asked: set[str]
+    ) -> None:
+        self._columns = columns
+        self._declared = declared
+        self._asked = asked
+
+    def __getitem__(self, name: str) -> list[float | None]:
+        if name not in self._declared:
+            self._asked.add(name)
+            raise KeyError(name)
+        return self._columns[name]
+
+    def __contains__(self, name: object) -> bool:
+        if name not in self._declared:
+            self._asked.add(str(name))
+            return False
+        return name in self._columns
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return (name for name in self._columns if name in self._declared)
+
+    def __len__(self) -> int:
+        return sum(1 for name in self._columns if name in self._declared)
+
+
+def _declared_inputs(part: Feature | UniverseRule, params: Parameters) -> frozenset[str]:
+    """부품이 밝힌 바깥 입력. 모르는 이름이나 막은 입력이면 PartCheckError."""
+    names = part.external_inputs(params) if isinstance(part, Feature) else ()
+    if isinstance(names, str) or not isinstance(names, tuple):
+        raise PartCheckError(f"external_inputs must be a tuple of names, got {names!r}")
+    declared = frozenset(names)
+    unknown = sorted(
+        name for name in declared if name not in EXTERNAL_INPUTS and name not in FUNDAMENTAL_INPUTS
+    )
+    if unknown:
+        raise PartCheckError(f"external_inputs has unknown inputs {unknown}")
+    for name in sorted(declared):
+        if name in BLOCKED_INPUTS:
+            raise PartCheckError(f"the input {name} is blocked: {BLOCKED_INPUTS[name]}")
+    reason = fundamentals_blocked()
+    if reason is not None and declared & FUNDAMENTAL_INPUTS:
+        raise PartCheckError(f"the input {min(declared & FUNDAMENTAL_INPUTS)} is blocked: {reason}")
+    return declared
+
+
+def _watch(tracks: list[StockTrack], declared: frozenset[str], asked: set[str]) -> list[StockTrack]:
+    """종목들의 바깥 입력을 밝힌 것만 보이게 바꾼다."""
+    for track in tracks:
+        track.aligned.external = _WatchedInputs(track.aligned.external, declared, asked)
+    return tracks
+
+
+def _require_declared(part_inputs: frozenset[str], asked: set[str]) -> None:
+    undeclared = sorted(asked - part_inputs)
+    if undeclared:
+        raise PartCheckError(
+            f"read the external inputs {undeclared} that external_inputs does not declare; "
+            "declare every input the part reads"
+        )
 
 
 def _ask_history_part(
@@ -409,15 +930,29 @@ def _ask_history_part(
 
 
 def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> None:
+    declared = _declared_inputs(part, params)
+    asked: set[str] = set()
+    try:
+        _check_history_values(part, params, declared, asked)
+    except Exception:
+        # 밝히지 않은 입력을 읽어 생긴 오류면 그 까닭을 먼저 알린다.
+        _require_declared(declared, asked)
+        raise
+    _require_declared(declared, asked)
+
+
+def _check_history_values(
+    part: Feature | UniverseRule, params: Parameters, declared: frozenset[str], asked: set[str]
+) -> None:
     window = part.window(params)
-    if isinstance(window, bool) or not isinstance(window, int) or window < 1:
+    if type(window) is not int or window < 1:
         raise PartCheckError(f"window must be a positive int, got {window!r}")
     if isinstance(part, Feature):
         require_name(part.column(params), "column name")
     elif part.size(params) < 1:
         raise PartCheckError("size must be at least 1")
-    market = _make_market(window + _EXTRA_DAYS)
-    tracks = market.tracks()
+    market = _make_market(window)
+    tracks = _watch(_tracks(market), declared, asked)
     stocks = range(1) if isinstance(part, UniverseFeature) else range(_STOCKS)
     last = window + _EXTRA_DAYS - 1
     keys = [(position, stock) for position in range(window - 1, last + 1) for stock in stocks]
@@ -428,8 +963,12 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
         raise PartCheckError("never gave a value")
     middle = window - 1 + _EXTRA_DAYS // 2
     first = middle + 1 - window
-    changed = _change_after(market, middle).tracks(first)
-    split = _split_at(market, max(middle - window // 2, 1)).tracks()
+    changed = _watch(
+        _tracks(_change_after(market, middle).cut(first, market.days)), declared, asked
+    )
+    split = _watch(
+        _tracks(market.split_at(max(middle - window // 2, 1))), declared, asked
+    )
     for stock in stocks:
         answer = answers[middle, stock]
         _require_same(
@@ -449,8 +988,8 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
             "the order of stocks must not change the value",
         )
     else:
-        backwards = market.backwards().tracks()
-        listed_later = _list_later(market, middle).tracks()
+        backwards = _watch(_tracks(market.backwards()), declared, asked)
+        listed_later = _watch(_tracks(market.list_later(middle)), declared, asked)
         for stock in stocks:
             _require_close(
                 answers[middle, stock],
@@ -463,15 +1002,24 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
                 "a stock that is listed later must not change the value",
             )
     key = (middle, stocks[-1])
-    fresh = _in_new_process(_ask_fresh_history_part, part, dict(params), *key)
+    fresh = _in_new_process(_ask_fresh_history_part, part, dict(params), sorted(declared), *key)
     _require_same(answers[key], fresh, "a new process must give the same value")
 
 
 def _ask_fresh_history_part(
-    part: Feature | UniverseRule, params: Parameters, position: int, stock: int
+    part: Feature | UniverseRule, params: Parameters, names: list[str], position: int, stock: int
 ) -> _Answer:
-    tracks = _make_market(part.window(params) + _EXTRA_DAYS).tracks()
-    return _ask_history_part(part, params, tracks, position, stock)
+    # 막음은 지금 프로세스에서 이미 보았다. 새 프로세스는 바꾼 막음(시험의 monkeypatch)을 모른다.
+    declared = frozenset(names)
+    asked: set[str] = set()
+    tracks = _watch(_tracks(_make_market(part.window(params))), declared, asked)
+    try:
+        answer = _ask_history_part(part, params, tracks, position, stock)
+    except Exception:
+        _require_declared(declared, asked)
+        raise
+    _require_declared(declared, asked)
+    return answer
 
 
 # 통계량 표를 받는 부품
@@ -547,7 +1095,7 @@ def _make_examples(
 def _sample_values(feature: Feature, params: Parameters) -> list[_Answer]:
     """가짜 시세로 계산한 통계량의 값들."""
     window = feature.window(params)
-    tracks = _make_market(window + _EXTRA_DAYS).tracks()
+    tracks = _tracks(_make_market(window))
     stocks = range(1) if isinstance(feature, UniverseFeature) else range(_STOCKS)
     answers = [
         _ask_history_part(feature, params, tracks, position, stock)

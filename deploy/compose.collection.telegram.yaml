@@ -1,0 +1,14 @@
+# 수집 서비스에 텔레그램 폴더를 붙여, 남은 디스크가 한도보다 적으면 하루 한 번 봇 서비스의 보낼 함에 알림을 두게 하는 덧붙임 구성.
+# 텔레그램 봇 서비스(compose.trading.yaml)를 함께 돌리는 컴퓨터에서 compose.collection.yaml 뒤에 준다.
+# 설계: knowledge/semantic/design/Deploy.md 8.7절
+services:
+  collection:
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder}
+        target: /telegram
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_DISK_ALERT_GB: ${ROBOFRAMEWORK_DISK_ALERT_GB:-30}

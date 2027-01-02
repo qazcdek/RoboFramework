@@ -8,10 +8,11 @@ import statistics
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
-from .formula_text import canonical_formula, parse_formula
+from .formula_text import canonical_formula, parse_formula, require_unblocked
 from .history import StockHistory
 from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .parts import (
+    DataKind,
     FittedFeature,
     Parameters,
     ParameterSpec,
@@ -137,6 +138,26 @@ class TradingValue(StockFeature):
         return _average_trading_value(history, params["days"])
 
 
+# 시세 밖의 입력마다 그 자료의 종류(Features.md 11.1).
+_EXTERNAL_KINDS = MappingProxyType(
+    {
+        "credit_balance": DataKind.CREDIT,
+        "credit_ratio": DataKind.CREDIT,
+        "foreign_net": DataKind.INVESTOR_FLOWS,
+        "individual_net": DataKind.INVESTOR_FLOWS,
+        "institution_net": DataKind.INVESTOR_FLOWS,
+        "lending_balance": DataKind.LENDING,
+        "pension_net": DataKind.INVESTOR_FLOWS,
+        "short_volume": DataKind.SHORT_SELLING,
+    }
+)
+
+
+def _formula_data(text: str) -> frozenset[DataKind]:
+    names = parse_formula(text).external_inputs
+    return frozenset({DataKind.DAILY_BARS, *(_EXTERNAL_KINDS[name] for name in names)})
+
+
 class FormulaFeature(StockFeature):
     """글로 적은 식.
 
@@ -157,6 +178,18 @@ class FormulaFeature(StockFeature):
     def uses_full_bars(self, params: Parameters) -> bool:
         """시가·고가·저가가 식에 있으면 참."""
         return parse_formula(params["text"]).uses_full_bars
+
+    def external_inputs(self, params: Parameters) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력."""
+        return parse_formula(params["text"]).external_inputs
+
+    def data_for(self, params: Parameters) -> frozenset[DataKind]:
+        """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
+        return _formula_data(params["text"])
+
+    def check_params(self, params: Parameters) -> None:
+        """막은 입력(Features.md 11.5)을 읽는 식은 쓰지 않는다."""
+        require_unblocked(parse_formula(params["text"]))
 
     def compute(self, history: StockHistory, params: Parameters) -> float | None:
         """그날의 값."""
@@ -189,6 +222,18 @@ class FormulaPath(SequenceFeature):
     def uses_full_bars(self, params: Parameters) -> bool:
         """시가·고가·저가가 식에 있으면 참."""
         return parse_formula(params["text"]).uses_full_bars
+
+    def external_inputs(self, params: Parameters) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력."""
+        return parse_formula(params["text"]).external_inputs
+
+    def data_for(self, params: Parameters) -> frozenset[DataKind]:
+        """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
+        return _formula_data(params["text"])
+
+    def check_params(self, params: Parameters) -> None:
+        """막은 입력(Features.md 11.5)을 읽는 식은 쓰지 않는다."""
+        require_unblocked(parse_formula(params["text"]))
 
     def needs_scaling(self, params: Parameters) -> bool:
         """순위나 상관이 아니면 값의 크기가 식마다 다르다."""
@@ -237,6 +282,54 @@ class PricePath(SequenceFeature):
             return None
         low, high = min(path), max(path)
         return [(price - low) / (high - low) if high > low else 0.5 for price in path]
+
+
+class ReturnPath(SequenceFeature):
+    """일수익률의 흐름. 거래가 없던 날은 0이고, 다시 거래한 날의 수익률이 그 사이를 모두 담는다.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    name = "return_path"
+    parameters = MappingProxyType({"days": _days(2)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"return_path_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """첫날의 전날 가격을 20거래일 앞까지 찾는 날을 더한 길이."""
+        return params["days"] + 1 + MAX_STALE_DAYS
+
+    def length(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def needs_scaling(self, params: Parameters) -> bool:
+        """일수익률은 크기가 정해져 있지 않다."""
+        return True
+
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """분할을 반영한 종가의 일수익률. 오늘 거래가 없거나 거래한 날이 3분의 2보다 적으면 None."""
+        days = params["days"]
+        closes = history.closes
+        recent = closes[-days:]
+        if recent[-1] is None or not _has_enough_trading(recent):
+            return None
+        path: list[float] = []
+        last: tuple[int, float] | None = None
+        for position, close in enumerate(closes):
+            in_path = position >= len(closes) - days
+            if close is None:
+                if in_path:
+                    path.append(0.0)
+                continue
+            if in_path:
+                # 앞 가격이 20거래일보다 오래됐거나 없으면 그날의 움직임을 알 수 없어 0으로 둔다.
+                fresh = last is not None and position - last[0] <= MAX_STALE_DAYS
+                path.append(close / last[1] - 1 if fresh and last is not None else 0.0)
+            last = (position, close)
+        return path
 
 
 class TradingValuePath(SequenceFeature):
@@ -460,5 +553,6 @@ for _part in (
     ForwardReturn(),
     ForwardOpenReturn(),
     ForwardExcessReturn(),
+    ReturnPath(),
 ):
     register_part(_part)

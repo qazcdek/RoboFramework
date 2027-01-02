@@ -124,6 +124,7 @@ class TestChooseDevice:
             choose_architecture_device(BoostedTrees(), requested)
 
 
+@pytest.mark.xgboost_process
 class TestXgboostAnswers:
     """XGBoost가 NVIDIA GPU를 쓸 수 있는지 스스로 답한다.
 
@@ -214,6 +215,7 @@ class TestArchitectures:
         files = fit_architecture(plain, EXAMPLES, {}, 0, Device.CPU).to_files()
         assert load_architecture(plain, files, Device.CPU).to_files() == files
 
+    @pytest.mark.xgboost_process
     @pytest.mark.filterwarnings("ignore:.*Device is changed:UserWarning")
     def test_xgboost_is_told_the_device_and_must_use_it(
         self, monkeypatch: pytest.MonkeyPatch

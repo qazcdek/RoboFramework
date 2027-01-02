@@ -82,6 +82,8 @@ rust/
 - 가져올 수 없으면(`ImportError`) [roboframework._native_fallback](../../../src/roboframework/_native_fallback.py)의 같은 이름 구현을 내보내고 `NATIVE`가 거짓이다. 이때 처음 가져올 때 한 번 `RuntimeWarning`으로 Rust 모듈이 없어 Python 구현을 쓴다는 것과 [3.4](#34-rust-도구가-없을-때)의 설치 방법을 알린다.
 - 대체 구현은 표준 라이브러리만 쓴다. 두 구현의 공개 동작은 [5절](#5-quotecolumns), [6절](#6-거래일에-맞추기), [9.5](#95-allocate_shares)가 정하는 그대로 같다. 오류 메시지의 글은 같지 않아도 되고 예외의 종류는 같다.
 
+- 시세 열의 원래 행 번호를 날짜와 주식 수 배율의 튜플로 옮기는 계산은 [Rust의 quote_window_labels](../../../rust/src/lib.rs#quote_window_labels)와 [Python 대체 구현](../../../src/roboframework/_native_fallback.py#quote_window_labels)이 한다. 주식 수 배율이 생략된 행은 기존과 같이 1을 쓴다. 날짜 객체와 `Fraction`은 기존 Python 값을 그대로 고른다. 백테스트가 시세 열을 읽는 곳에서만 이 경로를 부른다. 확장 모듈을 쓸 수 없으면 같은 계산을 Python에서 한다.
+
 ## 5. QuoteColumns
 
 실험 시간의 약 55%는 날마다 시세 묶음을 다시 만드는 데 쓴다(공유 요약 "실험 시간 재기"). `QuoteHistory`([백테스트 설계 4.3절](Backtest.md#43-pastmarketdata))가 종목마다 `[first, stop)` 구간을 잘라 `Decimal`로 바꾸고, `DailySeries`([통계량 설계 3.1절](Features.md#31-dailyseries))가 그것을 다시 검사하며 `float`로 바꾼다. 거래일마다, 종목마다 같은 값을 다시 바꾸는 일이다.

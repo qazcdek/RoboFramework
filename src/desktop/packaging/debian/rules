@@ -1,0 +1,24 @@
+#!/usr/bin/make -f
+
+bundle = debian/roboframework-desktop/opt/roboframework
+profile = opt.roboframework.roboframework-desktop
+
+%:
+	dh $@
+
+override_dh_auto_configure override_dh_auto_build override_dh_auto_test override_dh_auto_install override_dh_auto_clean:
+
+override_dh_install:
+	install -d $(bundle)
+	cp -a electron-bundle/. $(bundle)/
+	chmod 0755 $(bundle)/roboframework-desktop $(bundle)/chrome-sandbox
+	install -D -m 0644 debian/roboframework.desktop debian/roboframework-desktop/usr/share/applications/roboframework.desktop
+	install -D -m 0644 debian/$(profile) debian/roboframework-desktop/etc/apparmor.d/$(profile)
+	dh_apparmor --profile-name=$(profile) -p roboframework-desktop
+
+override_dh_strip override_dh_dwz:
+
+override_dh_makeshlibs: ;
+
+override_dh_shlibdeps:
+	dh_shlibdeps -l$(bundle)

@@ -429,3 +429,83 @@ def test_check_adjusted_days_finds_values_that_do_not_fit() -> None:
     for days in wrong:
         with pytest.raises(DailyBarError):
             check_adjusted_days(SAMSUNG, days)
+
+
+def test_provisional_day_is_marked_read_as_usual_and_cleared_by_final(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    store = RawDailyBarStore(tmp_path)
+    put(store, D26, [bar(SAMSUNG, D26)])
+    shares = {SAMSUNG: 1000, HYNIX: 2000}
+    store.replace_day(
+        KR, D26B, [bar(SAMSUNG, D26B, "110")], [HYNIX], listed_shares=shares,
+        provisional_source="kis",
+    )
+    assert store.provisional_days(KR, FIRST, LAST) == {D26B: "kis"}
+    assert store.provisional_days(KR, D26, D26) == {}
+    assert store.stored_days(KR, FIRST, LAST) == {D26, D26B}
+    assert store.read_bars(KR, D26B, D26B) == {SAMSUNG: (bar(SAMSUNG, D26B, "110"),)}
+    assert store.read_untraded(KR, D26B, D26B) == {HYNIX: (D26B,)}
+    assert store.listed_ranges(KR)[HYNIX] == (D26B, D26B)
+
+    # 임시 날은 다시 임시로 덮을 수 있다.
+    store.replace_day(
+        KR, D26B, [bar(SAMSUNG, D26B, "120")], [HYNIX], listed_shares=shares,
+        provisional_source="kis",
+    )
+    assert store.read_bars(KR, D26B, D26B)[SAMSUNG][0].close == Decimal("120")
+
+    put(store, D26B, [bar(SAMSUNG, D26B, "111")])
+    assert store.provisional_days(KR, FIRST, LAST) == {}
+    assert store.read_bars(KR, D26B, D26B) == {SAMSUNG: (bar(SAMSUNG, D26B, "111"),)}
+
+
+def test_final_day_is_not_replaced_provisionally(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    store = RawDailyBarStore(tmp_path)
+    put(store, D26, [bar(SAMSUNG, D26)])
+    with pytest.raises(DailyBarError):
+        store.replace_day(
+            KR, D26, [bar(SAMSUNG, D26, "90")], listed_shares={SAMSUNG: 1000},
+            provisional_source="kis",
+        )
+    assert store.read_bars(KR, D26, D26) == {SAMSUNG: (bar(SAMSUNG, D26),)}
+    assert store.provisional_days(KR, FIRST, LAST) == {}
+    for source in ("KIS", "", "../x", 3):
+        with pytest.raises(ValueError):
+            store.replace_day(
+                KR, D26B, [bar(SAMSUNG, D26B)], listed_shares={SAMSUNG: 1000},
+                provisional_source=source,
+            )
+    assert store.stored_days(KR, FIRST, LAST) == {D26}
+
+
+def test_interrupted_final_write_keeps_the_day_provisional(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    store = RawDailyBarStore(tmp_path)
+    store.replace_day(
+        KR, D26, [bar(SAMSUNG, D26)], listed_shares={SAMSUNG: 1000}, provisional_source="kis"
+    )
+    fail_on_write(monkeypatch, 2026)
+    with pytest.raises(KeyboardInterrupt):
+        put(store, D26, [bar(SAMSUNG, D26, "101")])
+    assert store.provisional_days(KR, FIRST, LAST) == {D26: "kis"}
+    monkeypatch.undo()
+    put(store, D26, [bar(SAMSUNG, D26, "101")])
+    assert store.provisional_days(KR, FIRST, LAST) == {}
+
+
+def test_broken_provisional_file_is_an_error(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    store = RawDailyBarStore(tmp_path)
+    path = tmp_path / "marketdata" / "daily_raw" / "KR" / "provisional.json"
+    path.parent.mkdir(parents=True)
+    for text in ("{", '{"version": 1, "days": {"2026-01-01": "KIS"}}', '{"version": 2}'):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(StorageError):
+            store.provisional_days(KR, FIRST, LAST)
+        with pytest.raises(StorageError):
+            put(store, D26, [bar(SAMSUNG, D26)])
+    with pytest.raises(ValueError):
+        store.provisional_days(KR, LAST, FIRST)

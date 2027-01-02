@@ -6,25 +6,26 @@
 import math
 import random
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 
-from roboframework.allocation import RateCostModel, ZeroCostModel
+from roboframework.allocation import KisCostModel, RateCostModel, ZeroCostModel
 from roboframework.backtest import (
     OPEN_FILL,
     FillModel,
     PastMarketData,
     PortfolioSpec,
     PredictionTable,
+    decide_allocation_day,
     make_portfolio_strategies,
     make_report,
     report_history,
     run_allocation,
 )
 from roboframework.features import risk_premium_name
-from roboframework.market import AssetClass, Instrument, Market
+from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
     AllocationDecision,
     AllocationInputs,
@@ -111,6 +112,22 @@ class TestAccount:
         weights = result.account.records[-1].weights
         assert weights[X] == pytest.approx(Decimal("0.5"), abs=Decimal("0.001"))
         assert weights[Y] == pytest.approx(Decimal("0.5"), abs=Decimal("0.001"))
+
+    def test_kis_costs_reach_the_account_and_every_portfolio(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        # 체결일이 없는 모델이라 어느 계좌든 그날의 모델(on(day))을 쓰지 않으면 ValueError가 난다.
+        data = market_data({X: [(100, 100)] * 8, Y: [(100, 100)] * 8})
+        first = _fixed(strategy, lambda day: {X: "1"} if day < 3 else {Y: "1"})
+        second = _fixed(strategy, lambda day: {Y: "0.5"})
+        result = _run(
+            data,
+            [PortfolioSpec(name="a", make=first), PortfolioSpec(name="b", make=second)],
+            EqualWeightRule(),
+            cost_model=KisCostModel.bankis(),
+        )
+        assert result.account.total_cost > 0
+        assert all(run.total_cost > 0 for run in result.portfolios.values())
 
     def test_one_portfolio_with_everything_is_its_own_backtest(
         self, market_data: Callable, random_walk: Callable
@@ -313,6 +330,93 @@ class TestHistoryAndReplay:
         position = source.days.index(snapshot.day) - 39
         original = math.fsum(line.reward for line in drawn.lines[position : position + 5])
         assert snapshot.replay(EqualWeightRule().decide(snapshot.inputs)) == pytest.approx(original)
+
+
+class TestDecisionDay:
+    """decide_allocation_day: run_allocation과 같이 굴리고, 결정하는 날 장 마감에 다음 거래일의 목표를 낸다.
+
+    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
+    """
+
+    @staticmethod
+    def _source(market_data: Callable, random_walk: Callable, days: int = 130) -> object:
+        walk = random_walk(20, 130, seed=11)
+        index = [100 + day + (day % 7) for day in range(130)]
+        return market_data(
+            {item: series[:days] for item, series in walk.items()}, named={"KOSPI200": index[:days]}
+        )
+
+    @staticmethod
+    def _specs(source: object) -> list[PortfolioSpec]:
+        table = _table(source)
+        report = {"recipe": {"horizon_days": H}, "trial_count": 3}
+        return [
+            _spec("top", table, CostAwareTopEqualStrategy(slots=3, horizon_days=H), predictions=table.days,
+                  report=report),
+            _spec("low", table, LowVolatilityStrategy(slots=3, horizon_days=H), report=report),
+            _spec("market", table, MarketWideStrategy(horizon_days=H), report=report),
+        ]  # fmt: skip
+
+    @staticmethod
+    def _arguments(source: object, end: int) -> dict:
+        return {
+            "portfolios": TestDecisionDay._specs(source),
+            "rule": InverseVolatilityRule(),
+            "start": source.days[100],
+            "initial_cash": Decimal(10**9),
+            "cost_model": COSTS,
+            "end": source.days[end],
+        }
+
+    # 처음 결정은 99번째 날이므로 119번째 날은 결정 시점이고 118번째 날은 아니다.
+    @pytest.mark.parametrize("end", [118, 119], ids=["between", "rebalance"])
+    def test_same_as_run_allocation_without_later_quotes(
+        self, market_data: Callable, random_walk: Callable, end: int
+    ) -> None:
+        source = self._source(market_data, random_walk)
+        day = decide_allocation_day(data=PastMarketData(source, source.days[-1]), **self._arguments(source, end))
+        assert max(source.requested) <= source.days[end]
+        # 다음 거래일까지 굴린 run_allocation과 결정하는 날까지의 줄과 결정이 같다.
+        later = run_allocation(
+            data=PastMarketData(source, source.days[end + 1]), keep_history=False,
+            **(self._arguments(source, end) | {"end": source.days[end + 1]}),
+        )  # fmt: skip
+        assert day.lines == later.lines[:-1]
+        assert [(item.day, item.decision) for item in day.decisions] == [
+            (item.day, item.decision) for item in later.decisions
+        ]
+        assert day.decided is (end == 119)
+        assert later.lines[-1].decided is day.decided
+        assert day.last_decision.day == source.days[119 if day.decided else 114]
+        assert day.first_decision_day == source.days[99]
+        if day.decided:
+            assert dict(day.weights) == dict(day.last_decision.decision.weights)
+        else:
+            assert dict(day.weights) == dict(day.lines[-1].weights)
+        assert day.trades is (day.decided or any(chooses for item in day.tranches.values() for _, chooses in item))
+        # 계좌의 목표 = Σ 맡긴 비중 × 포트폴리오의 목표 + 현금이고, 합이 정확히 1이다.
+        target = day.target
+        assert sum(target.weights.values()) + target.cash[Currency.KRW] == 1
+        assert day.cash_weight + sum(day.weights.values()) == 1
+        for item, weight in target.weights.items():
+            mixed = sum(
+                (day.weights[name] * found.weights.get(item, Decimal(0)) for name, found in day.portfolio_targets.items()),
+                Decimal(0),
+            )
+            assert abs(weight - mixed) < Decimal("1e-15")
+        assert all(len(item) == 1 for item in day.tranches.values())
+        assert target.as_of.date() == source.days[end]
+        # 결정하는 날 뒤의 시세가 아예 없어도 같은 목표다.
+        short = self._source(market_data, random_walk, days=end + 1)
+        again = decide_allocation_day(data=PastMarketData(short, short.days[-1]), **self._arguments(short, end))
+        assert again.target == day.target and dict(again.weights) == dict(day.weights)
+        assert again.lines == day.lines
+
+    def test_end_must_be_a_trading_day(self, market_data: Callable, random_walk: Callable) -> None:
+        source = self._source(market_data, random_walk, days=120)
+        arguments = self._arguments(source, 119) | {"end": source.days[119] + timedelta(days=1)}
+        with pytest.raises(ValueError):
+            decide_allocation_day(data=PastMarketData(source, source.days[119]), **arguments)
 
 
 @pytest.mark.parametrize("rule", [EqualWeightRule(), InverseVolatilityRule()], ids=["equal", "inverse"])

@@ -10,14 +10,15 @@ from datetime import date
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from roboframework._native import QuoteColumns
+from roboframework._native import QuoteColumns, quote_window_labels
 from roboframework.features import MAX_STALE_DAYS, DailySeries
 from roboframework.market import Instrument
 
 if TYPE_CHECKING:
-    from .market_data import DailyQuote
+    from .market_data import DailyQuote, HistoryRow
 
 _NOT_READ, _CLOSES_READ, _FULL_BARS_READ = range(3)
+_UNIT_SHARE_FACTOR = Fraction(1)
 
 
 class QuoteHistory:
@@ -31,16 +32,27 @@ class QuoteHistory:
     """
 
     def __init__(
-        self, days: Sequence[date], read: Callable[[date], Mapping[Instrument, DailyQuote]]
+        self,
+        days: Sequence[date],
+        read: Callable[[date], Mapping[Instrument, DailyQuote]],
+        *,
+        rows: Callable[[date], Sequence[HistoryRow] | None] | None = None,
     ) -> None:
-        self._days = days
+        self._days = tuple(days)
         self._read = read
+        # 원본이 Bar 없이 주는 그날의 행(DailyMarketData.history_rows). None을 주면 read를 쓴다.
+        self._rows = rows
         self._progress = bytearray([_NOT_READ]) * len(days)
         self._table = QuoteColumns(len(days))
         # 열 번호 순서의 종목과, 종목마다 날 번호별 배율(1이 아닌 날만).
         self._instruments: list[Instrument] = []
         self._numbers: dict[Instrument, int] = {}
         self._factors: list[dict[int, Fraction]] = []
+
+    @property
+    def trading_days(self) -> Sequence[date]:
+        """보관하는 거래일 목록. 날 번호가 이 목록의 번호다."""
+        return self._days
 
     def series(
         self, first: int, stop: int, *, full_bars: bool = False
@@ -58,20 +70,27 @@ class QuoteHistory:
             first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
         )
         for item in aligned:
-            number = item[0]
+            number, rows = item[:2]
+            factors = self._factors[number] or None
             result[self._instruments[number]] = DailySeries._from_window_aligned(
                 item,
                 trading_days=self._days,
                 first=first,
                 stop=stop,
                 max_stale_days=MAX_STALE_DAYS,
-                share_factors=self._factors[number] or None,
+                share_factors=factors,
+                labels=quote_window_labels(rows, self._days, _UNIT_SHARE_FACTOR, factors),
             )
         return result
 
     def _load(self, position: int, *, full_bars: bool) -> None:
+        day = self._days[position]
+        rows = None if self._rows is None else self._rows(day)
+        if rows is not None:
+            self._load_rows(position, rows, full_bars=full_bars)
+            return
         table = self._table
-        for instrument, quote in self._read(self._days[position]).items():
+        for instrument, quote in self._read(day).items():
             if quote.bar is None and quote.share_factor == 1:
                 continue
             number = self._numbers.get(instrument)
@@ -86,6 +105,24 @@ class QuoteHistory:
                 if full_bars:
                     table.put_bars(number, position, float(bar.open), float(bar.high), float(bar.low))
             factor = quote.share_factor
+            if factor != 1:
+                table.put_factor(number, position, factor.numerator, factor.denominator)
+                self._factors[number][position] = factor
+
+    def _load_rows(self, position: int, rows: Sequence[HistoryRow], *, full_bars: bool) -> None:
+        """_load와 같되 quotes 대신 history_rows의 float 값을 그대로 넣는다."""
+        table = self._table
+        numbers = self._numbers
+        for instrument, close, volume, open_, high, low, factor in rows:
+            number = numbers.get(instrument)
+            if number is None:
+                number = table.add_column()
+                numbers[instrument] = number
+                self._instruments.append(instrument)
+                self._factors.append({})
+            table.put(number, position, close, volume)
+            if full_bars:
+                table.put_bars(number, position, open_, high, low)
             if factor != 1:
                 table.put_factor(number, position, factor.numerator, factor.denominator)
                 self._factors[number][position] = factor

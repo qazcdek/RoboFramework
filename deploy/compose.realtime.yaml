@@ -1,0 +1,89 @@
+# 실시간 호가 서비스의 Compose 구성. 거래일 장중에 실시간 호가·체결·지수를 데이터 폴더에 쌓는다.
+# 시세만 받고 주문하지 않는다(S43). 수집 서비스와 따로 돌아 일봉 수집을 막지 않는다.
+# 설계: knowledge/semantic/design/Deploy.md 15절
+# 실행: docker compose --env-file .env -f deploy/compose.realtime.yaml \
+#         -f deploy/compose.realtime.secrets.yaml up --build --detach --wait
+name: roboframework-realtime
+
+services:
+  realtime:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: collection
+    image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
+    command: ["run", "realtime"]
+    restart: unless-stopped
+    init: true
+    # 폴더와 열쇠 파일의 주인 UID:GID를 준다(수집과 같은 값).
+    user: "${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # 멈춤 신호를 받으면 메모리의 값을 쓰고 합친 뒤 끝낸다.
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        # 정하지 않으면 저장소의 잠정 파일을 쓴다(Deploy.md 13.2절).
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS:-./market-days-kr.json}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # 그날 목표 종목과 보유 종목을 읽기만 한다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder}
+        target: /targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TRADING_DIR:?set the account folder}
+        target: /trading
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder}
+        target: /telegram
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_REALTIME_SESSIONS: ${ROBOFRAMEWORK_REALTIME_SESSIONS:-live,paper}
+      # 장중 감시 알림(Deploy.md 15.7). off면 수집만 한다. 더하는 키나 폴더는 없다.
+      ROBOFRAMEWORK_INTRADAY_WATCH: ${ROBOFRAMEWORK_INTRADAY_WATCH:-on}
+      # 키는 실시간용 키 저장소에 있으면 비어도 된다. 실전 키는 시세만 받는다.
+      KIS_APP_KEY: ${KIS_APP_KEY:-}
+      KIS_APP_SECRET: ${KIS_APP_SECRET:-}
+      KIS_PAPER_APP_KEY: ${KIS_PAPER_APP_KEY:-}
+      KIS_PAPER_APP_SECRET: ${KIS_PAPER_APP_SECRET:-}
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json

@@ -10,7 +10,7 @@ import statistics
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from .windows import MAX_STALE_DAYS, RANK_DAYS
+from .windows import MAX_STALE_DAYS, RANK_DAYS, require_day_counts
 
 if TYPE_CHECKING:
     from .market_track import MarketTrack
@@ -73,11 +73,13 @@ class MarketView:
 
     def share_above_average(self, days: int) -> float | None:
         """그날 순위 종목 가운데 종가가 days일 평균 종가보다 높은 것의 비율."""
+        require_day_counts(days)
         self._require(max(days, RANK_DAYS))
         return self._cached(("above", days, self._position), self._share_above, days)
 
     def average_correlation(self, days: int) -> float | None:
         """그날 순위 종목의 days일 일수익률로 구한 종목 쌍 상관의 평균(같은 비중)."""
+        require_day_counts(days)
         self._require(max(days + MAX_STALE_DAYS + 1, RANK_DAYS))
         return self._cached(("correlation", days, self._position), self._correlation, days)
 
@@ -86,6 +88,7 @@ class MarketView:
 
         주식 수가 그대로인 동안 회전율의 로그 변화와 같다.
         """
+        require_day_counts(short_days, long_days)
         self._require(max(long_days, RANK_DAYS))
         key = ("turnover", short_days, long_days, self._position)
         return self._cached(key, self._turnover, short_days, long_days)
@@ -96,6 +99,7 @@ class MarketView:
             raise ValueError(f"a window of {self.window} days is too short; need {needed}")
 
     def _last(self, days: int) -> range:
+        require_day_counts(days)
         if days < 1:
             raise ValueError(f"days must be at least 1, got {days}")
         return range(self._position + 1 - days, self._position + 1)

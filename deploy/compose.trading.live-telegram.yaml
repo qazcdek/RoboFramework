@@ -1,0 +1,24 @@
+# 텔레그램 봇이 실전의 보낼 함과 답, 정지 파일을 따로 보게 하는 덧붙임 구성. 실전을 켜거나 주문하지 않는다.
+# 주지 않으면(처음 값) 봇은 앞과 똑같이 모의만 본다.
+# 봇 컨테이너에만 붙인다. 실전의 계좌 폴더, 한도, 허가, 키는 붙이지 않는다. 정지 파일은 봇만 쓴다(S51).
+# 실전의 단추(실전에 넣기, 되돌리기)를 확인까지 누르면 봇이 실전의 텔레그램 폴더의 live_requests/에 요청만 쓴다(14.12절).
+# 두 폴더는 미리 있어야 한다. 정지 파일의 폴더에는 HALT만 둔다.
+# 실전 매매 서비스가 도는 동안 이 파일을 빼면 /halt가 모의만 멈춘다. 빼지 않는다.
+# 설계: knowledge/semantic/design/Deploy.md 14.9절
+# 실행: 지금 매매 구성을 띄운 덧붙임 구성을 모두 그대로 주고 이 파일만 더한다.
+services:
+  telegram:
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_TELEGRAM_DIR:?set the telegram folder of the live account}
+        target: /live-telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_LIVE_HALT_DIR:?set the folder that has only the halt file of the live account}
+        target: /live-halt
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_LIVE_TELEGRAM_DIR: /live-telegram
+      ROBOFRAMEWORK_LIVE_HALT_DIR: /live-halt
