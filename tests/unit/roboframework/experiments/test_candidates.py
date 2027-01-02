@@ -502,7 +502,7 @@ def test_slots(world: World) -> None:
     one, two = slots["prediction_confirmations"], slots["portfolio_confirmations"]
     # 모두의 남은 자리가 하나면 이 분기에도 하나다.
     assert (one["used"], one["quarter_used"], one["quarter_left"], one["total_left"]) == (9, 1, 1, 1)
-    assert one["chance_any_luck_passed"] == [round(1 - 0.979**9, 4), round(1 - 0.971**9, 4)]
+    assert one["chance_any_luck_passed"] == two["chance_any_luck_passed"] == [0.0, 1.0]
     assert (two["used"], two["quarter_left"], two["chance_up_to_gate"]) == (1, 2, 5)
     assert slots["locked_tests"] == {"used": 4, "quarter_used": 3, "quarter_left": 0, "quarter_limit": 3}
 

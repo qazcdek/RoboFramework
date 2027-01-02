@@ -527,7 +527,7 @@
  "layers": {
   "prediction": {"candidates": [{"name": "attempt 34", "candidate_id": "9e9a15d4ad3ecc9125f4c95649672e2815fdf24ee965073a424c82918d88c2a0", "number": 34, "proposed_by": "agent.model", "stage": "confirmed", "gates": [{"name": "choosing", "status": "passed", "failed_conditions": []}, {"name": "confirmation", "status": "passed", "failed_conditions": []}, {"name": "stress", "status": "passed", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}], "next_gate": "locked_test", "replacement": null, "choosing": {"value": {"m": 1.31, "sharpe": 0.8}, "period": {"what": "the last trading days of the open period", "first_day": "2022-06-01", "last_day": "2024-07-08", "day_count": 504}, "trial_count": 34, "note": "the value of selected candidates, so it is inflated"}}], "chosen_count": 1, "unmeasured_count": 32, "broken_count": 0}},
  "slots": {
-  "prediction_confirmations": {"used": 1, "quarter_used": 1, "quarter_left": 2, "quarter_limit": 3, "total_left": 9, "total_limit": 10, "chance_any_luck_passed": [0.021, 0.029], "chance_up_to_gate": 2}}}
+  "prediction_confirmations": {"used": 1, "quarter_used": 1, "quarter_left": 2, "quarter_limit": 3, "total_left": 9, "total_limit": 10, "chance_any_luck_passed": [0.0, 1.0], "chance_up_to_gate": 2}}}
 ```
 
 **예 3: 장부를 읽지 못함.** 예 2에서 1층 확인 장부의 파일 하나가 깨졌다. 1층과 그 확인의 자리가 `null`이 되고, 잠근 시험을 하라던 일이 `next`에서 사라졌다. 할 일이 없어진 것이 아니라 모르게 된 것이다.

@@ -74,7 +74,8 @@ def confirmed(early: Early, tmp_path_factory: pytest.TempPathFactory) -> Path:  
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
     root = tmp_path_factory.mktemp("confirmed")
-    assert _runner(early, root).confirm(early.model, _request()).candidate_id == ID
+    verdict = _runner(early, root).confirm(early.model, _request())
+    assert verdict.candidate_id == ID and verdict.outcome == "passed"
     return root
 
 
@@ -289,7 +290,7 @@ class TestLockedTest:
         refused("has no candidate", confirmation_directory=root / "typo")
         refused("needs the predictions", early.other)
         refused("not the ones of the confirmation", settings=dataclasses.replace(_settings(), holding_count=4))
-        refused("criteria version", criteria=dataclasses.replace(PORTFOLIO_CRITERIA, version=3))
+        refused("criteria version", criteria=dataclasses.replace(PORTFOLIO_CRITERIA, version=2))
         refused("has no record", create_ledger=False)
         refused("trained after the open period", clock=lambda: datetime(2021, 8, 2, 3, tzinfo=UTC))
         ticks = iter([NOW, NOW, datetime(2023, 1, 2, 3, tzinfo=UTC)])
@@ -682,8 +683,12 @@ class TestResultToSlot:
             path.write_text(mine, encoding="utf-8")
         assert move(passed) == "testing"
 
-    def test_changed_predictions_are_marked_until_the_review(self, ready: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("version", [2, PORTFOLIO_CRITERIA.version])
+    def test_changed_predictions_are_marked_until_the_review(
+        self, ready: World, monkeypatch: pytest.MonkeyPatch, version: int,
+    ) -> None:
         folder, other = ready.root / "layer2", _experiment(31).id
+        recorded = dataclasses.replace(PORTFOLIO_CRITERIA, version=version)
         whole = json.loads((folder / f"{ID}.json").read_text(encoding="utf-8"))
         first, review = (
             portfolio_candidate(FORECAST, horizon_days=5, experiment_id=item, review=again)
@@ -696,6 +701,7 @@ class TestResultToSlot:
             }  # fmt: skip
             document = whole | {
                 "candidate_id": candidate, "portfolio": portfolio | changes, "started_at": day.isoformat(),
+                "criteria_version": version,
             }  # fmt: skip
             (folder / f"{candidate}.json").write_text(json.dumps(document), encoding="utf-8")
 
@@ -706,7 +712,10 @@ class TestResultToSlot:
         # 앞의 후보 NEW는 예측을 쓰지 않아 표시가 붙지 않는다. 그 자리를 비워 둔다.
         (ready.allocations.directory / "exploration.json").unlink()
         put(first, datetime(2022, 12, 2, 3, tzinfo=UTC), provisional="1층 미합격")
-        queue = functools.partial(queue_passed, ready.allocations, ready.number, folder, first, today=NOW.date())
+        queue = functools.partial(
+            queue_passed, ready.allocations, ready.number, folder, first, today=NOW.date(),
+            criteria=recorded,
+        )
         assert queue() and line().provisional == "1층 미합격, 관문 4·5 전"
         # 줄에 선 뒤 운용의 예측이 바뀌었다. 들어올 때 표시가 붙는다.
         monkeypatch.setattr(exploration_run, "predictions_in_use", lambda *_: other)
@@ -727,7 +736,10 @@ class TestResultToSlot:
         (folder.parent / "aside").rename(folder / f"{first}.json")
         # 잠근 시험이 더 새 기록이면 그 표시다.
         tested = locked_run.TestedCandidate(started_at=NOW, day=NOW.date(), failure=None, provisional="1층 미합격")
-        assert queue_tested(ready.allocations, ready.number, folder, first, tested) == "waiting"
+        if version != PORTFOLIO_CRITERIA.version:
+            with pytest.raises(ValueError, match="criteria version"):
+                queue_tested(ready.allocations, ready.number, folder, first, tested)
+        assert queue_tested(ready.allocations, ready.number, folder, first, tested, criteria=recorded) == "waiting"
         assert line().provisional == "1층 미합격"
         assert self._enter(ready).running.trial == "fc"
 

@@ -57,7 +57,7 @@ class TestCriteria:
 
     def test_the_defaults_are_version_4_with_the_user_answers(self) -> None:
         assert CRITERIA.to_document() == {
-            "version": 4,
+            "version": 5,
             "min_validation_days": 504,
             "choosing_m": 0.5,
             "confirmation_m": 1.645,
@@ -72,7 +72,7 @@ class TestCriteria:
             "confirmations_per_quarter": 3,
             "confirmations_total": 10,
             "quarter_days": 63,
-            "min_confirmation_days": 650,
+            "min_confirmation_days": 234,
             "min_value_stocks": 100,
             "value_day_share": 0.95,
         }

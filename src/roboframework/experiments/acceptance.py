@@ -29,7 +29,7 @@ class AcceptanceCriteria:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    version: int = 4
+    version: int = 5
     min_validation_days: int = 504
     choosing_m: float = 0.5
     confirmation_m: float = 1.645
@@ -44,8 +44,8 @@ class AcceptanceCriteria:
     confirmations_per_quarter: int = 3
     confirmations_total: int = 10
     quarter_days: int = 63
-    # 판 3(R77): 확인으로 인정할 잰 구간. 못 채우면 장부에 적기 전에 거절한다.
-    min_confirmation_days: int = 650
+    # 2019년의 246거래일 중 95%에 해당하는 공동 관측일을 올림한다(S91).
+    min_confirmation_days: int = 234
     min_value_stocks: int = 100
     value_day_share: float = 0.95
 
@@ -78,13 +78,13 @@ class AcceptanceCriteria:
         return {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
 
 
-# 1층 기준 판 4(9.3, S89)의 문턱. 문턱을 바꾸면 판을 올린다.
+# 1층 기준 판 5(9.3, S91)의 문턱. 문턱을 바꾸면 판을 올린다.
 # @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
 CRITERIA = AcceptanceCriteria()
-# 2층의 기준 판 2(Portfolio.md 12.3)의 문턱. 값은 1층과 같은 필드에 있다: confirmation_m은 m₂의 문턱,
+# 2층의 기준 판 3(Portfolio.md 12.3)의 문턱. 값은 1층과 같은 필드에 있다: confirmation_m은 m₂의 문턱,
 # stress_ic_t_floor는 2020년의 t_더함의 문턱이다. 한도와 잰 구간의 문턱도 1층과 같다.
 # @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
-PORTFOLIO_CRITERIA = AcceptanceCriteria(version=2, min_reference_wins=len(BASELINE_NAMES))
+PORTFOLIO_CRITERIA = AcceptanceCriteria(version=3, min_reference_wins=len(BASELINE_NAMES))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

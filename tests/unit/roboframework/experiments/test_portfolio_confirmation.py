@@ -39,7 +39,7 @@ from roboframework.experiments.confirmation import (
     ConfirmationLimitError,
     PortfolioConfirmationAttempt,
 )
-from roboframework.experiments.confirmation_run import ConfirmationDataError, confirmation_days
+from roboframework.experiments.confirmation_run import CONFIRMATION_PERIOD, ConfirmationDataError, confirmation_days
 from roboframework.experiments.counted_run import ConfirmationRunError
 from roboframework.experiments.exploration_run import (
     enter_candidate,
@@ -87,8 +87,10 @@ PORTFOLIOS = {
 }
 NEW = PortfolioChoice(strategy="low_volatility", parameters={"slots": 2})
 WEAK = PortfolioChoice(strategy="top_inverse_volatility", parameters={"slots": 3, "cap": "0.5"})
-# 가짜 시세는 10종목이고 주마다라 잰 구간의 문턱을 낮춘다. 성적의 문턱은 그대로다.
-_SMALL = dataclasses.replace(PORTFOLIO_CRITERIA, min_confirmation_days=20, min_value_stocks=1)
+# 주간 가짜 시세에서 한 분기는 13관측일이다. 좁은 표본에서 두 가짜 후보를 가르도록 m의 문턱도 정한다.
+_SMALL = dataclasses.replace(
+    PORTFOLIO_CRITERIA, min_confirmation_days=20, min_value_stocks=1, quarter_days=13, confirmation_m=0.5,
+)
 _SHOWN = {
     "candidate_id", "name", "kind", "outcome", "measured", "returns_saved", "gates", "failed_conditions",
     "confirmation_count", "chance_any_luck_passed",
@@ -98,6 +100,8 @@ _SHOWN = {
 def _days() -> list[date]:
     weekly = [FIRST + timedelta(weeks=offset) for offset in range(400)]
     days = [day for day in weekly if day < date(2021, 1, 1)]
+    # 그 주의 평일 한 날을 옮겨 연초 개장일과 열린 구간의 거래일 순서를 같이 맞춘다.
+    days[days.index(date(2018, 12, 31))] = CONFIRMATION_PERIOD[0]
     return days + [date(2021, 1, 1) + timedelta(days=offset) for offset in range(720)]
 
 
@@ -312,8 +316,9 @@ class TestConfirm:
         assert verdict.outcome == "passed" and verdict.failed_conditions == ()
         document = verdict.to_document()
         assert set(document) == _SHOWN
+        assert document["chance_any_luck_passed"] == [0.0, 1.0]
         record = _record(tmp_path)
-        assert record.passed and record.criteria_version == 2 and record.is_counted
+        assert record.passed and record.criteria_version == 3 and record.is_counted
         assert record.portfolio["existing"].keys() == PORTFOLIOS.keys()
         assert record.portfolio["predictions"] == _experiment().id
         # 예측을 쓰지 않는 전략은 1층의 합격과 관계없다.
@@ -323,10 +328,11 @@ class TestConfirm:
             "equal_weight", "inverse_volatility", "portfolio:low_volatility", "portfolio:market_wide", "portfolio:top",
         }  # fmt: skip
         assert values["m"] == pytest.approx((values["money_t"] + values["added_t"]) / 2)
-        assert values["joined_sharpe"] > values["existing_sharpe"] != values["existing_equal_sharpe"]
+        assert values["joined_sharpe"] > max(values["existing_sharpe"], values["existing_equal_sharpe"])
         assert 0 <= values["unbought_share"] < 1
         assert values["start"] == values["coverage"]["start"] == verdict.start.isoformat()
-        assert values["end"] == "2019-12-30" and set(values["yearly_t"]) == {"2017", "2018", "2019"}
+        assert values["start"] == "2019-01-02" and values["end"] == "2019-12-30"
+        assert set(values["yearly_t"]) == {"2019"}
         assert (tmp_path / "layer2" / "returns" / f"{verdict.candidate_id}.json").is_file()
 
     def test_a_weak_candidate_fails_on_its_conditions(self, early: Early, tmp_path: Path) -> None:
@@ -400,7 +406,7 @@ class TestConfirm:
         # 주마다의 시세라 253일의 창이 2019년까지 차지 않는다.
         refused("never all have", request=_request(PortfolioChoice(strategy="low_beta", parameters={"slots": 3})))
         refused("never all have|too short", criteria=dataclasses.replace(_SMALL, min_value_stocks=11))
-        refused("too short", criteria=PORTFOLIO_CRITERIA.__class__(version=2, min_value_stocks=1))
+        refused("too short", criteria=dataclasses.replace(PORTFOLIO_CRITERIA, min_value_stocks=1))
         refused("say that a new ledger", create_ledger=False)
         with pytest.raises(ConfirmationDataError):
             _runner(early, tmp_path, backfill_status=None).confirm(early.model, _request())
@@ -480,8 +486,8 @@ def test_the_last_trading_day_of_2019_must_be_there() -> None:
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    days = [date(2016, 1, 4), date(2019, 12, 27), date(2019, 12, 30), date(2019, 12, 31)]
-    assert confirmation_days(days) == days
+    days = [date(2016, 1, 4), date(2019, 1, 2), date(2019, 12, 27), date(2019, 12, 30), date(2019, 12, 31)]
+    assert confirmation_days(days) == days[1:-1]
     with pytest.raises(ConfirmationDataError, match="has no 2019-12-30"):
         confirmation_days([day for day in days if day != date(2019, 12, 30)])
 

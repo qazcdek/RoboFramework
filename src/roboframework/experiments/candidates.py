@@ -1109,7 +1109,7 @@ class _View(_Records):
         self,
         records: Sequence[ConfirmationAttempt] | None,
         criteria: AcceptanceCriteria,
-        chance: Callable[[int], tuple[float, float]],
+        chance: Callable[[int, int], tuple[float, float]],
         gate: int,
     ) -> dict[str, Any] | None:
         if records is None:
@@ -1124,7 +1124,7 @@ class _View(_Records):
             "quarter_limit": criteria.confirmations_per_quarter,
             "total_left": total_left,
             "total_limit": criteria.confirmations_total,
-            "chance_any_luck_passed": [round(value, 4) for value in chance(len(counted))],
+            "chance_any_luck_passed": [round(value, 4) for value in chance(len(counted), criteria.version)],
             "chance_up_to_gate": gate,
         }
 

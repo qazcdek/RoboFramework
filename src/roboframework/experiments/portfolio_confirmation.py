@@ -1,4 +1,4 @@
-"""2층의 확인(관문 2·3): 포트폴리오 전략 하나를 2016~2020에서 재고 2층 확인 장부에 적는다.
+"""2층의 확인(관문 2·3): 포트폴리오 전략 하나를 2019년과 2020년에서 재고 2층 확인 장부에 적는다.
 
 @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
 """
@@ -72,6 +72,7 @@ from .confirmation_run import (
     STRESS_TRAINING_FROM,
     ConfirmationDataError,
     confirmation_days,
+    confirmation_prediction_days,
     first_measured_day,
     folder_sha256,
     measured_coverage,
@@ -96,11 +97,15 @@ from .runner import make_allocation_specs
 _CHANCE_PER_LOOK = (0.015, 0.041)
 
 
-def portfolio_chance_of_luck(count: int) -> tuple[float, float]:
+def portfolio_chance_of_luck(count: int, version: int = PORTFOLIO_CRITERIA.version) -> tuple[float, float]:
     """확인 count번이 모두 우연한 후보였을 때 하나라도 관문 5까지 지날 확률의 범위(Portfolio.md 12.5).
+
+    1년 기준의 확률은 따로 모의하기 전까지 가능한 범위 0~1만 준다.
 
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
     """
+    if version >= 3:
+        return 0.0, 1.0 if count else 0.0
     low, high = _CHANCE_PER_LOOK
     return 1 - (1 - low) ** count, 1 - (1 - high) ** count
 
@@ -234,10 +239,12 @@ class PortfolioVerdict:
     day_count: int
     returns_saved: bool
 
+    criteria_version: int = PORTFOLIO_CRITERIA.version
+
     @property
     def chance_range(self) -> tuple[float, float]:
         """지금까지의 확인이 모두 우연한 후보였을 때 하나라도 관문 5까지 지날 확률의 범위(Portfolio.md 12.5)."""
-        return portfolio_chance_of_luck(self.attempt_count)
+        return portfolio_chance_of_luck(self.attempt_count, self.criteria_version)
 
     def to_document(self) -> dict[str, object]:
         """명령이 출력하는 JSON 값."""
@@ -257,7 +264,7 @@ class PortfolioVerdict:
 
 
 class PortfolioConfirmationRunner:
-    """포트폴리오 전략 하나를 2016~2020에서 재 관문 2와 3을 판정하고 2층 확인 장부에 적는다.
+    """포트폴리오 전략 하나를 2019년과 2020년에서 재 관문 2와 3을 판정하고 2층 확인 장부에 적는다.
 
     reference는 시도 33의 (실험 ID, 연구 설정 ID)다.
 
@@ -356,6 +363,7 @@ class PortfolioConfirmationRunner:
             held = bool(outcome["held"])
             passed = bool(confirmation["passed"]) and bool(stress["passed"]) and not held
             return passed, outcome, PortfolioVerdict(
+                criteria_version=self._criteria.version,
                 candidate_id=candidate,
                 name=request.name,
                 kind=request.kind,
@@ -466,7 +474,8 @@ def prepare_portfolio(
     days = list(visible.trading_days())
     inside = confirmation_days(days)
     end = inside[-1]
-    full = predict_table(model, visible, inside)
+    needed = confirmation_prediction_days(visible, inside, horizon, settings)
+    full = predict_table(model, visible, needed)
     choices = {**existing_choices(portfolio), str(portfolio["name"]): candidate_choice(portfolio)}
     strategies = {
         name: make_portfolio_strategies(
@@ -808,14 +817,14 @@ def _first_day(
         bad = [
             day
             for day in checked
-            if day < usable[0] or any(item.countable(data, day) < minimum for item in strategies.values())
+            if any(item.countable(data, day) < minimum for item in strategies.values())
         ]
         if not bad:
             return start, sorted(chosen)
         later = max(max(bad), usable[0])
         usable = [day for day in usable if day > later]
     raise ConfirmationDataError(
-        f"the strategies never all have {minimum} stocks with their statistics from 2016 to 2019"
+        f"the strategies never all have {minimum} stocks with their statistics in the confirmation period"
     )
 
 

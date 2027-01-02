@@ -330,8 +330,10 @@ def _remarked(
             queue.append(item)
             continue
         try:
-            found = read_passed_portfolio(directory, item.line.review_id, criteria=criteria)
-            changed = _is_changed(found, _reviews(found, directory, criteria), predictions)
+            # 이미 줄에 선 후보의 확인과 다시 보기는 그 줄을 만들 때의 판으로 읽는다.
+            recorded = replace(criteria, version=min(item.line.review_version, criteria.version))
+            found = read_passed_portfolio(directory, item.line.review_id, criteria=recorded)
+            changed = _is_changed(found, _reviews(found, directory, recorded), predictions)
         except ValueError as error:
             # 들일 후보가 아니라 줄의 다른 후보 때문일 수 있어 이름을 말한다.
             raise ValueError(f"{item.name} in the queue cannot be checked: {error}") from error

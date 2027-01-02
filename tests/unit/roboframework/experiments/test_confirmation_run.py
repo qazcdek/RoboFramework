@@ -45,6 +45,7 @@ from roboframework.experiments.confirmation import (
 from roboframework.experiments.confirmation_run import (
     CONFIRMATION_FIRST_DAY,
     CONFIRMATION_LAST_DAY,
+    CONFIRMATION_PERIOD,
     ConfirmationDataError,
     ConfirmationRunError,
     ConfirmationRunner,
@@ -95,8 +96,8 @@ _SHOWN = {
 
 def _days() -> list[date]:
     weekly = [FIRST + timedelta(weeks=offset) for offset in range(400)]
-    days = [day for day in weekly if day < date(2021, 1, 1)]
-    return days + [date(2021, 1, 1) + timedelta(days=offset) for offset in range(365)]
+    days = {day for day in weekly if day < date(2021, 1, 1)} | set(CONFIRMATION_PERIOD)
+    return sorted(days) + [date(2021, 1, 1) + timedelta(days=offset) for offset in range(365)]
 
 
 def _daily_days() -> list[date]:
@@ -288,6 +289,7 @@ class TestConfirm:
 
         document = verdict.to_document()
         assert set(document) == _SHOWN
+        assert document["chance_any_luck_passed"] == [0.0, 1.0]
         assert set(document["gates"]) == {"confirmation", "stress"}
         assert all(isinstance(value, bool) for value in document["gates"].values())
         # 확인 구간을 본 알파는 열 이름으로 가린다.
@@ -306,7 +308,7 @@ class TestConfirm:
         gates = record["gates"]
         confirmation = gates["confirmation"]
         assert set(confirmation["references"]) == set(BASELINE_NAMES)
-        assert confirmation["start"] >= "2016-01-01" and confirmation["end"] <= "2019-12-31"
+        assert confirmation["start"] == "2019-01-02" and confirmation["end"] == "2019-12-30"
         # 시도 33의 실험 ID와 모델 해시를 적기 전에 남기고, 9.8의 ②·③에 쓸 값도 남긴다.
         assert record["incumbent"] == {
             "experiment_id": _experiment_id(models["incumbent"]),
@@ -316,12 +318,10 @@ class TestConfirm:
         assert set(gates["incumbent"]["reference_difference_t"]) == set(BASELINE_NAMES)
         # 학습이 2021년에 시작해 견딤을 잰다.
         assert gates["stress"]["sharpe"] is not None
-        # 늘 같은 순위의 종목 수는 폐지로만 준다.
+        # 시험이 시작하기 전에 폐지된 종목은 첫 결정부터 빠진다.
         constant = confirmation["reference_stock_counts"]["baseline:constant_rank"]
-        # 후보와 다섯이 모두 값을 가진 첫날부터 재므로 처음부터 종목을 든다.
-        assert [count for _, count in constant] == [10, 9]
-        assert constant[0][0] == confirmation["start"]
-        assert constant[1][0] > DELISTED_AFTER.isoformat()
+        assert constant == [[confirmation["start"], 9]]
+        assert constant[0][0] > DELISTED_AFTER.isoformat()
         # 날마다의 수익은 장부 곁의 파일에 있고, 장부의 횟수에 들지 않는다.
         saved = read_returns(runner.returns_path(verdict.candidate_id))
         assert saved is not None and len(saved["benchmark"]) == confirmation["day_count"]
@@ -362,7 +362,7 @@ class TestConfirm:
 
         assert ("references" not in verdict.failed_conditions) is passes_reference_check
         record = _only(tmp_path)
-        assert record["criteria_version"] == 4
+        assert record["criteria_version"] == 5
         assert record["gates"]["confirmation"]["reference_wins"] == wins
 
     def test_the_same_candidate_counts_once_even_after_a_failure(
@@ -670,7 +670,7 @@ class TestRefusedBeforeRecording:
             def trading_days(self) -> tuple[date, ...]:
                 return tuple(day for day in super().trading_days() if day != CONFIRMATION_LAST_DAY)
 
-        with pytest.raises(ConfirmationDataError, match="before the last trading day 2019-12-30"):
+        with pytest.raises(ConfirmationDataError, match="has no 2019-12-30"):
             _runner(Gap(early, END), tmp_path).confirm(models["candidate"])
         assert ConfirmationLedger(tmp_path).count() == 0
 
@@ -717,14 +717,13 @@ class TestRefusedBeforeRecording:
         inside = [end for start, end in ends if start <= date(2019, 12, 31)]
         # 후보와 시도 33의 정답은 2019년 마지막 거래일 안에서 끊는다.
         assert len(inside) == 2
-        last = max(day for day in early.trading_days() if day <= date(2019, 12, 31))
-        assert inside == [last, last]
+        assert inside == [CONFIRMATION_LAST_DAY, CONFIRMATION_LAST_DAY]
 
 
 @pytest.fixture(scope="module")
 def daily_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """2016-01-04(실제 채우기의 첫날)에 시작하는 가짜 시세. 그 앞의 자료는 없다. 창이 차는 2016년과 모델이 배우는
-    2021년만 날마다이고, 그 사이는 월요일과 2019년의 마지막 날만 열어 돌릴 날을 줄인다.
+    2021년만 날마다이고, 그 사이는 월요일과 2019년의 양 끝 거래일만 열어 돌릴 날을 줄인다.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
@@ -732,7 +731,7 @@ def daily_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     status = BackfillStatus(
         first_day=CONFIRMATION_FIRST_DAY, survivors_only=False, delisted_count=1, delisted_sha256="a" * 64
     )
-    days = [day for day in _daily_days() if day.year in (2016, 2021) or day.weekday() == 0 or day == date(2019, 12, 31)]
+    days = [day for day in _daily_days() if day.year in (2016, 2021) or day.weekday() == 0 or day in CONFIRMATION_PERIOD]
     _write_store(folder, days, status)
     return folder
 
@@ -810,7 +809,7 @@ def test_an_incumbent_with_another_horizon_is_prepared_before_recording(
 def test_the_command_runs_on_daily_data_from_the_first_trading_day(
     daily_dir: Path, daily_horizons: dict, incumbent: list[str], tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """실제 채우기처럼 2016-01-04에 시작하는 시세로 명령을 끝까지 돌리고, 창이 찬 첫날부터 잰다.
+    """2016년부터의 시세로 창을 채우고, 명령은 확인 성적을 2019년 한 해에만 적는다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
@@ -830,21 +829,21 @@ def test_the_command_runs_on_daily_data_from_the_first_trading_day(
     record = _only(tmp_path / "ledger")
     assert record["error"] is None and record["passed"] is not None
     confirmation = record["gates"]["confirmation"]
-    assert CONFIRMATION_FIRST_DAY.isoformat() < confirmation["start"] < "2017-01-01"
-    assert confirmation["end"] == "2019-12-31"
+    assert confirmation["start"] == "2019-01-02"
+    assert confirmation["end"] == "2019-12-30"
     for counts in confirmation["reference_stock_counts"].values():
-        assert counts[0] == [confirmation["start"], 10]
+        assert counts[0] == [confirmation["start"], 9]
 
 
 def test_the_default_thresholds_run_to_the_end(tmp_path: Path) -> None:
-    """문턱을 낮추지 않고(650일, 100종목, 95%) 103종목의 날마다의 시세로 확인을 끝까지 돌린다.
+    """기본 문턱(234일, 100종목, 95%)으로 103종목의 날마다의 시세로 확인을 끝까지 돌린다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    # 650일을 갓 넘기도록 2017년 3월부터 2019년까지만 날마다이고 나머지는 드문드문하다. 시험이 도는 시간을 줄인다.
+    # 2019년과 그 앞의 월은 날마다 넣는다. 앞선 몫을 채운 뒤 첫 거래일부터 잰다.
     days = [
         day for day in _daily_days()
-        if date(2017, 3, 20) <= day <= date(2019, 12, 31) or day.weekday() == 0 or (day.year == 2021 and day.weekday() in (2, 4))
+        if date(2018, 12, 1) <= day <= CONFIRMATION_LAST_DAY or day.weekday() == 0 or (day.year == 2021 and day.weekday() in (2, 4))
     ]  # fmt: skip
     _write_store(tmp_path / "data", days, count=103)
     experiment = Experiment(
@@ -852,7 +851,7 @@ def test_the_default_thresholds_run_to_the_end(tmp_path: Path) -> None:
         validation_days=30,
         universe=PartChoice("top_trading_value", {"days": 5, "size": 200}),
         features=(PartChoice("momentum", {"days": 9, "skip_days": 1}), PartChoice("trading_value", {"days": 5})),
-        target=PartChoice("forward_return", {"horizon_days": 5}),
+        target=PartChoice("forward_return", {"horizon_days": 20}),
         architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": False}),
     )
     train_final_model(
@@ -862,9 +861,10 @@ def test_the_default_thresholds_run_to_the_end(tmp_path: Path) -> None:
     data = StoredDailyMarketData(tmp_path / "data", end=END, start=CONFIRMATION_FIRST_DAY, early_days=True)
     verdict = _runner(_remembering(data), tmp_path / "ledger", criteria=CRITERIA).confirm(tmp_path / "model")
     coverage = _only(tmp_path / "ledger")["gates"]["confirmation"]["coverage"]
-    assert coverage["joint_value_day_count"] >= 650 and coverage["joint_value_day_share"] >= 0.95
-    assert verdict.day_count >= 650 and verdict.returns_saved
-    assert all(coverage["years"][str(year)] for year in (2017, 2018, 2019))
+    assert coverage["joint_value_day_count"] >= 234 and coverage["joint_value_day_share"] >= 0.95
+    assert verdict.day_count >= 234 and verdict.returns_saved
+    assert coverage["start"] == "2019-01-02" and coverage["end"] == "2019-12-30"
+    assert set(coverage["years"]) == {"2019"}
 
 
 def test_answer_version_makes_a_new_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1067,7 +1067,7 @@ class TestMeasuredCoverage:
     """
 
     _ITEMS = tuple(Instrument(market=KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK) for number in range(5))
-    _INSIDE = tuple(day for day in _daily_days() if day <= date(2019, 12, 31))
+    _INSIDE = tuple(day for day in _daily_days() if CONFIRMATION_PERIOD[0] <= day <= CONFIRMATION_LAST_DAY)
     _CRITERIA = dataclasses.replace(CRITERIA, min_value_stocks=3)
 
     def _table(self, empty: set[date] = frozenset()) -> PredictionTable:
@@ -1076,22 +1076,20 @@ class TestMeasuredCoverage:
             days={day: {} if day in empty else dict.fromkeys(self._ITEMS, 0.0) for day in self._INSIDE},
         )
 
-    def test_2016_may_be_empty_and_is_written_as_missing(self) -> None:
-        start = date(2017, 1, 2)
-        found = measured_coverage(self._INSIDE, start, {"candidate": self._table()}, self._CRITERIA)
-        assert found["start"] == "2017-01-02" and found["end"] == "2019-12-31"
-        assert found["day_count"] == len([day for day in self._INSIDE if day >= start]) >= 650
-        assert found["missing_years"] == [2016] and found["years"]["2016"] == 0
+    def test_only_the_confirmation_year_needs_values(self) -> None:
+        found = measured_coverage(self._INSIDE, self._INSIDE[0], {"candidate": self._table()}, self._CRITERIA)
+        assert found["start"] == "2019-01-02" and found["end"] == "2019-12-30"
+        assert found["day_count"] == len(self._INSIDE) >= 234
+        assert found["missing_years"] == [] and found["years"] == {"2019": len(self._INSIDE)}
         assert found["value_day_share"] == {"candidate": 1.0}
 
-    def test_fewer_than_650_days_are_refused(self) -> None:
-        start = self._INSIDE[-649]
-        with pytest.raises(ConfirmationDataError, match="649 trading days"):
-            measured_coverage(self._INSIDE, start, {"candidate": self._table()}, self._CRITERIA)
+    def test_fewer_than_234_days_are_refused(self) -> None:
+        with pytest.raises(ConfirmationDataError, match="233 trading days"):
+            measured_coverage(self._INSIDE, self._INSIDE[-233], {"candidate": self._table()}, self._CRITERIA)
 
     def test_each_table_needs_values_on_95_percent_of_the_days(self) -> None:
-        start = date(2016, 6, 1)
-        measured = [day for day in self._INSIDE if day >= start]
+        start = self._INSIDE[0]
+        measured = self._INSIDE
         few = set(measured[: int(len(measured) * 0.06)])
         tables = {"candidate": self._table(), "incumbent": self._table(few)}
         with pytest.raises(ConfirmationDataError, match="every table has 3 stocks together on 94"):
@@ -1101,13 +1099,13 @@ class TestMeasuredCoverage:
 
     def test_the_days_are_counted_where_every_table_has_values(self) -> None:
         # 표 일곱이 저마다 다른 4.9%를 비우면 하나씩은 95%를 넘지만 함께 있는 날은 약 66%뿐이다.
-        start = date(2016, 6, 1)
-        measured = [day for day in self._INSIDE if day >= start]
+        start = self._INSIDE[0]
+        measured = self._INSIDE
         size = int(len(measured) * 0.049)
         tables = {
             f"table{number}": self._table(set(measured[number * size : (number + 1) * size])) for number in range(7)
         }
-        with pytest.raises(ConfirmationDataError, match=r"together on 66\.\d% of the days"):
+        with pytest.raises(ConfirmationDataError, match="together on .*% of the days"):
             measured_coverage(self._INSIDE, start, tables, self._CRITERIA)
         # 날 수의 문턱도 함께 있는 날로 센다.
         many = dataclasses.replace(self._CRITERIA, value_day_share=0.5, min_confirmation_days=len(measured) - 7 * size + 1)
@@ -1118,7 +1116,6 @@ class TestMeasuredCoverage:
         assert found["joint_value_day_count"] == sum(found["years"].values()) == len(measured) - 7 * size
 
     def test_a_year_without_values_is_refused(self) -> None:
-        empty = {day for day in self._INSIDE if day.year == 2018}
         loose = dataclasses.replace(self._CRITERIA, value_day_share=0.5)
-        with pytest.raises(ConfirmationDataError, match=r"no measured day in \[2018\]"):
-            measured_coverage(self._INSIDE, date(2016, 6, 1), {"candidate": self._table(empty)}, loose)
+        with pytest.raises(ConfirmationDataError, match=r"no measured day in \[2019\]"):
+            measured_coverage(self._INSIDE, self._INSIDE[0], {"candidate": self._table(set(self._INSIDE))}, loose)

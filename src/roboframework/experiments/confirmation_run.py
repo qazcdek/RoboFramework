@@ -80,9 +80,12 @@ from .counted_run import (
 # 올리면 같은 실험도 장부에서 다른 후보로 센다.
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
 ANSWER_VERSION = 1
-# 확인 구간과 견딤 구간의 달력 끝(양 끝 포함). 날은 시세의 거래일로 정한다.
+# 새 확인에서 점수를 내는 한 해의 첫 거래일과 마지막 거래일(S91).
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
-CONFIRMATION_PERIOD = (date(2016, 1, 1), date(2019, 12, 31))
+CONFIRMATION_PERIOD = (date(2019, 1, 2), date(2019, 12, 30))
+# 옛 확인 구간은 계속 보호하고, 알파가 본 자료인지도 이 구간으로 표시한다.
+# @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+_PROTECTED_PERIOD = (date(2016, 1, 1), date(2019, 12, 31))
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
 STRESS_PERIOD = (date(2020, 1, 1), date(2020, 12, 31))
 # 2016년의 첫 거래일(1월 1일은 휴장, 2·3일은 주말). 채우기와 시세가 이날부터 있어야 확인 구간을 다 잰다.
@@ -90,10 +93,10 @@ STRESS_PERIOD = (date(2020, 1, 1), date(2020, 12, 31))
 CONFIRMATION_FIRST_DAY = date(2016, 1, 4)
 # 2019년의 마지막 거래일(12월 31일은 휴장). 시세가 이날까지 있어야 확인 구간을 다 잰다.
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
-CONFIRMATION_LAST_DAY = date(2019, 12, 30)
-# 잰 구간에 값이 있어야 하는 해(9.3의 ⑥). 2016년만 비어도 된다.
+CONFIRMATION_LAST_DAY = CONFIRMATION_PERIOD[1]
+# 잰 구간에 값이 있어야 하는 해(9.3의 ⑥).
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
-CONFIRMATION_REQUIRED_YEARS = (2017, 2018, 2019)
+CONFIRMATION_REQUIRED_YEARS = (2019,)
 # 학습이 이날보다 일찍 시작하면 2020년을 배운 것이라 견딤을 잴 수 없다(9.2).
 # @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
 STRESS_TRAINING_FROM = date(2021, 1, 4)
@@ -105,11 +108,15 @@ HOLD_LIMIT = 0.01
 _CHANCE_PER_LOOK = (0.021, 0.029)
 
 
-def chance_of_luck(count: int) -> tuple[float, float]:
+def chance_of_luck(count: int, version: int = CRITERIA.version) -> tuple[float, float]:
     """확인 count번이 모두 우연한 후보였을 때 하나라도 관문 2를 지났을 확률의 범위(9.4).
+
+    1년 기준의 확률은 따로 모의하기 전까지 가능한 범위 0~1만 준다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
+    if version >= 5:
+        return 0.0, 1.0 if count else 0.0
     low, high = _CHANCE_PER_LOOK
     return 1 - (1 - low) ** count, 1 - (1 - high) ** count
 
@@ -145,10 +152,12 @@ class ConfirmationVerdict:
     # 관문 5가 쓸 날마다의 수익 파일을 남겼는지. 거짓이면 관문 5는 "잴 수 없음"이다.
     returns_saved: bool = True
 
+    criteria_version: int = CRITERIA.version
+
     @property
     def chance_range(self) -> tuple[float, float]:
         """지금까지의 확인이 모두 우연한 후보였을 때 하나라도 관문 2를 지났을 확률의 범위(9.4)."""
-        return chance_of_luck(self.attempt_count)
+        return chance_of_luck(self.attempt_count, self.criteria_version)
 
     def to_document(self) -> dict[str, object]:
         """명령이 출력하는 JSON 값."""
@@ -239,10 +248,10 @@ def require_usable(model: ExperimentModel, settings: ResearchSettings, open_end:
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
     first_day, last_day = require_open_model(model, settings, open_end)
-    if first_day <= CONFIRMATION_PERIOD[1] and last_day >= CONFIRMATION_PERIOD[0]:
+    if _covers((first_day, last_day)):
         raise ValueError(
             f"the model learned from {first_day} to {last_day}, inside the confirmation period "
-            f"{CONFIRMATION_PERIOD[0]} to {CONFIRMATION_PERIOD[1]}"
+            f"{_PROTECTED_PERIOD[0]} to {_PROTECTED_PERIOD[1]}"
         )
 
 
@@ -268,7 +277,7 @@ def require_open_model(model: ExperimentModel, settings: ResearchSettings, open_
 
 
 class ConfirmationRunner:
-    """저장 모델 하나를 2016~2020에서 거꾸로 시험해 관문 2와 3을 재고 장부에 적는다.
+    """저장 모델 하나를 2019년과 2020년에서 거꾸로 시험해 관문 2와 3을 재고 장부에 적는다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
@@ -383,6 +392,7 @@ class ConfirmationRunner:
             held = bool(outcome["held"])
             passed = bool(outcome["confirmation"]["passed"]) and bool(outcome["stress"]["passed"]) and not held
             return passed, outcome, ConfirmationVerdict(
+                criteria_version=self._criteria.version,
                 candidate_id=candidate,
                 outcome="held" if held else "passed" if passed else "failed",
                 confirmation_passed=bool(outcome["confirmation"]["passed"]),
@@ -523,25 +533,31 @@ class ConfirmationRunner:
 
 
 def confirmation_days(days: Sequence[date]) -> list[date]:
-    """시세의 거래일에서 확인 구간의 날들. 첫 거래일이나 마지막 거래일(2019-12-30)이 없으면 ConfirmationDataError.
+    """앞선 시세와 2019년 양 끝 거래일을 확인하고, 성적을 재는 한 해의 날을 돌려준다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    inside = [day for day in days if CONFIRMATION_PERIOD[0] <= day <= CONFIRMATION_PERIOD[1]]
-    if not inside:
-        raise ConfirmationDataError("the data has no day from 2016 to 2019")
-    if inside[0] != CONFIRMATION_FIRST_DAY:
-        raise ConfirmationDataError(
-            f"the data from 2016 starts on {inside[0]}, not on the first trading day {CONFIRMATION_FIRST_DAY}"
-        )
-    if inside[-1] < CONFIRMATION_LAST_DAY:
-        raise ConfirmationDataError(
-            f"the data ends on {inside[-1]} in 2019, before the last trading day {CONFIRMATION_LAST_DAY}"
-        )
-    if CONFIRMATION_LAST_DAY not in inside:
-        # 뒤의 날(휴장인 12월 31일)만 있는 저장소도 마지막 거래일이 빠진 것이다.
-        raise ConfirmationDataError(f"the data has no {CONFIRMATION_LAST_DAY}, the last trading day of 2019")
+    if CONFIRMATION_FIRST_DAY not in days:
+        raise ConfirmationDataError(f"the data has no {CONFIRMATION_FIRST_DAY}, the first trading day of the early history")
+    start, end = CONFIRMATION_PERIOD
+    inside = [day for day in days if start <= day <= end]
+    if not inside or inside[0] != start:
+        raise ConfirmationDataError(f"the data has no {start}, the first trading day of 2019")
+    if inside[-1] != end:
+        raise ConfirmationDataError(f"the data has no {end}, the last trading day of 2019")
     return inside
+
+
+def confirmation_prediction_days(
+    data: DailyMarketData, inside: Sequence[date], horizon_days: int, settings: ResearchSettings,
+) -> list[date]:
+    """첫날의 몫을 채우는 데 필요한 앞선 날과 평가일의 예측에만 쓸 거래일.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    start, end = inside[0], inside[-1]
+    needed = period_days(data, start, end, horizon_days=horizon_days, settings=settings)
+    return [day for day in data.trading_days() if needed[0] <= day <= end]
 
 
 @dataclass(slots=True, kw_only=True)
@@ -590,14 +606,17 @@ def prepare_confirmation(
     days = visible.trading_days()
     inside = confirmation_days(days)
     end = inside[-1]
-    full = predict_table(model, visible, inside)
-    full_baselines = baseline_tables(visible, inside, horizon_days=horizon)
+    needed = confirmation_prediction_days(visible, inside, horizon, settings)
+    full = predict_table(model, visible, needed)
+    full_baselines = baseline_tables(visible, needed, horizon_days=horizon)
     groups: list[tuple[list[PredictionTable], int]] = [([full, *full_baselines.values()], horizon)]
     other = other_full = None
     if incumbent is not None:
         other = load_experiment_model(incumbent)
-        other_full = predict_table(other, visible, inside)
-        groups.append(([other_full], other.experiment.horizon_days))
+        other_horizon = other.experiment.horizon_days
+        other_days = confirmation_prediction_days(visible, inside, other_horizon, settings)
+        other_full = predict_table(other, visible, other_days)
+        groups.append(([other_full], other_horizon))
     start, day_lists = first_measured_day(days, inside, groups, settings, criteria.min_value_stocks)
     table_days = day_lists[0]
     table = PredictionTable(prediction_name=full.prediction_name, days={day: full.days[day] for day in table_days})
@@ -720,7 +739,7 @@ def first_measured_day(
     """모든 표가 값을 가진 첫날과, 묶음(표들, 예측 기간)마다 그날부터 매매할 몫의 고르는 날을 앞에 더한 잴 날.
 
     값을 가진다는 것은 그날 min_stocks종목 이상을 가진 것이다. 고르는 날은 묶음마다 자기 예측 기간으로 짜고,
-    확인 구간 안이고 그 묶음의 모든 표가 값을 가져야 한다. 자료와 창만으로 정해진다.
+    평가 전이라도 그 묶음의 모든 표가 값을 가진 날이면 쓴다. 자료와 창만으로 정해진다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
@@ -740,13 +759,13 @@ def first_measured_day(
                 choices = schedule.choice_days(days[:position])
             except ValueError:
                 break
-            if not all(choice >= inside[0] and valued(tables, choice) for choice in choices):
+            if not all(valued(tables, choice) for choice in choices):
                 break
             found.append([*choices, *inside[offset:]])
         if len(found) == len(groups):
             return day, found
     raise ConfirmationDataError(
-        f"the candidate, the five references and the incumbent never all have {min_stocks} stocks from 2016 to 2019"
+        f"the candidate, the five references and the incumbent never all have {min_stocks} stocks in the confirmation period"
     )
 
 
@@ -906,7 +925,7 @@ def _ic_passes(values: Mapping[str, object], criteria: AcceptanceCriteria) -> bo
 
 
 def _years_pass(yearly_t: Mapping[int, float], criteria: AcceptanceCriteria) -> bool:
-    """해마다의 t가 모두 문턱 위이고, 2017~2019년이 모두 있다. 없는 해를 지난 것으로 치지 않는다."""
+    """정한 해의 t가 있고 재는 해마다 문턱을 지난다."""
     return set(CONFIRMATION_REQUIRED_YEARS) <= set(yearly_t) and all(
         value > criteria.year_t_floor for value in yearly_t.values()
     )
@@ -931,4 +950,4 @@ def save_returns(path: Path, measure: GateMeasure) -> bool:
 
 def _covers(sample: tuple[date, date]) -> bool:
     start, end = sample
-    return start <= CONFIRMATION_PERIOD[1] and end >= CONFIRMATION_PERIOD[0]
+    return start <= _PROTECTED_PERIOD[1] and end >= _PROTECTED_PERIOD[0]
