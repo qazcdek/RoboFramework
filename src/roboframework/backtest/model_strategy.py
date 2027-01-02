@@ -4,7 +4,10 @@
 @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -12,11 +15,14 @@ from typing import Any, cast
 
 from roboframework.features import (
     Feature,
+    FeatureValue,
+    FloatSequence,
     PartChoice,
     PartKind,
     compute_selected_features,
     find_part,
 )
+from roboframework.features.beta_parts import BETA_DAYS, BETA_INDEX
 from roboframework.market import Currency, Instrument
 from roboframework.models import (
     UNMEASURED_CONFIDENCE,
@@ -31,6 +37,8 @@ from roboframework.models import (
     TradeCosts,
     TradingPolicy,
 )
+
+from roboframework.models.portfolio_candidates import MIN_VARIANCE_DAYS
 
 from .base_universe import BASE_FEATURES, BASE_UNIVERSE
 from .market_data import PastMarketData
@@ -101,8 +109,55 @@ class ModelStrategy(Strategy):
         return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
 
 
+# 기본 지표 넷 말고 전략이 밝힐 수 있는 통계량: KOSPI200에 대한 252일 베타(전략 G, Portfolio.md 13.3)와
+# 252일의 일수익률 흐름(전략 D, Portfolio.md 13.7).
+# 창이 253일과 273일이라 그만큼 앞의 시세가 있어야 값이 나온다.
+# @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+STRATEGY_FEATURES = (
+    PartChoice("beta", {"days": BETA_DAYS, "index": BETA_INDEX}),
+    PartChoice("return_path", {"days": MIN_VARIANCE_DAYS}),
+)
 # 결정 시점에서 다시 돌릴 때 다시 쓰는 값의 수. 몫 하나가 한 그룹에서 보는 날보다 넉넉하다.
 _CACHE_SIZE = 64
+_SHARED_FEATURE_DAYS = 320
+
+
+class _SharedPortfolioInputs:
+    def __init__(self) -> None:
+        self.features: OrderedDict[tuple, Any] = OrderedDict()
+        self.series_key: tuple | None = None
+        self.series: Any = None
+
+    def selected_features(self, key: tuple, compute: Callable[[], Any]) -> Any:
+        if key not in self.features:
+            self.features[key] = compute()
+            if len(self.features) > _SHARED_FEATURE_DAYS:
+                self.features.popitem(last=False)
+        self.features.move_to_end(key)
+        return self.features[key]
+
+    def daily_series(self, past: PastMarketData, window: int) -> Any:
+        key = past.origin, past.last_day, window
+        if key != self.series_key:
+            self.series = past.daily_series(window)
+            self.series_key = key
+        return self.series
+
+
+_SHARED_INPUTS: ContextVar[_SharedPortfolioInputs | None] = ContextVar("portfolio_inputs", default=None)
+
+
+@contextmanager
+def reuse_portfolio_inputs() -> Iterator[None]:
+    """같은 2층 확인 작업 안에서 시세와 특성 계산을 재사용한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    token = _SHARED_INPUTS.set(_SharedPortfolioInputs())
+    try:
+        yield
+    finally:
+        _SHARED_INPUTS.reset(token)
 
 
 class PortfolioModelStrategy(HoldingStrategy):
@@ -121,6 +176,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         horizon_days: int,
         rebalance_days: int,
         offset: int = 0,
+        expanded_day: date | None = None,
     ) -> None:
         if not isinstance(predictions, PredictionTable):
             raise TypeError(
@@ -139,6 +195,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         manifest = strategy.manifest
         self._features = strategy_feature_choices(manifest.features)
         self._feature_names = manifest.features
+        self._feature_key = tuple(choice.sort_key for choice in self._features)
         self._uses_forecast = strategy.uses_forecast
         if self._uses_forecast:
             predicted, expected = predictions.prediction_name, manifest.prediction_name
@@ -153,6 +210,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         self._horizon_days = horizon_days
         self._rebalance_days = rebalance_days
         self._offset = offset
+        self._expanded_day = expanded_day
 
     @property
     def strategy(self) -> PortfolioStrategy:
@@ -163,7 +221,7 @@ class PortfolioModelStrategy(HoldingStrategy):
         """바로 앞(그날 포함)의 고르는 날의 예측과 지금 보유로 결정한다."""
         day = find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
         row = self._predictions.on(day)
-        features: dict[Instrument, dict[str, float]] = {item: {} for item in row}
+        features: dict[Instrument, dict[str, FeatureValue]] = {item: {} for item in row}
         if row and self._features:
             features = self._cached(
                 ("features", market.origin, day),
@@ -204,6 +262,7 @@ class PortfolioModelStrategy(HoldingStrategy):
                     account,
                     row.keys(),
                 ),
+                halted=_halted(market, account),
             )
         )
 
@@ -224,32 +283,91 @@ class PortfolioModelStrategy(HoldingStrategy):
             cache[key] = compute()
         return cache[key]
 
-    def _compute_features(
-        self, past: PastMarketData, instruments: Iterable[Instrument]
-    ) -> dict[Instrument, dict[str, float]]:
-        """고르는 날까지의 시세로 전략이 밝힌 통계량을 계산한다. 계산할 수 없는 종목은 없다."""
-        window = max(
+    @property
+    def history_days(self) -> int:
+        """통계량을 계산하려면 고르는 날까지 있어야 하는 거래일 수(종목군과 통계량의 창 가운데 큰 것)."""
+        return max(
             [find_part(PartKind.UNIVERSE, BASE_UNIVERSE.name).window(BASE_UNIVERSE.params)]
             + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in self._features]
         )
-        trading_days = past.trading_days()[-window:]
-        rows = compute_selected_features(
-            trading_days,
-            past.daily_series(window),
-            [past.last_day],
-            universe=BASE_UNIVERSE,
-            features=self._features,
-            horizon_days=self._horizon_days,
-        )[past.last_day]
+
+    def countable(self, market: PastMarketData, day: date) -> int:
+        """그날 고른다면 예측과 전략의 통계량이 모두 있는 종목의 수. 창이 덜 찼으면 0이다."""
+        row = self._predictions.days.get(day) or {}
+        past = PastMarketData(market, day)
+        if not row or len(past.trading_days()) < self.history_days:
+            return 0
+        return len(self._compute_features(past, row.keys())) if self._features else len(row)
+
+    @property
+    def needs_long_history(self) -> bool:
+        """기본 지표 넷 밖의 통계량(베타, 일수익률 흐름)을 쓰는지. 그 창이 차기 전에는 전략이 아무것도 들지 못한다."""
+        return any(choice not in BASE_FEATURES for choice in self._features)
+
+    @property
+    def index_names(self) -> tuple[str, ...]:
+        """통계량이 밝힌 지수의 이름. 기본 지표만 쓰면 비어 있다."""
+        names: list[str] = []
+        for choice in self._features:
+            part = find_part(PartKind.FEATURE, choice.name)
+            for name in getattr(part, "indexes", lambda params: ())(choice.params):
+                if name not in names:
+                    names.append(name)
+        return tuple(names)
+
+    def _compute_features(
+        self, past: PastMarketData, instruments: Iterable[Instrument]
+    ) -> dict[Instrument, dict[str, FeatureValue]]:
+        """고르는 날까지의 시세로 전략이 밝힌 통계량을 계산한다. 계산할 수 없는 종목은 없다.
+
+        숫자 하나인 값은 float로 바꾸고, 여러 날의 흐름(return_path)은 바꾸지 않고 그대로 넘긴다.
+        """
+        requested = tuple(instruments)
+        held = requested if past.last_day == self._expanded_day else None
+        shared = _SHARED_INPUTS.get()
+
+        def select() -> Any:
+            window = self.history_days
+            trading_days = past.trading_days()[-window:]
+            names = self.index_names
+            indexes = (
+                {name: past.named_index_closes(name, trading_days[0], past.last_day) for name in names}
+                if names
+                else None
+            )
+            return compute_selected_features(
+                trading_days,
+                past.daily_series(window) if shared is None else shared.daily_series(past, window),
+                [past.last_day],
+                universe=BASE_UNIVERSE,
+                features=self._features,
+                horizon_days=self._horizon_days,
+                indexes=indexes,
+                held_by_day={past.last_day: held} if held is not None else None,
+            )[past.last_day]
+
+        # 장기간 수익률 경로는 종목마다 큰 배열을 담으므로 공유 캐시에 쌓지 않는다.
+        if shared is None or any(choice.name == "return_path" for choice in self._features):
+            rows = select()
+        else:
+            key = past.origin, past.last_day, self._horizon_days, self._feature_key, held
+            rows = shared.selected_features(key, select)
         return {
-            item: {name: float(rows[item][name]) for name in self._feature_names}
-            for item in instruments
+            item: {name: _plain_value(rows[item][name]) for name in self._feature_names}
+            for item in requested
             if item in rows
         }
 
 
+def _plain_value(value: FeatureValue) -> FeatureValue:
+    """숫자 하나면 float, 여러 날의 흐름(FloatSequence)이면 바꾸지 않고 그대로."""
+    if isinstance(value, FloatSequence):
+        return value
+    return float(value)
+
+
 def strategy_feature_choices(names: Sequence[str]) -> tuple[PartChoice, ...]:
-    """전략이 밝힌 통계량의 이름마다 백테스트가 계산할 부품. 기본 지표 넷에서 찾는다.
+    """전략이 밝힌 통계량의 이름마다 백테스트가 계산할 부품. 기본 지표 넷과 STRATEGY_FEATURES에서 찾는다.
 
     찾을 수 없는 이름이면 ValueError다.
 
@@ -257,7 +375,7 @@ def strategy_feature_choices(names: Sequence[str]) -> tuple[PartChoice, ...]:
     """
     known = {
         cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params): choice
-        for choice in BASE_FEATURES
+        for choice in (*BASE_FEATURES, *STRATEGY_FEATURES)
     }
     unknown = [name for name in names if name not in known]
     if unknown:
@@ -276,6 +394,16 @@ def _closes(market: PastMarketData, candidates: Iterable[Instrument]) -> dict[In
         for item in candidates
         if (quote := quotes.get(item)) is not None and quote.bar is not None
     }
+
+
+def _halted(market: PastMarketData, account: Account) -> frozenset[Instrument]:
+    """결정하는 날 거래가 없던 보유 종목. 폐지된 보유는 실행기가 먼저 현금으로 바꿔 여기에 없다."""
+    if not account.shares:
+        return frozenset()
+    quotes = market.quotes(market.last_day)
+    return frozenset(
+        item for item in account.shares if (quote := quotes.get(item)) is None or quote.bar is None
+    )
 
 
 def _smallest_steps(

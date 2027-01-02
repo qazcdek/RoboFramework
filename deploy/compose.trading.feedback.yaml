@@ -1,0 +1,86 @@
+# 피드백 서비스(F4)의 컨테이너 feedback을 매매 구성에 더하는 덧붙임 구성(F7). 처음 값은 끔이다: 이 파일을 주지 않으면 뜨지 않는다.
+# 받은 글을 가려 LLM으로 해석하고 결과만 텔레그램 폴더의 feedback/interpreted/에 쓴다.
+# 텔레그램 폴더의 보낼 함·답 파일·봇 상태·held·closed·sent·done, 계좌·위험 관리·목표·데이터 폴더는 붙이지 않는다.
+# 키는 피드백용 키 저장 파일(Gemini 키만)뿐이고, 증권사 키와 텔레그램 토큰은 넣지 않는다.
+# 설계: knowledge/semantic/design/Deploy.md 13.12절, knowledge/semantic/design/EngineFeedback.md 6절
+# 실행: docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml \
+#         -f deploy/compose.trading.feedback.yaml up --build --detach --wait
+services:
+  feedback:
+    restart: unless-stopped
+    init: true
+    user: "${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: collection
+    image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
+    entrypoint: ["python", "-m", "roboframework.feedback"]
+    command: ["run"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "roboframework.feedback", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    # LLM을 부르는 90초를 넘기지 않고 끝낸다(부른 뒤 쓰기 전에 죽으면 다음에 interrupted로 적는다).
+    stop_grace_period: 30s
+    mem_limit: ${ROBOFRAMEWORK_FEEDBACK_MEMORY:-512m}
+    volumes:
+      # 텔레그램 폴더의 feedback/ 안에서 세 폴더만 붙인다. 두 폴더는 읽기만 한다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder}/feedback/context
+        target: /feedback/context
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR}/feedback/inbox
+        target: /feedback/inbox
+        read_only: true
+        bind:
+          create_host_path: false
+      # 이 컨테이너가 쓰는 곳은 해석 결과와 그 안의 state/(상태와 잠금)뿐이다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR}/feedback/interpreted
+        target: /feedback/interpreted
+        bind:
+          create_host_path: false
+      # LLM 설정과 비용 기록.
+      - type: bind
+        source: ${ROBOFRAMEWORK_LLM_DIR:?set the LLM folder}
+        target: /llm
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_SECRETS_KEY_FILE:-${XDG_CONFIG_HOME:-${HOME:?set HOME}/.config}/roboframework/secrets.key}
+        target: /run/roboframework/secrets.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_FEEDBACK_SECRETS_FILE:-${XDG_DATA_HOME:-${HOME:?set HOME}/.local/share}/roboframework/secrets-feedback.json}
+        target: /run/roboframework/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_FEEDBACK_DIR: /feedback
+      ROBOFRAMEWORK_LLM_DIR: /llm
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json

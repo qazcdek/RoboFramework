@@ -16,6 +16,9 @@ from roboframework.storage import (
     CallCountLog,
     FailureLog,
     FailureRecord,
+    RawDayDiff,
+    RawDiffLog,
+    RawValueDiff,
     StopLog,
     StopRecord,
     StorageError,
@@ -128,3 +131,46 @@ def test_broken_files_are_errors(tmp_path: Path) -> None:
             AdjustedProgressLog(tmp_path).read(KR)
         with pytest.raises(StorageError):
             FailureLog(tmp_path).read(KR, "daily_raw")
+
+
+def test_raw_diff_is_kept_per_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    log = RawDiffLog(tmp_path)
+    assert log.read(KR, DAY) is None
+    diff = RawDayDiff(
+        day=DAY,
+        provisional_source="kis",
+        final_source="data_go_kr",
+        compared=2,
+        only_provisional=("000003",),
+        only_final=("000004", "000005"),
+        differences=(
+            RawValueDiff(symbol="005930", field="close", provisional="100", final="101"),
+            RawValueDiff(symbol="000660", field="traded", provisional="true", final="false"),
+        ),
+    )
+    log.write(KR, diff)
+    assert log.read(KR, DAY) == diff
+    assert log.read(KR, date(2026, 12, 16)) is None
+    path = tmp_path / "marketdata" / "daily_raw_diff" / "KR" / "2026" / "2026-12-15.json"
+    assert path.exists()
+    path.write_text('{"version": 1, "day": "x"}', encoding="utf-8")
+    with pytest.raises(StorageError):
+        log.read(KR, DAY)
+
+
+def test_raw_diff_checks_its_fields() -> None:
+    """@doc: knowledge/semantic/design/Data.md#67-임시-원주가"""
+    with pytest.raises(ValueError):
+        RawValueDiff(symbol="005930", field="price", provisional="1", final="2")
+    with pytest.raises(TypeError):
+        RawValueDiff(symbol="005930", field="close", provisional=1, final="2")
+    with pytest.raises(ValueError):
+        RawDayDiff(day=DAY, provisional_source="kis", final_source="data_go_kr", compared=-1)
+    with pytest.raises(TypeError):
+        RawDayDiff(
+            day=DAY, provisional_source="kis", final_source="data_go_kr", compared=0,
+            only_final=["000001"],
+        )
+    with pytest.raises(TypeError):
+        RawDiffLog(Path(".")).write(KR, "diff")

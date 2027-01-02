@@ -15,10 +15,12 @@ import pytest
 
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import (
+    MissingAdjustedError,
     MissingMarketDataError,
     PastMarketData,
     StoredDailyMarketData,
     run_backtest,
+    stored_trading_days,
 )
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.storage import (
@@ -185,6 +187,7 @@ class TestValues:
         _store(tmp_path, {OTHER: FLAT[:2]}, days=days, rates={days[1]: "1.5"})
 
         assert StoredDailyMarketData(tmp_path, end=END).trading_days() == days[1:]
+        assert stored_trading_days(tmp_path, end=END) == tuple(days[1:])
         with pytest.raises(ValueError):
             StoredDailyMarketData(tmp_path, start=date(2020, 1, 1), end=END)
 
@@ -231,6 +234,8 @@ class TestRates:
         with pytest.raises(MissingMarketDataError) as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == missing
+        # 금리가 빠진 것은 수정주가가 빠진 것과 다른 예외다.
+        assert not isinstance(caught.value, MissingAdjustedError)
 
 
 class TestInstruments:
@@ -275,6 +280,7 @@ class TestMissingData:
         with pytest.raises(MissingMarketDataError, match="2021-04-13") as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == (DAYS[2],)
+        assert not isinstance(caught.value, MissingAdjustedError)
 
     def test_index_day_without_raw_prices(self, tmp_path: Path) -> None:
         # 2021-04-14의 원주가를 받지 못했다. 04-16은 아직 올라오지 않았을 뿐이다.
@@ -295,9 +301,10 @@ class TestMissingData:
         rows = [*FLAT[:3], (1000, None, 5000)]
         _store(tmp_path, {OTHER: rows, KAKAO: rows})
 
-        with pytest.raises(MissingMarketDataError) as caught:
+        with pytest.raises(MissingAdjustedError) as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == (END,)
+        assert isinstance(caught.value, MissingMarketDataError)
 
     def test_split_on_a_day_without_adjusted_price_is_found_later(self, tmp_path: Path) -> None:
         rows = [(5000, 1000, 100), (1000, None, 500), (1000, 1000, 500), (1000, 1000, 500)]
@@ -346,3 +353,39 @@ def test_backtest_keeps_value_through_a_stored_split(tmp_path: Path, strategy: t
         # 고가를 쓰지 않는 실험도 여기서 멈추고, 거래가 없던 날로 바꾸지 않는다.
         with pytest.raises(StorageError, match="low <= open, close <= high"):
             StoredDailyMarketData(tmp_path, end=END)
+
+
+class TestListingDays:
+    """행이 있는 다음 날과 원주가로 마지막 거래된 날(상장폐지된 보유를 가리는 데 쓴다).
+
+    @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
+    """
+
+    def test_an_ended_row_and_a_dropped_bar(self, tmp_path: Path) -> None:
+        # 둘째 날은 원주가로 거래됐지만 수정주가가 없고, 셋째 날부터 행이 없다.
+        rows = [(1000, 1000, 500), (900, None, 500), (None, None, 500), (None, None, 500)]
+        _store(tmp_path, {KAKAO: rows, OTHER: FLAT})
+        raw = RawDailyBarStore(tmp_path)
+        for day in DAYS[2:]:
+            raw.replace_day(KR, day, [_bar(OTHER, day, 1000)], listed_shares={OTHER: 5000})
+        data = StoredDailyMarketData(tmp_path, end=END)
+
+        assert data.missing_adjusted == {KAKAO: (DAYS[1],)}
+        assert data.next_listed_day(KAKAO, DAYS[0]) == DAYS[1]
+        assert data.next_listed_day(KAKAO, DAYS[1]) is None
+        assert data.next_listed_day(OTHER, DAYS[2]) == END
+        assert data.last_traded_day(KAKAO, END) == DAYS[1]
+        assert data.last_traded_day(KAKAO, DAYS[0]) == DAYS[0]
+        assert data.last_traded_day(REIT, END) is None and data.next_listed_day(REIT, DAYS[0]) is None
+
+    def test_a_reappearing_row(self, tmp_path: Path) -> None:
+        _store(tmp_path, {KAKAO: FLAT, OTHER: FLAT})
+        RawDailyBarStore(tmp_path).replace_day(
+            KR, DAYS[1], [_bar(OTHER, DAYS[1], 1000)], listed_shares={OTHER: 5000}
+        )
+        data = StoredDailyMarketData(tmp_path, end=END)
+
+        assert KAKAO not in data.quotes(DAYS[1])
+        assert data.next_listed_day(KAKAO, DAYS[0]) == DAYS[2]
+        assert PastMarketData(data, DAYS[1]).next_listed_day(KAKAO, DAYS[0]) is None
+        assert data.last_traded_day(KAKAO, DAYS[1]) == DAYS[0]

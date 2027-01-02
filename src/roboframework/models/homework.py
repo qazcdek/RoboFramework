@@ -14,13 +14,12 @@ from typing import cast
 
 from roboframework.features import (
     Feature,
-    FormulaError,
     ParameterSpec,
     PartChoice,
     PartKind,
     find_part,
 )
-from roboframework.features.formula_text import canonical_formula, parse_formula
+from roboframework.features.formula_text import canonical_formula, parse_formula, require_unblocked
 
 from .experiment import Experiment
 
@@ -36,6 +35,7 @@ _PERIODS = frozenset(
         "covariance",
         "decay_linear",
         "delay",
+        "ema",
         "mean",
         "stddev",
         "sum",
@@ -86,6 +86,8 @@ class CatalogAlpha:
     source: str
     priority: int
     note: str = ""
+    # 참이면 숙제가 고르지 않는다(예: 공매도 금지로 검사할 날이 없음, Features.md 11.5).
+    blocked: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -127,13 +129,16 @@ class ProposedVariant:
     tries: int = 1
 
 
-def _formula(text: str, source: str, priority: int, name: str, note: str = "") -> CatalogAlpha:
+def _formula(
+    text: str, source: str, priority: int, name: str, note: str = "", *, blocked: bool = False
+) -> CatalogAlpha:
     return CatalogAlpha(
         name=name,
         choice=PartChoice("formula", {"text": canonical_formula(text)}),
         source=source,
         priority=priority,
         note=note,
+        blocked=blocked,
     )
 
 
@@ -232,6 +237,87 @@ def alpha_catalog() -> tuple[CatalogAlpha, ...]:
     @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
     """
     return _CATALOG
+
+
+NEW_DATA = "new_data"
+_SHORT_BAN = "공매도 금지 구간이 열린 구간의 대부분이라 미룸(Features.md 11.3)"
+_NEW_DATA = (
+    _formula("sum(foreign_net,20)/sum(delay(volume,1),20)", NEW_DATA, 1, "F1_foreign_flow_20"),
+    _formula("sum(foreign_net,5)/sum(delay(volume,1),5)", NEW_DATA, 2, "F2_foreign_flow_5"),
+    _formula("sum(institution_net,20)/sum(delay(volume,1),20)", NEW_DATA, 3, "F3_institution_flow_20"),
+    _formula("sum(individual_net,20)/sum(delay(volume,1),20)", NEW_DATA, 4, "F4_individual_flow_20"),
+    _formula("sum(pension_net,60)/sum(delay(volume,1),60)", NEW_DATA, 5, "F5_pension_flow_60"),
+    _formula(
+        "sum(short_volume,20)/sum(delay(volume,1),20)", NEW_DATA, 6, "B1_short_share_20", _SHORT_BAN, blocked=True
+    ),
+    _formula(
+        "sum(short_volume,5)/sum(delay(volume,1),5) - sum(short_volume,60)/sum(delay(volume,1),60)",
+        NEW_DATA,
+        7,
+        "B2_short_surge",
+        _SHORT_BAN,
+        blocked=True,
+    ),
+    _formula("credit_ratio", NEW_DATA, 8, "C1_credit_ratio"),
+    _formula(
+        "(credit_balance-delay(credit_balance,20))/mean(delay(volume,3),60)", NEW_DATA, 9, "C2_credit_change_20"
+    ),
+    _formula("lending_balance/mean(delay(volume,3),60)", NEW_DATA, 10, "L1_lending_days"),
+    _formula(
+        "(lending_balance-delay(lending_balance,20))/mean(delay(volume,3),60)", NEW_DATA, 11, "L2_lending_change_20"
+    ),
+    _formula(
+        "rank(sum(foreign_net,5)/sum(delay(volume,1),5)) * rank(-(delay(close,1)/delay(close,6)-1))",
+        NEW_DATA,
+        12,
+        "X1_foreign_buying_dip",
+    ),
+    _formula(
+        "correlation(individual_net/delay(volume,1), delay(returns,1), 20)", NEW_DATA, 13, "X2_individual_chasing"
+    ),
+)
+
+
+FUNDAMENTALS = "fundamentals"
+_FUNDAMENTALS_WAIT = "분기 재무가 채워질 때까지 막음(Features.md 12.8)"
+_FUNDAMENTALS = tuple(
+    CatalogAlpha(
+        name=name,
+        choice=PartChoice("fundamental", {"name": key}),
+        source=FUNDAMENTALS,
+        priority=priority,
+        note=_FUNDAMENTALS_WAIT,
+        blocked=True,
+    )
+    for priority, (key, name) in enumerate(
+        (
+            ("p1", "P1_operating_profitability"),
+            ("p2", "P2_quarterly_roe"),
+            ("e1", "E1_earnings_surprise"),
+            ("e2", "E2_revenue_surprise"),
+            ("g1", "G1_asset_growth"),
+        ),
+        start=1,
+    )
+)
+
+
+def fundamentals_catalog() -> tuple[CatalogAlpha, ...]:
+    """분기 재무로 만든 통계량 다섯(Features.md 12.1)의 계열 fundamentals. 자료가 채워질 때까지 모두 막았다.
+
+    @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
+    @doc: knowledge/semantic/design/Features.md#128-부품과-받는-입력
+    """
+    return _FUNDAMENTALS
+
+
+def new_data_catalog() -> tuple[CatalogAlpha, ...]:
+    """시세 밖의 자료로 만든 통계량 13개(Features.md 11.4)의 계열 new_data. 공매도 둘은 막아 두었다.
+
+    @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
+    @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+    """
+    return _NEW_DATA
 
 
 def alpha_key(choice: PartChoice, horizon_days: int) -> str:
@@ -385,13 +471,33 @@ class _AlphaPicker:
         self.rng = rng
         self.proposed: list[ProposedAlpha] = []
 
+    def accept_part(self, choice: PartChoice, change: str) -> bool:
+        """식이 아닌 부품의 카탈로그 알파. 설정값 검사(막음 포함)를 지나고 열쇠가 새롭고 상한 안이면 더한다."""
+        part = cast(Feature, find_part(PartKind.FEATURE, choice.name))
+        try:
+            params = part.normalize(choice.params)
+        except ValueError:
+            return False
+        if part.window(params) + self.answer_days > self.limit_days:
+            return False
+        choice = PartChoice(choice.name, dict(params))
+        key = alpha_key(choice, self.horizon_days)
+        if key in self.used:
+            return False
+        self.used.add(key)
+        self.proposed.append(ProposedAlpha(choice=choice, origin="public_list", parents=(), change=change, level=1))
+        return True
+
     def accept(self, text: str, origin: str, parents: tuple[PartChoice, ...], change: str, level: int) -> bool:
         """열쇠가 새롭고 210일 상한 안이면 더한다."""
         try:
             canonical = canonical_formula(text)
-            window = parse_formula(canonical).window
-        except FormulaError:
+            formula = parse_formula(canonical)
+            require_unblocked(formula)
+        except ValueError:
+            # FormulaError도 ValueError다. 막은 입력을 읽는 식은 내지 않는다.
             return False
+        window = formula.window
         if window + self.answer_days > self.limit_days:
             return False
         choice = PartChoice("formula", {"text": canonical})
@@ -459,6 +565,11 @@ def _public(picker: _AlphaPicker, catalog: Sequence[CatalogAlpha], wanted: int) 
     for item in sorted(catalog, key=lambda entry: entry.priority):
         if len(picker.proposed) >= target:
             return
+        if item.blocked:
+            continue
+        if item.choice.name != "formula":
+            picker.accept_part(item.choice, f"catalog {item.name}")
+            continue
         picker.accept(_text(item.choice), "public_list", (), f"catalog {item.name}", 1)
 
 

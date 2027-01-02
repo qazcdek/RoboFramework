@@ -11,12 +11,22 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from roboframework.market import Market, require_aware, require_text
-from roboframework.storage.files import market_folder, read_json, require_day, write_json
+from roboframework.storage.files import (
+    day_path,
+    market_folder,
+    read_json,
+    require_day,
+    write_json,
+)
 
 _STOP_KIND = "collection_stop"
 _FAILURE_KIND = "collection_failure"
 _CALL_KIND = "api_calls"
 _PROGRESS_KIND = "daily_adjusted_progress"
+_RAW_DIFF_KIND = "daily_raw_diff"
+_RAW_DIFF_FIELDS = frozenset(
+    {"open", "high", "low", "close", "volume", "traded", "listed_shares"}
+)
 _VERSION = 1
 _FILE_NAME = re.compile(r"[a-z0-9_]+")
 
@@ -215,6 +225,98 @@ class AdjustedProgressLog:
         return market_folder(self._data_dir, _PROGRESS_KIND, market) / "progress.json"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RawValueDiff:
+    """한 종목의 값 하나가 임시와 확정에서 다른 것. 값은 글이고, 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Data.md#67-임시-원주가
+    """
+
+    symbol: str
+    field: str
+    provisional: str | None
+    final: str | None
+
+    def __post_init__(self) -> None:
+        require_text(self.symbol, "symbol")
+        if self.field not in _RAW_DIFF_FIELDS:
+            raise ValueError(f"field must be one of {sorted(_RAW_DIFF_FIELDS)}, got {self.field!r}")
+        for name in ("provisional", "final"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"{name} must be str or None, got {type(value).__name__}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RawDayDiff:
+    """하루의 임시 원주가를 확정 원주가로 덮을 때 본 차이.
+
+    @doc: knowledge/semantic/design/Data.md#67-임시-원주가
+    """
+
+    day: date
+    provisional_source: str
+    final_source: str
+    compared: int
+    only_provisional: tuple[str, ...] = ()
+    only_final: tuple[str, ...] = ()
+    differences: tuple[RawValueDiff, ...] = ()
+
+    def __post_init__(self) -> None:
+        require_day(self.day, "day")
+        require_text(self.provisional_source, "provisional_source")
+        require_text(self.final_source, "final_source")
+        if isinstance(self.compared, bool) or not isinstance(self.compared, int):
+            raise TypeError(f"compared must be int, got {type(self.compared).__name__}")
+        if self.compared < 0:
+            raise ValueError(f"compared must not be negative, got {self.compared}")
+        for name in ("only_provisional", "only_final"):
+            symbols = getattr(self, name)
+            if not isinstance(symbols, tuple):
+                raise TypeError(f"{name} must be a tuple")
+            for symbol in symbols:
+                require_text(symbol, name)
+        if not isinstance(self.differences, tuple) or not all(
+            isinstance(item, RawValueDiff) for item in self.differences
+        ):
+            raise TypeError("differences must be a tuple of RawValueDiff")
+
+
+class RawDiffLog:
+    """임시와 확정 원주가의 차이를 그날 JSON 파일 하나에 둔다.
+
+    @doc: knowledge/semantic/design/Data.md#67-임시-원주가
+    """
+
+    def __init__(self, data_dir: str | os.PathLike[str]) -> None:
+        self._data_dir = Path(data_dir)
+
+    def write(self, market: Market, diff: RawDayDiff) -> None:
+        """그날의 파일을 바꾼다."""
+        if not isinstance(diff, RawDayDiff):
+            raise TypeError(f"diff must be RawDayDiff, got {type(diff).__name__}")
+        content = {
+            "day": diff.day.isoformat(),
+            "provisional_source": diff.provisional_source,
+            "final_source": diff.final_source,
+            "compared": diff.compared,
+            "only_provisional": list(diff.only_provisional),
+            "only_final": list(diff.only_final),
+            "differences": [
+                {item.name: getattr(value, item.name) for item in fields(RawValueDiff)}
+                for value in diff.differences
+            ],
+        }
+        write_json(self._path(market, diff.day), _VERSION, content)
+
+    def read(self, market: Market, day: date) -> RawDayDiff | None:
+        """그날의 차이를 돌려준다. 없으면 None이다."""
+        return read_json(self._path(market, day), _VERSION, _parse_raw_diff, None)
+
+    def _path(self, market: Market, day: date) -> Path:
+        return day_path(self._data_dir, _RAW_DIFF_KIND, market, day, ".json")
+
+
 def _named_path(data_dir: Path, kind: str, market: Market, name: str) -> Path:
     # 이름이 파일 이름이 되므로 다른 폴더를 가리킬 수 없게 한다.
     if _FILE_NAME.fullmatch(require_text(name, "name")) is None:
@@ -266,3 +368,15 @@ def _parse_progress(content: dict[str, object]) -> dict[str, AdjustedProgress]:
             values[name] = date.fromisoformat(values[name])
         records[symbol] = AdjustedProgress(**values)
     return records
+
+
+def _parse_raw_diff(content: dict[str, object]) -> RawDayDiff:
+    return RawDayDiff(
+        day=date.fromisoformat(content["day"]),
+        provisional_source=content["provisional_source"],
+        final_source=content["final_source"],
+        compared=content["compared"],
+        only_provisional=tuple(content["only_provisional"]),
+        only_final=tuple(content["only_final"]),
+        differences=tuple(RawValueDiff(**dict(item)) for item in content["differences"]),
+    )

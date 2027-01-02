@@ -6,7 +6,8 @@
 import math
 import operator
 from array import array
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
 from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 
@@ -36,6 +37,23 @@ _RATIO_PART_LIMIT = 1 << 63
 _RATIO_LIMIT = 1 << 126
 # allocate_shares의 주식 수 한계. Rust 구현이 i128로 세기 때문이다.
 _SHARE_LIMIT = 1 << 127
+
+
+def quote_window_labels(
+    rows: tuple[int, ...],
+    days: Sequence[date],
+    unit_factor: Fraction,
+    factors: Mapping[int, Fraction] | None = None,
+) -> tuple[tuple[date, ...], tuple[Fraction, ...]]:
+    """원래 행 번호로 날짜와 배율을 고른다.
+
+    @doc: knowledge/semantic/design/Native.md#4-확장-모듈과-대체-구현
+    """
+    dates = tuple(days[row] for row in rows)
+    ratios = (unit_factor,) * len(rows) if factors is None else tuple(
+        factors.get(row, unit_factor) for row in rows
+    )
+    return dates, ratios
 
 
 class _Column:

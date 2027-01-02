@@ -3,9 +3,13 @@
 @doc: knowledge/semantic/design/Data.md#3-파일
 """
 
+import fcntl
 import json
+import logging
 import os
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -67,6 +71,49 @@ def write_atomically(path: Path, write: Callable[[Path], None]) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+_LOG = logging.getLogger(__name__)
+_LOCK_FILE = ".lock"
+# 다른 쪽의 쓰기는 수정주가를 모두 바꿔 써도 1분 안이다. 그보다 길면 멈춘 프로세스로 본다.
+# @doc: knowledge/semantic/design/Data.md#1-원칙
+LOCK_TIMEOUT_SECONDS = 300.0
+_LOCK_POLL_SECONDS = 0.2
+
+
+@contextmanager
+def write_lock(folder: Path, timeout: float | None = None) -> Iterator[None]:
+    """폴더의 잠금 파일에 배타 잠금을 잡는다. 다른 쪽이 잡고 있으면 timeout초까지 기다린다.
+
+    @doc: knowledge/semantic/design/Data.md#1-원칙
+    """
+    limit = LOCK_TIMEOUT_SECONDS if timeout is None else timeout
+    path = folder / _LOCK_FILE
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except PermissionError as error:
+        raise StorageError(
+            f"cannot open the lock {path}: {error}. The folder and the lock must be writable by "
+            "this user; a collector running as another user (an old image) may have made them"
+        ) from error
+    try:
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    _LOG.error("could not lock %s in %.0f seconds", path, limit)
+                    raise StorageError(
+                        f"{path} is locked by another writer for more than {limit:.0f} seconds"
+                    ) from None
+                time.sleep(_LOCK_POLL_SECONDS)
+        yield
+    finally:
+        # 닫으면 잠금도 풀린다.
+        os.close(descriptor)
 
 
 def read_json[T](

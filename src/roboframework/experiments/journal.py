@@ -7,7 +7,7 @@ import enum
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +19,8 @@ from roboframework.backtest import (
     fingerprint_returns,
     quarter_of,
 )
+from roboframework.features import PartChoice, PartKind, find_part
+from roboframework.features.tool_columns import is_tool_column
 from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
@@ -30,6 +32,7 @@ from .prediction_file import DailyValues, SavedPredictions, read_predictions, wr
 
 _FORMAT_VERSION = 1
 _PROPOSAL = "proposal.json"
+ENVIRONMENT_FILE = "environment.json"
 _RESULT = "result.json"
 _PREDICTIONS = "predictions.parquet"
 _LINES = "lines.jsonl"
@@ -58,8 +61,12 @@ class Proposal:
     reason: str
     proposed_by: str
     parent: str | None = None
+    # 2020년 앞의 날을 쓰는 시도의 표시(Backtest.md 4.4.1). 시작할 때 적어 끊긴 시도에도 남긴다.
+    early_data: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        if self.early_data is not None and not isinstance(self.early_data, Mapping):
+            raise TypeError(f"early_data must be a mapping, got {type(self.early_data).__name__}")
         if not isinstance(self.experiment, Experiment | Combination | PortfolioTrial | AllocationTrial):
             raise TypeError(
                 "experiment must be Experiment, Combination, PortfolioTrial or AllocationTrial, "
@@ -98,12 +105,19 @@ class Attempt:
     seconds: float | None = None
     result: Mapping[str, object] | None = None
     error: str | None = None
+    proposal_early_data: Mapping[str, object] | None = None
 
     @property
     def adjusted_sharpe(self) -> float | None:
         """비교 기간의 시장 영향을 뺀 성과. 성공하지 않았거나 매매할 수 없으면 None."""
         comparison = None if self.result is None else self.result["comparison"]
         return None if comparison is None else comparison["adjusted_sharpe"]
+
+    @property
+    def early_data(self) -> Mapping[str, object] | None:
+        """2020년 앞의 날을 쓴 시도의 표시(Backtest.md 4.4.1). 시작할 때나 결과에 적은 것이고, 없으면 None."""
+        found = None if self.result is None else self.result.get("early_data")
+        return found or self.proposal_early_data or None
 
     @property
     def is_calibrated(self) -> bool | None:
@@ -166,7 +180,15 @@ class ExperimentJournal:
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self._directory = Path(directory)
 
-    def begin(self, proposal: Proposal, settings: ResearchSettings, started_at: datetime) -> int:
+    @property
+    def directory(self) -> Path:
+        """기록 폴더. 시도에 들지 않는 파일(탐색 자리, 통계량 상관)을 바로 아래에 둔다."""
+        return self._directory
+
+    def begin(
+        self, proposal: Proposal, settings: ResearchSettings, started_at: datetime, *,
+        environment: Mapping[str, object] | None = None,
+    ) -> int:
         """학습하기 전에 시도를 적고 번호를 준다."""
         require_aware(started_at, "started_at")
         content = {
@@ -181,9 +203,28 @@ class ExperimentJournal:
             "settings": json.loads(settings.to_json()),
             "quarter": quarter_at(started_at),
         }
+        if proposal.early_data is not None:
+            # 표시가 없는 시도의 파일은 전과 같다.
+            content["early_data"] = dict(proposal.early_data)
+        if isinstance(proposal.experiment, Experiment) and proposal.experiment.uses_tool_columns:
+            # 열을 읽지 않는 시도의 파일은 전과 같다.
+            content["tool_columns"] = column_hashes(proposal.experiment.features)
         number = self._make_folder()
-        _write(self._folder(number) / _PROPOSAL, content)
+        folder = self._folder(number)
+        if environment is not None:
+            keys = ("experiment", "reason", "proposed_by", "parent", "early_data")
+            original = {key: content[key] for key in keys if key in content}
+            _write(folder / ENVIRONMENT_FILE, dict(environment) | {"proposal": original})
+        # 제안을 읽을 수 있는 시도에는 계산보다 앞서 적은 명세도 있다.
+        _write(folder / _PROPOSAL, content)
         return number
+
+    def tool_columns(self, number: int) -> dict[str, str]:
+        """시도의 실험이 읽은, 에이전트의 코드가 계산한 열마다(열 이름) 그 파일의 SHA-256. 없으면 빈 사전이다.
+
+        @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+        """
+        return _read(self._folder(number) / _PROPOSAL, lambda content: dict(content.get("tool_columns", {})))
 
     def finish(
         self,
@@ -293,6 +334,42 @@ class ExperimentJournal:
         """끝나지 않은 시도의 폴더. 시도가 더 적을 파일(학습의 진행 등)을 둔다. 아니면 ValueError."""
         return self._unfinished_folder(number)
 
+    def finished_folder(self, number: int) -> Path:
+        """끝난 시도의 폴더. 시도가 남긴 파일(학습한 정책 등)을 읽을 때 쓴다. 끝나지 않았으면 ValueError."""
+        folder = self._folder(number)
+        if not (folder / _RESULT).exists():
+            raise ValueError(f"attempt {number} is not finished")
+        return folder
+
+    def add_file(self, number: int, name: str, document: Mapping[str, object]) -> bool:
+        """시작했거나 성공한 시도의 폴더에 JSON 파일을 새로 더한다. 이미 있으면 고치지 않고 거짓을 돌려준다.
+
+        다 쓴 뒤 이름을 붙이므로 쓰다가 죽어도 반쯤 쓴 파일이 남지 않는다. 앞에 적은 파일(제안, 결과, 예측)은
+        이 이름으로 바꿀 수 없다.
+        """
+        path = self._folder(number) / name
+        if not (self._folder(number) / _PROPOSAL).exists():
+            raise ValueError(f"attempt {number} was not started")
+        if self._folder(number).resolve() not in path.resolve().parents:
+            raise ValueError(f"{name} is outside the folder of attempt {number}")
+        if path.exists():
+            return False
+        _write(path, document)
+        return True
+
+    def read_file(self, number: int, name: str) -> dict[str, object] | None:
+        """add_file로 더한 JSON 파일. 없으면 None, 읽을 수 없으면 StorageError."""
+        path = self._folder(number) / name
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise StorageError(f"cannot read {path}: {error!r}") from error
+        if not isinstance(content, dict):
+            raise StorageError(f"cannot read {path}: not a JSON object")
+        return content
+
     def ranking(self, settings_id: str, quarter: str) -> Ranking:
         """시장 영향을 뺀 성과가 좋은 순서. 기준은 조건이 다른 것까지 모든 시도를 센다."""
         scored = [
@@ -316,6 +393,8 @@ class ExperimentJournal:
             for attempt in self.attempts()
             if attempt.status is AttemptStatus.SUCCEEDED
             and (attempt.settings_id, attempt.quarter) == (settings_id, quarter)
+            # 2020년 앞의 날을 쓴 시도는 자료가 달라 견줄 수 없다.
+            and attempt.early_data is None
         ]
 
     def _numbers(self) -> list[int]:
@@ -350,6 +429,39 @@ class ExperimentJournal:
                 number += 1
 
 
+def column_hashes(features: Iterable[PartChoice]) -> dict[str, str]:
+    """통계량이 읽는, 에이전트의 코드가 계산한 열마다(열 이름) 그 파일의 SHA-256. 이름순이고 이름이 겹치면 앞의 것이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+    """
+    found: dict[str, str] = {}
+    for choice in features:
+        if is_tool_column(choice):
+            name = find_part(PartKind.FEATURE, choice.name).column(choice.params)  # type: ignore[attr-defined]
+            found.setdefault(name, str(choice.params["sha256"]))
+    return dict(sorted(found.items()))
+
+
+def refuse_early_data(attempt: Attempt, use: str) -> None:
+    """2020년 앞의 날을 쓴 표시가 있는 시도면 ValueError. 표시가 다른 시도로 옮겨 가 사라지지 않게 한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    if attempt.early_data is not None:
+        raise ValueError(early_data_message(attempt, use))
+
+
+def early_data_message(attempt: Attempt, use: str) -> str:
+    """표시된 시도를 쓰지 않는 까닭.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    return (
+        f"attempt {attempt.number} used days before 2020-01-02 (early_data); its data differs from the "
+        f"standard data, so it cannot be used {use}; run the experiment again without --early-start"
+    )
+
+
 def quarter_at(moment: datetime) -> str:
     """한국 날짜로 본 분기. 이 분기가 홀드아웃 경계와 비교 기간을 정한다.
 
@@ -381,6 +493,7 @@ def _parse_proposal(content: Mapping[str, object]) -> dict[str, object]:
             )
         },
         "started_at": datetime.fromisoformat(content["started_at"]),
+        "proposal_early_data": content.get("early_data"),
     }
 
 

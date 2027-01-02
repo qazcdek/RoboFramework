@@ -63,6 +63,17 @@ _POLICIES = {
     ),
 }
 
+# DART가 요청을 거절할 때 넘기는 쪽. 같은 요청에는 같은 답이 오므로 되풀이하지 않는다.
+# @doc: knowledge/semantic/design/Data.md#81-처리표
+DART_ERROR_PAGE = "error1.html"
+# 서로 다른 요청이 이만큼 잇따라 거절되면 요청의 탓이 아니라고 보고 그날은 멈춘다.
+_REFUSED_STOP_AFTER = 3
+# 종류의 할 일로는 모자라는 코드의 할 일.
+_CODE_ACTIONS = {
+    DART_ERROR_PAGE: "DART가 요청을 거절했다. 요청의 모양 때문이거나 막혔거나 장애일 수 있다. 다음 실행이 다시 "
+    "묻는다. 며칠 이어지면 로그에 적힌 요청과 DART의 공지를 확인한다.",
+}
+
 # 종류의 간격으로는 풀리지 않는 코드의 최소 간격(초).
 _CODE_WAITS = {"EGW00133": 61.0}
 
@@ -164,13 +175,13 @@ class FailureGuard:
         self._has_success = False
 
     def start(self) -> None:
-        """실행을 시작한다. 하루 한도가 아직 초기화되지 않았으면 부르지 않고 멈춘다."""
+        """실행을 시작한다. 하루 한도나 잇따른 거절로 쉬는 동안이면 부르지 않고 멈춘다."""
         self._has_success = False
         record = self.storage(lambda: self._stops.read(_MARKET, self._collector))
         self._open_stop = record if record is not None and record.is_open else None
         if (
             self._open_stop is not None
-            and self._open_stop.kind == FailureKind.DAILY_LIMIT
+            and _rests_until_resume(self._open_stop)
             and self._open_stop.resume_at is not None
             and self._clock() < self._open_stop.resume_at
         ):
@@ -195,8 +206,15 @@ class FailureGuard:
         symbol: str | None = None,
         key: str | None = None,
         skippable: bool = False,
+        known: str | None = None,
+        refusable: bool = False,
     ) -> T:
-        """공급원을 부른다. 아직 올라오지 않은 자료와, skippable인 종목만의 실패는 그대로 낸다."""
+        """공급원을 부른다. 아직 올라오지 않은 자료와, skippable인 종목만의 실패는 그대로 낸다.
+
+        known은 전에 적은 실패의 까닭이다. 같은 까닭으로 멈추면 알리지 않는다.
+        DART_ERROR_PAGE의 거절은 되풀이하지 않는다. refusable이면 그대로 내어 부르는 쪽이 그 요청만 지나가게
+        하고, 서로 다른 요청이 잇따라 거절되면 멈춘다. 전에도 거절된 요청(known)은 잇따름에 세지 않는다.
+        """
         while True:
             try:
                 result = fetch()
@@ -204,12 +222,19 @@ class FailureGuard:
                 if error.kind is FailureKind.NOT_READY:
                     _LOG.info("%s day=%s symbol=%s is not ready", self._collector, day, symbol)
                     raise
+                if error.code == DART_ERROR_PAGE:
+                    self._remember(key, error)
+                    if not refusable:
+                        raise self._stop(error, day, symbol, known) from error
+                    if failure_reason(error) != known and self._count(error) >= _REFUSED_STOP_AFTER:
+                        raise self._stop(error, day, symbol, known, rests=True) from error
+                    raise
                 count = self._count(error)
                 policy = _POLICIES[error.kind]
                 is_instrument = error.kind is FailureKind.INSTRUMENT
                 if count >= policy.stop_after or (is_instrument and not skippable):
                     self._remember(key, error)
-                    raise self._stop(error, day, symbol) from error
+                    raise self._stop(error, day, symbol, known) from error
                 _LOG.warning(
                     "%s day=%s symbol=%s failed %d of %d: %s",
                     self._collector,
@@ -243,6 +268,7 @@ class FailureGuard:
         day: date | None = None,
         symbol: str | None = None,
         key: str | None = None,
+        known: str | None = None,
     ) -> T:
         """저장소를 읽거나 쓴다. 실패하면 바로 멈춘다."""
         try:
@@ -251,7 +277,7 @@ class FailureGuard:
             _LOG.error("%s storage failed: %s", self._collector, error)
             failure = storage_failure(error)
             self._remember(key, failure)
-            raise self._stop(failure, day, symbol) from error
+            raise self._stop(failure, day, symbol, known) from error
 
     def in_turn[T](self, items: Iterable[T], key: Callable[[T], str]) -> list[T]:
         """받을 것을 차례대로 늘어놓는다. 전에 실패한 것은 오래된 것부터 뒤에 둔다."""
@@ -264,6 +290,15 @@ class FailureGuard:
             return None if record is None else record.failed_at
 
         return in_turn(items, failed_at)
+
+    def forget_except(self, keys: Iterable[str]) -> None:
+        """in_turn() 뒤에 부른다. keys에 없는 실패 기록을 지운다.
+
+        받을 것의 이름이 회차마다 다시 정해질 때, 더는 받을 것이 아닌 옛 이름의 기록이 남지 않게 한다.
+        """
+        keep = set(keys)
+        for key in [key for key in self._failed if key not in keep]:
+            self._forget(key)
 
     def in_turn_anyway[T](
         self, items: Iterable[T], key: Callable[[T], str]
@@ -319,13 +354,19 @@ class FailureGuard:
         _LOG.info("%s resumed after %s", self._collector, stop.kind)
 
     def _stop(
-        self, error: MarketDataError, day: date | None, symbol: str | None
+        self,
+        error: MarketDataError,
+        day: date | None,
+        symbol: str | None,
+        known: str | None = None,
+        *,
+        rests: bool = False,
     ) -> CollectionStopped:
         self._counts.clear()
         policy = _POLICIES[error.kind]
         now = require_aware(self._clock(), "clock()")
         resume_at = None if policy.needs_user else now
-        if error.kind is FailureKind.DAILY_LIMIT:
+        if rests or error.kind is FailureKind.DAILY_LIMIT:
             tomorrow = _local_date(now) + timedelta(days=1)
             resume_at = datetime.combine(tomorrow, clock_time(), _MARKET.timezone)
         record = StopRecord(
@@ -334,7 +375,7 @@ class FailureGuard:
             code=error.code,
             day=day,
             symbol=symbol,
-            action=policy.action,
+            action=_CODE_ACTIONS.get(error.code, policy.action),
             stopped_at=now,
             resume_at=resume_at,
         )
@@ -345,7 +386,7 @@ class FailureGuard:
             record.resume_at,
             record.action,
         )
-        is_repeated = self._is_repeated_limit(record)
+        is_repeated = failure_reason(error) == known or self._is_repeated_limit(record)
         self._open_stop = record
         try:
             self._stops.write(_MARKET, record)
@@ -361,8 +402,8 @@ class FailureGuard:
         return CollectionStopped(record)
 
     def _is_repeated_limit(self, record: StopRecord) -> bool:
-        """그날 이미 알린 하루 한도면 참."""
-        if record.kind != FailureKind.DAILY_LIMIT:
+        """그날 이미 알린 하루 한도나 거절이면 참."""
+        if not _rests_until_resume(record):
             return False
         try:
             earlier = self._stops.read_all(_MARKET)
@@ -377,6 +418,11 @@ class FailureGuard:
             )
             for item in earlier
         )
+
+
+def _rests_until_resume(record: StopRecord) -> bool:
+    """resume_at까지 부르지 않는 멈춤인지. 다른 멈춤은 다음 실행이 바로 불러 본다."""
+    return record.kind == FailureKind.DAILY_LIMIT or record.code == DART_ERROR_PAGE
 
 
 def _reason_text(kind: str, code: str | None) -> str:

@@ -47,7 +47,7 @@ def test_service_role_values_match_compose_commands() -> None:
 
     @doc: knowledge/semantic/design/Deploy.md#51-서비스-종류와-설정
     """
-    roles = ["training", "inference", "collection", "homework"]
+    roles = ["training", "inference", "collection", "homework", "targets", "trading", "telegram", "realtime"]
     assert [role.value for role in ServiceRole] == roles
     assert ServiceRole("inference") is ServiceRole.INFERENCE
 

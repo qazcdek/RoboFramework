@@ -28,6 +28,7 @@
 | --- | --- |
 | [작업 관리 규칙](procedural/TaskRule.md) | 작업 ID(M-T, I, H), 상태 표기(`[ ]`, `[~]`, `[x]`), 작업 흐름, 기록 형식 |
 | [로드맵](prospective/Roadmap.md) | 마일스톤별 할 일 목록과 상태 (한 줄씩) |
+| [다시 시작할 때 볼 것](prospective/ResumePlan.md) | **2027-01-02 이후 개발을 다시 시작할 때 가장 먼저 읽는다.** 멈춘 때의 상태와 할 차례. 다 하면 지운다. |
 | [진행 중](episodic/Ongoing.md) | 진행 중인 작업의 상세 내역 |
 | [완료](episodic/Done.md) | 끝난 작업의 상세 기록 |
 | [이슈](prospective/Issue.md) | 작업 중 발생한 문제, 계획과 별도의 사용자 요구사항 |
@@ -40,9 +41,13 @@
 | [사건 기록 M0](episodic/Events-M0.md) | M0 진행 중에 생긴 사건 |
 | [사건 기록 M1](episodic/Events-M1.md) | M1 진행 중에 생긴 사건 |
 | [사건 기록 M2](episodic/Events-M2.md) | M2 진행 중에 생긴 사건 |
+| [사건 기록 M3](episodic/Events-M3.md) | M3 진행 중에 생긴 사건 |
+| [사건 기록 M10](episodic/Events-M10.md) | M10 모델 고도화 진행 중의 사건 |
 | [팀 규칙](procedural/TeamRule.md) | 리드·작업자·평가자 팀을 켰을 때의 구성, 범위, 보고·평가 형식, 수락과 반려, 커밋 |
 | [커밋 규칙](procedural/CommitRule.md) | 작업 ID 기준 커밋 단위·시점·메시지 형식, `commit-msg` hook |
 | [PR 규칙](procedural/PullRequestRule.md) | 쌓는 작업 브랜치, 커밋 후 push, PR 제목·본문, 번호 순서 merge commit, CI |
+| [전체 검사 규칙](procedural/CheckRule.md) | 전체 검사를 돌리는 때와 관련 시험만 돌리는 때 |
+| [협업 규칙](procedural/CollaborationRule.md) | 두 사람이 함께 개발할 때의 업무 분담, 고치는 곳, 브랜치와 PR, 번호 붙이기, 나누지 않는 것, 시작하는 방법 |
 
 ### 상세 설계
 
@@ -57,9 +62,17 @@
 | [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |
 | [통계량 설계](semantic/design/Features.md) | 첫 전략(중기 모멘텀)의 종목군, 통계량, 예측 대상의 계산 | M2-T5 |
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
+| [피드백 에이전트 설계](semantic/design/EngineFeedback.md) | 텔레그램 승인 요청에 자유 글로 준 피드백으로 그날 매수를 줄여 다시 승인받는 흐름 | M5-T7 |
+| [에이전트 설계](semantic/design/EngineAgents.md) | 연구를 자동으로 하는 에이전트의 공통 틀(키, 폴더, 비용, 멈추기, 자료로 잇기)과 전략 수집 에이전트 | M5-T3 |
+| [평가와 진화 설계](semantic/design/Evolution.md) | 에이전트와 모델이 나아졌는지 재는 지표, 검증 구간을 막은 진화 순환, 실전 후보 고르기 | M6-T1 |
+| [다시 학습 설계](semantic/design/EngineRetrain.md) | 운용 정책을 한 달마다 다시 배우고 사람의 확인 뒤 갈아 끼우는 차례, 견줌, 잠금, 되돌리기 | M6-T4 |
+| [실전 투자 설계](semantic/design/EngineLive.md) | 실전 주문을 막고 있는 것과 켜는 차례, 모의와 실전 계좌의 가르기, 멈추기와 되돌리기, 만드는 단계와 사용자가 정할 것 | M7-T4 |
+| [평가·진화 순환 설계](semantic/design/EngineEvolution.md) | 에이전트의 제안을 평가해 다음 제안에 돌려주는 순환, 돌려줄 것과 감출 것, 새는 길을 막는 방법, 만들 단계 | M6-T2 |
+| [격리 실행 설계](semantic/design/Isolation.md) | 에이전트가 쓴 코드를 파일, 네트워크, 키, 시간, 메모리를 막고 돌리는 구성 도구 | M5-T2 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
 | [포트폴리오 설계](semantic/design/Portfolio.md) | 예측을 종목과 비중으로 바꾸는 전략, 비용을 보는 매매, 강화학습이 읽을 포트폴리오 명세 | M2-T8 |
+| [3계층 모의투자 모델 방법론](semantic/design/ThreeLayerMethods.md) | 실제 운용 조합의 시점·입력·학습·자금 배분, 도식과 재현 절차 | M3-T12 |
 | [실험 실행기 설계](semantic/design/Experiments.md) | 모델 실험의 실행, 시도 기록, 명령 | M2-T5 |
 | [자기개선 순환(탐색 숙제) 설계](semantic/design/ExperimentsHomework.md) | 매주 알파·모델 탐색 숙제와 4주마다 숙제를 점검해 고치는 순환 | M2-T13 |
 | [시세 저장과 수집 설계](semantic/design/Data.md) | 분봉과 일봉의 Parquet 저장소, 수집 기록, 수집기 | M2-T2, M2-T3 |

@@ -19,6 +19,7 @@ from roboframework.backtest import (
     StrategyComparison,
     StrategyRun,
     WalkForwardResult,
+    delisting_document,
     fingerprint_returns,
 )
 
@@ -123,6 +124,8 @@ def _run(run: StrategyRun) -> dict[str, object]:
         "index_return": float(records[-1].index_value / backtest.initial_index - 1),
         "metrics": asdict(backtest.metrics),
         "fills": None if run.fills is None else run.fills.to_document(),
+        # 폐지 셈의 값은 있을 때만 넣어, 없으면 그 전의 기록과 같다.
+        **delisting_document(backtest),
     }
 
 
@@ -147,6 +150,7 @@ def _period(period: PeriodResult | None) -> dict[str, object] | None:
             "low_volatility": asdict(references.low_volatility),
         },
         "fills": None if period.fills is None else period.fills.to_document(),
+        **delisting_document(backtest),
     }
 
 

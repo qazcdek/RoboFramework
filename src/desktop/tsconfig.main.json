@@ -3,12 +3,19 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
-    "types": ["node"],
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "skipLibCheck": true,
     "rootDir": "main",
     "outDir": "../../out/desktop/main"
   },
-  "include": ["main/**/*.ts"]
+  "include": [
+    "main/**/*.ts",
+    "main/**/*.cts"
+  ]
 }

@@ -16,6 +16,7 @@ from types import MappingProxyType
 from roboframework.features import DailySeries
 from roboframework.market import Bar, BarInterval, Instrument, Market, require_decimal
 
+from .external import MAX_DELAY, ExternalSource, add_external
 from .history import QuoteHistory
 
 _SETTLED_TIME = time(20, 30)
@@ -71,6 +72,10 @@ class DailyQuote:
             raise ValueError(f"share_factor must be positive, got {self.share_factor}")
 
 
+# (종목, 종가, 거래량, 시가, 고가, 저가, 배율). DailyMarketData.history_rows가 준다.
+HistoryRow = tuple[Instrument, float, float, float, float, float, Fraction]
+
+
 class DailyMarketData(abc.ABC):
     """일 단위 시세를 주는 추상 클래스.
 
@@ -97,6 +102,35 @@ class DailyMarketData(abc.ABC):
         """지수 name의 날짜별 종가(양 끝 포함). 기본은 어느 지수도 없어 MissingIndexError."""
         raise MissingIndexError(name)
 
+    def external_source(self) -> ExternalSource | None:
+        """시세 밖의 입력(투자자별 매매 등)을 읽는 원천. 기본은 없음(None)이다."""
+        return None
+
+    def history_rows(self, day: date) -> Sequence[HistoryRow] | None:
+        """통계량 입력을 Bar 없이 채울 그날의 행. 기본은 None이고, 그때는 quotes를 읽는다.
+
+        주면 quotes에서 봉이 있는 종목마다 quotes와 같은 차례로 (종목, 종가, 거래량, 시가, 고가,
+        저가, 배율)이고, 값은 봉의 값을 float로 바꾼 것과 같아야 한다. 봉이 없는 종목의 배율은 1이어야 한다.
+        """
+        return None
+
+    def next_listed_day(self, instrument: Instrument, day: date) -> date | None:
+        """day 뒤의 거래일 가운데 그 종목에 행이 있는 첫날. 없으면 None. 기본은 뒤의 날의 시세를 차례로 본다."""
+        days = self.trading_days()
+        for later in days[bisect_right(days, day) :]:
+            if instrument in self.quotes(later):
+                return later
+        return None
+
+    def last_traded_day(self, instrument: Instrument, day: date) -> date | None:
+        """day나 그 앞의 거래일 가운데 원주가로 마지막 거래된 날. 없으면 None. 기본은 봉이 있는 날을 찾는다."""
+        days = self.trading_days()
+        for earlier in reversed(days[: bisect_right(days, day)]):
+            quote = self.quotes(earlier).get(instrument)
+            if quote is not None and quote.bar is not None:
+                return earlier
+        return None
+
 
 class PastMarketData(DailyMarketData):
     """정한 날까지만 보여 주고 원본이 준 값을 검사하는 시세.
@@ -120,7 +154,7 @@ class PastMarketData(DailyMarketData):
             self._history: QuoteHistory = source._history
             self._origin: object = source._origin
         else:
-            self._history = QuoteHistory(self._days, self.quotes)
+            self._history = QuoteHistory(self._days, self.quotes, rows=source.history_rows)
             self._origin = object()
 
     @property
@@ -143,18 +177,32 @@ class PastMarketData(DailyMarketData):
         return self._days
 
     def daily_series(
-        self, count: int | None = None, *, full_bars: bool = False
+        self, count: int | None = None, *, full_bars: bool = False, external: Sequence[str] = ()
     ) -> Mapping[Instrument, DailySeries]:
         """마지막 count거래일(None이면 모든 날)의 종목별 종가, 거래량, 배율.
 
-        full_bars가 참이면 시가·고가·저가도 넣는다.
+        full_bars가 참이면 시가·고가·저가도 넣는다. external에 시세 밖의 입력 이름을 주면 늦추고
+        주식 수로 맞춘 그 열을 더한다(원본의 external_source가 읽는다).
         """
         if not isinstance(full_bars, bool):
             raise TypeError(f"full_bars must be bool, got {type(full_bars).__name__}")
+        if isinstance(external, str):
+            raise TypeError("external must be a sequence of input names, not one str")
+        names = sorted(set(external))
         first = self._first_position(count)
-        return MappingProxyType(
-            self._history.series(first, len(self._days), full_bars=full_bars)
-        )
+        series = self._history.series(first, len(self._days), full_bars=full_bars)
+        if not names:
+            return MappingProxyType(series)
+        source = self.external_source()
+        if source is None:
+            raise ValueError(f"the market data has no source of the external inputs {names}")
+        # 첫날부터 읽었으면 앞쪽에 더 읽을 날이 없다. 같은 자료를 두 벌 들지 않는다.
+        wider = self._history.series(max(first - MAX_DELAY, 0), len(self._days)) if first else series
+        return MappingProxyType(add_external(source, names, series, wider, self._history.trading_days))
+
+    def external_source(self) -> ExternalSource | None:
+        """원본의 원천."""
+        return self._source.external_source()
 
     def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
         """그날의 종목별 시세. 마지막 날보다 늦으면 LockedDataError."""
@@ -168,6 +216,21 @@ class PastMarketData(DailyMarketData):
         for instrument, quote in copied.items():
             _require_quote(instrument, quote, day)
         return MappingProxyType(copied)
+
+    def next_listed_day(self, instrument: Instrument, day: date) -> date | None:
+        """원본이 준 날이 마지막 날보다 늦으면 None. 마지막 날 뒤에 행이 다시 나오는지는 알려 주지 않는다."""
+        found = self._source.next_listed_day(instrument, day)
+        if found is None or found > self._last_day:
+            return None
+        return require_day(found, "listed day")
+
+    def last_traded_day(self, instrument: Instrument, day: date) -> date | None:
+        """원주가로 마지막 거래된 날. day가 마지막 날보다 늦으면 LockedDataError."""
+        self._require_visible(day)
+        found = self._source.last_traded_day(instrument, day)
+        if found is not None and require_day(found, "traded day") > day:
+            raise ValueError(f"the last traded day {found} is after {day}")
+        return found
 
     def risk_free_rate(self, day: date) -> Decimal:
         """그날까지 나온 가장 최근의 연이율(%). 마지막 날보다 늦으면 LockedDataError."""
