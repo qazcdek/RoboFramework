@@ -97,12 +97,17 @@ def load_members(
 
     @doc: knowledge/semantic/design/Experiments.md#52-예측-합치기
     """
+    # journal이 이 모듈을 가져오므로 여기서 가져온다.
+    from .journal import refuse_early_data
+
     if len(set(numbers)) != len(numbers):
         raise ValueError(f"attempts must not repeat, got {list(numbers)}")
     missing = set(numbers) - {attempt.number for attempt in journal.attempts()}
     if missing:
         raise ValueError(f"no attempts with the numbers {sorted(missing)}")
     attempts = tuple(journal.read(number) for number in sorted(numbers))
+    for attempt in attempts:
+        refuse_early_data(attempt, "in a combination")
     # 같은 실험이 겹치거나 하나뿐이면 예측을 읽기 전에 거부한다.
     Combination(members={attempt.number: attempt.experiment_id for attempt in attempts})
     experiments = []

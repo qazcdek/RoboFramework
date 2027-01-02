@@ -51,12 +51,17 @@ src/roboframework/models/
 ├── hyperparameters.py # 포트폴리오 전략의 하이퍼파라미터(포트폴리오 설계 2.5절)
 ├── portfolio.py       # PortfolioStrategy와 그 입출력 값, 옛 정책을 감싸는 전략
 ├── _portfolio_rules.py # 비용을 넘는 매매만 하는 하루의 순서
-└── portfolio_strategies.py # 기본 제공 포트폴리오 전략 넷
+├── portfolio_strategies.py # 기본 제공 포트폴리오 전략 넷
+├── index_forecast.py  # 지수 예측의 인터페이스, 견줄 대상, 재는 명령(16절)
+├── index_foundation.py # 공개 지수 예측 모델 잇기(16절, 선택 의존성)
+├── index_finetune.py  # Chronos-2의 구간별 LoRA 추가학습(16.5절, 선택 의존성)
+└── index_baseline.py  # 강화학습에 쓰는 지수 평균: 0으로 당긴 과거 평균(16.8절)
 ```
 
 - 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `_checks`와 `_ranks`를 뺀 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. 학습 함수 안에서만 쓰는 `fit_coefficients`와 `fit_universe_return`도 내보내지 않는다.
 - 기본 제공 모델은 [10. 기본 제공 모델](#10-기본-제공-모델)에 있다.
 - 포트폴리오 전략(`hyperparameters`, `portfolio`, `_portfolio_rules`, `portfolio_strategies`)은 [포트폴리오 설계](Portfolio.md)가 정한다. `_portfolio_rules`는 내보내지 않는다.
+- 지수 예측의 검사(`index_forecast`, `index_foundation`, `index_finetune`, `index_baseline`)는 연구용 명령이라 패키지 루트에서 내보내지 않고 모듈에서 가져온다([16](#16-지수-예측의-검사)).
 
 ## 3. 값 검사
 
@@ -414,7 +419,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 - **과거 평균 자체가 정확하지 않다.** 20거래일 수익률의 표준편차가 6%면 표본 25개의 평균은 1.2%p쯤 틀릴 수 있다. 무위험 수익률은 연 3.5%라도 20거래일에 0.27%다. 그래서 학습 기간이 오르던 때였는지 내리던 때였는지가 현금 비중을 크게 좌우한다.
 - **직선을 더한 것이 과거 평균보다 나을 것이라는 근거는 아직 없다.** 500거래일로 학습하는 가짜 자료 300번에서, 시장에 관계가 없을 때 검증 오차는 과거 평균의 1.07배(당기지 않은 최소제곱은 1.17배)였고, 약한 관계를 넣어도 1.02배(1.14배)였다. 당기면 해가 줄지만 없어지지는 않는다. `universe_return_126d`도 이웃한 날끼리 125일이 겹쳐 `m`이 세는 것보다 실제 증거가 적기 때문이다. 그래서 기본은 시장 흐름을 쓰지 않는 것이다.
-- **수익률에 배당이 빠져 있을 수 있다(I42).** 수익률은 원주가와 주식 수 배율로 계산하는데([기준 가격과 수익률](Features.md#32-기준-가격과-수익률)), 현금 배당은 입력에 없다. 그러면 배당락만큼이 손실로만 잡혀 종목군 평균이 실제로 얻는 수익보다 낮게 나온다. 무위험 수익률은 이자를 모두 담은 값이므로, 견주면 현금 쪽으로 치우친다. 배당이 한 해 2%라면 20거래일에 약 0.15%p로, 같은 기간 무위험 수익률의 절반이 넘는다.
+- **수익률에 현금 배당은 넣지 않는다(S71, 사용자의 결정).** 한국투자증권의 수정주가에도 배당이 들지 않는 것을 확인했다. 수익률은 원주가와 주식 수 배율로 계산하는데([기준 가격과 수익률](Features.md#32-기준-가격과-수익률)), 현금 배당은 입력에 없다. 그러면 배당락만큼이 손실로만 잡혀 종목군 평균이 실제로 얻는 수익보다 낮게 나온다. 무위험 수익률은 이자를 모두 담은 값이므로, 견주면 현금 쪽으로 치우친다. 배당이 한 해 2%라면 20거래일에 약 0.15%p로, 같은 기간 무위험 수익률의 절반이 넘는다.
 - 지난 6개월이 학습 기간에 없던 크기로 오르거나 내리면 직선을 그대로 늘여 예측한다.
 
 #### 10.7.2 학습과 오차
@@ -559,7 +564,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 - **기본 제공 부품**(이 저장소의 코드): 손으로 올리는 정수 `revision`. 결과가 달라지게 고치면 올린다. 종목군 선택, 수익률 계산, 학습 자료 만들기처럼 부품 밖의 공통 계산을 결과가 달라지게 고칠 때도, 영향을 받는 부품의 판을 올린다. 파일의 해시를 쓰지 않는 이유는, 주석만 고쳐도 저장한 모델을 모두 읽지 못하게 되기 때문이다.
 - **에이전트가 만든 부품**: 파일 하나에 부품 하나이고, 판은 그 파일의 SHA-256이다. 고치면 저절로 다른 실험이 된다. **주석만 고쳐도 새 실험이 된다.** 계산이 같은지를 코드만 보고 판정할 수 없어서이고, 이렇게 홀드아웃을 다시 평가하는 일은 분기마다의 상한([11.8](#118-에이전트가-바꿀-수-없는-것))만 막는다. 시도 기록에 예측 전체의 지문(SHA-256)을 남겨, 예측이 같은 두 실험은 사용자가 알아볼 수 있게 한다.
 - 부품을 더하는 절차는 둘이 같다: 코드 작성 → [자동 검사](Features.md#84-자동-검사) → 목록에 등록. 하나라도 어기면 등록되지 않는다.
-- 부품이 가져올 수 있는 모듈은 계산에 쓰는 것(`math`, `statistics` 같은 표준 라이브러리, 이 프로젝트의 부품 도구, 승인한 학습 라이브러리)으로 정해 두고 검사한다. 표준 라이브러리 전체를 허락하면 파일과 네트워크에 닿는다. 이 목록은 실수를 잡는 장치이고, 일부러 돌아가는 코드는 막지 못한다.
+- 부품이 가져올 수 있는 모듈은 계산에 쓰는 것(`math`, `statistics` 같은 표준 라이브러리, 이 프로젝트의 부품 도구, 승인한 학습 라이브러리)으로 정해 두고 검사한다. 표준 라이브러리 전체를 허락하면 파일과 네트워크에 닿는다. **모듈마다 쓸 수 있는 이름도 정해 둔다.** 허락한 모듈도 안에 `sys` 같은 다른 모듈을 품고 있기 때문이다. `math`와 `itertools`는 밑줄 없는 이름 모두, `statistics`와 `collections.abc`는 `__all__`에 적힌 것, 나머지는 [part_checks](../../../src/roboframework/models/part_checks.py)에 하나씩 적은 것이다. `dataclasses`의 `asdict`와 `replace`는 기본 제공 부품만 쓴다. 글자로 적은 이름을 읽는 함수라서다. 이 목록은 실수를 잡는 장치이고, 일부러 돌아가는 코드는 막지 못한다. 막는 것은 격리다.
 - **에이전트가 쓴 코드는 격리 실행(M5-T2)이 생긴 뒤에만 실행한다.** 제품 비전에서 정한 것이다. 그때까지 새 부품은 사람이 검토한 이 저장소의 코드로만 더하고, 에이전트는 설정 파일로만 실험한다.
 
 ### 11.5 미래 자료를 막는 방법
@@ -781,7 +786,7 @@ backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 �
 | [train_experiment](../../../src/roboframework/models/experiment_model.py#train_experiment)`(experiment, trading_days, series, *, start, end, version) -> ExperimentModel` | `start`부터 `end`까지의 자료로 학습한다. 이름으로만 주는 `device`(기본값 `None`)로 [장치](#128-장치-선택)를 고를 수 있다. `rates`는 [크기를 맞추는](#146-계산의-순서와-저장) 실험에만 필요하다. 지수 종가를 쓰는 통계량이 있으면 이름으로만 주는 `indexes`(지수 이름마다 날짜별 종가 `Decimal`)가 있어야 한다([통계량 설계 10.1](Features.md#101-시장의-요약-값)). `trading_days`와 `series`에는 `start` 앞의 `window − 1`거래일이 더 있어야 한다. 정답이 `end` 안에 드는 날만 쓴다. 쓸 날이 없으면 `ValueError`. 그 밖의 실험은 금리를 학습에 쓰지 않는다. |
 | `ExperimentModel` | [PredictionModel](#53-predictionmodel). `manifest`, `experiment`, `training_device`, `inference_device`, `calibration`을 읽을 수 있다. `predict(observation)`은 하루의 종목군 전체를 받는다. |
 | [save_experiment_model](../../../src/roboframework/models/experiment_folder.py#save_experiment_model)`(model, folder)`, [load_experiment_model](../../../src/roboframework/models/experiment_folder.py#load_experiment_model)`(folder, *, device=None) -> ExperimentModel` | [11.6](#116-저장-형식)의 폴더. 있으면 `FileExistsError`, 깨졌거나 부품의 판이 다르면 `ModelFileError` |
-| [compute_experiment_features](../../../src/roboframework/models/experiment_model.py#compute_experiment_features)`(experiment, trading_days, series, days, *, rates=None) -> dict[date, dict[Instrument, dict[str, float]]]` | 날짜별 통계량. 지금의 [compute_features](Features.md#41-compute_features)와 같은 모양이라 그대로 `Observation.features`에 넣는다. 하루의 키가 그날의 종목군이고, 고를 종목이 없으면 빈 매핑이다. 매매할 수 있는 실험이면 `rates`가 있어야 한다(없으면 `ValueError`). 이름으로만 주는 `indexes`는 `train_experiment`와 같다. 실험이 종가를 쓰는 지수의 이름은 `Experiment.indexes`(이름순)이고, 그런 실험의 `data`에는 지수 종가(`index_closes`)가 든다. |
+| [compute_experiment_features](../../../src/roboframework/models/experiment_model.py#compute_experiment_features)`(experiment, trading_days, series, days, *, rates=None, indexes=None, tool_columns=None) -> dict[date, dict[Instrument, dict[str, float]]]` | 날짜별 통계량. 격리에서 계산한 열을 쓰는 실험이면 `tool_columns`에 그 열을 넘긴다([통계량 설계 13절](Features.md#13-격리-안에서-계산한-값을-읽는-통계량)). `train_experiment`도 같다. 지금의 [compute_features](Features.md#41-compute_features)와 같은 모양이라 그대로 `Observation.features`에 넣는다. 하루의 키가 그날의 종목군이고, 고를 종목이 없으면 빈 매핑이다. 매매할 수 있는 실험이면 `rates`가 있어야 한다(없으면 `ValueError`). 이름으로만 주는 `indexes`는 `train_experiment`와 같다. 실험이 종가를 쓰는 지수의 이름은 `Experiment.indexes`(이름순)이고, 그런 실험의 `data`에는 지수 종가(`index_closes`)가 든다. |
 | [correlate_predictions](../../../src/roboframework/models/training.py#correlate_predictions)`(predictions, returns) -> RankCorrelation` | 날짜·종목마다의 예측과 실제 수익률의 [순위 상관](#104-순위-상관). 두 매핑의 날과 종목이 같아야 한다. 예측 표를 채점할 때 쓴다. |
 | `TopEqualWeightPolicy(count=20, horizon_days=20)` | `forward_risk_premium_<horizon_days>d`를 받는 정책 |
 | [compute_experiment_future_returns](../../../src/roboframework/models/experiment_model.py#compute_experiment_future_returns)`(experiment, trading_days, series, universes) -> dict[date, dict[Instrument, float]]` | **채점에 쓰는 앞으로의 수익률.** 실험의 예측 대상이 재는 방법(종가나 다음 날 시가)을 따르고, 학습의 정답도 이 함수로 구한다. `universes`는 날마다의 종목 모음이다. `uses_full_bars`가 참이면 `series`에 시가·고가·저가가 있어야 한다. 미래 자료이므로 모델의 입력으로 쓰지 않는다. |
@@ -819,6 +824,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [roboframework.models.experiment_model](../../../src/roboframework/models/experiment_model.py) | `ExperimentModel`, `train_experiment`, `compute_experiment_features` |
 | [roboframework.models.experiment_folder](../../../src/roboframework/models/experiment_folder.py) | 저장과 읽기 |
 | `roboframework.models.part_checks` | 자동 검사와 등록 `add_part` |
+| `roboframework.models.fake_market` | 씨앗으로 만드는 검사용 [가짜 시세](Features.md#84-자동-검사) `make_fake_market` |
 | `roboframework.models.calibration` | [예측의 크기 맞추기](#14-예측의-크기-맞추기) |
 | [roboframework.models.boosted_trees](../../../src/roboframework/models/boosted_trees.py) | [부스팅 트리 구조](#123-부스팅-트리) |
 | `roboframework.models.devices` | [장치 선택기](#128-장치-선택) |
@@ -1343,7 +1349,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 ### 13.12 두 단계 판정
 
-검사의 판정을 둘로 나눈다(I64, E730, S40). 처음의 판정은 기본 지표를 빼기 전의 예측력(검사 1)으로 봐서, 기본 지표의 힘을 물려받은 후보가 무더기로 넘었다(2026-W52 숙제에서 157개, E728). 그래서 두 단계 모두 **기본 지표를 뺀 예측력**(검사 4)으로 본다.
+검사의 판정을 둘로 나눈다(I64, E730, S41). 처음의 판정은 기본 지표를 빼기 전의 예측력(검사 1)으로 봐서, 기본 지표의 힘을 물려받은 후보가 무더기로 넘었다(2026-W52 숙제에서 157개, E728). 그래서 두 단계 모두 **기본 지표를 뺀 예측력**(검사 4)으로 본다.
 
 **판정의 t값** [judged_t](../../../src/roboframework/models/screening.py#CandidateResult): 기본 지표가 아닌 후보는 `adjusted_power.t`, 기본 지표 자신은 참고로 `power.t`다. `adjusted_power`가 없는 후보(부모에 들어 있는 `prediction_gap`, 풀 수 없던 후보)는 `None`이고, 어느 단계에도 들지 않는다. `p_value`는 `judged_t ÷ null_scale`을 표준정규분포로 본 양쪽 p값이다. 그래서 강한 알파의 문턱(`null_scale × z`)은 `p ≤ 0.05 ÷ M`과 같다.
 
@@ -1371,10 +1377,11 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 [자기개선 숙제](ExperimentsHomework.md#5-알파-후보-만들기)가 검사에 넣을 알파를 만든다(E692, E699). [roboframework.models.homework](../../../src/roboframework/models/homework.py)에 있다.
 
-**카탈로그** [alpha_catalog](../../../src/roboframework/models/homework.py#alpha_catalog)`() -> tuple[CatalogAlpha, ...]`. [공개 알파 목록](../../../reference/research/공개알파목록.md)의 식을 사람이 [식](Features.md#9-식으로-적는-통계량)으로 옮겨 고정한 21개다. [CatalogAlpha](../../../src/roboframework/models/homework.py#CatalogAlpha)`(name, choice, source, priority, note)`의 `choice`는 하나로 맞춘 `formula`다. 우선순위 1~10은 목록 5절의 10개, 11~21은 1.3절의 대표 15개 가운데 일봉만으로 되는 것이다. 옮기며 바꾼 곳은 `note`에 적었다.
+**카탈로그** [alpha_catalog](../../../src/roboframework/models/homework.py#alpha_catalog)`() -> tuple[CatalogAlpha, ...]`. [공개 알파 목록](../../../reference/research/공개알파목록.md)의 식을 사람이 [식](Features.md#9-식으로-적는-통계량)으로 옮겨 고정한 21개다. [CatalogAlpha](../../../src/roboframework/models/homework.py#CatalogAlpha)`(name, choice, source, priority, note, blocked=False)`의 `choice`는 하나로 맞춘 `formula`다. 우선순위 1~10은 목록 5절의 10개, 11~21은 1.3절의 대표 15개 가운데 일봉만으로 되는 것이다. 옮기며 바꾼 곳은 `note`에 적었다. `blocked`가 참인 것은 숙제가 고르지 않는다. 시세 밖의 자료로 만든 13개는 따로 [new_data_catalog](../../../src/roboframework/models/homework.py#new_data_catalog)`()`의 계열 `new_data`다([Features.md 11.5](Features.md#115-시험의-차례)). 공매도 둘은 `blocked`로 막아 두었다.
 
 - 가격의 차이를 종목끼리 견주는 곳(목록 1.2절의 함정 1)은 비율이나 수익률로 바꿨다: 20, 12, 34, 40번. 9번의 조건은 `sign`과 `max`로 적었다. 101번은 가격에 0.001을 더하는 것이 단위를 섞어 빼고, 고가=저가인 날은 빈값이다. 53번은 원래 delay-0이다.
 - 뺀 것: 43번(5절의 6번과 같은 생각을 고친 것이라 겹침), 24·52번(210일 상한 초과), 42번(VWAP).
+- **분기 재무의 계열 `fundamentals`**: [fundamentals_catalog](../../../src/roboframework/models/homework.py#fundamentals_catalog)`()`는 [Features.md 12.8](Features.md#128-부품과-받는-입력)의 다섯(P1, P2, E1, E2, G1)이고 식이 아니라 부품 `fundamental`의 설정값이다. 자료가 채워질 때까지 모두 `blocked`다. `propose_alphas`는 식이 아닌 카탈로그 알파를 막지 않았을 때 부품의 설정값 검사(막음 포함)와 210일 상한, 열쇠의 겹침만 보고 `public_list`로 낸다. 지금의 두 카탈로그는 모두 식이라 결과가 바뀌지 않는다.
 
 **열쇠** [alpha_key](../../../src/roboframework/models/homework.py#alpha_key)`(choice, horizon_days) -> str`: 검사 기록의 [후보 열쇠](Experiments.md#54-알파-검사)와 같은 글이다(테스트가 둘을 견준다). 투자 모델 패키지가 실험 실행기를 가져오지 않으므로 여기 따로 둔다.
 
@@ -1397,12 +1404,13 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 | 단계 | 만드는 법 |
 | --- | --- |
-| 1 | 바탕 알파를 `|t|`에 비례해 뽑고(모두 0이면 고르게), 바꿀 수 있는 것 가운데 하나를 고르게 뽑는다: 기간 연산자(`delay` 포함) 하나의 기간을 0.5·0.75·1.5·2배(내림, 최소 2), `mean`↔`decay_linear`, `sum`→`mean`, `ts_max`↔`ts_min`(부호를 뒤집어 `-1 ×`), 가지 하나를 `rank`로 감싸거나 `rank`를 벗기기 |
+| 1 | 바탕 알파를 `|t|`에 비례해 뽑고(모두 0이면 고르게), 바꿀 수 있는 것 가운데 하나를 고르게 뽑는다: 기간 연산자(`delay`, `ema` 포함) 하나의 기간을 0.5·0.75·1.5·2배(내림, 최소 2), `mean`↔`decay_linear`, `sum`→`mean`, `ts_max`↔`ts_min`(부호를 뒤집어 `-1 ×`), 가지 하나를 `rank`로 감싸거나 `rank`를 벗기기 |
 | 2 | 새 연산자 묶음 하나(식 전체를 `decay_linear(·, 3·5·10)`로 감싸기, `mean`을 `stddev`로) 뒤에 단계 1의 바꿈 하나 |
 | 3 | `|t|`에 비례해 뽑은 알파 둘(겹침 0.7 미만)을 `rank(a) × rank(b)`, `rank(a) − rank(b)`, `sign(b) × a` 가운데 하나로 묶는다. `sign(b) × a`는 설계의 `b > 0 ? a : −a`다. |
 
+- **`ema`도 기간 연산자다(M10-T4).** 처음에는 기간 연산자의 목록에 `ema`가 빠져 있어, `ema(x, d)`가 든 식은 그 기간을 바꾸는 변형이 없었고(감싸기와 `rank` 바꿈만), 에이전트의 `features` 바꿈(통계량 하나의 창 길이)도 `ema`의 기간을 고르지 못했다. 이제는 다른 기간 연산자와 같이 센다. 달라지는 것: 바탕 식에 `ema`가 있으면 단계 1의 바꿀 수 있는 것이 기간 하나당 넷(0.5·0.75·1.5·2배, 같은 값은 빼고) 늘어 같은 씨앗에서도 고르는 변형이 바뀐다. `ema(x, d)`는 3d일에서 자르므로(Features.md의 9절) 기간을 2배로 하면 창이 6d일이 되어 210일 상한에 걸려 버려지기 쉽다. 카탈로그 21개에는 `ema`가 없으므로 공개 목록의 후보와 `ema`가 없는 바탕 식의 변형은 그대로다. 앞 숙제의 기록은 그때의 셈 그대로 두고 고치지 않는다.
 - **만들지 않은 것.** `delta`↔수익률 바꾸기는 하나로 맞춘 식에서 `delta`가 `x − delay(x, d)`로 풀려 찾을 수 없어 뺐다. 단계 2의 `ts_argmax`, `ts_argmin`, `signedpower`, 비교와 `x ? y : z`는 [식의 문법](Features.md#92-문법과-연산자)에 없다. **단계 3의 장세 지표와의 곱**은 식이 장세 지표를 부를 길이 없어 만들지 않는다. 장세 지표는 따로인 부품(종목군 전체의 값)이고, 종목마다의 식에서 그날의 시장 값을 읽는 입력이 없다. 그 길을 만들면 [Features.md 10.3](Features.md#103-종목-지표와-곱한-네-쌍)의 네 쌍처럼 곱한 부품으로 더한다. 단계 4는 숙제가 만들지 않는다.
-- **계열마다의 단계(E698).** 지금 카탈로그는 한 계열(공개 목록)이라 계획 파일의 `screening.level` 하나로 충분하다. 사람이 새 계열을 카탈로그에 더하면, 계획 파일에 `screening.levels`(계열 → 단계)를 두고 `CatalogAlpha.source`를 계열의 이름으로 쓴다. 숙제는 계열마다 그 계열의 카탈로그와 단계로 `propose_alphas`를 따로 부르고 `count`를 나눈다. 함수의 모양은 바꾸지 않는다.
+- **계열마다의 단계(E698).** 단계는 계열마다 따로 둔다. 공개 목록은 숙제 계획 파일의 `screening.level`, 다른 계열은 `screening.families`의 그 계열 줄에 있는 `level`이다([계열 검사](ExperimentsHomework.md#55-계열-검사)). 숙제는 계열마다 검사를 따로 두고, 그 계열의 카탈로그와 단계, 알파 수(`alphas`), 출처의 비율(`sources`)로 `propose_alphas`를 따로 부른다. 공개 목록의 `count`를 계열끼리 나누지 않는다. 함수의 모양은 계열이 늘어도 같다.
 
 ### 13.11 숙제의 모델 변형
 
@@ -1732,3 +1740,403 @@ t = compare_errors(calibrated, plain, returns, horizon_days=experiment.horizon_d
 5. 비용은 연구 설정의 수수료율과 세율을 그대로 쓴다. 정책이 따로 적으면 채점하는 비용과 어긋난다.
 6. [크기를 맞춘](#14-예측의-크기-맞추기) 실험에만 쓴다. 맞추지 않은 예측은 크기를 믿을 수 없어 비용과 견줄 수 없다.
 7. 같은 예측으로 지금 정책과 새 정책을 나란히 돌려, 비용을 뺀 수익과 한 해 비용으로 견준다. 기준의 배수나 속도를 검증 구간의 결과를 보고 고르면 그것도 시도로 센다.
+
+## 16. 지수 예측의 검사
+
+공개된 시계열 예측 모델이 KOSPI200의 등락을 쉬운 예측보다 잘 맞히는지 재는 도구다(M10-T2, S60, E1020~E1022). 넘는 모델만 강화학습 운용의 기준값(B3의 μ̂)과 정책 입력에 쓴다. 조사는 [지수 예측 모델 검토](../../../reference/research/지수예측모델검토.md)에 있다. 코드는 [roboframework.models.index_forecast](../../../src/roboframework/models/index_forecast.py)(표준 라이브러리, 종가 파일을 읽을 때만 pyarrow)와 [roboframework.models.index_foundation](../../../src/roboframework/models/index_foundation.py)(공개 모델, 선택 의존성)에 있다.
+
+### 16.1 인터페이스
+
+- [IndexForecaster](../../../src/roboframework/models/index_forecast.py#IndexForecaster): `name`과 `forecast_many(histories, horizons) -> list[dict[int, IndexForecast]]`. `histories`는 날마다 **그날까지의** 종가(양수 `float`, 오래된 것부터)다. 부르는 쪽이 그날 뒤의 종가를 잘라 넘기므로 모델은 미래를 볼 수 없다. 구현은 `_forecast_many`를 채운다. 공개 메서드가 입력(비지 않음, 유한한 양수)과 결과(기간마다 하나, 유한한 평균, 0보다 큰 표준편차)를 검사하고, 어기면 `ModelError`다. 공개 모델은 여러 날을 한 번에 계산하려고 묶음으로 받는다.
+- [IndexForecast](../../../src/roboframework/models/index_forecast.py#IndexForecast)`(mean, std)`: 앞으로 `h`거래일의 **누적 로그 수익률** `ln(종가_{t+h} ÷ 종가_t)`의 평균과 표준편차. 기간은 1, 5, 20거래일(`HORIZONS`)이다.
+- 견줄 대상 셋도 같은 인터페이스다. 평균은 아래와 같고, 표준편차는 셋 모두 최근 252거래일(모자라면 있는 만큼)의 하루 로그 수익률의 표준편차 × √h다. 하루 수익률이 둘보다 적으면 표준편차는 0.01 × √h로 둔다.
+
+| 이름 | 클래스 | 평균 |
+| --- | --- | --- |
+| `zero` | [ZeroForecaster](../../../src/roboframework/models/index_forecast.py#ZeroForecaster) | 0 |
+| `recent_mean_5` | [RecentMeanForecaster](../../../src/roboframework/models/index_forecast.py#RecentMeanForecaster)`(days=5)` | 최근 5거래일 하루 로그 수익률의 평균 × h. 5일이 안 되면 있는 만큼, 하나도 없으면 0 |
+| `history_mean` | [HistoryMeanForecaster](../../../src/roboframework/models/index_forecast.py#HistoryMeanForecaster) | 그날까지 모든 하루 로그 수익률의 평균 × h |
+
+### 16.2 공개 모델
+
+판(리비전 해시)을 고정한다. 받은 폴더에 `config.json`과 `model.safetensors`만 쓰고, 파이썬 파일이 있거나 `config.json`에 `auto_map`(원격 코드를 부르는 표시)이 있거나 pickle 형식의 가중치(`.bin`, `.pt`, `.pkl`)가 있으면 읽지 않고 `ValueError`다. `trust_remote_code`는 쓰지 않는다. 받기는 `huggingface_hub.snapshot_download(repo, revision=고정한 해시, allow_patterns=["config.json", "model.safetensors"])`이다.
+
+| 이름 | 저장소와 판 | 라이선스 | 크기 | 학습 자료의 마지막 날 | 부르는 법 |
+| --- | --- | --- | --- | --- | --- |
+| `chronos-2` | `amazon/chronos-2` @ `915ec4364a8c2ad819c5cbfaf17fb092943969b0` | Apache-2.0 | 1.2억 개, 약 0.48GB(F32) | 적혀 있지 않음(카드와 [논문](https://arxiv.org/abs/2510.15821)). 학습 자료에 주가는 적혀 있지 않다 | `chronos.Chronos2Pipeline`(`chronos-forecasting>=3.0`) |
+| `chronos-3-base` | `amazon/chronos-3-base` @ `b65dbfd2bd25406babf520e5da5a13a5e94beca2` | Apache-2.0 | 4.7억 개, 약 0.95GB(F16) | 2025-01-15(카드의 `TRAINING_DATA.md`) | `chronos.Chronos3Pipeline`(`chronos-forecasting>=3.0`) |
+| `kronos-small`, `kronos-small-anchored` | `NeoQuasar/Kronos-small` @ `901c26c1332695a2a8f243eb2f37243a37bea320`, 토크나이저 `NeoQuasar/Kronos-Tokenizer-base` @ `0e0117387f39004a9016484a186a908917e22426` | MIT | 2,470만 개, 약 0.1GB | 2024-06([논문](https://arxiv.org/abs/2508.02739)). 한국 거래소(XKRX)가 학습 자료에 든다 | 공식 저장소 `shiyu-coder/Kronos` @ `67b630e67f6a18c9e9be918d9b4337c960db1e9a`의 `model` 모듈 |
+
+- **Chronos**: 종가의 로그를 대상으로 넣고(최근 2,048거래일까지), 20거래일 앞까지의 분위 0.1, 0.5, 0.9를 받는다. 기간 `h`의 평균은 `h`번째 날의 `predictions` − 오늘의 로그 종가, 표준편차는 `(분위 0.9 − 분위 0.1) ÷ (2 × 1.2816)`이다(정규분포로 본 값). 날짜는 거래일 간격과 상관없이 하루 간격의 가짜 날짜를 붙인다. **서로 다른 날은 한 번에 넣지 않는다**(`batch_size`, 기본 1). 리드가 실제로 재 보니 Chronos-3은 한 번에 넣은 다른 날의 자료를 함께 보아, 64일씩 넣으면 하루 방향 적중이 91.9%, 하루씩 넣으면 47.9%였다(E1048). Chronos-2는 64와 1이 같았다. 묶음(`--batch-size`)은 아래의 엿보기 검사를 실제 모델로 통과할 때만 결과를 낸다.
+- **Kronos**: PyPI에 공식 패키지가 없어 공식 저장소를 고정한 판으로 받은 폴더(`--kronos-source`)의 `model` 모듈을 가져온다. 가중치는 위의 고정한 판에서 safetensors로 읽는다.
+- **Kronos에 넣는 봉**(E1078): Kronos는 봉으로 배운 모델이라 진짜 봉과 거래일 날짜를 넣는다. 첫 측정은 시가·고가·저가를 종가로 채우고 2000년의 이어진 가짜 날짜를 넣고 거래량 없이 20번만 뽑아, 모델이 본 적 없는 모양이었다. 그 결과는 판정에 쓰지 않는다.
+  - 지수의 봉이 아직 없어 KOSPI200을 따르는 ETF 069500의 일봉([DailyBars](../../../src/roboframework/models/index_foundation.py#DailyBars), `--bars`, 열 `day`, `open`, `high`, `low`, `close`, `volume`, 있으면 `amount`)을 넣는다. 맞힐 답은 지금처럼 지수 종가 파일의 등락으로 잰다. 예측의 평균은 경로마다 `ln(ETF 예측 종가_h ÷ 그날 ETF 종가)`의 평균이다.
+  - 예측하는 날 `t`(지수 종가의 날)마다 그날까지의 봉 최근 90개만 넣는다(E1090). 90은 공식 저장소의 일봉 추가학습 설정(고정한 판의 `finetune/config.py`, `lookback_window = 90`)을 따른 것이고, 결과를 보고 고르지 않는다. 그날까지의 봉이 90개보다 모자라면 그날은 예측하지 않고 `ValueError`로 멈춘다(`--skip`이나 `--start`로 시작을 늦춘다). 그날의 봉이 없으면 앞의 봉으로 대신하지 않고 `ValueError`로 멈춘다. 봉 파일이 없으면 종가로 채우지 않고 멈춘다.
+  - 넣는 날짜는 봉의 진짜 거래일이다. 앞으로의 날짜는 그날 알 수 있는 달력으로 만든다([future_trading_days](../../../src/roboframework/models/index_foundation.py#future_trading_days)): `t` 다음의 평일 가운데 휴장일 목록(`--holidays`, 줄마다 `YYYY-MM-DD`)에 없는 날. 휴장일 목록은 한국거래소가 미리 알린 것만 쓰는 것이 원칙이다. 갑자기 쉰 날처럼 그날 몰랐던 것을 넣으면 미래가 샌다. 실제 봉 파일의 뒤 날짜는 쓰지 않는다.
+    - **예외**: 지금 리드가 쓰는 휴장일 목록은 지수 종가가 실제로 없는 평일에서 만든 것이라, 며칠 전에야 정한 임시 공휴일(예: 선거일 외의 임시 공휴일)도 든다. 그런 날은 예측하는 날에 앞날의 날짜 하나가 미리 알 수 없던 쪽으로 정해지는 것이고, 값(봉이나 종가)이 새는 것은 아니다. 한 해 0~2일이고 영향은 앞날의 요일·날짜 특징뿐이라 받아들이고, 결과 JSON의 `inputs`에 쓴 목록을 그대로 남겨 나중에 확인할 수 있게 한다.
+  - **배당락과 수정주가**: 수정주가는 뒤의 분배금과 분할을 앞의 가격에 소급한 값이라 그날 몰랐던 일이 들어 있다. 그래서 그날 거래된 원주가([Data.md 6.3](Data.md#63-원주가)) 봉만 받는다. 봉 파일에 `adjusted` 열이 있고 참인 줄이 있으면 거부한다. 원주가 ETF는 분배락 날 값이 떨어지고 지수는 떨어지지 않는다. 모델은 앞으로의 분배락을 모르므로 예측에 그것을 넣지 않는다. 대신 이미 지난 분배락이 넣은 90일 안에 있으면 그날의 하락이 봉에 그대로 들어가(한 번에 약 0.3~1%, 한 해 네 번) 모델이 그것을 흐름의 일부로 읽을 수 있다. 미래가 새는 것이 아니라 입력이 지수와 조금 다른 것이고, 모델에 유리한 쪽은 아니다.
+  - 같은 날을 `samples`번(기본 100) 뽑는다. 한 호출에는 한 날만 넣고, 날마다 씨앗을 다시 정해 같은 날이면 같은 표본을 뽑는다. 표준편차는 경로들의 표준편차다. 진행 막대는 끈다(`verbose=False`).
+  - **마지막 가격의 오차와 두 방식**(E1090): 토크나이저는 봉을 토큰으로 바꿨다가 되살리므로, 되살린 마지막 날 종가가 진짜와 0.34~0.54%(제곱평균) 다르고, 그 오차가 1일 예측과 상관 0.6~0.8로 섞인다. 재는 방식을 미리 둘로 정하고 이 둘만 잰다(둘 다 Holm 보정에 센다).
+
+| 이름 | 등락 |
+| --- | --- |
+| `kronos-small` | `ln(예측 종가_h ÷ 진짜 마지막 종가)` |
+| `kronos-small-anchored` | `ln(예측 종가_h ÷ 토크나이저가 되살린 마지막 종가)` |
+
+  - **되살리기**([reconstruct_last_close](../../../src/roboframework/models/index_foundation.py#reconstruct_last_close)): 예측에 넣는 것과 같은 90일의 봉으로, predictor와 같은 정규화를 한다(열은 시가·고가·저가·종가·거래량·거래대금, 거래대금이 없으면 predictor처럼 `거래량 × 네 가격의 평균`, 단정밀도, 열마다 `(x − 평균) ÷ (표준편차 + 1e-5)`, `±clip`에서 자름). 그것을 `tokenizer.encode(x, half=True)`에서 `tokenizer.decode(…, half=True)`로 한 번 되살린 뒤 정규화를 되돌려 마지막 날의 종가를 쓴다. 날마다 한 번만 한다.
+  - **predictor의 `max_context`는 공식 값 512로 둔다**([KRONOS_MAX_CONTEXT](../../../src/roboframework/models/index_foundation.py#KRONOS_MAX_CONTEXT)). 공식 predictor는 예측 끝에 입력과 생성 토큰 가운데 마지막 `max_context`개만 되살리고, 토크나이저는 앞만 보므로(인과) 되살리는 창의 시작이 바뀌면 마지막 입력 날의 값도 바뀐다. `max_context`가 90이면 넣은 90개와 예측 20개 가운데 마지막 90개만 되살려 앞의 20개가 빠지고, 되살린 종가가 위의 되살리기와 제곱평균 0.156% 달랐다(평가자가 고정한 판으로 확인, 512에서는 같음). 그래서 넣은 길이와 가장 긴 예측 기간의 합(90 + 20)이 `max_context`보다 크면 `ValueError`로 멈춘다. `max_context`를 512로 두어도 한 걸음은 실제 길이(110 이하)만 계산하므로 시간은 늘지 않는다.
+  - 두 방식은 같은 날의 같은 경로를 함께 쓴다(날과 넣은 봉으로 기억). 그래서 한 번에 둘을 재도 뽑기는 한 번이고, 두 방식의 차이는 기준 가격뿐이다. 엿보기 검사는 기억을 끈 사본(`without_memory`)으로 하므로, 기억이 앞 호출의 상태가 섞이는 잘못을 가리지 않는다.
+  - **걸리는 시간**: Kronos는 한 걸음마다 넣은 길이 전체를 다시 계산하므로, 길이 512에서 90으로 줄이면 한 걸음이 약 5배 가벼워진다. 리드가 잰 길이 512, 100번 뽑기의 하루 약 13초가 길이 90에서 약 2초로 줄었다(리드가 잼). 모든 날이 오래 걸리면 `--every`로 띄운다.
+  - **뽑은 수가 모자라 생기는 오차**: `S`개 경로의 평균은 참 평균에서 `표준편차² ÷ S`만큼의 분산으로 흔들리고, 이것이 그대로 MSE에 더해진다. 표에 그 몫(`sampling_mse`, 그 기간의 MSE에서의 비율 `sampling_share`)을 함께 적는다([16.3](#163-재는-명령)).
+- **Kronos 코드 폴더의 확인**: 가져오기 전에 그 폴더에서 `git rev-parse HEAD`가 고정한 판(`67b630e…`)과 같고 `git status --porcelain`이 비었는지(작업 트리가 깨끗한지) 본다. `sys.modules`에 이미 다른 `model` 모듈이 있으면 가져오지 않는다. 어기면 `ValueError`다.
+- **받아 둔 가중치의 판 확인**([verify_revision](../../../src/roboframework/models/index_foundation.py#verify_revision)): `snapshot_download`가 폴더에 남기는 `.cache/huggingface/download/<파일>.metadata`(첫 줄 커밋 해시, 둘째 줄 etag)를 읽어, 두 파일의 커밋 해시가 고정한 판과 같고 `model.safetensors`의 SHA-256이 etag와 같은지 본다. 기록이 없거나 다르면 `ValueError`로 멈추고 폴더를 지우고 다시 받으라고 적는다. 그래서 네트워크가 없는 곳에서도 미리 받은 폴더를 붙여 확인한 뒤 쓸 수 있다.
+- **엿보기 검사**([check_no_peeking](../../../src/roboframework/models/index_forecast.py#check_no_peeking)): 재는 명령은 견줄 대상이 아닌 모델마다 결과를 내기 전에 언제나 이것을 돌린다. 예측하는 날 가운데 셋(처음, 가운데, 끝 쪽)을 고른다. 고른 날 `t`마다 (1) 그날까지의 종가 하나만 넣은 예측과, (2) 그날의 종가와 그 뒤 날 일곱(그날 뒤의 종가를 모두 1.3배로 바꾼 것)을 한 번의 `forecast_many`로 넣은 예측을 견준다. (2)는 그날을 맨 앞에 둔 것과 맨 뒤에 둔 것 둘이다. 평균이나 표준편차가 `1e-6`(로그 수익률)보다 많이 다르면 [PeekingError](../../../src/roboframework/models/index_forecast.py#PeekingError)(`ModelError`)로 멈추고 결과를 쓰지 않는다(명령은 종료 코드 3). 모델이 다른 날을 볼 수 있는 길은 같은 호출에 함께 든 자료와 모델이 따로 든 자료(Kronos의 봉)뿐이다. 그래서 모델이 `future_changed(t, 배수)`로 그날 뒤의 자료를 바꾼 사본을 낼 수 있으면, (3) 그 사본으로 그날 하나만 넣은 예측도 (1)과 견준다. 모델이 `without_memory()`로 기억한 값을 쓰지 않는 사본을 낼 수 있으면 검사는 모두 그 사본으로 한다. Kronos는 그날 뒤의 봉의 모든 열(시가, 고가, 저가, 종가, 거래량, 거래대금)을 1.3배로 바꾼 사본을 낸다.
+- 패키지가 없으면 [MissingPackageError](../../../src/roboframework/models/index_foundation.py#MissingPackageError)(`ImportError`)로 무엇을 깔아야 하는지 밝히며 멈춘다. 필요한 것: Chronos는 `chronos-forecasting>=3.0`(torch, transformers, pandas를 끌어옴), 받기는 `huggingface_hub`, Kronos는 공식 저장소의 `requirements.txt`(torch, pandas, einops, huggingface_hub, safetensors). `pyproject.toml`의 선택 묶음은 engine이 더한다.
+- **학습 자료와 겹치는 날**: 학습 자료의 마지막 날을 아는 모델은 그날 뒤의 날만으로 잰 성적(`after_training`)을 따로 내고 그것으로 판정한다. 그 앞의 성적은 모델이 이미 본 날일 수 있어 부풀려졌을 수 있다. 마지막 날을 모르는 모델은 판정을 보류한다(16.3).
+
+### 16.3 재는 명령
+
+`python -m roboframework.models.index_forecast --closes <종가 Parquet> --end <YYYY-MM-DD> [--start <날>] [--skip 252] [--models zero,recent_mean_5,history_mean,chronos-2] [--every 1] [--batch-size 1] [--models-dir <받은 폴더>] [--kronos-source <폴더>] [--bars <ETF 069500 원주가 일봉 Parquet>] [--holidays <휴장일 목록>] [--samples 100] [--device auto] [--output <JSON>]`. `kronos-small`과 `kronos-small-anchored`는 `--bars`가 없으면 멈춘다.
+
+- 종가 파일은 열이 `day`(날짜), `close`인 Parquet이다. 날짜 순으로 정렬하고, 같은 날이 두 번 있거나 종가가 양수가 아니면 `ValueError`다.
+- `--end`는 꼭 받는다. 2025-05-23 이후면 홀드아웃이라 거부한다(E310, 종료 코드 2). 끝 날짜 뒤의 종가는 읽은 뒤 바로 버려 정답으로도 쓰지 않는다.
+- 예측하는 날은 앞의 `--skip`거래일(기본 252)을 뺀 날부터 끝 날짜까지이고, `--every`일마다 하나다. 날마다 그날까지의 종가만 넘긴다. 기간 `h`의 정답은 그 날에서 `h`거래일 뒤의 종가가 끝 날짜 안에 있을 때만 있다.
+- **`--every`와 겹침**: 예측하는 날이 `k`(= `--every`)거래일 간격이면, 기간 `h`의 정답 구간은 이웃한 `⌈h ÷ k⌉ − 1`개의 날과 겹친다. 그래서 Newey–West의 지연과 아래 보정의 기간은 `h`가 아니라 `q = ⌈h ÷ k⌉`로 쓴다(지연 `q − 1`). `k = 1`이면 지연이 `h − 1`이고, `k ≥ h`이면 겹치지 않아 지연이 0이다. 겹치는 날을 버리지 않으므로 `k = 1`이 표본을 가장 많이 쓴다.
+- [evaluate_forecasters](../../../src/roboframework/models/index_forecast.py#evaluate_forecasters)가 모델과 기간마다 [HorizonScore](../../../src/roboframework/models/index_forecast.py#HorizonScore)를 낸다. 단위는 로그 수익률(표에는 %)이다.
+
+| 값 | 뜻 |
+| --- | --- |
+| `count` | 정답이 있는 날 수 |
+| `rmse` | 평균 예측의 오차의 제곱평균제곱근 |
+| `r2_vs_zero`, `r2_vs_recent_mean_5`, `r2_vs_history_mean` | 표본 밖 R² = `1 − SSE(모델) ÷ SSE(견줄 대상)`. 0보다 크면 견줄 대상보다 잘 맞힌다 |
+| `hit_rate` | 예측과 실제의 부호가 같은 비율. 예측이나 실제가 0인 날은 뺀다. 남는 날이 없으면 `None`(늘 0% 예측) |
+| `sampling_mse`, `sampling_share` | 여러 경로를 뽑아 평균을 내는 모델(`samples`가 있는 모델, Kronos)만: 평균의 흔들림이 MSE에 더한 몫 `평균(표준편차²) ÷ S`와 그것의 MSE에서의 비율. 다른 모델은 `None` |
+| `coverage_80` | 실제가 `평균 ± 1.2816 × 표준편차` 안에 든 비율. 0.8에 가까워야 한다 |
+| `z_rms` | `(실제 − 평균) ÷ 표준편차`의 제곱평균제곱근. 1보다 크면 불확실성을 작게 본 것이다 |
+| `dm_vs_zero`, `dm_vs_recent_mean_5` | Diebold–Mariano 검정: 제곱 오차의 차 `d_t = e_견줄대상² − e_모델²`의 평균 ÷ 그 표준오차. 표준오차는 기간이 겹쳐 생기는 자기상관을 Newey–West(지연 `q − 1`, Bartlett 가중)로 고친다. 작은 표본의 치우침은 Harvey–Leybourne–Newbold 보정 `DM × √((n + 1 − 2q + q(q − 1) ÷ n) ÷ n)`으로 고치고, 한쪽 p값은 자유도 `n − 1`의 t분포로 낸다 |
+| `holm_p` | 아래의 Holm 보정을 한 p값. 견줄 대상은 `None` |
+
+- **이김**([passes](../../../src/roboframework/models/index_forecast.py#HorizonScore.passes)): 기간마다 따로 본다. `r2_vs_zero > 0`이고 `r2_vs_recent_mean_5 > 0`이며, 보정한 p값 `holm_p`가 0.05보다 작아야 한다(E1022: 5거래일 평균과 늘 0% 둘 다 넘어야 함). 견줄 대상 자신은 이김으로 세지 않는다.
+- **여럿을 견주는 보정**([holm_adjust](../../../src/roboframework/models/index_forecast.py#holm_adjust)): (모델, 기간)마다 두 검정의 p값 중 큰 것 `max(p_zero, p_recent5)`를 그 쌍의 p값으로 한다(둘 다 이겨야 하므로 큰 쪽이 그 쌍의 검정이다). 한 번의 재기에서 견줄 대상이 아닌 모든 모델 × 모든 기간의 쌍 `m`개에 Holm 보정을 한다: 작은 것부터 `p_(k)`에 `(m − k + 1)`을 곱하고 누적 최댓값을 취한 뒤 1에서 자른다. `after_training`의 성적은 따로 한 묶음으로 보정한다. 견준 횟수 `m`은 JSON의 `comparisons`(전체 기간)와 `after_training_comparisons`에 적는다. p값이 없는 쌍은 `m`에 세고 이기지 않는다.
+- **판정**([verdict](../../../src/roboframework/models/index_forecast.py#ModelResult.verdicts)): 기간마다 `pass`(합격), `fail`(불합격), `hold`(보류) 가운데 하나다. 견줄 대상은 판정하지 않는다(`None`).
+
+| 모델 | 판정 |
+| --- | --- |
+| 학습 자료의 마지막 날을 앎 | `after_training`이 이기면 `pass`, 아니면 `fail`. 그 뒤의 날이 하나도 없어도 `fail`이다 |
+| 마지막 날을 모름 | 전체 기간에서 지면 `fail`, 이겨도 이미 본 날일 수 있어 `hold` |
+
+- 판정마다 그 판정에 쓴 날 수(`judged_days`)를 함께 낸다.
+- 출력: 표준 출력에 모델과 기간마다 한 줄의 표, `--output`에 JSON(`end`, `start`, `skip`, `every`, `days`, 모델마다 `spec`(공개 모델의 저장소, 판, 라이선스, 학습 자료의 마지막 날), 기간마다 위의 값과 `passes`, `after_training`, 판정 `verdicts`(기간마다 `verdict`와 `judged_days`), `comparisons`, `after_training_comparisons`, 엿보기 검사를 받은 모델과 날, 입력 `inputs`(종가·봉·휴장일 파일의 이름과 SHA-256, 쓴 휴장일 목록, 뽑는 수 `samples`)). 견줄 대상 셋은 늘 함께 잰다.
+- 리드가 잰 기준선(1거래일 RMSE: 5거래일 평균 1.311%, 늘 0% 1.181%)과 같은 구간이면 견줄 대상의 값이 이와 비슷해야 한다. 로그 수익률로 재므로 끝자리는 다를 수 있다.
+
+### 16.4 테스트
+
+| 테스트 | 덮는 것 |
+| --- | --- |
+| [models/test_index_forecast](../../../tests/unit/roboframework/models/test_index_forecast.py) | 견줄 대상 셋을 손으로 계산한 값, 미래 종가를 바꿔도 그날까지의 예측이 그대로임, 묶음을 엿보는 가짜 모델을 엿보기 검사가 잡음(명령은 결과 없이 3으로 끝남), 앞 호출의 상태가 섞이는 모델을 기억을 끈 사본으로 잡음, 지표와 Diebold–Mariano(HLN, t분포, `--every`의 지연)와 Holm 보정과 뽑은 수의 오차 몫을 손으로 계산한 값, 따로 든 자료를 바꾼 사본으로 하는 엿보기 검사, 합격·불합격·보류, 홀드아웃 날짜 거부, 종가 파일 읽기, 명령의 표와 JSON(입력의 이름과 해시, 휴장일 목록, 뽑는 수) |
+| [models/test_index_foundation](../../../tests/unit/roboframework/models/test_index_foundation.py) | 패키지가 없을 때 멈춤, 가짜 `chronos`와 가짜 Kronos 모듈로 평균과 표준편차의 계산, Kronos에 진짜 날짜와 봉이 들어가고 앞날은 평일과 휴장일 목록으로 정함, 봉이 없거나 그날 봉이 없거나 수정주가면 멈춤, 그날 뒤의 봉을 보는 Kronos를 엿보기 검사가 잡음, 길이 90과 모자란 날의 멈춤, 되살리기가 predictor와 같은 정규화를 쓰고 하루 한 번이며 두 방식이 같은 경로를 씀, 마지막 `max_context`개만 되살리는 가짜 predictor의 마지막 종가가 되살리기와 같음(512)과 다름(90), 넣은 길이와 예측 길이의 합이 `max_context`를 넘으면 멈춤, 앞 호출의 상태가 섞이는 가짜 predictor를 기억을 끈 엿보기 검사가 잡음, 기본은 하루씩 넣음, 묶음을 엿보는 가짜 Chronos와 가짜 Kronos를 엿보기 검사가 잡음, Kronos 코드 폴더의 판과 깨끗함과 `model` 모듈 충돌의 거부, 받아 둔 가중치의 판과 SHA-256 확인, 원격 코드나 pickle이 든 폴더 거부, 고정한 판으로 받기. 테스트는 아무것도 내려받지 않는다 |
+
+### 16.5 Chronos-2의 추가학습
+
+Chronos-2를 LoRA로 구간마다 추가학습해 같은 재는 틀로 잰다(E1054). 코드는 [roboframework.models.index_finetune](../../../src/roboframework/models/index_finetune.py)에 있다. 16.1~16.3의 코드는 그대로 쓰고 고치지 않는다.
+
+**학습은 `Chronos2Pipeline.fit`**(`chronos-forecasting` 3.0.0, `finetune_mode="lora"`). `fit`은 모델의 사본을 학습해 새 파이프라인을 돌려주고 원래 모델은 바꾸지 않는다. `peft`가 없으면 `fit`이 경고만 내고 전체 학습으로 바꾸므로, `peft`가 없으면 부르기 전에 [MissingPackageError](../../../src/roboframework/models/index_foundation.py#MissingPackageError)로 멈춘다. LoRA 설정은 `fit`의 기본(r 8, alpha 16, 주의층의 q·k·v·o와 출력층)이다. 학습 자료는 계열마다 로그 종가 하나씩이고, 예측 길이는 가장 긴 기간(20)이다. 씨앗은 `seed`로 고정한다(`numpy`와 `Trainer`의 `seed`, `data_seed`). **`fit`은 학습 상태(`train()`)의 모델을 돌려주고 `predict`도 상태를 바꾸지 않아, 그대로 쓰면 드롭아웃(0.1)이 켜진 채 예측해 같은 날의 예측이 부를 때마다 달라진다.** 그래서 돌려받은 파이프라인의 모델을 곧바로 평가 상태(`eval()`)로 바꾸고([evaluation_mode](../../../src/roboframework/models/index_finetune.py#evaluation_mode)), 그래도 학습 상태이거나 파이프라인에 `model`(과 그 `eval()`)이 없으면(패키지가 바뀐 경우) `ValueError`로 멈춘다. 검증 점수와 구간의 예측 모두 이 상태로 잰다. 원래 모델도 같은 확인을 거친다. **`fit`은 학습 중 torch의 행렬 곱 정밀도 설정 셋(`torch.backends.fp32_precision`, `torch.backends.cuda.matmul.fp32_precision`, `torch.backends.cudnn.fp32_precision`)을 `tf32`로 바꾸고 뒤의 둘만 되돌린다. 뒤의 둘의 `none`은 앞의 전체 설정을 따르므로 셋 다 `tf32`로 남아, 가중치는 그대로인데 원래 모델의 예측이 약 3e-6 달라진다(리드가 PyTorch 2.15에서 확인).** 그래서 `fit` 앞의 세 값을 적어 두었다가 뒤에(예외가 나도) 되돌린다([kept_precision](../../../src/roboframework/models/index_finetune.py#kept_precision)). 속성이 없는 옛 torch나 torch가 없을 때는 아무것도 하지 않는다.
+
+**구간**([ChronosLoraForecaster](../../../src/roboframework/models/index_finetune.py#ChronosLoraForecaster))
+
+- 예측하는 날(16.3과 같이 `--skip`, `--start`, `--every`로 고른 날)을 앞에서부터 `--fold-days`(기본 252)**거래일**씩 구간으로 나눈다. 구간의 첫날에서 `fold_days`거래일 이상 지난 첫 예측일이 다음 구간의 첫날이므로, `--every`로 띄워도 구간은 252거래일이다. 구간 `f`의 첫 예측일의 자리를 `a_f`라 한다.
+- 구간 `f`의 학습 자료는 자리 `a_f − gap`까지의 종가뿐이다. `--train-start`(날짜, 없으면 처음부터)를 주면 지수와 종목 모두 그날 이후만 학습에 쓴다. 자료를 채운 첫날(예: 2016년)을 넘기는 자리이고, 예측에 넣는 종가(16.2의 Chronos와 같이 최근 2,048일까지)는 바꾸지 않는다. JSON의 `finetune`에 `train_start`와 실제 첫날 `train_first_day`를 적는다. `gap`은 가장 긴 예측 기간(20)이다. 학습 자료의 정답은 모두 그 안에 있으므로, 사이를 띄우면 학습한 날과 잴 날 사이에 `gap`일이 빈다.
+- 학습 자료는 부르는 쪽이 넘긴 그날까지의 종가의 앞부분에서 잘라 쓴다(모델이 다른 곳에서 미래를 얻지 않는다). 그래서 16.2의 엿보기 검사와 "미래 종가를 바꿔도 예측이 그대로" 검사를 그대로 받는다. 학습한 모델은 (구간, 학습 자료의 해시)로 기억한다.
+- 예측은 그 구간의 모델로 하루씩 한다(16.2의 Chronos 예측과 같은 계산, `batch_size` 1).
+
+**설정 고르기**([choose_setting](../../../src/roboframework/models/index_finetune.py#choose_setting))
+
+- 후보는 추가학습하지 않은 원래 모델과, 학습 자료(`index`: 지수만, `stocks`: 지수와 국내 종목) × 단계 수(`--steps`, 기본 200, 1000) × 학습률(`--learning-rates`, 기본 1e-5, 1e-4)이다. 기본이면 1 + 2 × 2 × 2 = 9개다.
+- 구간마다 학습 자료 안에서만 고른다. 학습 자료의 끝 `e = a_f − gap`에서, 검증 예측일은 `e − gap − V + 1`부터 `e − gap`까지 `V`(`--validation-days`, 기본 126)일이다(정답이 `e` 안에 든다). 후보는 검증 첫날 `− gap`까지의 종가로 학습해 검증일마다 하루씩 예측한다.
+- 점수는 기간마다 `MSE(후보) ÷ MSE(늘 0%)`의 평균이고 가장 작은 것을 고른다. 같으면 앞의 것(원래 모델이 맨 앞)이다. 고른 설정으로 `e`까지의 자료로 다시 학습해 그 구간을 잰다.
+- **고른 횟수**: 구간마다 후보 수만큼 시도한 것으로 센다. JSON의 `finetune.selection_trials`(= 구간 수 × 후보 수)와 구간마다 후보의 점수, 고른 설정, 학습 끝 날을 적는다. 학습 자료의 마지막 날을 모르는 Chronos-2를 바탕으로 하므로 판정은 16.3대로 `hold`나 `fail`이다.
+- 검증 학습 자료(학습 시작부터 검증 첫날 `− gap`까지)가 `2 × gap`일보다 짧으면 그 구간은 고르지 않고 원래 모델을 쓰고 그 사실을 적는다(`fit`은 `min_past + 예측 길이`보다 짧은 계열을 쓰지 못한다).
+
+**국내 종목을 함께 넣을 때**(`--stocks`, 열이 `day`, `symbol`, `close`인 Parquet)
+
+- 종목마다 그 구간의 학습 끝 날(지수의 `e`번째 날) 이후의 종가를 버리고, 남은 것이 `2 × gap`일보다 짧은 종목은 뺀다(`fit`은 `min_past + 예측 길이`보다 짧은 계열을 쓰지 못한다). 학습 끝 날 뒤의 자료는 어느 종목에서도 들어가지 않는다.
+- `fit`은 넘긴 계열마다 따로 무리를 정하므로(`group_ids`가 계열마다 다름) 학습 중에도 종목끼리 서로의 값을 보지 않는다. 예측할 때는 지수만 하루씩 넣는다.
+- **살아남은 종목만 든 파일**: 지금 상장된 종목만 든 파일로 배우면, 그 사이 상장폐지되거나 빠진 종목이 없어 살아남은 종목의 오름세를 배운다(생존 편향). 그런 모델은 지수의 등락을 실제보다 높게 볼 수 있다. 그날 상장돼 있던 종목을 모두 든 파일(폐지 종목 포함)을 쓰는 것이 맞고, 그런 파일이 아니면 결과를 해석할 때 이 치우침을 적는다. 학습 자료를 고르는 검증도 같은 파일에서 하므로 이 치우침을 걸러 주지 못한다.
+- 수정주가는 뒤의 액면분할·배당을 앞의 가격에 소급한 값이라 그 비율에 미래의 일이 들어 있다. 수익률은 거의 바뀌지 않지만, 종가 파일은 학습 끝 날까지의 수정만 반영한 것이 가장 안전하다(지금은 받은 파일을 그대로 쓴다).
+
+**잔잔한 때와 출렁인 때**([regime_labels](../../../src/roboframework/models/index_finetune.py#regime_labels), [regime_scores](../../../src/roboframework/models/index_finetune.py#regime_scores))
+
+- 성적을 전체와 함께 두 때로 나눠서도 낸다. 나누는 규칙은 결과를 보기 전에 정한 것이고, 예측하는 날 `t`에 아는 종가만 쓴다.
+- `t`의 변동성은 `t`까지 최근 20거래일 로그 수익률의 표본 표준편차다. 그 앞 252거래일(`t − 252` ~ `t − 1`)의 변동성의 중앙값보다 크면 **출렁인 때**(`volatile`), 아니면 **잔잔한 때**(`calm`)다. 과거가 `20 + 252`거래일보다 짧은 날은 어느 쪽에도 넣지 않는다(`unknown`).
+- 때마다 모델과 기간별로 16.3과 같은 값(RMSE, 늘 0%·5거래일 평균·지난 전체 평균에 대한 R², 방향 적중, 80% 구간 맞음, Diebold–Mariano)을 낸다. 견줄 대상 셋과 원래 Chronos-2도 같은 날로 나눈다. 나눈 성적은 **참고용**이고 합격 판정과 Holm 보정에는 쓰지 않는다(판정은 전체 성적으로만 한다).
+- 예측은 재는 틀이 낸 그 예측을 그대로 쓴다(모델마다 예측을 기록하는 겉싸개로 받아 다시 예측하지 않는다).
+- JSON의 `regimes`: 규칙(`window` 20, `lookback` 252), 때마다의 날 수, 모델마다 `calm`과 `volatile`의 기간별 값. 표준 출력에도 때마다 한 줄씩 적는다.
+- 재는 날은 2025-05-22까지다. 그 뒤는 잠근 구간(홀드아웃, E310)이라 `--end`가 그날을 넘으면 거부한다.
+
+**명령**: `python -m roboframework.models.index_finetune --closes <지수 종가> --end <YYYY-MM-DD> --models-dir <받은 폴더> --work-dir <학습 폴더> [--stocks <종목 종가>] [--fold-days 252] [--validation-days 126] [--steps 200,1000] [--learning-rates 1e-5,1e-4] [--data index,stocks] [--skip 252] [--every 1] [--start <날>] [--train-start <날>] [--seed 0] [--keep-models 2] [--device auto] [--output <JSON>]`. 홀드아웃 거부(종료 코드 2), 엿보기 검사(종료 코드 3), 표와 JSON은 16.3과 같다. JSON에는 `finetune` 묶음이 더해진다(후보, 구간, 고른 횟수와 함께 `seed`, `fold_days`, `train_batch`, 입력 파일 `inputs`의 종가·종목 파일 이름과 SHA-256). 견줄 대상 셋과 원래 Chronos-2(`chronos-2`)를 함께 잰다. 그래서 Holm 보정의 견준 수는 둘(원래와 추가학습) × 기간 수다.
+
+**테스트**: [models/test_index_finetune](../../../tests/unit/roboframework/models/test_index_finetune.py)가 구간 나누기, 학습 자료가 `a_f − gap`까지이고 종목도 그날에서 잘림, `--train-start` 앞의 날은 지수와 종목 모두 학습에 넣지 않음과 짧으면 원래 모델, 미래 종가를 바꿔도 예측이 그대로임, 엿보기 검사 통과, 고르기가 학습 자료 안의 검증만 씀과 고른 횟수, 같은 점수면 원래 모델, `peft`가 없으면 멈춤, 명령의 JSON과 홀드아웃 거부, 학습 상태로 돌려주는 가짜 파이프라인으로도 같은 날의 반복 예측이 같음, `--every`를 써도 구간이 거래일로 세짐, 때 나누기를 손으로 계산한 값(그날까지의 종가만 씀, 과거가 짧으면 `unknown`)과 때마다의 성적이 재는 틀의 예측을 그대로 씀을 본다. 파이프라인은 가짜로 대신해 아무것도 내려받거나 학습하지 않는다.
+
+### 16.6 결과
+
+리드가 16.3과 16.5의 명령으로 잰 결과다(I74, E1173, E1245). 끝 날짜는 2025-05-22이고, 그 뒤는 잠근 구간이라 재지 않았다. 판정 규칙(5거래일 평균과 늘 0% 둘 다에 대해 Holm 보정한 p < 0.05)은 결과를 본 뒤에 바꾸지 않았다.
+
+| 모델 | 기간 | RMSE | R²(늘 0%) | R²(최근 5일 평균) | 맞힌 비율 | p | 보정한 p | 판정 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| chronos-2 | 1일 | 1.221% | −6.8% | 13.3% | 50.9% | 0.9999 | 1.0 | 불합격 |
+| chronos-2 | 5일 | 2.478% | +1.3% | 54.7% | 55.3% | 0.1757 | 0.8785 | 불합격 |
+| chronos-2 | 20일 | 4.522% | 0.0% | 85.2% | 55.1% | 0.4978 | 1.0 | 불합격 |
+| chronos-2-lora | 1일 | 1.211% | −5.2% | 14.6% | 52.0% | 0.9981 | 1.0 | 불합격 |
+| chronos-2-lora | 5일 | 2.450% | +3.6% | 55.7% | 56.7% | 0.0093 | 0.0558 | 불합격 |
+| chronos-2-lora | 20일 | 4.485% | +1.6% | 85.4% | 57.4% | 0.2339 | 0.9356 | 불합격 |
+| kronos-small | 1일 | 1.234% | −9.2% | 11.4% | – | – | – | 불합격 |
+| kronos-small | 5일 | 3.195% | −64.0% | 24.6% | – | – | – | 불합격 |
+| kronos-small | 20일 | 8.873% | −284.8% | 43.1% | – | – | – | 불합격 |
+| kronos-small-anchored | 1일 | 1.229% | −8.3% | 12.1% | – | – | – | 불합격 |
+| kronos-small-anchored | 5일 | 3.226% | −67.2% | 23.2% | – | – | – | 불합격 |
+| kronos-small-anchored | 20일 | 8.908% | −287.9% | 42.6% | – | – | – | 불합격 |
+| chronos-2(앞 측정) | 1일 | 1.203% | −3.7% | 15.8% | 49.9% | – | – | 불합격 |
+| chronos-2(앞 측정) | 5일 | 2.513% | −1.4% | 53.4% | 52.5% | – | – | 불합격 |
+| chronos-2(앞 측정) | 20일 | 4.659% | −6.1% | 84.3% | 47.6% | – | – | 불합격 |
+| chronos-3-base | 1일 | 1.217% | −6.2% | 13.8% | 47.9% | – | – | 불합격 |
+| chronos-3-base | 5일 | 2.577% | −6.7% | 51.0% | 47.7% | – | – | 불합격 |
+| chronos-3-base | 20일 | 4.892% | −17.0% | 82.7% | 47.7% | – | – | 불합격 |
+
+- **chronos-2(앞 측정)과 chronos-3-base**는 처음 잰 결과다(2020-01-02 ~ 2025-05-22, 앞 252일을 뺀 날, 하루씩 넣음; 출처 [지수 예측 모델 검토 7절](../../../reference/research/지수예측모델검토.md#7-실제로-잰-결과-2026-12-25)). 그때는 p값을 내지 않았다(–). 둘 다 늘 0%보다 RMSE가 커 불합격이다. Chronos-3은 여러 날을 한 묶음으로 넣었을 때 미래가 샌 결과를 버리고 하루씩 다시 잰 값이다.
+- **p**는 늘 0%와 최근 5일 평균에 대한 Diebold–Mariano 검정의 p 가운데 큰 값이다(16.3의 `pair_p`). 둘 다 이겨야 합격이기 때문이다. **보정한 p**는 그 재기 안의 모델 × 기간에 한 Holm 보정이다.
+- **같은 구간의 바탕**: 지수가 오른 날의 비율은 1·5·20일 49.9%, 52.7%, 47.7%로 반쯤이다. 늘 0%가 최근 5일 평균을 크게 이긴다(늘 0%의 RMSE가 1·5·20일 모두 더 작고, 20일은 4.523% 대 11.758%). 그래서 최근 5일 평균에 대한 R²가 큰 것은 그 기준이 약해서이고, 판정은 늘 0%를 이기는지가 가른다.
+- 같은 구간의 견줄 대상 RMSE(1·5·20일): 늘 0% 1.181%, 2.495%, 4.523%. 최근 5일 평균 1.311%, 3.680%, 11.758%.
+- Kronos 두 방식은 1,072일을 모두 쟀다(E1173). 리드가 넘긴 값은 RMSE뿐이라, 두 R²는 같은 구간의 RMSE로 `1 − (RMSE_모델 ÷ RMSE_기준)²`를 계산한 것이다(반올림한 RMSE로 계산해 끝자리가 다를 수 있다). 맞힌 비율과 p값은 이 표에 옮기지 않았다(–). 늘 0%보다 RMSE가 크므로 p값과 상관없이 불합격이다. 학습 자료의 끝(2024-06-30) 뒤의 날만으로 잰 성적(`after_training`, 215일)에서도 늘 0%에 졌다(E1173). 늘 0%에 대한 R²는 1·5·20일에 `kronos-small`이 −2.7%, −6.0%, −162.5%이고 `kronos-small-anchored`가 −3.3%, −9.1%, −165.8%다.
+- **추가학습의 5일**: 늘 0%보다 제곱 오차가 3.6%(RMSE로는 1.8%) 작았고 보정하지 않은 p는 0.0093이었다. 그러나 모델 둘 × 기간 셋을 함께 견준 Holm 보정의 p가 0.0558로, 미리 정한 기준 0.05를 넘어 **불합격**이다. 기준은 결과를 본 뒤에 바꾸지 않았다.
+- **재는 구간이 사전학습 자료에 들었을 수 있다**: Chronos-2는 학습 자료의 마지막 날을 밝히지 않았고 공개일이 2025-10 뒤라, 재는 구간(2025-05-22까지)이 사전학습 자료에 들었을 수 있다. 그렇다면 위의 성적은 실제보다 좋게 나왔을 수 있고, 그래도 불합격이다. 학습 자료의 마지막 날을 모르는 모델은 16.3에 따라 이겨도 `hold`다. 여기서는 기준을 넘은 칸이 없어 모두 불합격으로 본다.
+- 결론: 넘은 모델이 없으므로 강화학습의 기준값과 정책 입력에는 공개 모델의 예측을 쓰지 않고 16.8의 단순 규칙을 쓴다.
+
+### 16.7 다시 재는 규칙
+
+결과를 본 뒤에 유리한 것만 고르지 않도록 다음 시도를 미리 정한다(I74).
+
+- 같은 구간에서 씨앗이나 설정(단계 수, 학습률, 길이, 뽑는 수 등)만 바꿔 다시 재지 않는다.
+- 다음 시도는 **한 번**이다: 16.5의 추가학습에 2016~2019년 국내 종목(상장폐지된 종목 포함, 그날 상장돼 있던 종목 모두)을 학습 자료로 더한 것, **5일 하나만** 잰다.
+- **보정하는 수는 25다.** 결과를 이미 본 비교를 모두 센다: Kronos 두 방식 6(E1173), Chronos-2와 추가학습 6(E1245), Chronos-3-base 3, Chronos-2의 앞 측정 3, `history_mean_shrunk` 3(16.8), 가짜 봉으로 잰 Kronos 3(E1078, 판정에 쓰지 않았지만 결과를 보았다)으로 24이고, 다음 시도가 1이다.
+- **합쳐 보정하는 방법**: 재는 도구는 한 번의 재기 안에서만 Holm 보정을 한다. 그래서 다음 시도의 보정하지 않은 p(5일의 `pair_p`)를 앞의 24개의 보정하지 않은 p와 함께 [holm_adjust](../../../src/roboframework/models/index_forecast.py#holm_adjust)에 넣어 25개로 보정하고, 다음 시도의 보정한 값이 0.05보다 작아야 통과다. p를 내지 않은 앞의 비교(앞 측정, Chronos-3-base, 가짜 봉의 Kronos)와 결과 파일에 p가 없는 비교는 p = 1로 넣는다(보정을 느슨하게 하지 않는 쪽).
+- **명령을 결과를 보기 전에 고정한다**(E1261). 구간, 입력의 첫날, 씨앗, 후보(원래 모델 + 종목 포함 × 단계 둘 × 학습률 둘)를 이대로 쓰고, 재고 나서 바꾸지 않는다. 도구는 세 기간을 모두 내지만 판정은 5일 하나만 본다.
+
+```text
+python -m roboframework.models.index_finetune \
+  --closes <2016-01-04부터의 KOSPI200 종가> --end 2025-05-22 \
+  --start 2021-01-08 --skip 252 --every 1 \
+  --train-start 2016-01-04 --stocks <아래의 종목 파일> \
+  --data stocks --steps 200,1000 --learning-rates 1e-5,1e-4 \
+  --fold-days 252 --validation-days 126 --seed 0 --train-batch 64 \
+  --models-dir <받은 가중치 폴더> --work-dir <학습 폴더> --output <JSON>
+```
+
+- **종목 파일을 고정한다**(열 `day`, `symbol`, `close`인 Parquet):
+  - 종목: 지금 원주가 자료와 같은 범위의 KOSPI와 KOSDAQ 종목(주권), 그리고 Data.md 16.5의 2016~2019년 폐지 종목.
+  - 가격: 수정주가 종가. 기간은 2016-01-04부터 마지막 구간의 학습 끝까지이며, 2020년 뒤의 날도 넣는다. 도구가 구간마다 그 구간의 학습 끝 날(지수의 `a_f − gap`번째 날, 검증 학습은 검증 첫날 `− gap`)에서 종목을 자르므로, 그 뒤의 날은 그 구간의 학습에 들어가지 않는다. 자른 뒤 40일(`2 × gap`)보다 짧은 종목은 그 구간에서 빠진다(코드: `ChronosLoraForecaster._series`가 `day <= days[end]`인 종가만 남김, 테스트: `test_training_stops_gap_days_before_each_fold`가 종목 계열의 길이가 지수의 학습 끝과 같음을 봄).
+  - 폐지 종목은 마지막 봉에서 끝내고 손실 줄을 더하지 않는다. 긴 정지로 끝난 종목도 같다(16.9). 정리매매의 하락은 이미 봉에 들어 있고, 긴 정지는 셋뿐이며, 로그 종가에 0을 넣을 수 없기 때문이다.
+  - 돌리는 환경은 컨테이너 `chronos-lora:local`이고, 이미지 ID(지금 5c039aa2d994)를 해시와 함께 기록에 적는다. 이미지가 바뀌면 이 시도로 세지 않는다.
+  - 돌리기 전에 종목 파일과 지수 종가 파일의 SHA-256을 기록에 적는다. 결과 JSON의 `finetune.inputs`에도 이름과 SHA-256이 남는다(16.5). 적은 값과 다르면 그 결과는 이 시도로 세지 않는다.
+- **넘어야 할 선**: 앞의 24개 p값을 함께 넣어 보정하면, 앞의 가장 작은 p가 0.0093이므로 다음 시도의 p가 그보다 작을 때 보정한 값은 `25 × p`다. 그래서 다음 시도의 5일 p가 **0.002**(= 0.05 ÷ 25)보다 작아야 통과다.
+- 그 시도가 통과해도 곧바로 쓰지 않는다. 그 뒤의 새 날들(잠근 구간을 열지 않고, 결과를 낸 뒤에 쌓이는 날)에서 한 번 더 확인해 통과해야 쓴다. 지금 도구는 2025-05-23부터의 끝 날짜를 거부하므로(E310), 새 날의 확인을 어떻게 할지(구간, 명령)는 그때 따로 정한다.
+
+### 16.8 강화학습에 쓰는 지수 평균
+
+강화학습의 기준값과 입력에 지수 예측이 필요한 자리는 새 모델이 아니라 재는 틀에 있는 `과거 평균`을 0 쪽으로 당긴 규칙 하나로 채운다([index_baseline](../../../src/roboframework/models/index_baseline.py)). 늘 0%보다 나쁘지 않아야 하기 때문이다.
+
+- **예측**([ShrunkHistoryMeanForecaster](../../../src/roboframework/models/index_baseline.py#ShrunkHistoryMeanForecaster), 이름 `history_mean_shrunk`): 그날까지 모든 하루 로그 수익률의 평균 `m`에 당기는 정도 `w`(0 ~ 1)를 곱해, 기간 `h`의 평균은 `w × m × h`, 표준편차는 견줄 대상 셋과 같은 최근 변동성 × `√h`다. `w = 0`이면 늘 0%, `w = 1`이면 과거 평균이다. 그날까지의 종가만 쓴다.
+- **당기는 정도 정하기**([choose_shrink](../../../src/roboframework/models/index_baseline.py#choose_shrink)): 2021-01-01 앞의 종가만 쓴다(그 뒤의 종가는 읽은 뒤 바로 버린다). 앞의 252거래일을 뺀 날마다 예측하고, 정답도 2021-01-01 앞에 있는 날만 잰다. 후보 `w`는 0, 0.1, …, 1.0이고, 점수는 기간(1·5·20일)마다 `MSE(w) ÷ MSE(늘 0%)`의 평균이다. 가장 작은 `w`를 고르고, 같으면 작은 쪽(0에 가까운 쪽)이다. 고른 점수가 1보다 작지 않으면(늘 0%보다 나아지지 않으면) `w = 0`이다.
+- 고르기와 "나아지는가"의 판단은 모두 2021년 앞의 자료로만 한다. 재는 구간(2021년 뒤)의 성적은 참고로 함께 내지만 `w`를 바꾸지 않는다.
+- **명령**: `python -m roboframework.models.index_baseline --closes <지수 종가> --end <YYYY-MM-DD> [--cutoff 2021-01-01] [--skip 252] [--start <날>] [--every 1] [--output <JSON>]`. 고른 `w`, 후보마다의 점수, 쓴 마지막 날을 적고, 16.3의 재는 틀로 `history_mean_shrunk`를 견줄 대상 셋과 함께 잰 표를 참고로 낸다. 홀드아웃 거부(종료 코드 2)는 16.3과 같다. `--start`를 주지 않으면 `--cutoff`부터 잰다. `--cutoff`가 홀드아웃(2025-05-23)보다 늦거나 재는 첫날(`--start`)보다 늦으면 종료 코드 2로 거부하고([check_cutoff](../../../src/roboframework/models/index_baseline.py#check_cutoff)), `--end` 뒤의 종가는 고르기에도 넘기지 않는다. 그래서 홀드아웃이나 재는 구간의 종가로 `w`를 고르는 일이 없다. JSON에는 `shrink` 묶음(`weight`, `scores`, `cutoff`, `last_day`, `note`)이 더해진다.
+- **쓰는 쪽**: 강화학습(backtest의 운용 정책)은 명령이 낸 `w`를 설정으로 받아 `ShrunkHistoryMeanForecaster(w)`를 쓴다. 날마다 그날까지의 종가만 넘긴다.
+- **결과와 결정**(I74): 리드가 명령을 돌렸다.
+  - 2021년 앞의 자료(974일, 2020-12-30까지)로 고른 `w`는 **0.3**이다.
+  - 그러나 잰 구간(2021-01-08 ~ 2025-05-22)에서 `history_mean_shrunk`(`w` = 0.3)는 늘 0%보다 제곱 오차(MSE)가 1일 0.05%, 5일 0.28%, 20일 1.28% 컸다(늘 0%에 대한 R²가 그만큼 음수, 보정한 p 모두 1.0). RMSE로는 1일 1.182% 대 1.181%, 5일 2.498% 대 2.495%, 20일 4.551% 대 4.523%다.
+  - 합격 규칙(S60)에 따라 불합격이므로 **`w`는 0으로 정한다.** 곧 강화학습이 쓰는 지수 예측은 늘 0%이고, `max(지수, 무위험)`을 예측으로 쓰는 자리는 무위험 수익률이 된다.
+  - `w`를 잰 구간의 성적으로 다시 고르지 않는다(예: 0.1이나 0.2로 바꿔 보지 않는다). 다시 고르려면 16.7처럼 미리 정한 한 번의 시도로, 그 뒤의 새 날들에서 확인한다. 코드는 그대로 두고, 쓰는 쪽은 `w` = 0을 설정으로 넘긴다.
+- **테스트**: [models/test_index_baseline](../../../tests/unit/roboframework/models/test_index_baseline.py)가 손으로 계산한 평균과 점수, 2021년 뒤의 종가를 바꿔도 고른 `w`가 그대로임, 미래 종가를 바꿔도 예측이 그대로이고 엿보기 검사를 통과함, 나아지지 않으면 0, 정한 날 앞의 자료가 모자라면 0, 명령의 JSON과 홀드아웃 거부, 늦은 `--cutoff`의 거부, `--start`의 기본이 `--cutoff`임, `--end` 뒤의 종가를 고르기에 넘기지 않음을 본다.
+
+### 16.9 상장폐지될 때의 손실 셈하기
+
+2016~2019년의 상장폐지 종목을 학습과 시험에 넣기 전에, 폐지될 때의 손실을 어떻게 셈할지 고르는 추천이다(I74, I32의 준비). 리드가 아래 규칙을 잠정 결정 R71로 정했다. 조사의 원문과 출처는 [상장폐지 손실의 조사](../../../reference/research/상장폐지손실조사.md)에 있다. 이 절은 models 쪽 코드를 바꾸지 않는다. 백테스트의 구현은 backtest가 한다([Backtest 5.2](Backtest.md#52-run_backtest)).
+
+**실제 원주가에서 본 것**(리드의 확인, I74)
+
+2020-01-02~2026-12-24에 원주가에서 사라진 주식 393개를 끝나는 모양으로 나눴다.
+
+| 끝나는 모양 | 종목 수 | 본 것 |
+| --- | --- | --- |
+| 정리매매로 보이는 움직임 | 145 | 봉은 대부분 7개. 정지 앞에서 마지막 봉까지 중앙값 −91.7%, 열에 넷은 −95%보다 크게 내렸다 |
+| 긴 정지 뒤의 봉 | 13 | |
+| 평소처럼 끝남 | 105 | |
+| 정지된 채 끝남 | 129 | 126개는 정지가 40거래일 이하(120개는 11~20거래일)이고, 셋이 62, 933, 1016거래일이다 |
+| 봉 없음 | 1 | |
+
+- **큰 손실은 이미 봉에 들어 있다.** 정리매매의 하락은 마지막 봉까지의 원주가에 담겨 있으므로, 손실을 따로 더할 필요가 없다.
+- 짧게 정지된 채 끝난 것은 합병이나 주식 교환으로 보인다. 까닭은 폐지 목록(Data.md 16.5)이 들어오면 확인한다.
+- 원주가로는 정지 중의 감자·병합이 큰 오름으로 보인다. 정리매매로 보이는 145개 가운데 14개가 정지 앞보다 높게 끝났고, 하나는 +15,285%다.
+- **수정주가로도 확인했다**(리드). 정리매매로 보이는 145개 모두에 그 기간의 수정주가가 있다. 정지 앞에서 마지막 봉까지의 중앙값은 −94.3%이고, 정지 앞보다 높게 끝난 것은 14개에서 3개로 준다. 정지 중의 감자·병합은 거의 모두 수정주가에 들어 있고, 빠진 것은 052670 하나다. 이 종목은 620거래일의 긴 정지 중의 병합이 원주가와 수정주가 모두에 빠져, 정지 앞보다 +15,285% 높게 끝난다.
+
+**추천: 까닭을 쓰지 않는 규칙(백테스트와 정책의 학습, R71)**
+
+1. 보유 종목의 원주가 줄이 끝나면(폐지일은 `listed_ranges`의 끝), **줄이 끝난 다음 거래일**에 마지막 봉의 종가 그대로 현금이 된다. 정리매매가 있었으면 그 하락이 이미 값에 들어 있다.
+2. 마지막 거래 뒤 40거래일을 넘게 정지된 채 줄이 끝났으면, 같은 날(줄이 끝난 다음 거래일)에 0이 된다(−100%). 40거래일은 위 129개에서 짧은 정지(합병·교환으로 보이는 것)와 긴 정지(62거래일 이상)를 가르는 자리다. 40거래일 다음이 62거래일이라, 41~61거래일 어디에 그어도 나뉘는 종목은 같다.
+3. 까닭 칸(폐지 목록의 `reason`)은 셈에 쓰지 않는다. 나중에 규칙이 맞았는지 확인하는 데만 쓴다.
+
+- **현금이 되는 날이 마지막 봉의 날이 아닌 까닭**: 마지막 봉의 날에 현금으로 바꾸면 그날 폐지를 미리 아는 셈이 되어, 그 현금으로 그날 다른 종목을 살 수 있다. 줄이 끝난 것은 다음 거래일에야 알 수 있으므로 그날 바꾼다. 값은 마지막 봉의 종가 그대로라 손실의 크기는 같다. 폐지가 확정된 날은 쓰지 않는다.
+- **셈에만 쓰는 정보**: 폐지되리라는 것과 폐지일은 백테스트의 셈에만 쓰고, 전략, 정책, 특징값에는 보이지 않는다. 전략과 정책은 그날 알 수 있는 것(정지 여부, 그날의 가격)만 본다.
+- **수량과 가격은 수정주가나 상장주식수로 맞춘다**(지금 백테스트의 권리 처리와 같게). 원주가를 그대로 쓰면 정지 중의 감자·병합이 오름으로 들어가 이익으로 세어진다. 정리매매 기간의 수정주가는 145개 모두에 있고 감자·병합도 거의 모두 담겨 있다(위 확인, 052670만 예외다). 052670처럼 긴 정지를 사이에 두고 크게 뛴 보유는 백테스트가 이익으로 세지 않게 자른다(`I74 → backtest`).
+- 저장된 자료의 마지막 날에 줄이 끝난 것과, 줄이 다시 나타나는 종목(이전상장, 재상장)은 폐지가 아니다.
+- 합병·교환으로 받는 존속회사의 주식은 마지막 종가로 판 것으로 근사한다. 그 뒤의 오르내림은 빠진다.
+
+**예측 대상은 바꾸지 않는다**
+
+- 예측 대상은 지금 규칙(R14, [Features 5절](Features.md#5-예측-대상))을 그대로 둔다: t+20일까지의 일만 보고, 그 창 안에서 마지막으로 거래된 가격에 남은 기간 동안 들고 있던 것으로 셈한다. 정리매매의 하락은 봉에 있으므로 이미 들어간다. [5.1](Features.md#51-다음-날-시가에서-재는-예측-대상)의 시가 예측 대상도 그대로다.
+- 규칙 2(긴 정지 뒤 −100%)를 넣지 않는 까닭: 긴 정지로 끝난 것이 2020년 뒤 셋뿐이라 정답이 거의 바뀌지 않고, 바꾸면 모든 옛 예측 시도와 견줄 수 없게 된다.
+- 정지된 날(봉이 없는 날)은 예측하는 날로 쓰지 않는다. 그날은 사고팔 수 없기 때문이다.
+- **한계**: 정지 바로 앞의 날은, 창 안에서 가격이 묶여 있으면 정답이 0에 가깝게 나온다. 정지가 t+20일 뒤에 정리매매나 폐지로 끝나 큰 손실이 나도 그 표본에는 들어가지 않는다. 긴 정지 뒤 폐지된 셋은 정답이 실제보다 좋게 나온다. 셈의 배율 `F(t, e)`는 원주가와 수정주가의 비율로 추정하므로([Backtest 4.2.1](Backtest.md#421-배율-추정)), 수정주가에 든 정지 중의 감자·병합은 배율에도 들어간다. 052670은 수정주가에도 병합이 빠져 배율에서도 빠진다.
+- 특징값은 그날까지의 정보만 쓴다. 폐지일과 까닭은 특징값과 종목 고르기에 쓰지 않는다.
+
+**지금 규칙과 견주기**
+
+| | 예측 대상(지금 규칙, 그대로) | 백테스트·정책 학습(지금) | 백테스트·정책 학습(위 규칙) |
+| --- | --- | --- | --- |
+| 정리매매가 있었던 폐지 | 창 안의 마지막 봉 종가까지 | 마지막 가격으로 계속 평가(`halted`) | 줄이 끝난 다음 거래일에 마지막 종가로 현금 |
+| 평소처럼 끝남, 40거래일 이하로 정지된 채 끝남 | 마지막 거래 가격 | 마지막 가격으로 계속 평가 | 줄이 끝난 다음 거래일에 마지막 종가로 현금 |
+| 40거래일을 넘게 정지된 채 폐지 | 마지막 거래 가격(실제보다 좋게 나옴) | 마지막 가격으로 계속 평가 | 줄이 끝난 다음 거래일에 0 |
+| 창 밖의 일 | 넣지 않음 | 해당 없음 | 해당 없음 |
+| 정지 중의 감자·병합 | 수정주가에서 추정한 `F(t, e)`에 들어감(052670은 빠짐) | 권리 처리대로 | 수정주가나 상장주식수로 맞춰 이익으로 세지 않음 |
+
+- 바뀌는 것은 백테스트와 정책 학습뿐이다(backtest의 몫, `I74 → backtest`): 폐지된 보유가 현금이 되는 것, 긴 정지 뒤의 0, 그리고 결과에 폐지로 현금이 된 종목·날·값을 적는 것. 값은 마지막 종가 그대로라, 긴 정지 셋을 빼면 지금의 평가액과 같고 그 현금을 다시 쓸 수 있게 된다는 것만 다르다.
+
+**추가학습의 종목 파일(16.7)**
+
+- 종목 파일은 각 종목의 마지막 봉에서 끝내고, 손실 줄을 더하지 않는다. 긴 정지로 끝난 종목도 같다. 정리매매의 하락은 이미 봉에 있고, 손실 줄이 필요한 긴 정지는 셋뿐이며, 학습은 로그 종가를 쓰므로 −100%(종가 0)를 넣을 수 없기 때문이다.
+
+**보도된 값**(참고)
+
+- 보도된 정리매매 첫날의 하락은 −77.4%(MIT)부터 −96%대(이아이디)까지다. BF랩스의 −82%~−88%는 첫날 오전의 장중 가격이다. 보도는 눈에 띄는 사례를 고른 치우친 표본이라 참고로만 둔다. 위 추천은 실제 원주가의 확인에 기댄다.
+
+**확인할 것**
+
+- 052670처럼 원주가와 수정주가 모두에 병합·감자가 빠진 종목이 2016~2019년에도 있는지(data의 점검이 상장주식수의 변화로 찾는다).
+- 짧게 정지된 채 끝난 종목이 정말 합병·주식 교환인지(폐지 목록이 들어오면 까닭으로 확인).
+- 2016~2019년은 다른 공급원에서 받는다(Data.md 16.4). 채운 뒤 끝나는 모양(정리매매의 봉, 정지 길이)이 2020년 뒤와 같은지 다시 확인한다. 그때의 정리매매 기간과 방식이 지금(7매매일, 30분 단일가, 가격제한폭 없음)과 같았는지도 본다.
+
+## 17. 1층의 첫 후보 계획
+
+폐지 종목을 원래 자료에 합친 뒤(2026-12-30 뒤) 처음 돌릴 1층 후보와 그 차례를 **결과를 보기 전에** 적은 계획이다(M10-T3). 돌리지 않았고 코드도 바꾸지 않았다. 관문과 셈은 [실험 실행기 설계 9절](Experiments.md#9-1층의-합격-기준)을 그대로 따른다. 날짜와 길이는 2026Q4(열린 구간 1,114거래일)로 적는다.
+
+**시도를 아끼는 까닭.** [우연의 기준](#117-시도-기록과-결과)은 같은 연구 설정의 숙제까지 모든 시도의 누적 N으로 세고 표시만 하므로, 시도 몇 개를 아낀다고 관문이 달라지지는 않는다. 참된 까닭은 둘이다. ① **가장 좋은 것을 고를 때의 부풀림.** 같은 고르기 구간에서 여럿을 돌려 가장 좋은 것을 고르면 그 성적은 우연만큼 부푼다. 고르는 수가 많을수록 관문 1을 지난 것 가운데 우연이 섞일 몫이 커지고, 그것이 확인(모두 10번, [9.4](Experiments.md#94-시험한-횟수의-셈))의 자리를 쓴다. 숙제가 매주 같은 구간(열린 구간의 나머지)을 보므로 이 구간은 이미 가장 많이 본 곳이다(9.2). ② **시간.** 이 컴퓨터 하나로 실험 한 번이 약 7~15분이다.
+
+### 17.1 모든 후보에 같은 것
+
+| 정한 것 | 값 | 까닭 |
+| --- | --- | --- |
+| 학습 길이 | `training_days` 504, `validation_days` 126 | 검증 구간 전체가 504일 이상이어야 한다(9.2). [walk_forward](Backtest.md#62-워크포워드)의 검증 전체는 `⌊(N − 학습 − 간격) ÷ 126⌋ × 126`이라, N = 1,114이면 5일(간격 6일)은 604일 → 504일, 20일(간격 21일)은 589일 → 504일이다. 2년의 일봉은 실험 파일의 예([11.2](#112-실험-파일))와 부스팅 트리를 잰 조건(484일, [12.3](#123-부스팅-트리))과 같다. 시도 33의 756일은 쓸 수 없다. 열린 구간은 분기마다 약 50일씩 늘어 여유도 그만큼 는다. |
+| 첫 구간의 앞쪽 날 | 첫 학습 구간은 앞쪽 25~40일의 통계량을 계산하지 못해 그만큼 짧게 배운다. | 1층의 `run`은 2020-01-02 앞의 날을 쓰지 않으므로(9.2) 창이 긴 통계량(120일 고점 근접 등)이 첫날들에 없다. 첫 구간의 모델만 그렇고, 모든 후보가 같다. |
+| 종목군 | 거래대금 상위 200(`top_trading_value`, 60일) | 연구 설정과 견줄 대상(9.5)이 모두 이것이다. 바꾸면 견줌이 어긋난다. |
+| 예측 대상 | 다음 날 시가에서 재는 수익(5일 또는 20일, [Features.md 5.1](Features.md#51-다음-날-시가에서-재는-예측-대상)) | 시도 33과 같은 체결 시각이다. 배당은 넣지 않는다(가격만, 사용자 결정). |
+| 보정 | `"calibration": {"name": "evidence"}` | 14.4에서 예측할 것이 없을 때 오차를 가장 크게 줄이고 없는 실력을 크게 말하는 일을 막는다. 2층의 비용 기준(Portfolio.md 3절)과 후보 C가 크기를 맞춘 예측을 받는다. 연구 설정 v5의 `calibrated_architectures`에 `boosted_trees`와 `rank_linear_with_average`가 모두 있어(리드) 두 구조 모두 켤 수 있다. 합친 예측도 모두 맞춘 것이어야 맞춘 것이다(Experiments.md 5.2). |
+| 씨앗 | 0. 바꾸지 않는다. | 실험 ID가 씨앗을 빼고 계산되어 같은 ID를 다시 내면 앞 결과가 온다(11.7). 씨앗으로 고르는 길을 열지 않는다. 선형은 씨앗과 관계없다. |
+| 통계량 묶음 기본11 | 시도 33의 11개 그대로(120일 고점 근접, 7일 되돌림 × 거래량, 종가·거래량 상관, 거래량 급증, 장중 위치 5일 평균, 밤사이 수익 20일 평균, 20일 최대 수익, 21일(5일 건너뜀)·5일 모멘텀, 거래대금, 변동성) | 이미 알파 검사와 실험을 지나 쓰는 묶음이다. 새 묶음을 고르는 일은 17.4로 미룬다. 묶음과 구조를 한꺼번에 바꾸면 무엇이 나았는지 알 수 없다. |
+| 매매 | 연구 설정 그대로(상위 20종목, 몫으로 나눈 매매) | 관문의 돈(9.1)이 이 정책으로 잰다. 2층 전략은 1층 심사에 쓰지 않는다. |
+
+**견줄 대상 시도 33.** 학습 756일이라 후보가 아니라 견줄 대상이다(9.5). 폐지 종목을 합쳐 2020년 뒤의 자료가 바뀌면 시도 33의 설정을 새 자료로 한 번 다시 돌려(시도로 센다) 그것을 견줄 대상으로 쓰고, 바뀌지 않으면 지금 기록을 그대로 쓴다(리드). 후보와 시도 33의 상관은 둘의 검증이 함께 있는 252일(2023-06-28~2024-07-08)로 잰다.
+
+**상관을 재는 수익.** 이 절의 상관은 모두 **체결 씨앗 다섯의 평균인 날마다 수익**(초과수익)으로 잰다. 씨앗 하나의 수익은 체결의 우연이 섞여 상관이 낮게 나온다.
+
+**같을 때와 경계.** 이 절의 모든 고르기에서 `m`이 같으면 S가 큰 것, S도 같으면 17.2의 차례가 앞선 것을 고른다. 경계(`m ≥ 0.5`, 상관 0.9와 0.7 등)는 **반올림하지 않은 값**으로 견준다.
+
+### 17.2 첫 분기의 후보와 차례
+
+**고르기 시도는 첫 분기에 많아야 다섯 번이다.** 시도 33을 새 자료로 다시 돌리면(17.1) 하나를 더 센다. 오류로 멈춘 실험을 같은 설정으로 다시 돌린 것은 이 상한에 넣지 않지만 시도로는 센다(11.7). 숙제와 에이전트의 실험은 이 상한 밖이다. 1~4는 결과와 관계없이 모두 돌린다(앞의 결과를 보고 다음을 고르면 고르는 길이 갈라진다). 5만 앞의 결과로 돌릴지 정하고, 그 조건도 여기서 정한다.
+
+| 차례 | 이름 | 구조와 설정 | 예측 | 통계량 | 까닭 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | L5 | `rank_linear_with_average`(`uses_market_trend` 거짓) | 5일 | 기본11 | 지금 쓰는 모델에서 학습 길이만 바꾼 것. 다른 후보를 읽는 바탕이다. 같은 자료에서 선형이 트리보다 순위 상관이 높았다(12.3의 측정 0.186 대 0.172). |
+| 2 | B5 | `boosted_trees`, 12.3의 예의 값(깊이 2, `learning_rate` 0.03, `max_trees` 200, `min_rows_per_leaf` 1,000, `l2` 1, `row_share` 0.7, `feature_share` 0.8) | 5일 | 기본11 | 통계량끼리의 조합과 꺾인 관계(I43)를 배우는지 본다. 예의 값은 학습 구간 안에서만 잰 값이라 고르기 구간을 보지 않았다. 깊이 1은 같은 예측이 많아 쓰지 않는다(12.3). |
+| 3 | L20 | L5와 같음 | 20일 | 기본11 | 정답이 길면 한 해 비용이 4분의 1이다(17.5). 같은 통계량이 긴 기간에도 맞는지 본다. |
+| 4 | B20 | B5와 같음 | 20일 | 기본11 | 3과 같은 까닭 |
+| 5 | B5M | B5에 장세 지표 둘을 더함: `market_volatility`(20일), `market_trend`(120일, 120일) | 5일 | 기본11 + 2 | 트리만 시장 지표를 종목 사이의 차이에 쓸 수 있고 보정과 함께 된다(14.5). 장세에 따라 알파의 쓰임이 바뀐다는 조사([Features.md 10절](Features.md#10-장세-지표))를 한 번만 시험한다. **조건: B5가 관문 1을 지났을 때만.** 바탕이 못 지나면 더한 것의 몫을 읽을 수 없다. |
+
+- 시간: 1~5가 1~1.5시간이다. 트리가 선형보다 조금 길다(12.3에서 한 구간 4.2초 대 3.7초).
+- **합친 예측(L5와 B5를 합친 것)은 첫 분기에 넣지 않는다.** 합친 것을 확인 구간에서 다시 내는 길이 아직 없고, 조건부라 고르는 길을 하나 더 연다.
+- 작은 CNN과 지수 예측 모델은 첫 분기에 넣지 않는다. CNN은 2년 자료에 기대가 낮고(12.2), 지수 예측은 종목의 순위를 내지 않는다.
+- 하이퍼파라미터를 고르기 구간의 결과로 바꾸지 않는다.
+
+### 17.3 갈림: 무엇을 보고 확인에 올리고 그치나
+
+고르기 구간의 값(관문 1: 검증 전체의 S, `m`, 그리고 후보끼리·시도 33과의 상관)만 본다. 확인 구간과 홀드아웃의 성적은 보지 않는다. **첫 분기의 확인은 많아야 둘, 5일에서 하나와 20일에서 하나다**(리드의 정함. 평가자의 모의에서 셋째는 하나라도 지날 확률을 6~11%p만 더하고, 확인은 모두 10번뿐이다).
+
+1. **관문 1을 지난 것**(S > 0, `m ≥ 0.5`)만 남긴다.
+2. **시도 33과 초과수익 상관 ≥ 0.9인 것을 먼저 뺀다**(사실상 같은 예측, 9.7). 무리로 묶기 전에 빼야, 시도 33과 같은 것(L5일 가능성이 높다)이 무리의 1등이 되어 다른 5일 후보까지 지우는 일이 없다. 빠진 것은 바탕으로만 쓴다.
+3. **무리를 하나의 방법으로 거른다**: 남은 것 가운데 `m`이 가장 큰 것(같을 때는 17.1의 규칙)을 남기고, 그것과 상관 ≥ 0.7인 것을 모두 뺀다. 남은 것에서 되풀이한다.
+   - 상관은 **초과수익의 상관**([3.6](Backtest.md#36-채택-전략과의-상관))으로 잰다. 예측의 순위 상관은 [compare_predictions](Backtest.md#611-예측-합치기)가 예측 대상이 다른 표(5일과 20일)를 거부하므로 모든 짝에 쓸 수 없다. 한 가지 값으로 견주기 위해 초과수익의 상관 하나만 쓴다.
+4. 3에서 남은 것 가운데 **5일에서 `m`이 가장 큰 것 하나, 20일에서 `m`이 가장 큰 것 하나**를 확인에 올린다. 한쪽 기간에 남은 것이 없으면 확인은 하나다.
+5. 둘은 차례로 돌리되 **앞의 확인 결과로 뒤의 것을 바꾸지 않는다.** 확인에 떨어진 것을 고친 것은 새 후보이고 이번 분기에 올리지 않는다.
+6. **그침.** 1이나 2에서 남은 것이 없으면 이번 분기에는 확인을 쓰지 않는다. 같은 분기에 설정을 고쳐 다시 고르지 않는다(고르기 구간을 더 보는 것일 뿐이다). 다음 분기는 17.4대로 새 계획을 적는다.
+7. 쓰지 않은 확인 자리는 다음 분기로 넘어가지 않는다.
+
+### 17.4 다음 분기에 늘 지킬 것
+
+**다음 분기의 계획은 이 절처럼 그 분기의 첫 시도 앞에 새로 적고 평가를 받는다.** 첫 분기의 결과에 따라 무엇을 돌릴지 여기서 미리 갈라 두지 않는다(갈림이 서로 어긋나 리드가 지웠다). 아래만 어느 분기에나 지킨다.
+
+**새 후보로 세는 것.** 통계량, 구조, 설정값, 학습 길이, 예측 대상, 보정 가운데 하나라도 바뀌면 실험 ID가 달라 새 후보다. 합친 것은 구성 실험이 하나라도 다르면 새 후보다. 같은 후보(같은 ID)는 다시 확인하지 않는다(9.4).
+
+| 늘 지킬 것 | 규칙 |
+| --- | --- |
+| 떨어진 후보 | 확인이나 잠근 시험(관문 4)에서 떨어졌거나, 보류·오류로 확인 장부를 쓴 후보는 다시 올리지 않고 다음 계획의 바탕으로도 쓰지 않는다. 고친 것은 새 후보로 처음부터 센다. |
+| 한 분기의 상한 | 고르기 시도는 많아야 다섯(견줄 대상을 다시 돌리면 하나 더), 확인은 많아야 둘(기간마다 하나)이다. 리드가 바꾸지 않으면 그렇다. 쓰지 않은 자리는 넘어가지 않는다. |
+| 통계량의 수 | 묶음은 **모두 16개까지**다. 2년 × 200종목이라도 서로 다른 5일 묶음이 약 100개뿐이라(12.2) 통계량을 늘릴수록 우연을 외운다. |
+| 알파 | 이미 거른 것만 넣는다: [약한 알파 풀](#1312-두-단계-판정)에 든 알파(FDR q ≤ 0.2, 겹침 0.7 미만, 앞뒤 방향 같음). 풀은 공개 알파 카탈로그([13.10](#1310-숙제의-알파-후보))와 숙제의 변형이 [알파 검사](Experiments.md#54-알파-검사)를 지나 채운다. 에이전트의 카드도 먼저 풀에 들어야 하고 빨라야 다음 분기다(리드). **탐색의 자리(S72)**: 풀에 들지 못했지만 탐색으로 고른 알파(13.9)를 넣은 실험을 한 분기에 하나 둔다. 탐색이라고 적고, 시도의 상한과 관문은 같다. |
+| 확인 구간 | 계획은 확인 구간과 홀드아웃의 값을 보고 정하지 않는다. 고르기 구간의 값과 확인 장부의 통과·떨어짐만 쓴다. |
+
+- **섞는 값은 2층이 본다.** 1층은 예측 하나의 실력을 보는 곳이라 기간마다 `m`이 가장 큰 것을 올린다. 혼자서는 덜 좋아도 섞으면 나은 것은 2층의 심사([Portfolio.md 12절](Portfolio.md#12-2층의-합격-심사와-늘릴-전략))가 본다.
+- **알파 하나를 후보로.** 강한 알파라도 그 하나로 순위를 매기는 실험을 따로 만들어야 1층 후보다(9.7). 이 계획에서는 만들지 않는다.
+- **확인 구간을 본 알파.** 출처 연구의 표본이 2016~2019를 덮는 알파(예: 밤사이 수익률의 국내 연구)를 쓴 후보는 확인 장부에 그렇게 적고 관문 2의 통과를 약하게 읽는다(9.6). 기본11에도 밤사이 수익 20일 평균이 있어 첫 분기 후보 모두가 여기에 든다.
+- 약한 알파 풀의 알파와 시도 33의 관문 1 값은 관문 1의 값을 내는 명령(17.6)이 생기면 리드가 준다. 다음 분기의 묶음은 그 뒤에 그 분기의 계획에서 정한다.
+
+### 17.5 5일과 20일의 다름, 우리 계좌에서
+
+| | 5일 | 20일 |
+| --- | --- | --- |
+| 몫의 수와 고르는 간격([Backtest.md 5.6](Backtest.md#56-몫으로-나눈-매매)) | 5몫, 날마다 한 몫 | 4몫, 5일마다 한 몫 |
+| 다 바꿀 때의 한 해 비용(왕복 0.23%, 15.3) | 약 11.6% | 약 2.9% |
+| 관문 5(비용 1.5배)에서 | 한 해 비용이 연 α의 90%쯤이라 민감하다(S 1.0·IC 0.03이 관문 4의 55%에서 54%) | 거의 떨어지지 않는다 |
+| 확인 800일의 서로 겹치지 않는 정답 | 약 160 | 약 40. 관문 2의 힘이 작다(S 1.0·IC 0.03이 끝까지 35%, `null_scale` 1.49면 27%) |
+| 1,000만 원에서 몫 하나의 한 종목 | 10만 원 | 12.5만 원 |
+| 계좌에서 한 종목의 비중(한 몫만 고름) | 1% | 1.25% |
+
+- **건너뛰기 0.5%.** 자금 배분은 목표와 지금의 차이가 계좌 금액의 0.5%보다 작으면 사고팔지 않는다([Allocation.md 4.2](Allocation.md#42-allocate)). 1층 혼자 굴리면 한 몫이 혼자 고른 종목도 1%(5일), 1.25%(20일)라 산다. 백테스트는 몫마다 따로 굴려 몫 안의 5%로 보므로 막히지 않는다(Backtest.md 5.6). 2층의 포트폴리오가 여럿이면 몫이 더 잘게 나뉘어 막히는 일이 생긴다(Portfolio.md 12.7). 그 일은 2층의 심사가 본다.
+- **정수 주식.** 한 종목에 10만 원(5일)이면 주가 10만 원이 넘는 종목은 한 주도 살 수 없고, 평균으로 한 주 값의 절반쯤이 현금으로 남는다. 20일은 12.5만 원이라 조금 낫다. 연구 설정의 시작 현금이 1,000만 원과 다르면 백테스트가 이 몫을 덜 센다. 결과의 `cash_share`로 본다.
+- **회전.** 20일 네 몫의 한 해 회전율(한쪽)은 가짜 시세에서 약 3.9배였다(Backtest.md 5.6). 5일은 날마다 한 몫이 다시 골라 그보다 몇 배 크다. 수수료에 최소 금액이 없어(Allocation.md 3.5) 비용은 금액에 비례한다.
+
+### 17.6 통과할 기회, 시간, 모자란 것
+
+**어림**(9.3의 표, 비용 1.5배, 다섯 관문 모두). 진짜 실력은 모르므로 두 경우로 적는다. 시도 33의 관문 1 값을 받으면 가까운 줄을 고른다.
+
+| 후보 | 진짜 S 0.7·IC 0.03이면 | 진짜 S 1.0·IC 0.03이면 | 실력이 없으면 |
+| --- | --- | --- | --- |
+| 5일(L5, B5, B5M) | 30% | 54% | 0.13% |
+| 20일(L20, B20) | 18.5%(`null_scale` 1.49면 더 낮음) | 35%(27%) | 0.27% |
+
+- 5일 하나와 20일 하나를 확인할 때 하나라도 지날 확률은 평가자의 모의로 진짜 S 1.0이면 62~65%, S 0.7이면 40~43%다. 둘이 같은 기본11을 써서 함께 움직이므로 독립으로 셈한 값보다 낮다.
+- 걸리는 시간: 고르기 1~1.5시간(17.2), 확인 하나에 약 1.5시간(예측 15~20분 × 셋 + 백테스트, 9.13), 둘이면 약 3시간. 잠근 시험은 사람이 고른 것만 한다.
+
+**다음 분기 계획의 실마리.** 아래는 다음 분기의 계획을 적을 때 볼 것일 뿐이고 무엇을 돌릴지 정하지 않는다(17.4).
+
+| 어디서 떨어졌나 | 실마리 |
+| --- | --- |
+| 관문 1에서 모두 | 지금의 묶음과 구조로는 고르기 구간에서도 모자란다. 묶음(풀의 알파)을 바꾸는 쪽을 본다. |
+| 관문 2 | 확인 구간에서 버티지 못했다. 그 후보는 끝이다(17.4). |
+| 관문 3(2020) | 확인할 저장 모델은 열린 구간의 마지막 504일(약 2022-06~2024-07)을 배워 2020년을 덮지 않으므로 잴 수 있다(9.2). 떨어지면 급락 국면에 약한 것이다. |
+| 관문 4(잠근 시험) | 그 후보의 끝이다(17.4). |
+| 관문 5(비용) | 비용에 민감하다. 같은 통계량의 20일 쪽이 실마리다(17.5). |
+| 모두 지나지 못함 | 9.8대로 시도 33을 그 조건 안에서 그대로 쓰고, 어기면 현금이다. |
+
+**모자란 것**(backtest에 맡김, 리드).
+
+- **관문 1의 값을 내는 명령이 없다.** `m`과 그 `null_scale`을 내는 `choosing_gate`(experiments의 `acceptance`)를 부르는 곳이 없어, 시도 기록에서 관문 1의 통과를 바로 볼 수 없다. 17.3의 1을 하려면 시도(검증 전체의 날마다 수익과 IC)로 `m`, `null_scale`, S를 내는 명령이 필요하다.
+- **초과수익의 상관을 짝마다 내는 길.** 17.3의 2·3은 후보끼리, 후보와 시도 33의 초과수익 상관(함께 있는 날)을 쓴다. 같은 명령이 짝마다 내면 된다.
+- 그 밖의 후보는 지금 있는 구조, 통계량, 보정, 합치기로 적을 수 있다.

@@ -72,7 +72,7 @@ class TestFloatSequence:
 
 
 class TestPaths:
-    """price_path, trading_value_path: 기간의 최저와 최고에 맞춘 흐름.
+    """price_path, trading_value_path, return_path: 기간의 최저와 최고에 맞춘 흐름과 일수익률.
 
     @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
     """
@@ -111,6 +111,17 @@ class TestPaths:
         series = make_series([900, 100, None, 200])
         assert compute("trading_value_path", series, 3) == [0.5, 0, 1]
         assert compute("trading_value_path", make_series([100, None, None, 200]), 3) is None
+
+    def test_returns(self, compute: Compute, make_series: Callable[..., DailySeries]) -> None:
+        assert compute("return_path", make_series([100, 110, 99, 99]), 3) == pytest.approx([0.1, -0.1, 0])
+        # 거래가 없던 날은 0이고, 다시 거래한 날의 수익률이 그 사이를 모두 담는다.
+        assert compute("return_path", make_series([100, 110, None, 121]), 3) == pytest.approx([0.1, 0, 0.1])
+        # 기간 첫날의 앞 가격이 없으면 그날은 0이다.
+        assert compute("return_path", make_series([None, 100, 110, 121]), 3) == pytest.approx([0, 0.1, 0.1])
+        assert compute("return_path", make_series([100, None, None, 200]), 3) is None
+        # 2대 1로 나뉜 날은 수익률이 0이다.
+        split = make_series([100, 200, 100, 150], factors={2: Fraction(2)})
+        assert compute("return_path", split, 3) == pytest.approx([1, 0, 0.5])
 
     def test_universe_rows_hold_sequences(
         self,

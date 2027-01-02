@@ -18,7 +18,8 @@ from roboframework.collector.failures import (
     storage_failure,
 )
 from roboframework.collector.minute_bars import is_session_settled
-from roboframework.market import AssetClass, Instrument, Market, require_aware
+from roboframework.collector.windows import call_by_window, split_windows
+from roboframework.market import AssetClass, Bar, Instrument, Market, require_aware
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.datagokr import DataGoKrDailyPrices
 from roboframework.marketdata.kis import KisDailyRecord
@@ -32,12 +33,16 @@ from roboframework.storage import (
     FailureLog,
     IndexCloseStore,
     RawDailyBarStore,
+    RawDayDiff,
+    RawDiffLog,
+    RawValueDiff,
     SecurityGroupStore,
     StopLog,
     StopRecord,
     StorageError,
     check_adjusted_days,
 )
+from roboframework.storage.daily_bars import clear_read_cache
 
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
@@ -50,10 +55,17 @@ _RATE_LOOKBACK = timedelta(days=14)
 _FIRST_DAY = date(2020, 1, 2)
 _RAW_PUBLISHED_AT = time(13)
 _RAW_SOURCE = "data_go_kr"
+# 저녁에 임시 원주가를 주는 공급원의 이름.
+_PROVISIONAL_SOURCE = "kis"
+# 임시 원주가를 받으려고 거슬러 볼 가장 긴 기간(달력 날, 마지막 날 포함).
+_PROVISIONAL_LOOKBACK_DAYS = 14
+_PRICE_FIELDS = ("open", "high", "low", "close", "volume")
 # 하루치는 주식 한 쪽과 ETF 한 쪽이다.
 _CALLS_PER_RAW_DAY = 2
 # 수정주가를 나눠 부를 달력 날 수. 공급원이 한 번에 부르는 창과 같다.
 _ADJUSTED_WINDOW_DAYS = 100
+# 지수 종가를 나눠 부를 달력 날 수. 공급원이 한 번에 부르는 창과 같다(Connectors 6.1.11).
+_INDEX_WINDOW_DAYS = 50
 # 같은 공급원의 다른 조회도 막히는 종류.
 _SOURCE_WIDE = frozenset(
     {
@@ -108,6 +120,20 @@ class RawResult:
 
     collected: tuple[date, ...] = ()
     empty: tuple[date, ...] = ()
+    overwritten: tuple[date, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProvisionalResult:
+    """저녁의 임시 원주가 받기의 결과. day는 쓴 날이고, 쓰지 않았으면 None이다.
+
+    @doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가
+    """
+
+    day: date | None = None
+    collected: tuple[Instrument, ...] = ()
+    absent: tuple[Instrument, ...] = ()
+    failed: tuple[Instrument, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -157,6 +183,8 @@ class _Plan:
     since: date
     target: date
     raw_last: date
+    # 상장주식수의 변화를 여기까지 확인했다고 적는다. 임시 날로는 나아가지 않는다.
+    shares_through: date
     is_listed: bool
     # 겹쳐 받기 시작할 날. 전체 기간을 받아야 하면 None.
     overlap_from: date | None
@@ -224,6 +252,7 @@ class DailyBarCollector:
         self._index_closes = IndexCloseStore(data_dir)
         self._progress = AdjustedProgressLog(data_dir)
         self._calls = CallCountLog(data_dir)
+        self._raw_diffs = RawDiffLog(data_dir)
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._flush_every = flush_every
         self._raw_call_limit = raw_call_limit
@@ -241,6 +270,7 @@ class DailyBarCollector:
             )
 
         self._raw_guard = guard("daily_raw")
+        self._provisional_guard = guard("daily_raw_kis")
         self._index_guard = guard("index_close")
         self._kospi200_guard = guard("kospi200_close")
         self._rate_guard = guard("interest_rate")
@@ -260,14 +290,18 @@ class DailyBarCollector:
             # 다른 API라 혼자 실패할 수 있다. 앞에 두면 나머지 단계를 막는다.
             self.collect_interest_rates,
         )
-        for step in steps:
-            try:
-                results.append(step())
-            except CollectionStopped as stop:
-                first_stop = first_stop or stop
-                is_kis_blocked = step != self.collect_raw and stop.record.kind in _SOURCE_WIDE
-                if is_kis_blocked or stop.record.kind == FailureKind.STORAGE:
-                    break
+        try:
+            for step in steps:
+                try:
+                    results.append(step())
+                except CollectionStopped as stop:
+                    first_stop = first_stop or stop
+                    is_kis_blocked = step != self.collect_raw and stop.record.kind in _SOURCE_WIDE
+                    if is_kis_blocked or stop.record.kind == FailureKind.STORAGE:
+                        break
+        finally:
+            # 늘 도는 서비스에 읽은 해가 남지 않게 일을 마칠 때 푼다(18.2).
+            clear_read_cache()
         if first_stop is not None:
             raise first_stop
         raw, index_days, kospi200_days, groups, adjusted, rate_days = results
@@ -289,12 +323,17 @@ class DailyBarCollector:
         if today < _FIRST_DAY:
             return RawResult()
         stored = guard.storage(lambda: self._raw_bars.stored_days(_MARKET, _FIRST_DAY, today))
+        provisional = guard.storage(
+            lambda: self._raw_bars.provisional_days(_MARKET, _FIRST_DAY, today)
+        )
+        final = stored - provisional.keys()
         collected: list[date] = []
         empty: list[date] = []
+        overwritten: list[date] = []
         missing = [
             day
             for day in _weekdays(_FIRST_DAY, today)
-            if day not in stored and is_raw_day_published(day, now)
+            if day not in final and is_raw_day_published(day, now)
         ]
         for day in guard.in_turn(missing, date.isoformat):
             key = day.isoformat()
@@ -307,6 +346,15 @@ class DailyBarCollector:
             if prices.is_empty:
                 empty.append(day)
                 continue
+            if day in provisional:
+                guard.storage(
+                    lambda found=prices, source=provisional[day]: self._write_raw_diff(
+                        found, source
+                    ),
+                    day=day,
+                    key=key,
+                )
+                overwritten.append(day)
             guard.storage(
                 lambda asked=day, found=prices: self._raw_bars.replace_day(
                     _MARKET,
@@ -320,8 +368,104 @@ class DailyBarCollector:
             )
             collected.append(day)
         guard.finish()
-        _LOG.info("daily_raw collected=%d empty=%d", len(collected), len(empty))
-        return RawResult(collected=tuple(sorted(collected)), empty=tuple(sorted(empty)))
+        _LOG.info(
+            "daily_raw collected=%d empty=%d overwritten=%d",
+            len(collected),
+            len(empty),
+            len(overwritten),
+        )
+        return RawResult(
+            collected=tuple(sorted(collected)),
+            empty=tuple(sorted(empty)),
+            overwritten=tuple(sorted(overwritten)),
+        )
+
+    def collect_provisional_raw(self) -> ProvisionalResult:
+        """장이 끝난 뒤 가장 최근 거래일의 전종목 원주가를 한국투자증권에서 받아 임시로 쓴다."""
+        try:
+            return self._collect_provisional_raw()
+        finally:
+            clear_read_cache()
+
+    def _collect_provisional_raw(self) -> ProvisionalResult:
+        guard = self._provisional_guard
+        guard.start()
+        last = self._last_settled_day()
+        stored_last = guard.storage(lambda: self._last_stored_raw_day(last))
+        if stored_last is None or stored_last >= last:
+            guard.finish()
+            return ProvisionalResult()
+        first = max(
+            stored_last + timedelta(days=1),
+            last - timedelta(days=_PROVISIONAL_LOOKBACK_DAYS - 1),
+        )
+        shares = guard.storage(
+            lambda: self._raw_bars.read_listed_shares(_MARKET, stored_last, stored_last)
+        )
+        universe = {instrument: counts[stored_last] for instrument, counts in shares.items()}
+        records: dict[Instrument, tuple[KisDailyRecord, ...]] = {}
+        absent: list[Instrument] = []
+        failed: list[Instrument] = []
+        ordered = sorted(universe, key=lambda item: item.symbol)
+        for instrument in guard.in_turn(ordered, lambda item: item.symbol):
+            try:
+                records[instrument] = guard.call(
+                    lambda item=instrument: self._kis_source.get_daily_records(
+                        item, _midnight(first), _midnight(last + timedelta(days=1))
+                    ),
+                    day=last,
+                    symbol=instrument.symbol,
+                    key=instrument.symbol,
+                    skippable=True,
+                )
+            except MarketDataError as error:
+                (absent if error.kind is FailureKind.NOT_READY else failed).append(instrument)
+        days = [record.day for found in records.values() for record in found]
+        day = max((item for item in days if first <= item <= last), default=None)
+        if day is None:
+            guard.finish()
+            _LOG.info("daily_raw_kis found no trading day from %s to %s", first, last)
+            return ProvisionalResult(
+                absent=tuple(sorted(absent, key=lambda item: item.symbol)),
+                failed=tuple(sorted(failed, key=lambda item: item.symbol)),
+            )
+        bars: list[Bar] = []
+        untraded: list[Instrument] = []
+        for instrument, found in records.items():
+            record = next((item for item in found if item.day == day), None)
+            if record is None:
+                absent.append(instrument)
+            elif record.bar is None:
+                untraded.append(instrument)
+            else:
+                bars.append(record.bar)
+        present = [bar.instrument for bar in bars] + untraded
+        if present:
+            guard.storage(
+                lambda: self._raw_bars.replace_day(
+                    _MARKET,
+                    day,
+                    bars,
+                    untraded,
+                    listed_shares={item: universe[item] for item in present},
+                    provisional_source=_PROVISIONAL_SOURCE,
+                ),
+                day=day,
+            )
+        guard.finish()
+        _LOG.info(
+            "daily_raw_kis day=%s collected=%d absent=%d failed=%d",
+            day,
+            len(present),
+            len(absent),
+            len(failed),
+        )
+        return ProvisionalResult(
+            day=day if present else None,
+            collected=tuple(sorted(present, key=lambda item: item.symbol)),
+            absent=tuple(sorted(absent, key=lambda item: item.symbol)),
+            failed=tuple(sorted(failed, key=lambda item: item.symbol)),
+        )
 
     def collect_index_closes(self) -> tuple[date, ...]:
         """빠진 날의 KOSPI 종가를 받아 새로 저장한 날을 돌려준다."""
@@ -358,19 +502,36 @@ class DailyBarCollector:
             if day not in stored and (day in raw_days or day > last)
         ]
         added: list[date] = []
-        for start, end in guard.in_turn(_runs(missing, stored), lambda run: run[0].isoformat()):
+        windows = [
+            window
+            for first, last in _runs(missing, stored)
+            for window in split_windows(first, last, _INDEX_WINDOW_DAYS)
+        ]
+        # 실패 기록의 이름은 창의 첫 빠진 날이다. 창의 첫날은 주말일 수 있어, 다음 회차에
+        # 창을 다시 나누면 바뀌지만 첫 빠진 날은 그대로다.
+        names = {
+            (first, last): min((d for d in missing if first <= d <= last), default=first)
+            for first, last in windows
+        }
+        windows = guard.in_turn(windows, lambda window: names[window].isoformat())
+        # 첫 빠진 날이 평일 휴장일이면 뒤 창을 받은 다음 회차에 빠진 날에서 빠져 이름이 바뀐다.
+        # 지금의 창 이름이 아닌 옛 기록은 받을 것이 없으니 지운다.
+        guard.forget_except(day.isoformat() for day in names.values())
+
+        def call(one: Callable[[], dict[date, Decimal]], start: date, end: date) -> dict[date, Decimal]:
+            name = names[(start, end)]
             try:
-                closes = guard.call(
-                    lambda first=start, until=end: fetch(first, until),
-                    day=start,
-                    key=start.isoformat(),
-                )
+                return guard.call(one, day=name, key=name.isoformat())
             except MarketDataError:
-                continue
+                return {}
+
+        # 창마다 저장해, 뒤 창이 실패해도 받은 창은 다시 부르지 않는다.
+        for start, end, closes in call_by_window(windows, fetch, call):
+            name = names[(start, end)]
             guard.storage(
                 lambda found=closes: self._index_closes.update(_MARKET, index, found),
-                day=start,
-                key=start.isoformat(),
+                day=name,
+                key=name.isoformat(),
             )
             added += closes
         absent = sorted(raw_days - stored.keys() - set(added))
@@ -417,7 +578,7 @@ class DailyBarCollector:
         guard = self._group_guard
         guard.start()
         known = guard.storage(lambda: self._groups.read(_MARKET))
-        ranges = guard.storage(lambda: self._raw_bars.listed_ranges(_MARKET))
+        ranges = guard.storage(lambda: self._raw_bars.listed_ranges(_MARKET, start=_FIRST_DAY))
         unknown = [item for item in ranges if item.symbol not in known]
         unknown.sort(key=lambda item: item.symbol)
         unknown = guard.in_turn(unknown, lambda item: item.symbol)
@@ -492,7 +653,7 @@ class DailyBarCollector:
                     batch.progress[plan.instrument.symbol] = AdjustedProgress(
                         since=plan.since,
                         through=last if plan.is_listed else plan.target,
-                        shares_through=plan.raw_last,
+                        shares_through=plan.shares_through,
                         is_empty=not days,
                     )
             finally:
@@ -529,6 +690,34 @@ class DailyBarCollector:
             raise storage_failure(error) from error
         return self._raw_source.get_daily_prices(day)
 
+    def _write_raw_diff(self, prices: DataGoKrDailyPrices, source: str) -> None:
+        """그날의 임시 값과 받은 확정 값을 견줘 차이를 적는다."""
+        day = prices.day
+        diff = _raw_diff(
+            day,
+            source,
+            self._raw_bars.read_bars(_MARKET, day, day),
+            self._raw_bars.read_listed_shares(_MARKET, day, day),
+            prices,
+        )
+        self._raw_diffs.write(_MARKET, diff)
+        _LOG.info(
+            "daily_raw %s provisional=%s compared=%d differences=%d only_provisional=%d "
+            "only_final=%d",
+            day,
+            source,
+            diff.compared,
+            len(diff.differences),
+            len(diff.only_provisional),
+            len(diff.only_final),
+        )
+
+    def _last_stored_raw_day(self, until: date) -> date | None:
+        """until까지 저장된 원주가의 마지막 날. 없으면 None이다."""
+        if until < _FIRST_DAY:
+            return None
+        return max(self._raw_bars.stored_days(_MARKET, _FIRST_DAY, until), default=None)
+
     def _last_settled_day(self) -> date:
         now = self._clock()
         day = _local_date(now)
@@ -539,7 +728,7 @@ class DailyBarCollector:
 
     def _plan_adjusted(self) -> list[_Plan]:
         """더 받을 것이 있는 종목을 찾는다."""
-        ranges = self._raw_bars.listed_ranges(_MARKET)
+        ranges = self._raw_bars.listed_ranges(_MARKET, start=_FIRST_DAY)
         settled = self._last_settled_day()
         if not ranges or settled < _FIRST_DAY:
             return []
@@ -549,9 +738,11 @@ class DailyBarCollector:
         incomplete = self._adjusted_bars.incomplete_symbols(_MARKET)
         stored = self._adjusted_bars.last_days(_MARKET)
         changed = self._changed_shares(ranges, progress, raw_latest)
+        shares_limit = self._last_final_raw_day(raw_latest)
         plans: list[_Plan] = []
         checked: dict[str, AdjustedProgress] = {}
         for instrument, (first, raw_last) in ranges.items():
+            shares_through = min(raw_last, shares_limit)
             symbol = instrument.symbol
             record = progress.get(symbol)
             is_listed = raw_last == raw_latest
@@ -566,8 +757,8 @@ class DailyBarCollector:
                 or not (is_stored or record.is_empty)
             )
             if not needs_full and record.through >= target:
-                if record.shares_through < raw_last:
-                    checked[symbol] = replace(record, shares_through=raw_last)
+                if record.shares_through < shares_through:
+                    checked[symbol] = replace(record, shares_through=shares_through)
                 continue
             overlap_from = None if needs_full or not is_stored else stored[instrument][1]
             plans.append(
@@ -576,6 +767,7 @@ class DailyBarCollector:
                     since=first,
                     target=target,
                     raw_last=raw_last,
+                    shares_through=shares_through,
                     is_listed=is_listed,
                     overlap_from=overlap_from,
                     may_be_empty=not (is_listed or is_stored or is_broken),
@@ -584,6 +776,17 @@ class DailyBarCollector:
         self._progress.update(_MARKET, checked)
         plans.sort(key=lambda plan: plan.instrument.symbol)
         return plans
+
+    def _last_final_raw_day(self, raw_latest: date) -> date:
+        """가장 이른 임시 날 앞의 마지막 확정 날. 임시 날이 없으면 raw_latest다."""
+        provisional = self._raw_bars.provisional_days(_MARKET, _FIRST_DAY, raw_latest)
+        if not provisional:
+            return raw_latest
+        earliest = min(provisional)
+        if earliest <= _FIRST_DAY:
+            return _FIRST_DAY - timedelta(days=1)
+        before = self._raw_bars.stored_days(_MARKET, _FIRST_DAY, earliest - timedelta(days=1))
+        return max(before, default=_FIRST_DAY - timedelta(days=1))
 
     def _changed_shares(
         self,
@@ -642,12 +845,13 @@ class DailyBarCollector:
         self, instrument: Instrument, start: date, end: date, call: _Call
     ) -> tuple[AdjustedDay, ...]:
         """양 끝을 포함한 기간을 창마다 따로 불러 이어 붙인다. 실패한 창만 다시 부른다."""
-        days: list[AdjustedDay] = []
-        for first, last in _windows(start, end, _ADJUSTED_WINDOW_DAYS):
-            days += call(
-                lambda since=first, until=last: self._adjusted_window(instrument, since, until)
-            )
-        return tuple(days)
+        windows = split_windows(start, end, _ADJUSTED_WINDOW_DAYS)
+        results = call_by_window(
+            windows,
+            lambda since, until: self._adjusted_window(instrument, since, until),
+            lambda one, _first, _last: call(one),
+        )
+        return tuple(item for _, _, days in results for item in days)
 
     def _adjusted_window(
         self, instrument: Instrument, start: date, end: date
@@ -682,15 +886,61 @@ class DailyBarCollector:
         self._adjusted_guard.storage(write)
 
 
-def _windows(first: date, last: date, days: int) -> list[tuple[date, date]]:
-    """first부터 last까지(양 끝 포함)를 days일씩 나눈 구간을 오랜 것부터 돌려준다."""
-    windows: list[tuple[date, date]] = []
-    start = first
-    while start <= last:
-        end = min(start + timedelta(days=days - 1), last)
-        windows.append((start, end))
-        start = end + timedelta(days=1)
-    return windows
+def _raw_diff(
+    day: date,
+    source: str,
+    bars: Mapping[Instrument, tuple[Bar, ...]],
+    shares: Mapping[Instrument, Mapping[date, int]],
+    prices: DataGoKrDailyPrices,
+) -> RawDayDiff:
+    """저장된 임시 값과 받은 확정 값의 차이. 종목은 코드로 맞춘다."""
+    old_bars = {item.symbol: found[0] for item, found in bars.items() if found}
+    old = {item.symbol for item in shares}
+    old_shares = {item.symbol: counts[day] for item, counts in shares.items()}
+    new_bars = {bar.instrument.symbol: bar for bar in prices.bars}
+    new_shares = {item.symbol: count for item, count in prices.listed_shares.items()}
+    new = set(new_shares)
+    differences: list[RawValueDiff] = []
+    for symbol in sorted(old & new):
+        before, after = old_bars.get(symbol), new_bars.get(symbol)
+        if (before is None) != (after is None):
+            differences.append(
+                RawValueDiff(
+                    symbol=symbol,
+                    field="traded",
+                    provisional=str(before is not None).lower(),
+                    final=str(after is not None).lower(),
+                )
+            )
+        elif before is not None and after is not None:
+            for name in _PRICE_FIELDS:
+                if getattr(before, name) != getattr(after, name):
+                    differences.append(
+                        RawValueDiff(
+                            symbol=symbol,
+                            field=name,
+                            provisional=str(getattr(before, name)),
+                            final=str(getattr(after, name)),
+                        )
+                    )
+        if old_shares[symbol] != new_shares[symbol]:
+            differences.append(
+                RawValueDiff(
+                    symbol=symbol,
+                    field="listed_shares",
+                    provisional=str(old_shares[symbol]),
+                    final=str(new_shares[symbol]),
+                )
+            )
+    return RawDayDiff(
+        day=day,
+        provisional_source=source,
+        final_source=_RAW_SOURCE,
+        compared=len(old & new),
+        only_provisional=tuple(sorted(old - new)),
+        only_final=tuple(sorted(new - old)),
+        differences=tuple(differences),
+    )
 
 
 def _only_new(

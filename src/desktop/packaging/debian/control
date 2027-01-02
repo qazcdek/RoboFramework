@@ -1,0 +1,13 @@
+Source: roboframework-desktop
+Section: utils
+Priority: optional
+Maintainer: RoboFramework maintainers <packages@roboframework.invalid>
+Build-Depends: debhelper-compat (= 13), dh-apparmor
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: roboframework-desktop
+Architecture: amd64
+Depends: ${misc:Depends}, ${shlibs:Depends}, apparmor, libgtk-3-0t64, libnss3
+Description: RoboFramework desktop application
+ Connects to a separately operated RoboFramework engine API.

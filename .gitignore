@@ -9,3 +9,7 @@ out/
 .env
 .env.*
 !.env.example
+
+# 약관상 남에게 주지 않는 자료(KRX에서 사람이 받은 상장폐지 목록)
+/reference/delisting_Kr/
+/localdata/

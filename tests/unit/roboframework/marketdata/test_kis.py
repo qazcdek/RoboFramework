@@ -31,12 +31,17 @@ from roboframework.marketdata.kis import (
     HttpRequest,
     HttpResponse,
     KisApiError,
+    KisChangeSign,
     KisDailyRecord,
     KisEnvironment,
     KisIndex,
     KisIndexSeries,
     KisMarketDataSource,
     KisMasterFile,
+    KisSession,
+    KisTradingStatus,
+    change_sign_or_none,
+    halted_or_none,
 )
 
 KST = Market.KR.timezone
@@ -453,6 +458,21 @@ def test_rate_limit_gives_up_after_retries(
         )
     assert raised.value.code == "EGW00201"
     assert len(fake.api_requests("FHKST03010100")) == 3
+
+
+def test_market_data_does_not_inherit_paper_account_retries(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, timer: Timer,
+) -> None:
+    """모의 주소의 시세 조회도 모의 계좌의 원장 제한 재시도를 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": "EGW00215"}, status=500)]
+    source = make_source(environment=KisEnvironment.PAPER, call_interval=timedelta(0), max_rate_limit_retries=3)
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert raised.value.code == "EGW00215"
+    assert len(fake.api_requests("FHKST03010100")) == 1 and timer.sleeps == []
 
 
 @pytest.mark.parametrize(
@@ -2313,3 +2333,266 @@ def test_cd91_rates_reject_bad_requests_without_http(
     with pytest.raises(UnsupportedRequestError):
         make_source(environment=KisEnvironment.PAPER).get_cd91_rates(TRADING_DAY, TRADING_DAY)
     assert fake.requests == []
+
+
+def test_session_call_post_and_continuation(tmp_path: Path, fake: FakeKis) -> None:
+    """KisSession은 POST 본문을 JSON으로 보내고 연속 조회 헤더를 주고받으며 다른 방법은 막는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    session = KisSession(
+        app_key=APP_KEY,
+        app_secret=APP_SECRET,
+        token_path=tmp_path / "token.json",
+        environment=KisEnvironment.PAPER,
+        http=fake,
+        clock=lambda: NOW,
+        monotonic=lambda: 0.0,
+        sleep=lambda seconds: None,
+        hidden=("50012345",),
+        allowed={("POST", "VTTC0012U", "/order")},
+    )
+    assert repr(session) == "KisSession(environment=PAPER)"
+    assert session.hide("account 50012345 key " + APP_KEY) == "account *** key ***"
+    fake.queued = [
+        HttpResponse(status=200, body=b'{"rt_cd": "0", "output": {}}', headers={"tr_cont": "M"})
+    ]
+    reply = session.call("VTTC0012U", "/order", method="POST", body={"A": "1"}, tr_cont="N")
+    assert reply.tr_cont == "M"
+    request = fake.requests[-1]
+    assert request.method == "POST"
+    assert request.url == "https://openapivts.koreainvestment.com:29443/order"
+    assert json.loads(request.body or b"") == {"A": "1"}
+    assert request.headers["tr_cont"] == "N"
+    with pytest.raises(ValueError):
+        session.call("X", "/x", method="PUT")
+
+
+# 거래정지와 가격 제한폭
+
+
+def _chart_summary(**changes: object) -> HttpResponse:
+    output1: dict[str, object] = {
+        "stck_shrn_iscd": "005930",
+        "stck_prpr": "64000",
+        "prdy_vrss_sign": "4",
+        "stck_prdy_clpr": "91400",
+        "stck_mxpr": "118800",
+        "stck_llam": "64000",
+    }
+    output1.update(changes)
+    return _json({"rt_cd": "0", "msg_cd": "MCA00000", "output1": output1, "output2": []})
+
+
+def test_trading_status_reads_halt_and_limits(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """주식기본조회의 거래정지와 기간별시세 output1의 상한가·하한가·부호를 묶어 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    fake.queued = [_stock_info({"tr_stop_yn": "N", "scty_grp_id_cd": "ST"}), _chart_summary()]
+    status = make_source().get_trading_status(SAMSUNG)
+    assert status == KisTradingStatus(
+        symbol="005930",
+        checked_at=NOW,
+        halted=False,
+        upper_limit=Decimal(118800),
+        lower_limit=Decimal(64000),
+        previous_close=Decimal(91400),
+        change_sign=KisChangeSign.LOWER_LIMIT,
+    )
+    assert fake.api_requests("CTPF1002R") == [{"PRDT_TYPE_CD": "300", "PDNO": "005930"}]
+    (chart,) = fake.api_requests("FHKST03010100")
+    assert (chart["FID_INPUT_ISCD"], chart["FID_INPUT_DATE_1"], chart["FID_INPUT_DATE_2"]) == (
+        "005930",
+        "20261209",
+        "20261216",
+    )
+    tr_ids = {r.headers.get("tr_id") for r in fake.requests} - {None}
+    assert tr_ids == {"CTPF1002R", "FHKST03010100"}
+    for request in fake.requests:
+        assert "/trading/" not in urlsplit(request.url).path
+
+
+@pytest.mark.parametrize(
+    ("stop", "halted"),
+    [("Y", True), ("N", False), ("", None), ("X", None), (None, None), (1, None)],
+)
+def test_trading_status_unknown_halt_is_none(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    stop: object,
+    halted: bool | None,
+) -> None:
+    """거래정지 여부는 Y와 N만 읽고, 비었거나 모르는 값은 정상으로 여기지 않고 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    info = {} if stop is None else {"tr_stop_yn": stop}
+    fake.queued = [
+        _stock_info(info),
+        _chart_summary(stck_mxpr="", stck_llam="0", prdy_vrss_sign="9", stck_prdy_clpr=" "),
+    ]
+    status = make_source().get_trading_status(SAMSUNG)
+    assert status.halted is halted
+    assert (status.upper_limit, status.lower_limit, status.previous_close) == (None, None, None)
+    assert status.change_sign is None
+
+
+@pytest.mark.parametrize(
+    ("responses", "kind"),
+    [
+        ([_stock_info(None)], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _json({"rt_cd": "0", "output1": []})], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _chart_summary(stck_llam="abc")], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _chart_summary(stck_llam="-1")], FailureKind.MALFORMED),
+        ([_json({"rt_cd": "7", "msg_cd": "KIER2620", "msg1": "틀림"})], FailureKind.INSTRUMENT),
+    ],
+)
+def test_trading_status_failures(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    responses: list[HttpResponse],
+    kind: FailureKind,
+) -> None:
+    """응답 오류나 빠진 output, 숫자가 아닌 가격은 반만 주지 않고 종류가 있는 예외다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    fake.queued = list(responses)
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_trading_status(SAMSUNG)
+    assert raised.value.kind is kind
+    assert APP_KEY not in str(raised.value) and APP_SECRET not in str(raised.value)
+
+
+def test_trading_status_rejects_paper_and_bad_instruments_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """모의 환경, 국내가 아닌 종목, Instrument가 아닌 값은 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    with pytest.raises(TypeError):
+        make_source().get_trading_status("005930")  # type: ignore[arg-type]
+    with pytest.raises(UnsupportedRequestError):
+        make_source().get_trading_status(apple)
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_trading_status(SAMSUNG)
+    assert fake.requests == []
+
+
+def test_change_sign_and_halt_readers() -> None:
+    """부호는 1~5만, 거래정지는 Y/N만 읽고 나머지는 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    assert [change_sign_or_none(c) for c in "12345"] == list(KisChangeSign)
+    for bad in ("", "0", "6", " ", None, 4):
+        assert change_sign_or_none(bad) is None
+    assert (halted_or_none("Y"), halted_or_none(" N ")) == (True, False)
+    for bad in ("", "y", "1", None, True):
+        assert halted_or_none(bad) is None
+
+
+def test_raw_daily_records_ask_for_unadjusted_prices_in_windows(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """원주가는 같은 API를 FID_ORG_ADJ_PRC=1로 100일 창마다 부르고, 기록의 adjusted가 거짓이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    first = date(2016, 1, 4)
+    days = [first + timedelta(days=i) for i in range(150) if (first + timedelta(days=i)).weekday() < 5]
+    fake.day_rows = [_day_row(day, 1_200_000 + i) for i, day in enumerate(days)]
+    fake.day_rows[3] = _day_row(days[3], 1_200_003, flng_cls_code="02", prtt_rate="-0.17")
+    start = datetime.combine(first, time(0), KST)
+    end = datetime.combine(days[-1], time(0), KST) + timedelta(days=1)
+    records = make_source().get_raw_daily_records(SAMSUNG, start, end)
+    assert [r.day for r in records] == days
+    assert all(r.adjusted is False for r in records)
+    assert records[0].bar is not None and records[0].bar.close == Decimal(1_200_050)
+    assert (records[3].ex_code, records[3].split_rate) == ("02", Decimal("0.9983"))
+    calls = fake.api_requests("FHKST03010100")
+    assert [(c["FID_INPUT_DATE_1"], c["FID_INPUT_DATE_2"]) for c in calls] == [
+        ("20160104", "20160412"),
+        ("20160413", days[-1].strftime("%Y%m%d")),
+    ]
+    assert all(
+        c["FID_ORG_ADJ_PRC"] == "1"
+        and c["FID_PERIOD_DIV_CODE"] == "D"
+        and c["FID_COND_MRKT_DIV_CODE"] == "J"
+        and c["FID_INPUT_ISCD"] == "005930"
+        for c in calls
+    )
+
+
+def test_adjusted_daily_records_are_unchanged(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """수정주가 기록은 그대로 FID_ORG_ADJ_PRC=0이고 adjusted가 참이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    source = make_source()
+    (adjusted,) = source.get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    (raw,) = source.get_raw_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    assert adjusted.adjusted is True and raw.adjusted is False
+    assert adjusted.bar == raw.bar and adjusted != raw
+    first, second = fake.api_requests("FHKST03010100")
+    assert (first["FID_ORG_ADJ_PRC"], second["FID_ORG_ADJ_PRC"]) == ("0", "1")
+    assert {k: v for k, v in first.items() if k != "FID_ORG_ADJ_PRC"} == {
+        k: v for k, v in second.items() if k != "FID_ORG_ADJ_PRC"
+    }
+
+
+def test_raw_daily_records_of_an_empty_range_are_empty(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """응답에 행이 없거나 날짜가 빈 행만 있으면 빈 튜플이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [{"stck_bsop_date": ""}]
+    assert make_source().get_raw_daily_records(SAMSUNG, *_day_range(date(2017, 3, 2))) == ()
+
+
+def test_raw_daily_records_fail_like_adjusted_ones(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """입력 검사는 HTTP 전에 하고, 형식이 틀린 행과 API 오류는 MarketDataError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    source = make_source()
+    start, end = _day_range(TRADING_DAY)
+    with pytest.raises(TypeError):
+        source.get_raw_daily_records("005930", start, end)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        source.get_raw_daily_records(SAMSUNG, end, start)
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    with pytest.raises(UnsupportedRequestError):
+        source.get_raw_daily_records(apple, start, end)
+    assert fake.requests == []
+
+    fake.day_rows = [_day_row(TRADING_DAY, 50000, flng_cls_code="1")]
+    with pytest.raises(MarketDataError) as malformed:
+        source.get_raw_daily_records(SAMSUNG, start, end)
+    assert malformed.value.kind is FailureKind.MALFORMED
+
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": "OPSQ0001", "msg1": "조회할 자료가 없습니다"})]
+    with pytest.raises(KisApiError) as failed:
+        source.get_raw_daily_records(SAMSUNG, start, end)
+    assert failed.value.code == "OPSQ0001"
+
+
+def test_daily_record_adjusted_must_be_bool() -> None:
+    """adjusted는 bool이어야 한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    with pytest.raises(TypeError):
+        KisDailyRecord(day=TRADING_DAY, bar=None, ex_code=None, split_rate=None, adjusted=1)  # type: ignore[arg-type]

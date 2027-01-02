@@ -117,9 +117,12 @@ title_of() {
     disk) echo "디스크" ;;
     env_file) echo "환경 변수 파일" ;;
     data_dir) echo "데이터 폴더" ;;
+    secrets) echo "키 저장소" ;;
     server_kis) echo "한국투자증권 서버" ;;
     server_portal) echo "공공데이터포털 서버" ;;
     server_master) echo "테마 파일 서버" ;;
+    engine_api) echo "엔진 API" ;;
+    electron_sandbox) echo "Electron 격리" ;;
   esac
 }
 
@@ -134,6 +137,8 @@ check_all() {
   check_tools
   check_disk
   check_env
+  check_engine_api
+  check_electron
   check_servers
 }
 
@@ -476,31 +481,127 @@ mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 owner_of() { stat -c %u:%g "$1" 2>/dev/null || stat -f %u:%g "$1"; }
 
 check_env() {
-  local name empty= mode
+  local name empty= optional= mode
   if [ -z "$ENV_FILE" ]; then
     put env_file skipped "저장소를 받은 뒤에 확인한다"
     put data_dir skipped "환경 변수 파일에서 읽는다"
+    put secrets skipped "환경 변수 파일에서 읽는다"
     return
   fi
   plan_fill
   if [ ! -r "$ENV_FILE" ]; then
     put env_file action "$ENV_FILE 을 읽을 수 없음" "쓰던 컴퓨터에서 옮기거나 .env.example을 복사해 채운다."
     put data_dir action "환경 변수 파일이 없어 알 수 없음" "$(fill_hint "ROBOFRAMEWORK_DATA_DIR을 적는다.")"
+    put secrets skipped "환경 변수 파일에서 읽는다"
     return
   fi
-  for name in ROBOFRAMEWORK_DATA_DIR KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY; do
-    [ -n "$(env_value "$name")" ] || empty="$empty $name"
+  secret_paths
+  [ -n "$(env_value ROBOFRAMEWORK_DATA_DIR)" ] || empty=" ROBOFRAMEWORK_DATA_DIR"
+  # 키는 키 저장소에 있어도 채워진 것으로 본다(9.6절).
+  for name in $KEY_NAMES; do
+    [ -n "$(env_value "$name")" ] || is_stored "$name" || empty="$empty $name"
+  done
+  for name in $OPTIONAL_KEY_NAMES; do
+    [ -n "$(env_value "$name")" ] || is_stored "$name" || optional="$optional $name"
   done
   mode=$(mode_of "$ENV_FILE")
-  if [ -n "$empty" ]; then
-    put env_file action "비었거나 없음:$empty" "$ENV_FILE 에 적는다."
+  if [ ${#F_BAD[@]} -gt 0 ]; then
+    # 같은 이름이 여러 줄이거나 읽지 못하는 모양이면 uv(첫 줄)와 Compose(마지막 줄)가 다른 값을 읽는다(9.4절).
+    put env_file action "${empty:+비었거나 없음:$empty. }같은 이름의 줄이 여럿이거나 '이름=값'이 아닌 모양: ${F_BAD[*]}" \
+      "$ENV_FILE 에서 그 이름의 줄을 '이름=값' 한 줄로 고친다. 고칠 때까지 그 이름은 채우기를 제안하지 않는다."
+  elif [ -n "$empty" ]; then
+    put env_file action "비었거나 없음:$empty${FILL_REFUSED:+. $FILL_REFUSED}" "$ENV_FILE 에 적는다."
+  elif [ -n "$FILL_REFUSED" ]; then
+    put env_file warning "필요한 이름이 모두 채워짐. $FILL_REFUSED" "가리키는 파일을 직접 고친다."
   elif [ "${mode#"${mode%??}"}" != 00 ]; then
-    put env_file warning "필요한 이름이 모두 채워짐. 다른 사용자가 읽을 수 있음($mode)" \
+    put env_file warning "필요한 이름이 모두 채워짐${optional:+(선택 키 없음:$optional)}. 다른 사용자가 읽을 수 있음($mode)" \
       "'chmod 600 $ENV_FILE'로 막는다."
+  elif [ -n "$optional" ]; then
+    put env_file warning "필요한 이름이 모두 채워짐. 선택 키 없음:$optional" \
+      "공시를 받으려면 $ENV_FILE 에 DART_API_KEY를 적거나 키 저장소에 넣는다. 없으면 수집은 뜨고 공시만 꺼진다(Deploy.md 8.1절)."
   else
     put env_file ok "필요한 이름이 모두 채워짐"
   fi
   check_data_dir
+  check_secrets
+}
+
+# ---- 키 저장소 (9.6절) ----
+
+# 엔진이 읽는 키. 키 저장소나 환경 변수 파일 중 한 곳에 있으면 된다.
+KEY_NAMES="KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY"
+# 없어도 수집이 뜨는 키. 없으면 경고만 한다(기본값의 공시만 꺼진다, Deploy.md 8.1절).
+OPTIONAL_KEY_NAMES="DART_API_KEY"
+
+# 열쇠 파일과 저장 파일의 경로. 환경 변수 파일, 셸의 같은 변수, XDG 기본 경로 차례다.
+secret_paths() {
+  SECRET_KEY=$(env_value ROBOFRAMEWORK_SECRETS_KEY_FILE)
+  SECRET_STORE=$(env_value ROBOFRAMEWORK_SECRETS_FILE)
+  COLLECTION_STORE=$(env_value ROBOFRAMEWORK_COLLECTION_SECRETS_FILE)
+  [ -n "$SECRET_KEY" ] || SECRET_KEY=${ROBOFRAMEWORK_SECRETS_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/roboframework/secrets.key}
+  [ -n "$SECRET_STORE" ] || SECRET_STORE=${ROBOFRAMEWORK_SECRETS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets.json}
+  case $SECRET_KEY in "~" | "~/"*) SECRET_KEY=$HOME${SECRET_KEY#"~"} ;; esac
+  # 수집 컨테이너에 붙이는 수집용 저장 파일(Deploy.md 4.1.2절).
+  [ -n "$COLLECTION_STORE" ] || COLLECTION_STORE=${ROBOFRAMEWORK_COLLECTION_SECRETS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json}
+  case $SECRET_STORE in "~" | "~/"*) SECRET_STORE=$HOME${SECRET_STORE#"~"} ;; esac
+  case $COLLECTION_STORE in "~" | "~/"*) COLLECTION_STORE=$HOME${COLLECTION_STORE#"~"} ;; esac
+}
+
+# 저장 파일에 든 이름들. 항목의 이름만 보고 열쇠로 풀지 않으며 값은 읽지 않는다.
+stored_names() {
+  [ -r "$SECRET_STORE" ] || return 0
+  grep -Eo '"[A-Z][A-Z0-9_]*"[[:space:]]*:[[:space:]]*[{]' "$SECRET_STORE" | sed 's/^"\([A-Z0-9_]*\)".*/\1/'
+}
+
+is_stored() { stored_names | grep -qx "$1"; }
+
+check_secrets() {
+  local name names= both= mode owner user
+  local move="키를 .env 밖에 두려면 'uv run python -m roboframework.secrets import-env $ENV_FILE'로 옮기고, \
+엔진이 도는 것을 확인한 뒤 그 명령이 알리는 줄을 $ENV_FILE 에서 지운다. 이 스크립트는 그 파일을 바꾸지 않는다."
+  if [ ! -e "$SECRET_STORE" ]; then
+    put secrets ok "없음. 키는 환경 변수 파일에서 읽음" "$move"
+    return
+  fi
+  if [ ! -r "$SECRET_STORE" ]; then
+    put secrets action "$SECRET_STORE 을 읽을 수 없음 (주인 $(owner_of "$SECRET_STORE"))" "주인이나 권한을 고친다."
+    return
+  fi
+  if [ ! -f "$SECRET_KEY" ]; then
+    put secrets action "$SECRET_STORE 은 있는데 열쇠 파일 $SECRET_KEY 이 없음" \
+      "쓰던 컴퓨터에서 열쇠 파일을 옮겨 온다. 열쇠가 없으면 저장된 키를 풀 수 없다."
+    return
+  fi
+  mode=$(mode_of "$SECRET_KEY")
+  if [ "${mode#"${mode%??}"}" != 00 ]; then
+    put secrets action "열쇠 파일 $SECRET_KEY 을 다른 사용자가 읽을 수 있음($mode)" \
+      "'chmod 600 $SECRET_KEY'로 막는다. 넓으면 엔진이 그 열쇠를 쓰지 않는다."
+    return
+  fi
+  owner=$(owner_of "$SECRET_KEY")
+  user=$(env_value ROBOFRAMEWORK_COLLECTION_USER)
+  if [ "$PLATFORM" = ubuntu ] && [ "${user%%:*}" != "${owner%%:*}" ]; then
+    put secrets warning "열쇠 파일 $SECRET_KEY (주인 $owner, 수집 컨테이너의 사용자 ${user:-정하지 않음})" \
+      "수집 컨테이너가 열쇠를 읽으려면 ROBOFRAMEWORK_COLLECTION_USER=$owner 를 적는다."
+    return
+  fi
+  for name in $(stored_names); do
+    names="$names $name"
+    [ -z "$(env_value "$name")" ] || both="$both $name"
+  done
+  if [ -n "$both" ]; then
+    put secrets warning "저장소와 환경 변수 파일에 함께 있음:$both" \
+      "엔진이 저장소로 도는 것을 확인한 뒤 $ENV_FILE 에서 이 이름의 줄을 지운다:$both. 이 스크립트는 지우지 않는다."
+  elif [ ! -e "$COLLECTION_STORE" ]; then
+    put secrets warning "저장소 $SECRET_STORE 은 있는데 수집용 저장 파일 $COLLECTION_STORE 이 없음" \
+      "수집을 덧붙임 구성으로 다시 띄우기 전에 (Deploy.md 4.1.2절) 1) 'uv run python -m roboframework.services split-secrets --to $COLLECTION_STORE KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY' \
+2) 출력의 copied 줄에 KIS_APP_KEY, KIS_APP_SECRET(일봉을 켰으면 DATA_GO_KR_API_KEY, 공시를 받으려면 DART_API_KEY)이 있는지 본다 \
+3) 'docker compose --env-file $ENV_FILE -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml up --build --detach --wait' \
+4) 실패하면 $ENV_FILE 에 ROBOFRAMEWORK_COLLECTION_SECRETS_FILE=$SECRET_STORE 를 적어 옛 저장소로 되돌리고 같은 명령으로 다시 띄운다."
+  else
+    put secrets ok "저장소에 있음:${names:- 없음}" \
+      "수집을 컨테이너로 돌리면 -f deploy/compose.collection.secrets.yaml 을 더한다(수집용 저장 파일 $COLLECTION_STORE)."
+  fi
 }
 
 check_data_dir() {
@@ -539,38 +640,124 @@ check_data_dir() {
 
 # ---- 데이터 폴더 채우기 (9.4절) ----
 
-# 채울 것을 정한다. FILL_VALUE가 비면 제안할 것이 없다.
+# 채울 것을 정한다(9.4절). F_* 배열의 같은 자리가 한 줄이다. 비면 제안할 것이 없다.
+# FILL_VALUE, FILL_MAKE, FILL_NOW는 그 가운데 데이터 폴더의 것이다(data_dir의 할 일에 쓴다).
 plan_fill() {
-  local value= folder
-  FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW=
+  F_NAME=() F_VALUE=() F_NOW=() F_MAKE=() F_REPLACE=() F_BAD=()
+  FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW= FILL_REFUSED=
   [ -n "$REPO" ] || return 0
   case $REPO in *"'"*) return 0 ;; esac
-  if [ ! -e "$ENV_FILE" ]; then
-    FILL_COPY=1 FILL_NOW="파일이 없음"
-  elif [ -r "$ENV_FILE" ]; then
-    value=$(env_value ROBOFRAMEWORK_DATA_DIR)
-  else
+  if [ -L "$ENV_FILE" ]; then
+    # 임시 파일에 써서 옮기면 링크가 보통 파일로 바뀌므로 채우지 않는다(9.4절).
+    FILL_REFUSED="환경 변수 파일이 심볼릭 링크라 채우기를 제안하지 않음"
     return 0
   fi
+  if [ ! -e "$ENV_FILE" ]; then
+    FILL_COPY=1
+  elif [ ! -r "$ENV_FILE" ]; then
+    return 0
+  fi
+  plan_folder ROBOFRAMEWORK_DATA_DIR "$REPO/private/data"
+  # 다른 이름은 비었을 때만 채운다. 값이 있는 줄은 폴더가 없어도 바꾸지 않는다(I55).
+  plan_folder ROBOFRAMEWORK_EXPERIMENTS_DIR "$REPO/private/experiments" empty
+  plan_folder ROBOFRAMEWORK_JOURNAL_DIR "$REPO/private/experiments/journal" empty
+  plan_user
+}
+
+# 파일의 값. 파일이 없으면 빈 글이다.
+file_value() { [ -r "$ENV_FILE" ] && env_value "$1"; }
+
+# line_problem <이름>: 그 이름의 줄이 둘 이상이거나 '이름=값'이 아닌 모양('이름 = 값', '이름: 값')이면 참.
+line_problem() {
+  [ -r "$ENV_FILE" ] && NAME=$1 awk '
+    { sub(/\r$/, ""); sub(/^[ \t]*/, ""); sub(/^export[ \t]+/, "") }
+    index($0, ENVIRON["NAME"]) == 1 {
+      rest = substr($0, length(ENVIRON["NAME"]) + 1)
+      if (rest ~ /^=/) good++
+      else if (rest ~ /^[ \t]*[=:]/) odd++
+    }
+    END { exit !(odd > 0 || good > 1) }
+  ' "$ENV_FILE"
+}
+
+# has_line <이름> <파일>: 그 이름의 줄이 파일에 있는지(값이 비어도). 있으면 그 줄을 바꾸고, 없으면 끝에 더한다.
+has_line() {
+  [ -r "$2" ] && NAME=$1 awk '
+    { sub(/\r$/, ""); sub(/^[ \t]*/, ""); sub(/^export[ \t]+/, "") }
+    index($0, ENVIRON["NAME"] "=") == 1 { found = 1 }
+    END { exit !found }
+  ' "$2"
+}
+
+# plan_one <이름> <값> <지금> <폴더를 만드는지>: 제안 하나를 더한다.
+plan_one() {
+  local replace=0 file=$ENV_FILE
+  # 파일을 새로 만들면 복사할 .env.example에 그 줄이 있는지 본다.
+  [ "$FILL_COPY" = 0 ] || file=$REPO/.env.example
+  ! has_line "$1" "$file" || replace=1
+  F_NAME+=("$1") F_VALUE+=("$2") F_NOW+=("$3") F_MAKE+=("$4") F_REPLACE+=("$replace")
+}
+
+# plan_folder <이름> <저장소의 폴더> [empty]: 비었으면 채우고, 옛 경로인데 저장소의 폴더가 있으면 바꾼다.
+# empty를 주면 비었을 때만 채운다.
+plan_folder() {
+  local value folder now make=0
+  if line_problem "$1"; then
+    F_BAD+=("$1")
+    return 0
+  fi
+  value=$(file_value "$1")
+  [ -z "$value" ] || [ "$3" != empty ] || return 0
   folder=$value
   case $folder in "~" | "~/"*) folder=$HOME${folder#"~"} ;; esac
   case $folder in /*) [ ! -d "$folder" ] || return 0 ;; esac
   if [ -z "$value" ]; then
-    [ -n "$FILL_NOW" ] || FILL_NOW="비었음"
-    [ -d "$REPO/private/data" ] || FILL_MAKE=1
-  elif [ -d "$REPO/private/data" ]; then
-    FILL_NOW="$value 폴더가 없음"
+    now="비었음"
+    [ -e "$ENV_FILE" ] || now="파일이 없음"
+    [ -d "$2" ] || make=1
+  elif [ -d "$2" ]; then
+    now="$value 폴더가 없음"
   else
     return 0
   fi
-  FILL_VALUE=$REPO/private/data
+  plan_one "$1" "$2" "$now" "$make"
+  if [ "$1" = ROBOFRAMEWORK_DATA_DIR ]; then
+    FILL_VALUE=$2 FILL_MAKE=$make FILL_NOW=$now
+  fi
 }
 
-# 환경 변수 파일에 적을 한 줄.
+# 수집 컨테이너의 사용자. Ubuntu에서 비었고 데이터 폴더의 주인이 지금 사용자일 때만
+# 지금 사용자의 번호로 채운다. 이 제안으로 데이터 폴더를 새로 만들 때도 주인이 같다.
+plan_user() {
+  local uid gid folder owner now="비었음"
+  [ "$PLATFORM" = ubuntu ] || return 0
+  if line_problem ROBOFRAMEWORK_COLLECTION_USER; then
+    F_BAD+=(ROBOFRAMEWORK_COLLECTION_USER)
+    return 0
+  fi
+  [ -z "$(file_value ROBOFRAMEWORK_COLLECTION_USER)" ] || return 0
+  # 데이터 폴더의 줄을 믿을 수 없으면 주인을 견줄 수 없다.
+  case " ${F_BAD[*]} " in *" ROBOFRAMEWORK_DATA_DIR "*) return 0 ;; esac
+  uid=$(id -u 2>/dev/null) gid=$(id -g 2>/dev/null)
+  case "$uid:$gid" in *[!0-9:]* | :* | *:) return 0 ;; esac
+  if [ -n "$FILL_VALUE" ] && [ "$FILL_MAKE" = 1 ]; then
+    :
+  else
+    folder=${FILL_VALUE:-$(file_value ROBOFRAMEWORK_DATA_DIR)}
+    case $folder in "~" | "~/"*) folder=$HOME${folder#"~"} ;; esac
+    [ -d "$folder" ] || return 0
+    owner=$(owner_of "$folder" 2>/dev/null) || return 0
+    [ "${owner%%:*}" = "$uid" ] || return 0
+  fi
+  [ -e "$ENV_FILE" ] || now="파일이 없음"
+  plan_one ROBOFRAMEWORK_COLLECTION_USER "$uid:$gid" "$now" 0
+}
+
+# fill_line <이름> <값>: 환경 변수 파일에 적을 한 줄.
 fill_line() {
-  case $FILL_VALUE in
-    *[!A-Za-z0-9/._~+-]*) printf "ROBOFRAMEWORK_DATA_DIR='%s'" "$FILL_VALUE" ;;
-    *) printf 'ROBOFRAMEWORK_DATA_DIR=%s' "$FILL_VALUE" ;;
+  case $2 in
+    *[!A-Za-z0-9/._~+:-]*) printf "%s='%s'" "$1" "$2" ;;
+    *) printf '%s=%s' "$1" "$2" ;;
   esac
 }
 
@@ -582,24 +769,24 @@ fill_hint() {
   fi
   local made=
   [ "$FILL_MAKE" = 0 ] || made=" 폴더가 없으니 만든다."
-  echo "$(fill_line) 로 적는다.$made 터미널에서 'bash deploy/setup.sh'를 돌리면 묻고 대신 한다."
+  echo "$(fill_line ROBOFRAMEWORK_DATA_DIR "$FILL_VALUE") 로 적는다.$made 터미널에서 'bash deploy/setup.sh'를 돌리면 묻고 대신 한다."
 }
 
-# ROBOFRAMEWORK_DATA_DIR의 마지막 줄만 바꾸고, 없으면 끝에 더한 내용을 쓴다.
+# replace_env_line <파일> <이름> <줄>: 그 이름의 마지막 줄만 바꾸고, 없으면 끝에 더한 내용을 쓴다.
 replace_env_line() {
-  LINE=$(fill_line) awk '
+  NAME=$2 LINE=$3 awk '
     function named(text) {
       sub(/\r$/, "", text); sub(/^[ \t]*/, "", text); sub(/^export[ \t]+/, "", text)
-      return index(text, "ROBOFRAMEWORK_DATA_DIR=") == 1
+      return index(text, ENVIRON["NAME"] "=") == 1
     }
     NR == FNR { if (named($0)) last = FNR; next }
     { print (FNR == last ? ENVIRON["LINE"] : $0) }
     END { if (!last) print ENVIRON["LINE"] }
-  ' "$ENV_FILE" "$ENV_FILE"
+  ' "$1" "$1"
 }
 
 apply_fill() {
-  local temporary=$ENV_FILE.setup.$$
+  local temporary=$ENV_FILE.setup.$$ index
   if [ "$FILL_COPY" = 1 ]; then
     if [ -f "$REPO/.env.example" ]; then
       (umask 077 && cp "$REPO/.env.example" "$ENV_FILE") || return 1
@@ -607,23 +794,35 @@ apply_fill() {
       (umask 077 && : >"$ENV_FILE") || return 1
     fi
   fi
-  if [ "$FILL_MAKE" = 1 ]; then
-    mkdir -p "$FILL_VALUE" || return 1
-    NEW_FOLDER=$FILL_VALUE
-  fi
-  if (umask 077 && replace_env_line >"$temporary") && mv "$temporary" "$ENV_FILE" &&
-    chmod 600 "$ENV_FILE"; then
-    return 0
-  fi
-  rm -f "$temporary"
+  for ((index = 0; index < ${#F_NAME[@]}; index++)); do
+    if [ "${F_MAKE[index]}" = 1 ]; then
+      mkdir -p "${F_VALUE[index]}" || return 1
+      [ "${F_NAME[index]}" != ROBOFRAMEWORK_DATA_DIR ] || NEW_FOLDER=${F_VALUE[index]}
+    fi
+    if ! (umask 077 && replace_env_line "$ENV_FILE" "${F_NAME[index]}" \
+      "$(fill_line "${F_NAME[index]}" "${F_VALUE[index]}")" >"$temporary") ||
+      ! mv "$temporary" "$ENV_FILE"; then
+      rm -f "$temporary"
+      return 1
+    fi
+  done
+  chmod 600 "$ENV_FILE"
+}
+
+# 대소문자를 가리지 않고 y나 yes만 동의다(I53).
+agreed() {
+  case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in
+    y | yes) return 0 ;;
+  esac
   return 1
 }
 
 # 터미널에서만 묻는다. 기본은 바꾸지 않는다.
 offer_fill() {
   local answer=
-  [ -n "$FILL_VALUE" ] && [ "$JSON" = 0 ] && [ -t 0 ] && [ -t 1 ] || return 0
-  echo "환경 변수 파일의 데이터 폴더를 채울 수 있다."
+  local index
+  [ ${#F_NAME[@]} -gt 0 ] && [ "$JSON" = 0 ] && [ -t 0 ] && [ -t 1 ] || return 0
+  echo "환경 변수 파일의 폴더와 사용자를 채울 수 있다."
   if [ "$FILL_COPY" = 1 ]; then
     if [ -f "$REPO/.env.example" ]; then
       echo "  - $REPO/.env.example 을 복사해 $ENV_FILE 을 만든다."
@@ -631,19 +830,18 @@ offer_fill() {
       echo "  - 빈 $ENV_FILE 을 만든다."
     fi
   fi
-  echo "  - ROBOFRAMEWORK_DATA_DIR (지금: $FILL_NOW) 을 $FILL_VALUE 로 적는다."
-  [ "$FILL_MAKE" = 0 ] || echo "  - $FILL_VALUE 폴더를 만든다."
+  for ((index = 0; index < ${#F_NAME[@]}; index++)); do
+    echo "  - ${F_NAME[index]} (지금: ${F_NOW[index]}) 을 ${F_VALUE[index]} 로 적는다."
+    [ "${F_MAKE[index]}" = 0 ] || echo "  - ${F_VALUE[index]} 폴더를 만든다."
+  done
   echo "  다른 줄은 그대로 두고, 파일의 권한은 600으로 둔다."
   printf '이대로 할까? [y/N] '
   read -r answer || answer=
-  case $answer in
-    y | Y | yes | Yes | YES) ;;
-    *)
-      echo "바꾸지 않았다."
-      echo
-      return 0
-      ;;
-  esac
+  if ! agreed "$answer"; then
+    echo "바꾸지 않았다."
+    echo
+    return 0
+  fi
   if apply_fill; then
     echo "바꾸었다."
     [ -z "$NEW_FOLDER" ] ||
@@ -669,6 +867,95 @@ check_servers() {
   check_server server_master \
     https://new.real.download.dws.co.kr/common/master/theme_code.mst.zip \
     "이 네트워크가 파일 서버를 막고 있을 수 있다. 다른 네트워크(예: 휴대전화 핫스팟)에서 다시 해 본다."
+}
+
+# ---- 엔진 API (17절) ----
+
+# 엔진의 python으로 'engine-api check'를 부른다. 첫 줄이 상태, 둘째 줄이 '-> 할 일'이다.
+check_engine_api() {
+  local python output code detail action
+  python=${REPO:+$REPO/.venv/bin/python}
+  if [ -z "$REPO" ] || [ -z "$ENV_FILE" ]; then
+    put engine_api skipped "저장소를 받은 뒤에 확인한다"
+    return
+  fi
+  if [ ! -r "$ENV_FILE" ]; then
+    put engine_api skipped "환경 변수 파일이 없음"
+    return
+  fi
+  if [ ! -x "$python" ]; then
+    put engine_api skipped "엔진을 깐 뒤에 확인한다"
+    return
+  fi
+  output=$(cd "$REPO" && limited 60 "$python" -m roboframework.services engine-api check \
+    --env-file "$ENV_FILE" 2>/dev/null)
+  code=$?
+  detail=$(printf '%s\n' "$output" | sed -n 1p)
+  action=$(printf '%s\n' "$output" | sed -n 's/^-> //p' | head -1)
+  case $code in
+    0)
+      # 정지가 매매에 닿는지 끝까지 보지 못했으면 됐다고 하지 않는다(17.5).
+      case $detail in
+        *"끝까지 확인하지 못함"*) put engine_api warning "$detail" "$action" ;;
+        *) put engine_api ok "$detail" "$action" ;;
+      esac
+      ;;
+    2 | 4 | 5) put engine_api action "$detail" "$action" ;;
+    *) put engine_api warning "확인하지 못함 (종료 코드 $code)" \
+      "'uv run python -m roboframework.services engine-api check'의 출력을 본다." ;;
+  esac
+}
+
+# ---- Electron의 격리 (9.7절) ----
+
+# manual <이름> <제목> <주의> <명령들(한 줄이 명령 하나)>: 사람이 직접 할 일. install은 하지 않는다.
+manual() {
+  M_ID+=("$1") M_TITLE+=("$2") M_WARNING+=("$3") M_COMMANDS+=("$4")
+}
+
+check_electron() {
+  local dist electron helper restrict clone profile
+  M_ID=() M_TITLE=() M_WARNING=() M_COMMANDS=()
+  if [ "$PLATFORM" = mac ]; then
+    put electron_sandbox ok "macOS는 따로 할 일이 없음"
+    return
+  fi
+  dist=${REPO:+$REPO/node_modules/electron/dist}
+  electron=$dist/electron helper=$dist/chrome-sandbox
+  if [ -z "$REPO" ] || [ ! -e "$electron" ]; then
+    put electron_sandbox skipped "Electron이 깔리지 않음(npm ci 뒤에 확인)"
+    return
+  fi
+  restrict=$(cat "$ROOT/proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null)
+  clone=$(cat "$ROOT/proc/sys/kernel/unprivileged_userns_clone" 2>/dev/null)
+  if [ -e "$helper" ] && [ "$(owner_of "$helper")" = 0:0 ] && [ "$(mode_of "$helper")" = 4755 ]; then
+    put electron_sandbox ok "chrome-sandbox(setuid)로 격리가 켜짐"
+    return
+  fi
+  if [ "$restrict" != 1 ] && [ "$clone" != 0 ]; then
+    put electron_sandbox ok "사용자 이름공간으로 격리가 켜짐"
+    return
+  fi
+  profile=$(grep -lF "$electron" "$ROOT"/etc/apparmor.d/* 2>/dev/null | while read -r file; do
+    grep -q 'userns,' "$file" && echo "$file"
+  done | head -1)
+  if [ -n "$profile" ]; then
+    put electron_sandbox ok "AppArmor 프로필(${profile#"$ROOT"})이 사용자 이름공간을 허락함"
+    return
+  fi
+  case $REPO in
+    *"'"*)
+      put electron_sandbox action "AppArmor가 사용자 이름공간을 막아 --no-sandbox 없이는 켜지지 않음" \
+        "저장소 경로에 작은따옴표가 있어 명령을 주지 않는다. Deploy.md 9.7절대로 사람이 한다."
+      return
+      ;;
+  esac
+  put electron_sandbox action "AppArmor가 사용자 이름공간을 막아 --no-sandbox 없이는 켜지지 않음" \
+    "격리를 끄지 않는다. 관리자 권한으로 'sudo chown root:root $helper'와 'sudo chmod 4755 $helper'를 한다(npm ci로 다시 깔면 다시 한다). 또는 Deploy.md 9.7절의 AppArmor 프로필을 둔다."
+  manual electron_sandbox "Electron 격리 켜기 (setuid 도우미)" \
+    "관리자 권한이 필요하다. npm ci로 Electron을 다시 깔면 다시 한다. 대신 이 Electron만 허락하는 AppArmor 프로필을 둘 수도 있다(Deploy.md 9.7절)." \
+    "sudo chown root:root '$helper'
+sudo chmod 4755 '$helper'"
 }
 
 # 어떤 대답이든 오면 닿은 것이다. 키는 보내지 않는다.
@@ -898,14 +1185,11 @@ install_plan() {
   print_plan
   printf '이대로 할까? [y/N] '
   read -r answer || answer=
-  case $answer in
-    y | Y | yes | Yes | YES) ;;
-    *)
-      echo "설치하지 않았다."
-      INSTALL_FAILED=1
-      return
-      ;;
-  esac
+  if ! agreed "$answer"; then
+    echo "설치하지 않았다."
+    INSTALL_FAILED=1
+    return
+  fi
   # 컨테이너의 GPU 시험은 docker 그룹과 드라이버가 된 뒤에야 계획에 들어오므로 앞 단계와 겹치지 않는다.
   for id in "${PLAN[@]}"; do
     echo
@@ -1022,13 +1306,45 @@ print_json() {
     printf '], "needs_admin": %s}' "$needs_admin"
     comma=,
   done
-  printf ']}\n'
+  printf '],\n "manual_steps": ['
+  comma=
+  for ((index = 0; index < ${#M_ID[@]}; index++)); do
+    needs_admin=false inner=
+    printf '%s\n  {"id": "%s", "title": %s, "warning": %s, "commands": [' "$comma" "${M_ID[index]}" \
+      "$(quote "${M_TITLE[index]}")" "$(quote "${M_WARNING[index]}")"
+    while IFS= read -r line; do
+      case $line in *"sudo "*) needs_admin=true ;; esac
+      printf '%s%s' "$inner" "$(quote "$line")"
+      inner=", "
+    done <<<"${M_COMMANDS[index]}"
+    printf '], "needs_admin": %s}' "$needs_admin"
+    comma=,
+  done
+  printf '],\n "fill": {"env_file": %s, "create_file": %s, "lines": [' "$(quote "$ENV_FILE")" \
+    "$([ "$FILL_COPY" = 1 ] && [ ${#F_NAME[@]} -gt 0 ] && echo true || echo false)"
+  comma=
+  for ((index = 0; index < ${#F_NAME[@]}; index++)); do
+    printf '%s\n  {"name": "%s", "value": %s, "line": %s, "now": %s, "make_dir": %s, "replace": %s}' "$comma" \
+      "${F_NAME[index]}" "$(quote "${F_VALUE[index]}")" \
+      "$(quote "$(fill_line "${F_NAME[index]}" "${F_VALUE[index]}")")" \
+      "$(quote "${F_NOW[index]}")" "$([ "${F_MAKE[index]}" = 1 ] && echo true || echo false)" \
+      "$([ "${F_REPLACE[index]}" = 1 ] && echo true || echo false)"
+    comma=,
+  done
+  printf '],\n  "blocked": ['
+  comma=
+  for ((index = 0; index < ${#F_BAD[@]}; index++)); do
+    printf '%s"%s"' "$comma" "${F_BAD[index]}"
+    comma=", "
+  done
+  printf '], "refused": %s}}\n' "$(quote "$FILL_REFUSED")"
 }
 
 # ---- 시작 ----
 
 PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=() NEW_FOLDER=
 FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW= INSTALL_FAILED=0
+F_NAME=() F_VALUE=() F_NOW=() F_MAKE=() F_REPLACE=() F_BAD=() FILL_REFUSED= M_ID=() M_TITLE=() M_WARNING=() M_COMMANDS=()
 if [ "$MODE" = install ] && { [ "$JSON" = 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; }; then
   echo "설치는 사람이 터미널에서 동의해야 한다. 터미널에서 --json 없이 'bash deploy/setup.sh install'을 한다." >&2
   exit 2

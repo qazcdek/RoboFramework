@@ -114,7 +114,8 @@ class AllocationInputs:
     """운용 규칙이 t일 장이 끝난 뒤 받는 값.
 
     `portfolios`의 키는 부르는 쪽이 정한 이름이다. 결정을 돌려줄 때만 쓰고, 규칙은 이름으로 판단하지
-    않는다(7절의 1).
+    않는다(7절의 1). `equity`(원), `held_cash`(실제로 든 현금의 비중), `unbought`(못 산 몫의 비중)는
+    계좌의 실제 상태이고 모르면 None이다.
 
     @doc: knowledge/semantic/design/Portfolio.md#111-받는-것
     """
@@ -124,6 +125,10 @@ class AllocationInputs:
     market: MarketState
     risk_free: float
     costs: TradeCosts
+    # 계좌의 실제 상태(I73). 상태 판 2의 정책만 읽는다. 모르면 None.
+    equity: Decimal | None = None
+    held_cash: Decimal | None = None
+    unbought: Decimal | None = None
 
     def __post_init__(self) -> None:
         portfolios: dict[str, PortfolioInput] = {}
@@ -145,6 +150,15 @@ class AllocationInputs:
         object.__setattr__(self, "risk_free", require_real(self.risk_free, "risk_free"))
         if not isinstance(self.costs, TradeCosts):
             raise TypeError(f"costs must be TradeCosts, got {type(self.costs).__name__}")
+        if self.equity is not None:
+            equity = require_decimal(self.equity, "equity")
+            if not equity > 0:
+                raise ValueError(f"equity must be positive, got {equity}")
+            object.__setattr__(self, "equity", equity)
+        for name in ("held_cash", "unbought"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _require_share(value, name))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -333,4 +347,61 @@ def _decision(shares: Mapping[str, Decimal | float]) -> AllocationDecision:
     }
     return AllocationDecision(
         weights=floored, cash=1 - sum(floored.values(), Decimal(0)), settings={}
+    )
+
+
+def limit_new_portfolio(
+    decision: AllocationDecision,
+    name: str | None = None,
+    days_entered: int = 0,
+    *,
+    floor: Decimal = Decimal("0.15"),
+    cap: Decimal = Decimal("0.25"),
+    floor_days: int = 60,
+) -> AllocationDecision:
+    """시험 중인 새 후보의 비중을 3층의 결정 뒤에 자른다. 후보가 없으면 받은 결정 그대로.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1112-실제-계좌-크기에-맞춘-학습과-새-후보의-몫
+    """
+    if not isinstance(decision, AllocationDecision):
+        raise TypeError(f"decision must be AllocationDecision, got {type(decision).__name__}")
+    floor = _require_share(floor, "floor")
+    cap = _require_share(cap, "cap")
+    if floor > cap:
+        raise ValueError(f"floor must not exceed cap, got {floor} > {cap}")
+    for label, value in (("days_entered", days_entered), ("floor_days", floor_days)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{label} must be int, got {type(value).__name__}")
+        if value < 0:
+            raise ValueError(f"{label} must not be negative, got {value}")
+    if name is None:
+        return decision
+    if name not in decision.weights:
+        raise ValueError(f"{name!r} is not in the decision")
+    weight = decision.weights[name]
+    low = floor if days_entered < floor_days else Decimal(0)
+    target = min(max(weight, low), cap).quantize(_PLACE, rounding=ROUND_DOWN)
+    if target == weight:
+        return decision
+    others = {key: value for key, value in decision.weights.items() if key != name}
+    cash = decision.cash
+    if target < weight:
+        spare = weight - target
+        total = sum(others.values(), Decimal(0))
+        if total > 0:
+            others = {key: value + spare * value / total for key, value in others.items()}
+        else:
+            cash += spare
+    else:
+        need = target - weight
+        pool = sum(others.values(), cash)
+        others = {key: value - need * value / pool for key, value in others.items()}
+        cash -= need * cash / pool
+    weights = {key: value.quantize(_PLACE, rounding=ROUND_DOWN) for key, value in others.items()}
+    weights[name] = target
+    ordered = {key: weights[key] for key in decision.weights}
+    return AllocationDecision(
+        weights=ordered,
+        cash=1 - sum(ordered.values(), Decimal(0)),
+        settings=decision.settings,
     )

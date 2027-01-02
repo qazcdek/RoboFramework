@@ -61,3 +61,15 @@ def risk_premium_name(horizon_days: int) -> str:
     @doc: knowledge/semantic/design/Features.md#85-필요한-변경
     """
     return f"forward_risk_premium_{horizon_days}d"
+
+
+def require_day_counts(*values: object) -> None:
+    """날 수가 모두 진짜 int인지 본다. 아니면 TypeError.
+
+    int를 상속해 뺄셈을 바꾼 값을 받으면 "며칠 전"이 그날 뒤를 가리킬 수 있다.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+    for value in values:
+        if type(value) is not int:
+            raise TypeError(f"a number of days must be int, got {type(value).__name__}")

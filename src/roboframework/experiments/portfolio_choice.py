@@ -4,22 +4,27 @@
 """
 
 import hashlib
+import inspect
 import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
 
 from roboframework.models import (
+    PORTFOLIO_RULES_VERSION,
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
+    InverseVolatilityTopStrategy,
+    LowBetaStrategy,
     LowVolatilityStrategy,
-    PORTFOLIO_RULES_VERSION,
     MarketWideStrategy,
+    MinimumVarianceStrategy,
     PortfolioStrategy,
+    SlowTradeStrategy,
 )
 
 CHOICE_FORMAT = "roboframework.portfolio-choice"
@@ -33,6 +38,10 @@ _STRATEGIES: dict[str, tuple[type[PortfolioStrategy], dict[str, type]]] = {
     "low_volatility": (LowVolatilityStrategy, {"slots": int}),
     "market_wide": (MarketWideStrategy, {}),
     "forecast_size": (ForecastSizeWeightStrategy, {"slots": int, "cap": Decimal}),
+    "top_inverse_volatility": (InverseVolatilityTopStrategy, {"slots": int, "cap": Decimal}),
+    "low_beta": (LowBetaStrategy, {"slots": int}),
+    "slow_trade": (SlowTradeStrategy, {"slots": int, "cap": Decimal}),
+    "min_variance": (MinimumVarianceStrategy, {"floor": Decimal, "cap": Decimal}),
 }
 
 
@@ -74,6 +83,23 @@ class PortfolioChoice:
         arguments = {name: _convert(value, types[name], name) for name, value in self.parameters.items()}
         return kind(horizon_days=horizon_days, **arguments).with_settings(self.settings)
 
+    def resolved(self) -> dict[str, object]:
+        """적지 않은 값까지 채우고 비율의 적는 법을 맞춘 전략. 같은 전략이면 적은 법과 관계없이 같다.
+
+        @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+        """
+        kind, types = _STRATEGIES[self.strategy]
+        defaults = inspect.signature(kind).parameters
+        parameters = {
+            name: _convert(self.parameters[name], types[name], name) if name in self.parameters else defaults[name].default
+            for name in types
+        }
+        return {
+            "strategy": self.strategy,
+            "parameters": {name: _same_text(value) for name, value in sorted(parameters.items())},
+            "settings": {name: _same_text(value) for name, value in sorted(self.build(1).settings.items())},
+        }
+
     def to_document(self) -> dict[str, object]:
         """전략 파일의 JSON 값."""
         return {
@@ -103,6 +129,34 @@ class PortfolioChoice:
             )
         except TypeError as error:
             raise ValueError(str(error)) from error
+
+
+def choice_from_resolved(document: Mapping[str, object]) -> PortfolioChoice:
+    """PortfolioChoice.resolved의 값(모두 글)에서 전략을 되만든다. 다시 푼 값이 준 것과 같지 않으면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#573-두-묶음의-같은-날-순수익-견줌
+    """
+    try:
+        strategy, parameters, settings = (document[name] for name in ("strategy", "parameters", "settings"))
+        types = _STRATEGIES[strategy][1]  # type: ignore[index]
+        choice = PortfolioChoice(
+            strategy=strategy,  # type: ignore[arg-type]
+            parameters={name: int(value) if types.get(name) is int else value for name, value in parameters.items()},  # type: ignore[attr-defined]
+        )
+        # 하이퍼파라미터는 글로 정하는 것과 수로 정하는 것이 있다. 기본값의 타입으로 가른다.
+        defaults = choice.build(1).settings
+        choice = replace(
+            choice,
+            settings={
+                name: value if isinstance(defaults.get(name), str) else float(value)
+                for name, value in settings.items()  # type: ignore[attr-defined]
+            },
+        )
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError(f"the values of a portfolio cannot be read: {error!r}") from error
+    if choice.resolved() != {"strategy": strategy, "parameters": parameters, "settings": settings}:
+        raise ValueError(f"the values of {strategy} mean something else now")
+    return choice
 
 
 def read_choice(path: str | os.PathLike[str]) -> PortfolioChoice:
@@ -205,6 +259,14 @@ def _convert(value: object, kind: type, name: str) -> object:
         except InvalidOperation as error:
             raise ValueError(f"{name} must be a decimal string, got {value!r}") from error
     return value
+
+
+def _same_text(value: object) -> object:
+    """같은 수면 같은 글이 되게 한다(0.10과 0.1). 글은 그대로다."""
+    if isinstance(value, bool | str):
+        return value
+    number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)  # type: ignore[arg-type]
+    return format(number.normalize(), "f")
 
 
 def _digest(content: Mapping[str, object]) -> str:

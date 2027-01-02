@@ -1,0 +1,13 @@
+# 종목 마스터가 있는 설치에서 compose.trading.yaml 뒤에 더한다.
+# 봇에 종목 마스터만 읽기 전용으로 붙인다(Deploy.md 14.4절).
+services:
+  telegram:
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}/marketdata/master_file
+        target: /data/marketdata/master_file
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_DATA_DIR: /data

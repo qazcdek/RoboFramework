@@ -26,18 +26,23 @@ from roboframework.backtest import (
     run_predictions,
     run_tranches,
     run_walk_forward,
+    split_holdout,
     strategy_feature_choices,
 )
+from roboframework.backtest.model_strategy import find_choice_day
 from roboframework.backtest.validation import make_strategies
-from roboframework.features import PartChoice, risk_premium_name
+from roboframework.features import FloatSequence, PartChoice, risk_premium_name
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
+    LowBetaStrategy,
     LowVolatilityStrategy,
     MarketWideStrategy,
+    MinimumVarianceStrategy,
     Moving,
     PortfolioDecision,
+    SlowTradeStrategy,
     TargetWeights,
     TopEqualWeightPolicy,
     TradeCosts,
@@ -386,8 +391,182 @@ class TestStrategyFeatures:
         assert strategy_feature_choices(("volatility_60d",)) == (
             PartChoice("volatility", {"days": 60}),
         )
+        assert strategy_feature_choices(("beta_kospi200_252d",)) == (
+            PartChoice("beta", {"days": 252, "index": "KOSPI200"}),
+        )
         with pytest.raises(ValueError, match="made_up"):
             strategy_feature_choices(("made_up",))
+
+
+class TestLowBeta:
+    """전략 G: 지수의 종가를 넘겨 252일 베타를 계산하고, 창이 차지 않으면 견주기를 거부한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+    """
+
+    def _source(self, market_data: Callable, random_walk: Callable, days: int) -> object:
+        generator = random.Random(5)
+        index, close = [], 1000.0
+        for _ in range(days):
+            close *= 1 + generator.gauss(0, 0.01)
+            index.append(round(close))
+        return market_data(random_walk(12, days), named={"KOSPI200": index})
+
+    def test_beta_comes_from_the_index_closes(self, market_data: Callable, random_walk: Callable) -> None:
+        source = self._source(market_data, random_walk, 300)
+        seen = []
+
+        class Watch(LowBetaStrategy):
+            def _decide(self, inputs):  # type: ignore[no-untyped-def]
+                seen.append(inputs)
+                return super()._decide(inputs)
+
+        strategy = PortfolioModelStrategy(
+            predictions=_table(source),
+            strategy=Watch(slots=3, horizon_days=H),
+            costs=TradeCosts(buy=0.0, sell=0.0),
+            is_calibrated=False,
+            horizon_days=H,
+            rebalance_days=H,
+        )
+        assert strategy.history_days == 253
+        assert strategy.index_names == ("KOSPI200",)
+        result = run_backtest(
+            strategy=strategy,
+            **_arguments(source, start=source.days[270], end=source.days[290], initial_cash=Decimal(10**10)),
+        )
+        betas = {item: row["beta_kospi200_252d"] for item, row in seen[0].observation.features.items()}
+        assert len(betas) == 12
+        assert set(result.records[0].weights) == set(sorted(betas, key=lambda item: (betas[item], item.symbol))[:3])
+        # 기본 지표만 쓰는 전략은 지수를 읽지 않는다.
+        assert all(name == "KOSPI200" for name, _, _ in source.index_requests)
+
+    def test_comparison_refuses_a_short_history(
+        self, market_data: Callable, random_walk: Callable, settings: Callable
+    ) -> None:
+        source = self._source(market_data, random_walk, 300)
+        as_of = source.days[-1] + timedelta(days=100)
+        open_end = split_holdout(source.days, as_of=as_of, gap_days=settings().gap_days).open_end
+        table = _table(source)
+        arguments = {
+            "data": source,
+            "as_of": as_of,
+            "predictions": PredictionTable(
+                prediction_name=NAME, days={day: row for day, row in table.days.items() if day <= open_end}
+            ),
+            "horizon_days": H,
+            "settings": settings(),
+            "is_calibrated": False,
+            "experiment": "c" * 64,
+        }
+        with pytest.raises(ValueError, match="253 trading days"):
+            compare_strategies(
+                start=source.days[100], strategies={"g": LowBetaStrategy(slots=3, horizon_days=H)}, **arguments
+            )
+
+
+class TestMinimumVariance:
+    """전략 D: 252일의 일수익률 흐름을 바꾸지 않고 넘기고, 창(273일)이 차지 않으면 견주기를 거부한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+    """
+
+    def test_the_return_path_reaches_the_strategy_as_a_path(
+        self, market_data: Callable, random_walk: Callable
+    ) -> None:
+        source = market_data(random_walk(12, 320))
+        seen = []
+
+        class Watch(MinimumVarianceStrategy):
+            def _decide(self, inputs):  # type: ignore[no-untyped-def]
+                seen.append(inputs)
+                return super()._decide(inputs)
+
+        strategy = PortfolioModelStrategy(
+            predictions=_table(source),
+            strategy=Watch(horizon_days=H),
+            costs=TradeCosts(buy=0.0, sell=0.0),
+            is_calibrated=False,
+            horizon_days=H,
+            rebalance_days=H,
+        )
+        assert strategy_feature_choices(("return_path_252d",)) == (PartChoice("return_path", {"days": 252}),)
+        assert strategy.history_days == 273
+        assert strategy.index_names == () and strategy.needs_long_history
+        result = run_backtest(
+            strategy=strategy,
+            **_arguments(source, start=source.days[290], end=source.days[310], initial_cash=Decimal(10**10)),
+        )
+        paths = {item: row["return_path_252d"] for item, row in seen[0].observation.features.items()}
+        assert len(paths) == 12
+        assert all(isinstance(path, FloatSequence) and len(path) == 252 for path in paths.values())
+        # 흐름의 마지막 값은 고르는 날의 일수익률이다.
+        last = seen[0].observation.as_of.astimezone(Market.KR.timezone).date()
+        day = find_choice_day([item for item in source.days if item <= last], H)
+        position = source.days.index(day)
+        for item, path in paths.items():
+            closes = source.prices[item]
+            assert path[-1] == pytest.approx(closes[position][1] / closes[position - 1][1] - 1, abs=1e-6)
+        # 든 종목마다 하한과 상한 사이이고 합은 1 이하다.
+        weights = result.records[0].weights
+        assert weights and sum(weights.values()) <= 1
+        # 기본 지표만 쓰는 전략은 긴 앞 시세를 요구하지 않는다.
+        plain = PortfolioModelStrategy(
+            predictions=_table(source),
+            strategy=LowVolatilityStrategy(slots=3, horizon_days=H),
+            costs=TradeCosts(buy=0.0, sell=0.0),
+            is_calibrated=False,
+            horizon_days=H,
+            rebalance_days=H,
+        )
+        assert not plain.needs_long_history
+
+    def test_comparison_refuses_a_short_history(
+        self, market_data: Callable, random_walk: Callable, settings: Callable
+    ) -> None:
+        source = market_data(random_walk(12, 300))
+        as_of = source.days[-1] + timedelta(days=100)
+        open_end = split_holdout(source.days, as_of=as_of, gap_days=settings().gap_days).open_end
+        table = _table(source)
+        with pytest.raises(ValueError, match="273 trading days"):
+            compare_strategies(
+                data=source,
+                as_of=as_of,
+                predictions=PredictionTable(
+                    prediction_name=NAME, days={day: row for day, row in table.days.items() if day <= open_end}
+                ),
+                horizon_days=H,
+                settings=settings(),
+                is_calibrated=False,
+                experiment="c" * 64,
+                start=source.days[100],
+                strategies={"d": MinimumVarianceStrategy(horizon_days=H)},
+            )
+
+
+def test_slow_trade_runs_as_one_daily_tranche(
+    market_data: Callable, random_walk: Callable, settings: Callable
+) -> None:
+    """C는 연구 설정의 몫의 수와 관계없이 몫 하나로 날마다 고른다. 다른 전략은 지금처럼 몫마다다.
+
+    @doc: knowledge/semantic/design/Backtest.md#612-전략-견주기
+    """
+    source = market_data(random_walk(12, 200))
+    used = settings(tranche_count=5)
+    slow = make_portfolio_strategies(
+        _table(source), H, used, SlowTradeStrategy(slots=3, horizon_days=H), is_calibrated=True
+    )
+    assert len(slow) == 1
+    assert all(slow[0].trades_after(PastMarketData(source, day)) for day in source.days[150:160])
+    top = make_portfolio_strategies(
+        _table(source), H, used, CostAwareTopEqualStrategy(slots=3, horizon_days=H), is_calibrated=False
+    )
+    assert len(top) == 5
+    result = run_tranches(
+        data=source, strategies=slow, start=source.days[150], end=source.days[170],
+        initial_cash=Decimal(10**10), cost_model=ZeroCostModel(),
+    )  # fmt: skip
+    assert len(result.trades) > 10
 
 
 class TestComparison:

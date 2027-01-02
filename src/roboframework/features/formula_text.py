@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from types import MappingProxyType
 
 from .windows import MAX_STALE_DAYS, RANK_DAYS
 
@@ -21,9 +22,44 @@ _MAX_NESTING = 40
 _MAX_PARTS_WHILE_READING = 8 * MAX_NODES
 _MAX_DAYS = 1_000
 _MAX_NUMBER = 10**12
+# 지수 평균 ema(x, d)는 앞의 값이 끝없이 이어지므로 3d일에서 자른다. 남는 무게는 1% 아래다.
+EMA_WINDOW_MULTIPLE = 3
 
 # 주식 하나가 둘로 나뉠 때 값이 몇 제곱으로 바뀌는지. 가격은 반이 되고 거래량은 두 배가 된다.
-_INPUTS = {"close": -1, "high": -1, "low": -1, "open": -1, "volume": 1}
+_PRICE_INPUTS = {"close": -1, "high": -1, "low": -1, "open": -1, "volume": 1}
+# 시세 밖의 자료로 만든 입력(11.1)의 허락 목록. 수량은 거래량과 같이 1이고, 잔고율은 비율이라 0이다.
+# @doc: knowledge/semantic/design/Features.md#111-식에-들어가는-새-입력
+EXTERNAL_INPUTS = MappingProxyType(
+    {
+        "credit_balance": 1,
+        "credit_ratio": 0,
+        "foreign_net": 1,
+        "individual_net": 1,
+        "institution_net": 1,
+        "lending_balance": 1,
+        "pension_net": 1,
+        "short_volume": 1,
+    }
+)
+_INPUTS = {**_PRICE_INPUTS, **EXTERNAL_INPUTS}
+# 식에 적을 수는 있지만 검사와 실험에는 쓰지 않는 입력과 그 까닭(Features.md 11.3, 11.5). 막는 곳은 이 목록 하나다.
+# @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+BLOCKED_INPUTS = MappingProxyType(
+    {
+        "short_volume": "short selling was banned for most of the open period (2020-03-16 to 2025-03-30), "
+        "so it is collected only and not tested yet",
+    }
+)
+
+
+def require_unblocked(formula: "Formula") -> None:
+    """막은 입력을 읽는 식이면 ValueError. 검사와 실험을 만들 때 부른다.
+
+    @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+    """
+    for name in formula.external_inputs:
+        if name in BLOCKED_INPUTS:
+            raise ValueError(f"the input {name} is blocked: {BLOCKED_INPUTS[name]}")
 _FULL_BAR_INPUTS = frozenset({"open", "high", "low"})
 # 기간 연산자마다의 식의 수와 가장 짧은 기간.
 _PERIOD_OPERATORS = {
@@ -31,6 +67,7 @@ _PERIOD_OPERATORS = {
     "covariance": (2, 3),
     "decay_linear": (1, 1),
     "delay": (1, 1),
+    "ema": (1, 1),
     "mean": (1, 1),
     "stddev": (1, 2),
     "sum": (1, 1),
@@ -38,7 +75,7 @@ _PERIOD_OPERATORS = {
     "ts_min": (1, 1),
     "ts_rank": (1, 2),
 }
-_SAME_FOR_ONE_DAY = frozenset({"decay_linear", "mean", "sum", "ts_max", "ts_min"})
+_SAME_FOR_ONE_DAY = frozenset({"decay_linear", "ema", "mean", "sum", "ts_max", "ts_min"})
 _SYMMETRIC = frozenset({"correlation", "covariance"})
 _CHOOSERS = frozenset({"max", "min"})
 _SINGLE = frozenset({"abs", "log", "rank", "sign"})
@@ -93,6 +130,11 @@ class Formula:
         return self.root.operator in _SCALE_FREE
 
     @property
+    def external_inputs(self) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력(11.1). 이름순이고, 없으면 빈 튜플이다."""
+        return tuple(sorted(_external_names(self.root)))
+
+    @property
     def column(self) -> str:
         """식마다 다른 열 이름."""
         return f"formula_{hashlib.sha256(self.text.encode('utf-8')).hexdigest()[:12]}"
@@ -132,7 +174,7 @@ def parse_formula(text: str) -> Formula:
     if not isinstance(text, str):
         raise FormulaError(f"a formula must be text, got {type(text).__name__}")
     term = _without_outer_numbers(_Reader(text).read())
-    count, depth = term.count, _depth(term)
+    count, depth = _distinct_parts(term), _depth(term)
     if count > MAX_NODES or depth > MAX_DEPTH:
         raise FormulaError(
             f"a formula must have at most {MAX_NODES} parts and {MAX_DEPTH} levels, "
@@ -143,7 +185,7 @@ def parse_formula(text: str) -> Formula:
     while (again := _without_outer_numbers(_Reader(canonical).read())) != term:
         term, canonical = again, _write(again)
     if not _has_input(term):
-        raise FormulaError("a formula needs at least one of the inputs " + ", ".join(_INPUTS))
+        raise FormulaError("a formula needs at least one of the inputs " + ", ".join(_PRICE_INPUTS))
     if _scale_power(term):
         raise FormulaError(
             "the value changes with the price or volume level; turn it into a return or a ratio"
@@ -463,8 +505,27 @@ def _names(term: _Term) -> Iterable[str]:
         yield from _names(child)
 
 
+@lru_cache(maxsize=4_096)
+def _external_names(node: Node) -> frozenset[str]:
+    if not node.children:
+        return frozenset({node.operator}) if node.operator in EXTERNAL_INPUTS else frozenset()
+    return frozenset().union(*(_external_names(child) for child in node.children))
+
+
 def _has_input(term: _Term) -> bool:
     return any(name in _INPUTS for name in _names(term))
+
+
+def _distinct_parts(term: _Term) -> int:
+    """서로 다른 마디의 수. 같은 가지를 여러 번 적어도 한 번 센다."""
+    seen: set[_Term] = set()
+    waiting = [term]
+    while waiting:
+        part = waiting.pop()
+        if part not in seen:
+            seen.add(part)
+            waiting.extend(part.children)
+    return len(seen)
 
 
 def _depth(term: _Term) -> int:
@@ -480,6 +541,8 @@ def _days_back(term: _Term) -> int:
     if term.operator == "rank":
         # 순위를 매길 종목을 고르는 데 필요한 날이다.
         return max(inner, RANK_DAYS - 1)
+    if term.operator == "ema":
+        return inner + EMA_WINDOW_MULTIPLE * term.days - 1
     return inner + max(term.days - 1, 0)
 
 

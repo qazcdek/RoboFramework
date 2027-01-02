@@ -6,6 +6,7 @@
 import abc
 import enum
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 
 from roboframework.market import Instrument, require_decimal
@@ -48,6 +49,13 @@ class CostModel(abc.ABC):
         if not cost.is_finite() or cost < 0:
             raise ValueError(f"cost must be finite and not negative, got {cost}")
         return cost
+
+    def on(self, day: date) -> "CostModel":
+        """그날 체결하는 주문의 비용을 낼 모델. 날짜와 관계없는 모델은 자기 자신이다.
+
+        @doc: knowledge/semantic/design/Allocation.md#32-costmodel
+        """
+        return self
 
     @abc.abstractmethod
     def _estimate(

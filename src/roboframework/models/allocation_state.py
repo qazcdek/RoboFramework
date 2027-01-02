@@ -35,6 +35,10 @@ VOCABULARY: tuple[Hyperparameter, ...] = (
 )
 _YEAR = 252
 _LOCK_DAYS = 20
+_EQUITY_UNIT = 1e8
+# 상태 판(11.11). 판마다 overall의 길이가 다르다. 1은 운용 시도 3의 정책이 읽는 판이다.
+STATE_VERSIONS = (1, 2)
+_OVERALL_SIZES = {1: 10, 2: 16}
 _WINDOWS = (("after_choice", "recent_60"), ("after_choice", "all"), ("before_choice", "all"))
 
 type _Value = float | None
@@ -186,21 +190,47 @@ def portfolio_numbers(item: PortfolioInput, others: Sequence[PortfolioInput] = (
     return tuple(_pairs(values) + _hyperparameter_numbers(item))
 
 
-def overall_numbers(inputs: AllocationInputs) -> tuple[float, ...]:
-    """모두에 하나인 숫자 묶음: 시장 상태 셋, 무위험, 현금, 포트폴리오 수, 왕복 비용.
+def _require_version(version: object) -> int:
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise TypeError(f"version must be int, got {type(version).__name__}")
+    if version not in STATE_VERSIONS:
+        raise ValueError(f"version must be one of {list(STATE_VERSIONS)}, got {version}")
+    return version
+
+
+def overall_numbers(inputs: AllocationInputs, *, version: int = 1) -> tuple[float, ...]:
+    """모두에 하나인 숫자 묶음. 판 1: 시장 상태 셋, 무위험, 현금, 포트폴리오 수, 왕복 비용.
+
+    판 2는 그 뒤에 계좌 금액의 로그(1억 원이 0), 실제로 든 현금 비중, 못 산 비중을 값과 없음 표시로 더한다.
 
     @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
     """
+    _require_version(version)
     market = inputs.market
-    return tuple(
-        _pairs([market.index_volatility, market.trend, market.average_correlation])
-        + [
-            inputs.risk_free * _YEAR,
-            float(inputs.cash),
-            math.log(len(inputs.portfolios)),
-            inputs.costs.round_trip,
-        ]
-    )
+    numbers = _pairs([market.index_volatility, market.trend, market.average_correlation]) + [
+        inputs.risk_free * _YEAR,
+        float(inputs.cash),
+        math.log(len(inputs.portfolios)),
+        inputs.costs.round_trip,
+    ]
+    if version >= 2:
+        equity = inputs.equity
+        numbers += _pairs(
+            [
+                None if equity is None else math.log(float(equity) / _EQUITY_UNIT),
+                None if inputs.held_cash is None else float(inputs.held_cash),
+                None if inputs.unbought is None else float(inputs.unbought),
+            ]
+        )
+    return tuple(numbers)
+
+
+def overall_size(version: int = 1) -> int:
+    """상태 판의 overall 길이.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+    return _OVERALL_SIZES[_require_version(version)]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -215,13 +245,14 @@ class AllocationState:
     overall: tuple[float, ...]
 
 
-def allocation_state(inputs: AllocationInputs) -> AllocationState:
+def allocation_state(inputs: AllocationInputs, *, version: int = 1) -> AllocationState:
     """입력을 숫자 묶음으로 바꾼다. 이름과 넘긴 자리를 바꿔도 같은 묶음이 같은 자리에 온다.
 
     @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
     """
     if not isinstance(inputs, AllocationInputs):
         raise TypeError(f"inputs must be AllocationInputs, got {type(inputs).__name__}")
+    _require_version(version)
     items = list(inputs.portfolios.items())
     rows = []
     for number, (name, item) in enumerate(items):
@@ -232,10 +263,10 @@ def allocation_state(inputs: AllocationInputs) -> AllocationState:
     return AllocationState(
         names=tuple(name for _, name in rows),
         portfolios=tuple(numbers for numbers, _ in rows),
-        overall=overall_numbers(inputs),
+        overall=overall_numbers(inputs, version=version),
     )
 
 
 # 묶음의 길이. 명세가 없는 포트폴리오로 재면 모든 자리가 든다.
 PORTFOLIO_SIZE = len(portfolio_numbers(PortfolioInput(report=None, weight=Decimal(0), settings={})))
-OVERALL_SIZE = 10
+OVERALL_SIZE = _OVERALL_SIZES[1]

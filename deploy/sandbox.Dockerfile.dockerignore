@@ -1,0 +1,4 @@
+# 격리 실행 이미지에는 아래 두 파일만 보인다. 저장소의 .dockerignore 대신 이 파일이 쓰인다.
+*
+!deploy/sandbox-requirements.txt
+!src/roboframework/isolation/session_helper.py

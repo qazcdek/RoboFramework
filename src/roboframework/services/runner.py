@@ -35,6 +35,10 @@ class ServiceRole(StrEnum):
     INFERENCE = "inference"
     COLLECTION = "collection"
     HOMEWORK = "homework"
+    TARGETS = "targets"
+    TRADING = "trading"
+    TELEGRAM = "telegram"
+    REALTIME = "realtime"
 
 
 @dataclass(frozen=True)

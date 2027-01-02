@@ -11,6 +11,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: gpu
     image: ${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}
+    pull_policy: never
     entrypoint: ["python", "-m", "roboframework.experiments"]
     restart: "no"
     init: true

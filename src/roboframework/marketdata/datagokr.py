@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.marketdata.http import (
+    LARGE_TOTAL_SECONDS,
     HttpRequest,
     HttpResponse,
     http_failure_kind,
@@ -282,7 +283,9 @@ class DataGoKrDailyPriceSource:
                 "basDt": day.strftime("%Y%m%d"),
             }
         )
-        request = _KeyedRequest(method="GET", url=f"{_BASE_URL}{endpoint.path}?{query}")
+        request = _KeyedRequest(
+            method="GET", url=f"{_BASE_URL}{endpoint.path}?{query}", total_seconds=LARGE_TOTAL_SECONDS
+        )
         _LOG.debug("%s day=%s page=%d", endpoint.name, day, page)
         self._pacer.wait()
         response = send_request(self._http, request, label=endpoint.name, hide=self._hide_key)

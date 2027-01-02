@@ -21,6 +21,7 @@ from roboframework.features import (
     FloatSequence,
     PartKind,
     Target,
+    ToolColumn,
     TrainingExamples,
     calendar_days,
     compute_selected_features,
@@ -172,10 +173,14 @@ def compute_experiment_features(
     *,
     rates: Mapping[date, Decimal] | None = None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
+    held_by_day: Mapping[date, Collection[Instrument]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """실험의 종목군과 통계량. 매매할 수 있는 실험이면 무위험 수익률도 넣는다.
 
-    지수 종가를 쓰는 통계량이 있으면 indexes에 그 지수의 날짜별 종가가 있어야 한다.
+    지수 종가를 쓰는 통계량이 있으면 indexes에 그 지수의 날짜별 종가가 있어야 한다. 격리에서 계산한 열을
+    쓰는 실험이면 tool_columns에 그 열이 있어야 한다.
+    held_by_day를 주면 그날의 입력을 갖춘 보유 주식을 기본 종목군에 더한다.
 
     @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
     """
@@ -188,6 +193,8 @@ def compute_experiment_features(
         days,
         rates if experiment.is_tradable else None,
         indexes,
+        tool_columns,
+        held_by_day=held_by_day,
     )
 
 
@@ -217,6 +224,7 @@ def train_experiment(
     device: str | None = None,
     rates: Mapping[date, Decimal] | None = None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
 ) -> ExperimentModel:
     """학습 기간 안의 자료로 실험의 구조를 학습하고 설명서를 채운다.
 
@@ -235,7 +243,13 @@ def train_experiment(
     horizon = experiment.horizon_days
     days = training_day_range(trading_days, start, end, experiment.answer_days)
     computed = _compute(
-        experiment, trading_days, series, days, rates if is_calibrated else None, indexes
+        experiment,
+        trading_days,
+        series,
+        days,
+        rates if is_calibrated else None,
+        indexes,
+        tool_columns,
     )
     features = {day: rows for day, rows in computed.items() if rows}
     if not features:
@@ -367,6 +381,9 @@ def _compute(
     days: Iterable[date],
     rates: Mapping[date, Decimal] | None,
     indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
+    tool_columns: Mapping[str, ToolColumn] | None = None,
+    *,
+    held_by_day: Mapping[date, Collection[Instrument]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     return compute_selected_features(
         trading_days,
@@ -377,6 +394,8 @@ def _compute(
         horizon_days=experiment.horizon_days,
         rates=rates,
         indexes=indexes,
+        tool_columns=tool_columns,
+        held_by_day=held_by_day,
     )
 
 
