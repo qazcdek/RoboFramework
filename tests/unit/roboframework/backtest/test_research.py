@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-from roboframework.allocation import ZeroCostModel
+from roboframework.allocation import KisCostModel, RateCostModel, ZeroCostModel
 from roboframework.backtest import ResearchSettings
 from roboframework.features import PartChoice
 
@@ -102,3 +102,64 @@ def test_calibration_follows_the_list(settings: Callable, experiment: Callable) 
         architecture=PartChoice("rank_linear", {}),
     )
     settings(calibrated_architectures=("rank_linear",)).require_calibration_choice(untradable)
+
+
+_REAL_RATES = RateCostModel(
+    buy_fee_rate=Decimal("0.00015"), sell_fee_rate=Decimal("0.00015"), sell_tax_rate=Decimal("0.002")
+)
+# 비용 모델의 종류가 생기기 전(M3-T7 앞)에 같은 설정이 낸 글과 id.
+_OLD_TEXT = (
+    '{"annualization": 252, "buy_fee_rate": "0.00015", "calibrated_architectures": [], '
+    '"comparison_days": 40, "format": "roboframework.research-settings", "format_version": 3, '
+    '"gap_days": 35, "holding_count": 3, "holdout_limit": 3, "initial_cash": "100000000", '
+    '"sell_fee_rate": "0.00015", "sell_tax_rate": "0.002", "skip_threshold": "0.005", "tranche_count": 1}'
+)
+_OLD_ID = "55865aba9cd7488fda6ca8f0b5272f1a48d584390e6912739e3f3277af2bcc9a"
+
+
+def test_rate_costs_keep_the_old_text_and_id(settings: Callable) -> None:
+    """비율 비용은 판 3의 글과 id가 종류가 생기기 전과 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#65-researchsettings
+    """
+    one = settings(cost_model=_REAL_RATES)
+    assert one.cost_model_kind == "rate"
+    assert one.to_json() == _OLD_TEXT
+    assert one.id == _OLD_ID
+    assert ResearchSettings.from_json(_OLD_TEXT) == one
+
+
+def test_kis_costs_raise_the_version_and_change_the_id(settings: Callable) -> None:
+    """kis는 판 4로 적고 비율을 적지 않으며 id가 달라지고, 되돌리면 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#65-researchsettings
+    """
+    kis = settings(cost_model=KisCostModel.bankis())
+    content = json.loads(kis.to_json())
+    assert kis.cost_model_kind == "kis"
+    assert (content["format_version"], content["cost_model"]) == (4, "kis")
+    assert not {"buy_fee_rate", "sell_fee_rate", "sell_tax_rate"} & content.keys()
+    assert kis.id != settings(cost_model=_REAL_RATES).id
+    assert ResearchSettings.from_json(kis.to_json()) == kis
+    assert kis.trade_costs.buy == pytest.approx(0.000140527)
+    assert kis.trade_costs.sell == pytest.approx(0.002140527)
+    # 판과 비용 키가 맞지 않는 글은 같은 설정의 두 번째 글이라 거부한다.
+    rates = json.loads(settings(cost_model=_REAL_RATES).to_json())
+    for text in (
+        content | {"cost_model": "rate"},
+        content | {"buy_fee_rate": "0"},
+        rates | {"cost_model": "kis"},
+        rates | {"format_version": 4},
+        {k: v for k, v in content.items() if k != "cost_model"},
+    ):
+        with pytest.raises(ValueError):
+            ResearchSettings.from_json(json.dumps(text))
+    # 글로 남길 수 없는 한국투자증권 모델(체결일, 시장 표, 다른 수수료)은 받지 않는다.
+    from datetime import date
+
+    for model in (
+        KisCostModel.bankis(trade_day=date(2026, 1, 2)),
+        KisCostModel(stock_fee_rate=Decimal("0.00147"), etf_fee_rate=Decimal("0.00147")),
+    ):
+        with pytest.raises(ValueError):
+            settings(cost_model=model)

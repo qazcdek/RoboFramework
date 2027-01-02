@@ -100,6 +100,7 @@ class TestSplitTimeBlocks:
             split_time_blocks(79, 20)
 
 
+@pytest.mark.xgboost_process
 class TestBoostedTrees:
     """BoostedTrees: 학습, 예측, 저장.
 
@@ -190,6 +191,7 @@ class TestMissingLibrary:
     @doc: knowledge/semantic/design/Models.md#126-라이브러리
     """
 
+    @pytest.mark.xgboost_process
     @pytest.mark.parametrize(
         ("error", "message"),
         [
@@ -231,6 +233,7 @@ class TestExperiment:
     @doc: knowledge/semantic/design/Models.md#123-부스팅-트리
     """
 
+    @pytest.mark.xgboost_process
     def test_train_save_load_predict(
         self, tmp_path: Path, experiment_document: dict[str, Any]
     ) -> None:
@@ -327,6 +330,7 @@ def _market_examples(day_count: int = 80) -> TrainingExamples:
     return TrainingExamples(columns=MARKET_COLUMNS, horizon_days=5, days=tuple(days))
 
 
+@pytest.mark.xgboost_process
 class TestMarketFeatures:
     """시장 전체의 통계량을 그날 모든 줄에 같은 값으로 붙여 배운다.
 

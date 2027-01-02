@@ -10,9 +10,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
+from types import MappingProxyType
 
 from roboframework.market import Instrument, require_decimal
 
+from .formula_text import EXTERNAL_INPUTS
+from .fundamental_inputs import FUNDAMENTAL_INPUTS
 from .windows import MAX_STALE_DAYS
 
 
@@ -39,6 +42,8 @@ class DailySeries:
     opens: tuple[float | None, ...] | None
     highs: tuple[float | None, ...] | None
     lows: tuple[float | None, ...] | None
+    # 시세 밖의 입력(11.1)의 (이름, 날마다의 값). 이름순이고, 없으면 빈 튜플이다.
+    external: tuple[tuple[str, tuple[float | None, ...]], ...] = field(default=(), repr=False)
     # 맞춘 결과. 비공개 생성 경로만 채우고, 비교와 표시에는 들지 않는다.
     _prealigned: _Prealigned | None = field(default=None, compare=False, repr=False)
 
@@ -52,6 +57,7 @@ class DailySeries:
         opens: Sequence[Decimal | None] | None = None,
         highs: Sequence[Decimal | None] | None = None,
         lows: Sequence[Decimal | None] | None = None,
+        external: Mapping[str, Sequence[Decimal | None]] | None = None,
     ) -> None:
         object.__setattr__(self, "_prealigned", None)
         object.__setattr__(self, "days", tuple(days))
@@ -77,6 +83,18 @@ class DailySeries:
             object.__setattr__(self, name, prices)
         if any(values is not None for values in given.values()):
             self._check_full_bars()
+        object.__setattr__(self, "external", _external(external, len(self.days)))
+
+    def with_external(self, external: Mapping[str, Sequence[Decimal | None]]) -> "DailySeries":
+        """시세 밖의 입력을 더한 같은 자료. 맞춘 결과는 그대로 들고 간다.
+
+        @doc: knowledge/semantic/design/Features.md#118-dailyseries의-새-열
+        """
+        series = object.__new__(type(self))
+        for name in DailySeries.__slots__:
+            object.__setattr__(series, name, getattr(self, name))
+        object.__setattr__(series, "external", _external(external, len(self.days)))
+        return series
 
     @classmethod
     def _from_window(
@@ -115,6 +133,7 @@ class DailySeries:
             ("opens", opens),
             ("highs", highs),
             ("lows", lows),
+            ("external", ()),
             ("_prealigned", None),
         ):
             object.__setattr__(series, name, value)
@@ -189,6 +208,8 @@ class AlignedSeries:
 
     # 미리 구한 일수익률. 맞춘 결과를 쓸 때만 있고, StockTrack이 다시 계산하지 않고 쓴다.
     known_returns: list[float | None] | None = None
+    # 시세 밖의 입력(11.1)을 거래일에 맞춘 것. 이름 → 날마다의 값.
+    external: Mapping[str, list[float | None]] = MappingProxyType({})
 
     def __init__(self, calendar: Calendar, series: DailySeries) -> None:
         size = len(calendar.days)
@@ -198,6 +219,7 @@ class AlignedSeries:
         self.opens = _align(calendar, series.days, series.opens)
         self.highs = _align(calendar, series.days, series.highs)
         self.lows = _align(calendar, series.days, series.lows)
+        self.external = _align_external(calendar, series)
         self._share_events: list[tuple[int, Fraction]] = []
         for day, close, volume, factor in zip(
             series.days, series.closes, series.volumes, series.share_factors, strict=True
@@ -309,8 +331,40 @@ def _aligned(calendar: Calendar, series: DailySeries) -> AlignedSeries:
             if factor != 1
         ]
         if [position for position, _ in events] == list(prealigned.values[4]):
-            return AlignedSeries._from_prealigned(prealigned.values, events)
+            aligned = AlignedSeries._from_prealigned(prealigned.values, events)
+            aligned.external = _align_external(calendar, series)
+            return aligned
     return AlignedSeries(calendar, series)
+
+
+def _align_external(calendar: Calendar, series: DailySeries) -> Mapping[str, list[float | None]]:
+    if not series.external:
+        return MappingProxyType({})
+    return MappingProxyType(
+        {name: _align(calendar, series.days, values) for name, values in series.external}
+    )
+
+
+def _external(
+    value: Mapping[str, Sequence[Decimal | None]] | None, size: int
+) -> tuple[tuple[str, tuple[float | None, ...]], ...]:
+    """시세 밖의 입력을 검사해 이름순의 튜플로. 값은 0이거나 음수일 수 있고, 빈값은 None이다."""
+    if value is None:
+        return ()
+    if not isinstance(value, Mapping):
+        raise TypeError(f"external must be a mapping, got {type(value).__name__}")
+    columns = []
+    for name in sorted(value):
+        if name not in EXTERNAL_INPUTS and name not in FUNDAMENTAL_INPUTS:
+            allowed = ", ".join([*EXTERNAL_INPUTS, *sorted(FUNDAMENTAL_INPUTS)])
+            raise ValueError(f"unknown external input {name!r}; allowed: {allowed}")
+        values = tuple(
+            None if item is None else float(require_decimal(item, name)) for item in value[name]
+        )
+        if len(values) != size:
+            raise ValueError(f"external input {name} must have the same length as days")
+        columns.append((name, values))
+    return tuple(columns)
 
 
 def _to_floats(values: Sequence[Decimal | None], name: str) -> tuple[float | None, ...]:

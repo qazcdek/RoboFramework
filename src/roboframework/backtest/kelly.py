@@ -18,11 +18,19 @@ from roboframework.models import Calibration
 from .market_data import PastMarketData
 
 _VARIANCE_DAYS = 60
+# 자르기 전의 값을 내는 데 드는 가장 적은 일수익률의 수(잠정).
+# @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
+MIN_RAW_DAYS = 20
+# 자르기 전의 값이 이것을 넘으면 위험을 재지 못한 것으로 본다(잠정).
+# @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
+MAX_RAW_SHARE = 100.0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class KellyReference:
     """고르는 날 하루의 실제 주식 비중과 참고 범위. 매매에는 쓰지 않는다.
+
+    raw_lower와 raw_upper는 100%에서 자르기 전의 값이고, 잴 수 없으면 None이다.
 
     @doc: knowledge/semantic/design/Backtest.md#610-켈리-참고-범위
     """
@@ -32,6 +40,8 @@ class KellyReference:
     portfolio_stock_share: float | None
     lower: float | None
     upper: float | None
+    raw_lower: float | None
+    raw_upper: float | None
     premium: float | None
     error: float | None
     variance: float | None
@@ -68,7 +78,7 @@ def measure_kelly(
     for day in days:
         weights = picks[day]
         premium = error = variance = None
-        lower = upper = 0.0
+        lower = upper = raw = 0.0
         if weights:
             row = predictions[day]
             errors = dict(
@@ -80,6 +90,7 @@ def measure_kelly(
             if len(daily) > 1:
                 variance = statistics.variance(daily) * horizon_days
             lower, upper = _range(premium, error, variance)
+            raw = _raw_upper(premium, error, variance, len(daily))
         references.append(
             KellyReference(
                 day=day,
@@ -87,6 +98,8 @@ def measure_kelly(
                 portfolio_stock_share=stock_shares.get(following.get(day)),
                 lower=lower,
                 upper=upper,
+                raw_lower=None if raw is None else raw / 2,
+                raw_upper=raw,
                 premium=premium,
                 error=error,
                 variance=variance,
@@ -105,6 +118,17 @@ def _range(
     risk = variance + error**2
     upper = min(1.0, premium / risk) if risk > 0 else 1.0
     return upper / 2, upper
+
+
+def _raw_upper(premium: float, error: float, variance: float | None, day_count: int) -> float | None:
+    """100%에서 자르기 전의 위쪽 값. 표본이 적거나 위험이 0에 가까워 터무니없이 크면 None."""
+    if premium <= 0:
+        return 0.0
+    if variance is None or day_count < MIN_RAW_DAYS:
+        return None
+    risk = variance + error**2
+    # 나누기 전에 견줘, 0이나 아주 작은 수로 나누지 않는다.
+    return premium / risk if premium <= MAX_RAW_SHARE * risk else None
 
 
 def _basket_returns(stocks: Sequence[AlignedSeries], position: int) -> list[float]:

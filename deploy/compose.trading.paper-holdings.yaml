@@ -1,0 +1,17 @@
+# 모의 매매만 쓰는 종목 코드 교환 폴더. 증권사 계좌와 키는 매매 서비스에만 있다.
+# 설계: knowledge/semantic/design/Deploy.md 13.7.7절
+services:
+  trading:
+    environment:
+      ROBOFRAMEWORK_PAPER_HOLDINGS_DIR: /trading/service/paper-holdings
+  targets:
+    environment:
+      ROBOFRAMEWORK_PAPER_HOLDINGS_DIR: /paper-holdings
+      ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY: ${ROBOFRAMEWORK_PAPER_HOLDINGS_APPLY:-off}
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_TRADING_DIR:?set the trading folder}/service/paper-holdings
+        target: /paper-holdings
+        read_only: true
+        bind:
+          create_host_path: false

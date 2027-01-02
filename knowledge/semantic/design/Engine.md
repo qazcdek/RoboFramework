@@ -20,16 +20,25 @@
 | 의존성 | 구분 | 하한 | 쓰는 곳 | 이유 |
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
+| `numpy` | 실행(`dependencies`) | 2.5.5 | `roboframework.storage`의 일봉 읽기, `roboframework.backtest`, `roboframework.models`, `roboframework.experiments` | 일봉을 열로 읽어 검사한다. 주문 미리 보기도 이 길로 가격을 읽으므로 수집·매매·봇 이미지에도 있어야 한다. |
+| `cryptography` | 실행(`dependencies`) | 51.0 | `roboframework.secrets`만 | 키 값을 AES-256-GCM으로 암호화한다([키 보관 설계 3.3절](EngineSecrets.md#33-저장-파일)). 표준 라이브러리에는 인증 암호화가 없다. |
+| `fastapi` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.168 | `roboframework.api`만 | 데스크톱 화면이 부르는 로컬 HTTP API(R67, [엔진 API 설계](EngineApi.md)). 매매 컨테이너에는 설치하지 않으려고 선택 묶음으로 둔다. |
+| `uvicorn` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.58 | `roboframework.api`만 | 엔진 API를 띄우는 ASGI 서버(R67) |
+| `starlette` | 선택(`api` 묶음) | 1.11.2 | `roboframework.api`만 | FastAPI의 바탕이다. 요청과 응답의 타입을 바로 가져오므로 따로 적는다. |
+| `httpx` | 개발(`dev` 그룹) | 0.29 | 테스트만 | FastAPI의 `TestClient`가 쓴다. |
 | `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `torch` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹, macOS만) | 2.15.0 | `roboframework.models`의 CNN 구조만 | CNN을 학습하고 예측한다(E340, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
 | `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
+| `pytest-xdist` | 개발(`dev` 그룹) | 3.8 | 테스트만 | 테스트를 여러 프로세스에 나눠 돌림. 시험은 서로의 차례나 상태에 기대지 않아야 한다 |
 | `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
+- `cryptography`는 `roboframework.secrets` 안에서만 가져온다.
+- `fastapi`, `starlette`, `uvicorn`은 `roboframework.api` 안에서만 가져온다. 켜려면 `uv run --extra api python -m roboframework.api`다.
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
 - 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
-- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
+- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. `numpy`는 우리 코드가 바로 쓰므로 실행 의존성에 따로 적는다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
 - 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
 - `roboframework-native`는 `dev` 그룹에 있어 개발 환경의 `uv sync`가 Rust로 빌드한다. `--no-dev`로 설치하는 컨테이너는 `--extra native`를 더한다. Rust가 없는 곳에서는 `uv sync --no-install-package roboframework-native`로 빼고 설치한다([Rust 확장 모듈 설계 3.4절](Native.md#34-rust-도구가-없을-때)).
 
@@ -79,10 +88,20 @@ macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** 
 | 둘을 가져온 뒤 PyTorch만 스레드 하나로 계산 | 된다 |
 
 - 학습하는 순서, 스레드 수(1, 4), PyTorch의 장치(`cpu`, `mps`)를 바꾼 16가지 조합이 모두 죽었다. 스레드를 하나로 하는 것으로는 피할 수 없다.
-- 그래서 프로세스를 나눈다. **pytest는 테스트를 한 프로세스에서 돌리므로**, PyTorch를 가져오는 테스트와 XGBoost로 학습하는 테스트 가운데 한쪽은 새 프로세스에서 돌린다.
+- 그래서 프로세스를 나눈다. macOS에서는 XGBoost로 행렬을 만들거나 학습·예측하는 모델 시험에 `xgboost_process`를 붙인다. [모델 시험의 pytest 설정](../../../tests/unit/roboframework/models/conftest.py)은 표시한 시험의 전체 ID 하나를 새 파이썬으로 실행한다. 준비물과 매개변수는 자식 pytest가 다시 준비하고, 통과·건너뜀·실패와 프로세스 중단을 부모에 전한다. 여러 pytest 작업자로 나눠 돌릴 때도 각 XGBoost 시험은 PyTorch가 올라온 작업자 밖에서 돈다. Linux에서는 같은 시험을 기존 프로세스에서 돌린다.
 - 오류 메시지가 알려 주는 `KMP_DUPLICATE_LIB_OK=TRUE`는 쓰지 않는다. 메시지 스스로 죽거나 조용히 틀린 결과가 나올 수 있다고 적는다.
 - 프로세스를 시작하기 전에 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib`를 주면 OpenMP가 하나만 올라와 둘 다 학습됐다. 설정을 빠뜨리면 다시 죽고 PyTorch가 시험한 것과 다른 OpenMP를 쓰게 되므로 기본으로 삼지 않는다.
 - Linux에서는 확인하지 않았다. 같은 규칙을 지킨다.
+
+### 1.4 가져오는 패키지와 설치 묶음
+
+개발 환경에는 모든 패키지가 깔려 있어, 의존성에 적지 않은 패키지를 가져와도 단위 시험은 지나고 새로 만든 이미지에서만 `ModuleNotFoundError`가 난다(I100). [test_package](../../../tests/unit/roboframework/test_package.py)가 이것을 막는다.
+
+- 소스가 가져오는 바깥 패키지는 함수 안의 것과 타입 검사용까지 모두 기본 의존성이나 선택 묶음에 있어야 한다. 다른 패키지에 딸려 오는 것에 기대지 않는다.
+- 기본 이미지(수집, 매매, 봇)가 쓰는 폴더(`storage`, `collector`, `trading`, `services`, `risk`, `broker`, `notify`, `feedback`, `marketdata`, `secrets`)는 선택 묶음의 패키지를 가져오지 않는다. 예외는 시험의 목록에 까닭과 함께 적는다. 지금은 GPU 확인(`services/gpu_check.py`)뿐이다.
+- 어느 묶음에도 없는 것은 밖의 예측 모델을 부르는 실험(`models/index_foundation.py`, `models/index_finetune.py`)뿐이고 같은 시험의 목록에 있다. 그 모델의 환경에서만 돌며, 없으면 무엇을 깔라고 말하고 끝난다.
+- 시험은 기본 의존성(잠금 파일의 것) 밖의 패키지를 없는 것으로 만든 프로세스에서 위 폴더의 모듈을 모두 가져오고 일봉을 읽어 본다.
+- 이름을 변수로 만들어 가져오는 것은 훑기로 찾지 못한다.
 
 ## 2. 패키지 구조
 
@@ -98,6 +117,12 @@ src/roboframework/
 ├── features/          # 종목군, 통계량, 예측 대상
 ├── models/            # 투자 모델 명세, 기본 제공 모델, 실험 파일
 ├── allocation/        # 자금 배분
+├── risk/              # 위험 관리(주문 직전의 한도와 긴급 정지)
+├── secrets/           # 키 암호화 보관과 키를 읽는 한 곳
+├── notify/            # 텔레그램 봇(알림, 확인 요청, 명령 받기)
+├── accounts/          # 회원 계정(Supabase 로그인과 세션)
+├── trading/           # 주문 구성 요소(맞춰 보기, 자금 배분 → 위험 관리 → 주문, 주문 기록)
+├── api/               # 데스크톱 화면이 부르는 로컬 HTTP API
 ├── backtest/          # 백테스트 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금
 ├── storage/           # 1분봉·일봉·증권그룹·지수 종가 저장소와 수집 기록
 ├── collector/         # 시세 수집기
@@ -118,13 +143,22 @@ src/roboframework/
 | `roboframework.features` | 일봉에서 계산하는 종목군, 통계량, 예측 대상. 미래 자료를 쓰는 예측 대상은 `roboframework.features.future`에만 둔다. 저장소와 백테스트를 가져오지 않는다. | [통계량 설계](Features.md) |
 | `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. 기본 제공 모델과 그 학습, 실험 파일과 모델 구조의 등록도 둔다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
 | `roboframework.allocation` | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [자금 배분 설계](Allocation.md) |
+| `roboframework.risk` | 주문 직전에 주문을 막는 위험 관리: 사용자 설정 파일의 한도, 계좌 상태와 제안 주문의 판정, 긴급 정지 파일과 명령줄(`python -m roboframework.risk`). `roboframework.models`와 `roboframework.llm`을 가져오지 않는다. | [위험 관리 설계](EngineRisk.md) |
+| `roboframework.secrets` | 증권사·데이터·LLM·텔레그램 키를 사용자 컴퓨터에 암호화해 두는 저장소, 키를 읽는 한 곳 `get_secret`(없으면 환경 변수), 명령줄(`python -m roboframework.secrets`). `cryptography`는 이 모듈만 가져온다. | [키 보관 설계](EngineSecrets.md) |
+| `roboframework.notify` | 텔레그램 봇 하나로 알림과 확인 요청을 보내고 사용자의 명령과 버튼 응답을 정해진 모양으로 받는 `TelegramBot`. 주문, 한도, 실전 사용을 직접 바꾸지 않으며 `roboframework.broker`, `roboframework.risk`, `roboframework.trading`을 가져오지 않는다. | [외부 연결 설계 8절](Connectors.md#8-텔레그램-봇) |
+| `roboframework.accounts` | Supabase Auth로 가입, 로그인, 세션 갱신, 로그아웃, 현재 사용자 확인을 하는 `SupabaseAuth`. 공개 키만 쓰고 비밀 키·서비스 역할 키는 받지 않으며, 세션은 주인만 읽는 파일에 둔다. | [외부 연결 설계 9절](Connectors.md#9-회원-계정) |
+| `roboframework.trading` | 주문 구성 요소: 다시 켜질 때 증권사 계좌와 기록을 맞춰 본 뒤 목표 비중 → 자금 배분 → 위험 관리 → 주문 순서로 하루 한 회 주문을 내고 모두 기록한다. 계좌 폴더 하나의 경로와 명령줄(`python -m roboframework.trading`), 주문 기록을 Supabase 투자 이력 표에 올리는 명령(`sync`, 로그인은 `roboframework.accounts`)도 둔다. `roboframework.llm`을 가져오지 않는다. | [주문 구성 요소 설계](EngineTrading.md) |
+| `roboframework.api` | 데스크톱 화면이 엔진 상태를 읽고 긴급 정지를 거는 로컬 HTTP API와 명령줄(`python -m roboframework.api`). 계좌 상태는 파일만 읽고 증권사·Supabase를 부르지 않는다. 로그인 경로만 `roboframework.accounts`로 Supabase Auth를 부른다. `roboframework.broker.kis`, `roboframework.llm`을 가져오지 않는다. | [엔진 API 설계](EngineApi.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |
-| `roboframework.experiments` | 모델 실험 하나를 새 프로세스에서 돌리고 시도를 모두 남기는 실행기와 명령줄(`python -m roboframework.experiments`). 다른 모듈은 이 모듈을 가져오지 않는다. | [실험 실행기 설계](Experiments.md) |
+| `roboframework.experiments` | 모델 실험 하나를 새 프로세스에서 돌리고 시도를 모두 남기는 실행기와 명령줄(`python -m roboframework.experiments`). 다른 모듈은 파일의 머리에서 이 모듈을 가져오지 않는다. 기록을 읽거나 같은 셈을 써야 하는 `agents`, `services`, `trading.bundle_sources`(`bundle` 명령만), `api`의 자식 프로세스(`models_worker`)가 함수 안에서만 가져오고, 돌리는 일은 명령줄로 부른다. 그래서 매매 회차와 엔진 API의 프로세스에는 올라오지 않는다. | [실험 실행기 설계](Experiments.md) |
 | `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).
+- 텔레그램 승인 요청에 자유 글로 준 피드백으로 그날 주문을 줄이는 변경안을 만들어 다시 승인받는 흐름은 [텔레그램 피드백 설계](EngineFeedback.md)에 있다. 그 순수 함수(변경의 검사, 가리기, 시스템 글, 메시지)는 `roboframework.feedback`이고, `roboframework.llm`의 메시지 타입만 가져오며 `broker`·`risk`·`trading`을 가져오지 않는다([피드백 설계 12절](EngineFeedback.md#12-피드백-패키지)).
+- 실제 돈으로 매매하는 계좌를 켜고 멈추고 되돌리는 절차는 [실전 투자를 켜는 절차 설계](EngineLive.md)에 있다(설계만, 실전 주문은 코드로 막혀 있다).
+- M5의 에이전트 넷(전략 수집, 통계량 툴 변환, 예측 모델 개발, 강화학습 트레이딩)이 함께 쓰는 틀과 전략 수집 에이전트는 [에이전트 설계](EngineAgents.md)에 있다(설계만, 새 패키지 `roboframework.agents`). 에이전트는 `broker`·`risk`·`trading`을 가져오지 않는다.
 
 ## 3. 버전 조회
 
@@ -143,4 +177,4 @@ src/roboframework/
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [test_package](../../../tests/unit/roboframework/test_package.py) | [3. 버전 조회](#3-버전-조회): 설치된 버전이 `pyproject.toml`의 `version`과 같음(정상), 메타데이터가 없으면 `PackageNotFoundError`(실패) |
+| [test_package](../../../tests/unit/roboframework/test_package.py) | [3. 버전 조회](#3-버전-조회): 설치된 버전이 `pyproject.toml`의 `version`과 같음(정상), 메타데이터가 없으면 `PackageNotFoundError`(실패). [1.4](#14-가져오는-패키지와-설치-묶음): 가져오는 패키지가 모두 묶음에 있음, `numpy` 따위를 빼거나 선택 묶음에만 두면 짐, 가져오기를 찾는 법, 기본 의존성만 있는 것처럼 해도 기본 이미지의 모듈이 가져와지고 일봉이 읽힘 |

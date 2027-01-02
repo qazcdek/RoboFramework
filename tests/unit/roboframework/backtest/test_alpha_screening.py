@@ -1,11 +1,12 @@
 """알파 검사의 기간과 입력: 비교 기간 앞에 A일을 띄움, 잠긴 기간과 비교 기간을 읽지 않음, 잘못된 알파,
-비교용 알파.
+비교용 알파, 시세 밖의 입력을 읽는 알파.
 
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
 from collections.abc import Callable
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -13,11 +14,14 @@ from roboframework.backtest import (
     PastMarketData,
     alpha_columns,
     find_screening_period,
+    required_external_inputs,
     run_screening,
     split_holdout,
 )
-from roboframework.features import PairForm, PartChoice
+from roboframework.backtest.external import ExternalSource
+from roboframework.features import PairForm, PartChoice, PartKind
 from roboframework.models import ReferenceAlpha
+from roboframework.storage.flows import FlowDataset
 
 MOMENTUM = PartChoice("momentum", {"days": 9, "skip_days": 1})
 FIVE = PartChoice("forward_return", {"horizon_days": 5})
@@ -160,3 +164,82 @@ def test_references_are_measured_without_changing_the_candidates(
         screen(references=["return_4d_skip_1d"])
     with pytest.raises(TypeError):
         screen(reference_features=["momentum"])
+
+
+class _FlowSource(ExternalSource):
+    """종목과 기준일마다 정해진 값을 주는 시세 밖의 자료의 원천. 읽은 자료를 적는다."""
+
+    def __init__(self) -> None:
+        self.read_datasets: list[FlowDataset] = []
+
+    def daily_since(self, dataset: FlowDataset) -> date | None:
+        return None
+
+    def read(self, dataset: FlowDataset, column: str, points: object) -> dict:
+        self.read_datasets.append(dataset)
+        return {
+            point: Decimal((int(point[0]) * 7919 + point[1].toordinal() * 104729) % 2001 - 1000)
+            for point in points
+        }
+
+
+def test_alphas_of_external_inputs_are_read_only_when_used(
+    market_data: Callable, random_walk: Callable, settings: Callable
+) -> None:
+    """시세 밖의 입력을 읽는 알파는 원천에서 그 열을 받아 검사하고, 그런 알파가 없으면 원천을 읽지 않는다.
+    비교용 알파만 그 입력을 읽으면 따로 읽고, 원천이 없으면 그 비교용 알파만 계산할 수 없는 것으로 남는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    prices = random_walk(30, 400)
+    flow = PartChoice("formula", {"text": "sum(foreign_net,5)/sum(delay(volume,1),5)"})
+    column = alpha_columns([flow.normalized(PartKind.FEATURE)])[0]
+    assert required_external_inputs([MOMENTUM, flow]) == ("foreign_net",)
+    assert required_external_inputs([MOMENTUM]) == ()
+
+    class Sourced(market_data):  # type: ignore[misc, valid-type]
+        source: ExternalSource | None = None
+
+        def external_source(self) -> ExternalSource | None:
+            return self.source
+
+    def screen(source: ExternalSource | None, alphas: list, **options: object) -> object:
+        data = Sourced(prices)
+        data.source = source
+        return run_screening(
+            data=data,
+            as_of=data.days[-1] + timedelta(days=100),
+            alphas=alphas,
+            target=FIVE,
+            settings=settings(),
+            make_pairs=False,
+            fake_alphas=3,
+            fake_answers=3,
+            **options,
+        )
+
+    source = _FlowSource()
+    run = screen(source, [flow])
+    assert run.alphas == (column,)
+    assert source.read_datasets == [FlowDataset.INVESTOR]
+    assert run.screening.candidates[0].name == column
+    # 원천이 없는데 그 입력을 읽는 알파를 검사하면 거부한다.
+    with pytest.raises(ValueError, match="no source of the external inputs"):
+        screen(None, [flow])
+
+    # 그 입력을 읽지 않는 검사는 원천을 읽지 않고, 원천이 있든 없든 결과가 같다.
+    unused = _FlowSource()
+    plain = screen(None, [MOMENTUM])
+    assert screen(unused, [MOMENTUM]).screening == plain.screening
+    assert unused.read_datasets == []
+
+    # 비교용 알파만 그 입력을 읽는다: 후보의 결과는 그대로이고 겹침을 잰다.
+    reference = [ReferenceAlpha(name=column, columns=(column,))]
+    compared = screen(_FlowSource(), [MOMENTUM], references=reference, reference_features=[flow])
+    assert compared.screening.candidates == plain.screening.candidates
+    assert compared.screening.references[0].is_computed
+    assert compared.reference_errors == {}
+    missing = screen(None, [MOMENTUM], references=reference, reference_features=[flow])
+    assert missing.screening.candidates == plain.screening.candidates
+    assert not missing.screening.references[0].is_computed
+    assert missing.reference_errors[column].startswith("ValueError")

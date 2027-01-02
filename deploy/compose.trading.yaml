@@ -1,0 +1,217 @@
+# 목표·매매·텔레그램 봇 서비스의 Compose 구성. 셋은 목표 폴더와 텔레그램 폴더로만 이어지므로 함께 띄운다.
+# 서로를 부르지 않으므로 Docker 소켓을 붙이지 않는다.
+# 주문은 한국투자증권 모의투자 계좌로만 한다(S43). 실전 주문 경로는 없다.
+# 설계: knowledge/semantic/design/Deploy.md 13.6절, 13.7절, 14절
+# 실행: docker compose --env-file .env -f deploy/compose.trading.yaml \
+#         -f deploy/compose.trading.secrets.yaml up --build --detach --wait
+name: roboframework-trading
+
+x-common: &common
+  restart: unless-stopped
+  init: true
+  # 폴더와 열쇠 파일의 주인 UID:GID를 준다(수집과 같은 값).
+  user: "${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}"
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  healthcheck:
+    test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+    start_interval: 1s
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  # 그날의 목표만 만든다. 위험 관리 폴더, 계좌 폴더, 텔레그램 폴더, 키 저장소를 붙이지 않는다.
+  targets:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: gpu
+    image: ${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}
+    pull_policy: never
+    command: ["run", "targets"]
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_RESEARCH_SETTINGS:?set the research settings file}
+        target: /research_settings.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_EXPERIMENTS_DIR:?set the folder of experiment and settings files}
+        target: ${ROBOFRAMEWORK_EXPERIMENTS_DIR}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_JOURNAL_DIR:?set the journal folder}
+        target: /journal
+        read_only: true
+        bind:
+          create_host_path: false
+      # 이 컨테이너가 쓰는 곳은 목표 폴더뿐이다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder}
+        target: /targets
+        bind:
+          create_host_path: false
+      - type: bind
+        # 정하지 않으면 저장소의 잠정 파일을 쓴다(Deploy.md 13.2절).
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS:-./market-days-kr.json}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_RESEARCH_SETTINGS: /research_settings.json
+      ROBOFRAMEWORK_JOURNAL_DIR: /journal
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      # 목표 하나를 만드는 데는 GPU가 필요 없다. GPU를 요청하지 않는다.
+      ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cpu}
+      # 1층 예측의 시도 번호(Deploy.md 13.7.3). 비면 순위 1위를 쓴다.
+      ROBOFRAMEWORK_TARGETS_ATTEMPT: ${ROBOFRAMEWORK_TARGETS_ATTEMPT:-}
+      # 3층 운용 정책(Deploy.md 13.7.1). 비면 지금 동작 그대로다. 폴더는 compose.trading.allocation.yaml이 붙인다.
+      ROBOFRAMEWORK_ALLOCATION_TRIAL: ${ROBOFRAMEWORK_ALLOCATION_TRIAL:-}
+      ROBOFRAMEWORK_ALLOCATION_START: ${ROBOFRAMEWORK_ALLOCATION_START:-}
+      # 가리키는 파일의 폴더(Deploy.md 13.7.5). 비면 쓰지 않는다. 폴더는 compose.trading.policy-pointer.yaml이 붙이고 이 값을
+      # /policy로 바꾼다. 그 구성을 빼먹으면 호스트의 경로가 여기 없어 목표 서비스가 뜨지 않는다.
+      ROBOFRAMEWORK_POLICY_POINTER: ${ROBOFRAMEWORK_POLICY_POINTER:-}
+    # 3층 첫 실행은 약 3.1GB를 쓴다(M3-T12에서 잼).
+    mem_limit: ${ROBOFRAMEWORK_TARGETS_MEMORY:-6g}
+
+  # 주문만 한다. 주문 명령은 모델 라이브러리를 쓰지 않으므로 작은 이미지다.
+  trading:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: collection
+    image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
+    command: ["run", "trading"]
+    # 주문 프로세스를 끊지 않고 기다린다.
+    stop_grace_period: 120s
+    volumes:
+      # 서비스는 읽지 않지만 주문 명령이 최근가와 종목을 원주가 일봉에서 읽는다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder}
+        target: /targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TRADING_DIR:?set the account folder}
+        target: /trading
+        bind:
+          create_host_path: false
+      # 위험 관리 설정과 긴급 정지 파일은 읽기만 한다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_RISK_DIR:?set the folder of the risk settings file}
+        target: /risk
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder}
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_MARKET_HOLIDAYS:-./market-days-kr.json}
+        target: /market_holidays.json
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_DATA_DIR: /data
+      ROBOFRAMEWORK_TARGETS_DIR: /targets
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
+      ROBOFRAMEWORK_APPROVAL_DAYS: ${ROBOFRAMEWORK_APPROVAL_DAYS:-3}
+      # 모의투자 키는 매매용 키 저장소에 있으면 비어도 된다.
+      KIS_PAPER_APP_KEY: ${KIS_PAPER_APP_KEY:-}
+      KIS_PAPER_APP_SECRET: ${KIS_PAPER_APP_SECRET:-}
+      KIS_PAPER_ACCOUNT_NO: ${KIS_PAPER_ACCOUNT_NO:-}
+      # 장 마감 뒤 투자 이력 올리기(Deploy.md 13.8). 별칭이 비면 올리기를 끈다.
+      # 공개 키는 매매용 키 저장소에 있으면 비어도 된다. 세션은 계좌 폴더의 supabase_session.json이다.
+      ROBOFRAMEWORK_SYNC_ALIAS: ${ROBOFRAMEWORK_SYNC_ALIAS:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
+
+  telegram:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: collection
+    image: ${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}
+    pull_policy: never
+    command: ["run", "telegram"]
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_TELEGRAM_DIR:?set the telegram folder}
+        target: /telegram
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_TRADING_DIR:?set the account folder}
+        target: /trading
+        read_only: true
+        bind:
+          create_host_path: false
+      # 예외(Deploy.md 13.6절): 긴급 정지 파일을 쓰려고 폴더는 쓰기로, 그 안의 설정 파일은 읽기 전용으로 덮어 붙인다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_RISK_DIR:?set the folder of the risk settings file}
+        target: /risk
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROBOFRAMEWORK_RISK_DIR}/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
+        target: /risk/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_TELEGRAM_DIR: /telegram
+      ROBOFRAMEWORK_TRADING_DIR: /trading
+      ROBOFRAMEWORK_RISK_SETTINGS: /risk/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:?set the registered telegram chat id}
+      # 토큰은 봇용 키 저장소에 있으면 비어도 된다.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
+      ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json

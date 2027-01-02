@@ -11,6 +11,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: gpu
     image: ${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}
+    pull_policy: never
     command: ["run", "homework"]
     # 컴퓨터를 다시 켜면 Docker가 켜지면서 다시 띄우고, 숙제는 끝나지 않은 할 일부터 이어 한다.
     restart: unless-stopped

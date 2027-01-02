@@ -7,7 +7,7 @@ import enum
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 
@@ -139,6 +139,63 @@ class Order:
     def remaining_quantity(self) -> Decimal:
         """주문 수량에서 체결 수량을 뺀 값."""
         return self.request.quantity - self.filled_quantity
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderFillSummary:
+    """주문 하나의 체결을 합친 것. 체결 한 건마다가 아니다.
+
+    @doc: knowledge/semantic/design/Connectors.md#51-주문과-계좌-타입
+    """
+
+    order_id: str
+    instrument: Instrument
+    side: OrderSide
+    filled_quantity: Decimal
+    average_price: Decimal
+    filled_amount: Decimal | None
+    ordered_at: datetime
+    notified_at: datetime | None = None
+    fee: Decimal | None = None
+    tax: Decimal | None = None
+    original_order_id: str | None = None
+
+    def __post_init__(self) -> None:
+        require_text(self.order_id, "order_id")
+        _require_type(self.instrument, Instrument, "instrument")
+        _require_type(self.side, OrderSide, "side")
+        for name in ("filled_quantity", "average_price"):
+            if require_decimal(getattr(self, name), name) <= 0:
+                raise ValueError(f"{name} must be positive, got {getattr(self, name)}")
+        if self.filled_amount is not None and require_decimal(self.filled_amount, "filled_amount") <= 0:
+            raise ValueError(f"filled_amount must be positive, got {self.filled_amount}")
+        require_aware(self.ordered_at, "ordered_at")
+        if self.notified_at is not None:
+            require_aware(self.notified_at, "notified_at")
+        for name in ("fee", "tax"):
+            value = getattr(self, name)
+            if value is not None and require_decimal(value, name) < 0:
+                raise ValueError(f"{name} must not be negative, got {value}")
+        if self.original_order_id is not None:
+            require_text(self.original_order_id, "original_order_id")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DayOrder:
+    """하루의 주문 하나. 정정·취소 요청이면 original_order_id에 원주문 번호가 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#51-주문과-계좌-타입
+    """
+
+    order: Order
+    original_order_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_type(self.order, Order, "order")
+        if self.original_order_id is not None:
+            require_text(self.original_order_id, "original_order_id")
+            if self.original_order_id == self.order.order_id:
+                raise ValueError("original_order_id must be another order")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -321,6 +378,30 @@ class BrokerClient(ABC):
             taken_at=taken_at,
         )
 
+    def get_fill_summaries(self, day: date) -> tuple[OrderFillSummary, ...]:
+        """그 날 체결이 있던 주문마다 합친 체결을 조회한다. 읽기만 한다."""
+        if not isinstance(day, date) or isinstance(day, datetime):
+            raise TypeError(f"day must be date, got {type(day).__name__}")
+        self._ensure_usable()
+        summaries = _checked_items(self._get_fill_summaries(day), OrderFillSummary)
+        try:
+            _require_unique((summary.order_id for summary in summaries), "fill summary order_id")
+        except ValueError as error:
+            raise BrokerError(str(error)) from None
+        return summaries
+
+    def get_day_orders(self, day: date) -> tuple[DayOrder, ...]:
+        """그 날의 주문을 누가 냈든 모두 조회한다. 빈 튜플은 0건이고, 모르면 예외다. 읽기만 한다."""
+        if not isinstance(day, date) or isinstance(day, datetime):
+            raise TypeError(f"day must be date, got {type(day).__name__}")
+        self._ensure_usable()
+        orders = _checked_items(self._get_day_orders(day), DayOrder)
+        try:
+            _require_unique((item.order.order_id for item in orders), "day order order_id")
+        except ValueError as error:
+            raise BrokerError(str(error)) from None
+        return orders
+
     def _ensure_usable(self) -> None:
         mode = self.mode
         if not isinstance(mode, AccountMode):
@@ -347,3 +428,11 @@ class BrokerClient(ABC):
     @abstractmethod
     def _cancel_order(self, order_id: str) -> Order:
         """증권사에 취소를 보낸다."""
+
+    def _get_fill_summaries(self, day: date) -> Iterable[OrderFillSummary]:
+        """증권사에서 그 날의 합친 체결을 조회한다. 기본은 지원하지 않음이다."""
+        raise BrokerError(f"{type(self).__name__} does not support fill summaries")
+
+    def _get_day_orders(self, day: date) -> Iterable[DayOrder]:
+        """증권사에서 그 날의 주문을 모두 조회한다. 기본은 지원하지 않음이다."""
+        raise BrokerError(f"{type(self).__name__} does not support day orders")

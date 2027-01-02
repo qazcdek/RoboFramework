@@ -1,0 +1,5 @@
+# 격리 실행 이미지에 넣는 꾸러미(knowledge/semantic/design/Isolation.md 3.7절). 판과 해시는 uv.lock의 것과 같다.
+# 바꾸면 이미지의 판(SANDBOX_IMAGE)도 올린다.
+numpy==2.5.5 \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507 \
+    --hash=sha256:a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a

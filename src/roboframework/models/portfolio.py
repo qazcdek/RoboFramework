@@ -161,6 +161,8 @@ class PortfolioInputs:
     errors: ForecastErrors | None = None
     moving: Mapping[Instrument, Moving] = field(default_factory=dict)
     smallest_steps: Mapping[Instrument, Decimal] = field(default_factory=dict)
+    # 그날 거래가 없던(정지한) 보유 종목. 부르는 쪽이 채우고, 비면 지금과 같다(13.8).
+    halted: frozenset[Instrument] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.observation, Observation):
@@ -191,6 +193,10 @@ class PortfolioInputs:
             _require_instrument(instrument, "smallest_steps")
             steps[instrument] = _require_share(step, f"smallest step of {instrument.symbol}")
         object.__setattr__(self, "smallest_steps", MappingProxyType(steps))
+        if not isinstance(self.halted, frozenset):
+            raise TypeError(f"halted must be frozenset, got {type(self.halted).__name__}")
+        for instrument in self.halted:
+            _require_instrument(instrument, "halted")
 
     def _check_forecast(self) -> None:
         forecast = self.forecast

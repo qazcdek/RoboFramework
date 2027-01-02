@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Experiments.md#8-테스트
 """
 
+import pickle
 import random
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -13,6 +14,7 @@ import pytest
 
 from roboframework.allocation import RateCostModel
 from roboframework.backtest import ResearchSettings
+from roboframework.experiments import runner, targets
 from roboframework.features import PartChoice
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.models import Experiment
@@ -26,6 +28,15 @@ from roboframework.storage import (
 
 KR = Market.KR
 DAYS = [date(2024, 1, 2) + timedelta(days=offset) for offset in range(280)]
+
+
+@pytest.fixture(autouse=True)
+def agents_are_off(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """모델 에이전트가 꺼진 빈 폴더를 준다. 확인 명령의 시험이 도는 시각에 기대지 않게 한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#919-새어-나간-횟수의-장부와-확인-명령의-시간
+    """
+    monkeypatch.setenv("ROBOFRAMEWORK_AGENTS_DIR", str(tmp_path_factory.getbasetemp()))
 
 
 @pytest.fixture(scope="session")
@@ -81,7 +92,16 @@ def data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return folder
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
+def plain_experiment(experiment: Callable[..., Experiment]) -> Experiment:
+    """아무 값도 바꾸지 않은 작은 실험. 모듈마다 한 번 만드는 준비가 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return experiment()
+
+
+@pytest.fixture(scope="session")
 def experiment() -> Callable[..., Experiment]:
     """5일을 예측하는 작은 실험을 만드는 함수.
 
@@ -105,9 +125,9 @@ def experiment() -> Callable[..., Experiment]:
     return make
 
 
-@pytest.fixture
-def settings() -> ResearchSettings:
-    """비용이 없고 세 종목을 사는 작은 연구 설정.
+@pytest.fixture(scope="session")
+def research() -> ResearchSettings:
+    """비용이 없고 세 종목을 사는 작은 연구 설정. 모듈마다 한 번 만드는 준비가 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
@@ -121,6 +141,56 @@ def settings() -> ResearchSettings:
         tranche_count=2,
         calibrated_architectures=(),
     )
+
+
+@pytest.fixture
+def settings(research: ResearchSettings) -> ResearchSettings:
+    """research와 같다(바꿀 수 없는 값이다).
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return research
+
+
+class _Box:
+    """새 프로세스의 통로 대신, 보낸 것을 직렬화해 담는다."""
+
+    def __init__(self) -> None:
+        self.sent = b""
+
+    def send(self, outcome: object) -> None:
+        self.sent = pickle.dumps(outcome)
+
+
+def _run_here(work: Callable[[], object]) -> object:
+    """실행기와 목표의 새 프로세스가 하는 일을 이 프로세스에서 한다. 일과 결과는 새 프로세스처럼 직렬화해 오간다."""
+    box = _Box()
+    runner._work(box, pickle.loads(pickle.dumps(work)))  # type: ignore[arg-type]
+    return pickle.loads(box.sent)
+
+
+@pytest.fixture(scope="session")
+def stay_here() -> Callable[[pytest.MonkeyPatch], None]:
+    """in_process가 하는 바꿔 넣기. 모듈마다 한 번 만드는 준비가 자기 MonkeyPatch로 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def patch(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(runner.ExperimentRunner, "_run_process", lambda self, work: _run_here(work))
+        monkeypatch.setattr(targets, "_run_process", _run_here)
+
+    return patch
+
+
+@pytest.fixture
+def in_process(monkeypatch: pytest.MonkeyPatch, stay_here: Callable[[pytest.MonkeyPatch], None]) -> None:
+    """새 프로세스를 띄우고 라이브러리를 다시 가져오는 시간을 줄인다. 프로세스 자체를 보는 시험과 XGBoost로 배우는
+    시험에는 쓰지 않는다(XGBoost가 계산한 프로세스에 PyTorch를 가져오면 죽는다).
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    stay_here(monkeypatch)
 
 
 def mean_of(t: float) -> dict:

@@ -23,7 +23,7 @@ class FakeLLM(LLMClient):
         self.result = result
         self.calls: list[tuple[tuple[Message, ...], int]] = []
 
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int, options: object) -> Completion:
         self.calls.append((messages, max_output_tokens))
         return self.result  # type: ignore[return-value]
 
@@ -145,3 +145,52 @@ def test_llm_package_does_not_import_broker() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip() == "False"
+
+
+def test_llm_package_does_not_import_order_code() -> None:
+    """LLM 패키지(Gemini, 비용 한도 포함)를 가져와도 증권사와 주문 코드는 올라오지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+    code = (
+        "import sys, roboframework.llm, roboframework.llm.gemini, roboframework.llm.budget; "
+        "print(sorted(m for m in sys.modules if m.split('.')[:2] in "
+        "(['roboframework', 'broker'], ['roboframework', 'trading'], ['roboframework', 'risk'])))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
+
+
+def test_usage_cached_and_thought_tokens() -> None:
+    """캐시와 생각 토큰은 각 전체의 일부이고 더하기에 들어간다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+    usage = Usage(input_tokens=10, output_tokens=8, cached_input_tokens=4, thought_tokens=5)
+    total = usage + Usage(input_tokens=1, output_tokens=1)
+    assert (total.cached_input_tokens, total.thought_tokens, total.total_tokens) == (4, 5, 20)
+    with pytest.raises(ValueError):
+        Usage(input_tokens=1, output_tokens=1, cached_input_tokens=2)
+    with pytest.raises(ValueError):
+        Usage(input_tokens=1, output_tokens=1, thought_tokens=2)
+    with pytest.raises(TypeError):
+        Usage(input_tokens=1, output_tokens=1, thought_tokens=True)
+
+
+def test_llm_error_kind_and_flags() -> None:
+    """실패는 종류, 다시 불러도 되는지, 답을 잃었는지를 담는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+    from roboframework.llm import LLMBudgetError, LLMFailure
+
+    error = LLMError("x", kind="rate_limit", retryable=True)
+    assert error.kind is LLMFailure.RATE_LIMIT and error.retryable and not error.lost
+    assert LLMError("x").kind is LLMFailure.UNKNOWN
+    assert isinstance(LLMBudgetError("x", kind=LLMFailure.BUDGET), LLMError)
+    with pytest.raises(ValueError):
+        LLMError("x", kind="nonsense")
+    with pytest.raises(TypeError):
+        LLMError("x", usage="12")  # type: ignore[arg-type]

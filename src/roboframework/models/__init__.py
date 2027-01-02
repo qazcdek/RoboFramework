@@ -11,9 +11,11 @@ from .allocation_layer import (
     InverseVolatilityRule,
     MarketState,
     PortfolioInput,
+    limit_new_portfolio,
     report_volatility,
 )
 from .allocation_policy import (
+    AdvantageMode,
     AllocationPolicy,
     GroupOutcome,
     GrpoRule,
@@ -54,6 +56,17 @@ from .experiment_model import (
     compute_experiment_future_returns,
     train_experiment,
 )
+from .exploration_slot import (
+    Entry,
+    ExplorationSlotRule,
+    Judgment,
+    TrialPortfolio,
+    WaitingCandidate,
+    days_entered,
+    judge,
+    least_allocated,
+    next_entry,
+)
 from .hyperparameters import (
     ChoiceHyperparameter,
     Hyperparameter,
@@ -68,6 +81,8 @@ from .homework import (
     ProposedVariant,
     alpha_catalog,
     alpha_key,
+    fundamentals_catalog,
+    new_data_catalog,
     propose_alphas,
     propose_variants,
 )
@@ -88,7 +103,8 @@ from .manifest_json import (
     write_manifest,
 )
 from .model_folder import ModelFileError, load_model, save_model
-from .part_checks import PartCheckError, add_part, check_part
+from .fake_market import FakeMarket, make_fake_market
+from .part_checks import PartCheckError, add_part, check_part, check_part_source
 from .portfolio import (
     DecisionReason,
     ForecastErrors,
@@ -108,6 +124,14 @@ from .portfolio_strategies import (
     MarketWideStrategy,
     capped_shares,
     market_relative,
+)
+from .portfolio_candidates import (
+    BETA_FEATURE,
+    InverseVolatilityTopStrategy,
+    RETURN_PATH_FEATURE,
+    LowBetaStrategy,
+    MinimumVarianceStrategy,
+    SlowTradeStrategy,
 )
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
@@ -141,9 +165,12 @@ from .universe_return import UniverseReturnError, UniverseReturnFit
 from .values import Forecast, Observation, Prediction, TargetWeights
 
 __all__ = [
+    "BETA_FEATURE",
     "PORTFOLIO_RULES_VERSION",
+    "RETURN_PATH_FEATURE",
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
+    "AdvantageMode",
     "AllocationDecision",
     "AllocationInputs",
     "AllocationPolicy",
@@ -165,12 +192,15 @@ __all__ = [
     "Device",
     "DeviceError",
     "DeviceUse",
+    "Entry",
     "EqualWeightRule",
     "Evaluation",
     "EvaluationSplit",
     "Experiment",
     "ExperimentError",
     "ExperimentModel",
+    "ExplorationSlotRule",
+    "FakeMarket",
     "FittedModel",
     "Forecast",
     "ForecastErrors",
@@ -183,7 +213,12 @@ __all__ = [
     "Hyperparameter",
     "InverseVolatilityRule",
     "Library",
+    "InverseVolatilityTopStrategy",
+    "Judgment",
+    "LowBetaStrategy",
     "LowVolatilityStrategy",
+    "MinimumVarianceStrategy",
+    "SlowTradeStrategy",
     "ManifestFormatError",
     "MarketShare",
     "MarketState",
@@ -222,6 +257,7 @@ __all__ = [
     "SmallCnnFit",
     "StockShare",
     "TargetWeights",
+    "TrialPortfolio",
     "TopEqualWeightPolicy",
     "TradeCosts",
     "TradingPolicy",
@@ -231,12 +267,14 @@ __all__ = [
     "UniverseReturnError",
     "UniverseReturnFit",
     "UpdateReport",
+    "WaitingCandidate",
     "add_part",
     "allocation_state",
     "alpha_catalog",
     "alpha_key",
     "capped_shares",
     "check_part",
+    "check_part_source",
     "choose_architecture_device",
     "choose_device",
     "compare_errors",
@@ -244,21 +282,29 @@ __all__ = [
     "compute_experiment_future_returns",
     "correlate_predictions",
     "daily_mean",
+    "days_entered",
     "experiment_from_json",
     "experiment_to_json",
+    "judge",
     "explore_candidates",
+    "fundamentals_catalog",
     "load_experiment_model",
     "load_model",
+    "least_allocated",
+    "make_fake_market",
     "manifest_from_json",
     "manifest_to_json",
     "market_relative",
     "measure_rank_correlation",
     "measure_slope",
     "measure_universe_return_error",
+    "new_data_catalog",
+    "next_entry",
     "propose_alphas",
     "propose_variants",
     "read_experiment",
     "read_manifest",
+    "limit_new_portfolio",
     "report_volatility",
     "required_z",
     "save_experiment_model",

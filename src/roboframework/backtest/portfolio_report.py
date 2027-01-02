@@ -15,12 +15,15 @@ from roboframework.features import calendar_days
 from roboframework.market import Instrument
 from roboframework.models import (
     Hyperparameter,
+    Moving,
     PortfolioStrategy,
     RangeHyperparameter,
     correlate_predictions,
 )
 
 from .market_data import PastMarketData
+from .metrics import DailyRecord
+from .running_stats import RunningBlocks, RunningSpread
 from .runner import BacktestResult
 
 REPORT_FORMAT = "roboframework.portfolio_report"
@@ -57,49 +60,68 @@ def make_daily_lines(
     """
     if not isinstance(backtest, BacktestResult):
         raise TypeError(f"backtest must be BacktestResult, got {type(backtest).__name__}")
-    trading_days = list(data.trading_days())
+    trading_days = data.trading_days()
+    positions = {day: number for number, day in enumerate(trading_days)}
     rates = data.risk_free_rates()
-    chosen = {name: value for name, value in settings.items()}
     lines = []
     previous_equity = backtest.initial_equity
     for record in backtest.records:
-        position = trading_days.index(record.day)
+        position = positions[record.day]
         before = trading_days[position - 1] if position else None
-        daily_return = float(record.equity / previous_equity - 1)
-        risk_free = daily_risk_free(rates[record.day])
-        cost = backtest.costs.get(record.day, Decimal(0))
         lines.append(
-            {
-                "day": record.day.isoformat(),
-                "equity": _amount(record.equity),
-                "cash_share": float(record.cash / record.equity),
-                "return": daily_return,
-                "risk_free": risk_free,
-                "net_return": daily_return - risk_free,
-                "cost": _amount(cost),
-                "cost_share": float(cost / previous_equity),
-                "buy_amount": _amount(record.buy_amount),
-                "sell_amount": _amount(record.sell_amount),
-                "turnover": float((record.buy_amount + record.sell_amount) / 2 / previous_equity),
-                "holdings": {
-                    _key(item): float(weight) for item, weight in sorted(
-                        record.weights.items(), key=lambda pair: _key(pair[0])
-                    )
-                },
-                "moving": [
-                    {_key(item): mark.value for item, mark in sorted(
-                        marks.get(record.day, {}).items(), key=lambda pair: _key(pair[0])
-                    )}
-                    for marks in backtest.moving
-                ],
-                "settings": dict(chosen),
-                "training_end": None
-                if model_days is None or before not in model_days
-                else model_days[before].isoformat(),
-            }
+            make_line(
+                record,
+                previous_equity=previous_equity,
+                cost=backtest.costs.get(record.day, Decimal(0)),
+                rate=rates[record.day],
+                moving=[marks.get(record.day, {}) for marks in backtest.moving],
+                settings=settings,
+                training_end=None if model_days is None else model_days.get(before),  # type: ignore[arg-type]
+            )
         )
         previous_equity = record.equity
     return tuple(lines)
+
+
+def make_line(
+    record: DailyRecord,
+    *,
+    previous_equity: Decimal,
+    cost: Decimal,
+    rate: Decimal,
+    moving: Sequence[Mapping[Instrument, Moving]],
+    settings: Mapping[str, str | float],
+    training_end: date | None,
+) -> dict[str, object]:
+    """하루의 줄 하나. 전날 장 마감의 총자산과 그날의 값만 쓴다.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+    daily_return = float(record.equity / previous_equity - 1)
+    risk_free = daily_risk_free(rate)
+    return {
+        "day": record.day.isoformat(),
+        "equity": _amount(record.equity),
+        "cash_share": float(record.cash / record.equity),
+        "return": daily_return,
+        "risk_free": risk_free,
+        "net_return": daily_return - risk_free,
+        "cost": _amount(cost),
+        "cost_share": float(cost / previous_equity),
+        "buy_amount": _amount(record.buy_amount),
+        "sell_amount": _amount(record.sell_amount),
+        "turnover": float((record.buy_amount + record.sell_amount) / 2 / previous_equity),
+        "holdings": {
+            _key(item): float(weight)
+            for item, weight in sorted(record.weights.items(), key=lambda pair: _key(pair[0]))
+        },
+        "moving": [
+            {_key(item): mark.value for item, mark in sorted(marks.items(), key=lambda pair: _key(pair[0]))}
+            for marks in moving
+        ],
+        "settings": dict(settings),
+        "training_end": None if training_end is None else training_end.isoformat(),
+    }
 
 
 def daily_risk_free(rate: Decimal) -> float:
@@ -190,7 +212,165 @@ def make_report(
     horizon_days = int(recipe["horizon_days"])
     before = [line for line in lines if chosen_on is None or _day(line) <= chosen_on]
     after = [line for line in lines if chosen_on is not None and _day(line) > chosen_on]
-    last = lines[-1]
+    return _document(
+        lines[-1],
+        recipe=recipe,
+        trial_count=trial_count,
+        chosen_on=chosen_on,
+        premium=premium,
+        correlations=correlations,
+        error_per_day=error_per_day,
+        kept_periods=kept_periods,
+        after_count=len(after),
+        after=_periods(after, benchmark, horizon_days, annualization, rank_correlations),
+        before=_periods(before, benchmark, horizon_days, annualization, rank_correlations),
+    )
+
+
+class RunningReport:
+    """줄을 하나씩 더하며, 그때까지의 줄로 make_report와 바이트까지 같은 명세를 낸다.
+
+    인자는 make_report와 같다. 전체 기간의 값은 지난 줄을 다시 보지 않고 이어 셈한다. 더한 줄만 알므로 뒤의 날은
+    앞의 명세에 들지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+
+    def __init__(
+        self,
+        *,
+        recipe: Mapping[str, object],
+        benchmark: Mapping[date, float],
+        annualization: int,
+        trial_count: int,
+        chosen_on: date | None = None,
+        premium: Mapping[str, float] | None = None,
+        correlations: Sequence[Mapping[str, object]] = (),
+        rank_correlations: Mapping[date, float] | None = None,
+        error_per_day: float | None = None,
+        kept_periods: float | None = None,
+    ) -> None:
+        self._premium = premium
+        self._chosen_on = chosen_on
+        self._values = {
+            "recipe": recipe,
+            "trial_count": trial_count,
+            "chosen_on": chosen_on,
+            "correlations": correlations,
+            "error_per_day": error_per_day,
+            "kept_periods": kept_periods,
+        }
+        options = (benchmark, int(recipe["horizon_days"]), annualization, rank_correlations)  # type: ignore[call-overload]
+        self._before = _RunningPeriod(*options)
+        self._after = _RunningPeriod(*options)
+        self._last: Line | None = None
+
+    def add(self, line: Line) -> None:
+        """다음 날의 줄을 더한다."""
+        is_before = self._chosen_on is None or _day(line) <= self._chosen_on
+        (self._before if is_before else self._after).add(line)
+        self._last = line
+
+    def make(self, premium: Mapping[str, float] | None = None) -> dict[str, object]:
+        """지금까지의 줄로 만든 명세. premium을 주면 처음에 준 것 대신 쓴다."""
+        if self._last is None:
+            raise ValueError("lines must not be empty")
+        return _document(
+            self._last,
+            premium=self._premium if premium is None else premium,
+            after_count=len(self._after.lines),
+            after=self._after.periods(),
+            before=self._before.periods(),
+            **self._values,  # type: ignore[arg-type]
+        )
+
+
+class _RunningPeriod:
+    """고르기 앞이나 뒤의 줄들. 전체 창의 _stats를 이어 셈하고, 길이가 정해진 창은 그 줄만 다시 센다."""
+
+    def __init__(
+        self,
+        benchmark: Mapping[date, float],
+        horizon_days: int,
+        annualization: int,
+        rank_correlations: Mapping[date, float] | None,
+    ) -> None:
+        self.lines: list[Line] = []
+        self._options = (benchmark, horizon_days, annualization, rank_correlations)
+        size = _block_days(horizon_days)
+        self._net = RunningBlocks(size)
+        self._ranks = RunningBlocks(size)
+        self._returns = RunningSpread()
+        self._costs = RunningSpread()
+        self._turnovers = RunningSpread()
+        self._shared: tuple[list[float], list[float]] = ([], [])
+        self._peak = self._worst = 0.0
+
+    def add(self, line: Line) -> None:
+        benchmark, _, _, ranks = self._options
+        day = _day(line)
+        daily_return = float(line["return"])  # type: ignore[arg-type]
+        self._net.add(float(line["net_return"]))  # type: ignore[arg-type]
+        self._returns.add(daily_return)
+        self._costs.add(float(line["cost_share"]))  # type: ignore[arg-type]
+        self._turnovers.add(float(line["turnover"]))  # type: ignore[arg-type]
+        if day in benchmark:
+            self._shared[0].append(daily_return)
+            self._shared[1].append(benchmark[day])
+        if ranks is not None and day in ranks:
+            self._ranks.add(ranks[day])
+        if not self.lines:
+            self._peak = _first_peak(line)
+        self._peak, self._worst = _drawdown_step(self._peak, self._worst, line)
+        self.lines.append(line)
+
+    def periods(self) -> dict[str, object] | None:
+        """_periods와 같은 값."""
+        if not self.lines:
+            return None
+        return {
+            name: self._whole() if size is None else _stats(self.lines[-size:], *self._options)
+            for name, size in _WINDOWS
+        }
+
+    def _whole(self) -> dict[str, object]:
+        """_stats(모든 줄)과 바이트까지 같은 값."""
+        _, _, annualization, ranks = self._options
+        rank = None
+        if ranks is not None:
+            count = self._ranks.count
+            rank = {
+                "mean": self._ranks.mean() if count else None,
+                "error": self._ranks.error() if count else None,
+                "day_count": count,
+            }
+        return {
+            "day_count": len(self.lines),
+            "net_return": _estimate(self._net.mean(), self._net.error()),
+            # α의 나머지는 평균이 바뀔 때마다 날마다 새로 반올림해야 앞과 같은 값이라, 이것만 모든 날을 다시 본다.
+            "market_adjusted": _estimate(*_alpha(*self._shared)),
+            "volatility": self._returns.stdev() if len(self.lines) > 1 else None,
+            "annual_cost": self._costs.mean() * annualization,
+            "annual_turnover": self._turnovers.mean() * annualization,
+            "max_drawdown": self._worst,
+            "rank_correlation": rank,
+        }
+
+
+def _document(
+    last: Line,
+    *,
+    recipe: Mapping[str, object],
+    trial_count: int,
+    chosen_on: date | None,
+    premium: Mapping[str, float] | None,
+    correlations: Sequence[Mapping[str, object]],
+    error_per_day: float | None,
+    kept_periods: float | None,
+    after_count: int,
+    after: dict[str, object] | None,
+    before: dict[str, object] | None,
+) -> dict[str, object]:
     held = last["holdings"]
     return {
         "format": REPORT_FORMAT,
@@ -201,7 +381,7 @@ def make_report(
         "settings": dict(last["settings"]),
         "chosen_on": None if chosen_on is None else chosen_on.isoformat(),
         "trial_count": trial_count,
-        "is_new": len(after) < NEW_DAYS,
+        "is_new": after_count < NEW_DAYS,
         "holdings": {
             "stock_share": 1 - float(last["cash_share"]),
             "count": len(held),
@@ -209,12 +389,12 @@ def make_report(
         },
         "outlook": None
         if premium is None
-        else _outlook(held, premium, horizon_days) | {
+        else _outlook(held, premium, int(recipe["horizon_days"])) | {
             "error_per_day": error_per_day,
             "kept_periods": kept_periods,
         },
-        "after_choice": _periods(after, benchmark, horizon_days, annualization, rank_correlations),
-        "before_choice": _periods(before, benchmark, horizon_days, annualization, rank_correlations),
+        "after_choice": after,
+        "before_choice": before,
         "correlations": [dict(item) for item in correlations],
     }
 
@@ -463,9 +643,13 @@ def _kept_mean(mean: float | None, error: float | None) -> float | None:
     return mean * max(0.0, 1 - 1 / (t * t))
 
 
+def _block_days(horizon_days: int) -> int:
+    return max(horizon_days, _MIN_BLOCK_DAYS)
+
+
 def _block_error(values: Sequence[float], horizon_days: int) -> float | None:
     """H일과 5일 가운데 긴 쪽의 묶음 평균이 흩어진 정도로 잰 평균의 표준오차."""
-    size = max(horizon_days, _MIN_BLOCK_DAYS)
+    size = _block_days(horizon_days)
     count = len(values) // size
     if count >= 2:
         # 최근 날을 버리지 않게 앞에서 남는 날을 버린다.
@@ -496,14 +680,21 @@ def _alpha(returns: Sequence[float], market: Sequence[float]) -> tuple[float | N
 
 
 def _max_drawdown(lines: Sequence[Line]) -> float:
-    first = lines[0]
-    peak = float(Decimal(first["equity"])) / (1 + float(first["return"]))
-    worst = 0.0
+    peak, worst = _first_peak(lines[0]), 0.0
     for line in lines:
-        equity = float(Decimal(line["equity"]))
-        peak = max(peak, equity)
-        worst = max(worst, (peak - equity) / peak)
+        peak, worst = _drawdown_step(peak, worst, line)
     return worst
+
+
+def _first_peak(line: Line) -> float:
+    """첫 줄의 전날 총자산."""
+    return float(Decimal(line["equity"])) / (1 + float(line["return"]))
+
+
+def _drawdown_step(peak: float, worst: float, line: Line) -> tuple[float, float]:
+    equity = float(Decimal(line["equity"]))
+    peak = max(peak, equity)
+    return peak, max(worst, (peak - equity) / peak)
 
 
 def _outlook(

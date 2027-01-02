@@ -130,6 +130,38 @@ class TestComputeSelectedFeatures:
         )
         assert list(rows[trading_days[99]]) == [make_stock(1)]
 
+    def test_held_stocks_extend_the_top_cap_for_the_requested_day(
+        self,
+        trading_days: list[date],
+        make_stock: Callable[[int], Instrument],
+        make_series: Callable[..., DailySeries],
+    ) -> None:
+        first, second, third, fourth, suspended, short_history = map(make_stock, range(6))
+        day = trading_days[9]
+        series = {
+            fourth: make_series([100] * 10, volume=1000),
+            third: make_series([100] * 10, volume=2000),
+            second: make_series([100] * 10, volume=3000),
+            first: make_series([100] * 10, volume=4000),
+            suspended: make_series([100] * 9 + [None], volume=500),
+            short_history: make_series([100], volume=500, first=9),
+        }
+        args = (trading_days, series, (trading_days[8], day))
+        options = {
+            "universe": PartChoice("top_trading_value", {"days": 5, "size": 2}),
+            "features": (PartChoice("momentum", {"days": 5, "skip_days": 0}),),
+            "horizon_days": 5,
+        }
+        default = compute_selected_features(*args, **options)
+        expanded = compute_selected_features(
+            *args,
+            **options,
+            held_by_day={day: (fourth, second, third, fourth, suspended, short_history, make_stock(99))},
+        )
+        assert expanded[trading_days[8]] == default[trading_days[8]]
+        assert list(default[day]) == [first, second]
+        assert list(expanded[day]) == [first, second, third, fourth]
+
     def test_risk_free_return_follows_horizon(
         self,
         trading_days: list[date],

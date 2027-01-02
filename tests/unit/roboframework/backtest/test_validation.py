@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
@@ -489,6 +490,8 @@ class _WideBars(DailyMarketData):
     def __init__(self, source: DailyMarketData, *, stop: int = 10**6) -> None:
         self._source = source
         self._stop = stop
+        # 되풀이해 읽는 날의 시세를 한 번만 만든다.
+        self.quotes = functools.cache(self.quotes)  # type: ignore[method-assign]
 
     def trading_days(self) -> Sequence[date]:
         return self._source.trading_days()
@@ -546,7 +549,7 @@ def test_formulas_with_full_bars_run_to_the_end(
     @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
     """
     # 홀드아웃 136일과 간격 125일을 떼면 419일이 열린다. 식의 창 120일 뒤에도 배울 날이 남는다.
-    prices = random_walk(12, 680)
+    prices = random_walk(8, 680)
     for number, series in enumerate(prices.values()):
         series[200 + number] = None
     formulas = experiment(

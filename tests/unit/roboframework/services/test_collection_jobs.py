@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from roboframework.backtest import MissingMarketDataError, StoredDailyMarketData
+
 from roboframework.collector import CollectionStopped
 from roboframework.market import Market
 from roboframework.marketdata import FailureKind, MarketDataError
@@ -162,7 +164,7 @@ class Service:
         self.state = CollectionState(self.data_dir)
         settings = CollectionSettings(
             data_dir=self.data_dir,
-            jobs=tuple(CollectionJob),
+            jobs=tuple(job for job in CollectionJob if job is not CollectionJob.DISCLOSURES),
             kis_app_key=SECRETS["app"],
             kis_app_secret=SECRETS["secret"],
             data_go_kr_key=SECRETS["portal"],
@@ -187,15 +189,18 @@ def service(tmp_path: Path) -> Service:
 
 
 def test_all_jobs_share_one_token_and_do_not_repeat(service: Service) -> None:
-    """넷을 모두 받고, 다시 켜서 불러도 토큰과 이미 받은 시세를 다시 부르지 않는다.
+    """다섯을 모두 받고, 다시 켜서 불러도 토큰과 이미 받은 시세를 다시 부르지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
-    assert [job() for job in service.jobs.values()] == [None] * 4
+    assert [job() for job in service.jobs.values()] == [None] * 5
 
     assert service.server.count("tokenP") == 1
-    days = RawDailyBarStore(service.data_dir).stored_days(KR, date(2020, 1, 1), date(2020, 1, 7))
-    assert days == service.server.raw_days
+    raw = RawDailyBarStore(service.data_dir)
+    days = raw.stored_days(KR, date(2020, 1, 1), date(2020, 1, 7))
+    # 저녁 일봉이 공공데이터포털에 아직 없는 마지막 날을 임시로 더한다.
+    provisional = raw.provisional_days(KR, date(2020, 1, 1), date(2020, 1, 7))
+    assert days - provisional.keys() == service.server.raw_days
     assert service.state.members == ("005930", "247540")
     records = CollectionLog(service.data_dir).read(KR, date(2020, 1, 7))
     assert {symbol: item.status for symbol, item in records.items()} == dict.fromkeys(
@@ -204,7 +209,7 @@ def test_all_jobs_share_one_token_and_do_not_repeat(service: Service) -> None:
 
     service.server.paths.clear()
     service.start()
-    assert [job() for job in service.jobs.values()] == [None] * 4
+    assert [job() for job in service.jobs.values()] == [None] * 5
     for path in (
         "tokenP",
         "theme_code.mst.zip",
@@ -438,3 +443,97 @@ def test_keys_stay_out_of_logs_and_files(
     assert "access-token-value" not in caplog.text
     holders = [name for name, content in files.items() if b"access-token-value" in content]
     assert holders == ["kis_token.json"]
+
+
+def test_evening_bars_let_the_next_morning_read_the_settled_day(service: Service) -> None:
+    """일봉만으로는 장이 끝난 날의 원주가가 없어 그날까지 읽지 못하고, 저녁 일봉 뒤에는 읽는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    settled = date(2020, 1, 7)
+    assert settled not in service.server.raw_days
+    assert service.jobs[DAILY]() is None
+    closes = IndexCloseStore(service.data_dir).read(KR, "KOSPI", settled, settled)
+    assert settled in closes
+    assert StoredDailyMarketData(service.data_dir, end=settled).trading_days()[-1] < settled
+
+    assert service.jobs[CollectionJob.DAILY_RAW_KIS]() is None
+
+    data = StoredDailyMarketData(service.data_dir, end=settled)
+    assert data.trading_days()[-1] == settled
+    provisional = RawDailyBarStore(service.data_dir).provisional_days(KR, settled, settled)
+    assert set(provisional) == {settled}
+
+
+def test_evening_bars_stop_before_the_index_when_the_raw_prices_stop(service: Service) -> None:
+    """임시 원주가가 멈추면 그날의 지수 종가를 받지 않고 멈춤을 낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    assert service.jobs[DAILY]() is None
+    service.server.paths.clear()
+    original = service.server._answer
+
+    def broken(name: str, query: dict[str, str]) -> dict[str, object]:
+        if name == "inquire-daily-itemchartprice":
+            raise MarketDataError("down", kind=FailureKind.AUTH)
+        return original(name, query)
+
+    service.server._answer = broken  # type: ignore[method-assign]
+
+    with pytest.raises(CollectionStopped) as stopped:
+        service.jobs[CollectionJob.DAILY_RAW_KIS]()
+
+    assert stopped.value.record.collector == "daily_raw_kis"
+    assert service.server.count("inquire-daily-indexchartprice") == 0
+
+
+class FakeDart:
+    """공시를 주는 가짜 DART 공급원. limit_until 전에는 한도 오류를 낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.asked: list[tuple[date, date]] = []
+        self.limited = True
+
+    def list_disclosures(self, start: date, end: date) -> tuple:
+        from roboframework.marketdata.dart import DartLimitError
+
+        self.calls += 1
+        if self.limited:
+            raise DartLimitError("limit", status=200, code="020", kind=FailureKind.DAILY_LIMIT)
+        self.asked.append((start, end))
+        return ()
+
+    def get_corp_codes(self) -> tuple:
+        self.calls += 1
+        return ()
+
+
+def test_disclosures_stop_at_the_limit_and_continue_the_next_day(tmp_path: Path) -> None:
+    """한도에 걸리면 멈추고 그날은 DART를 다시 부르지 않으며, 다음 날 멈춘 구간부터 어제까지 잇는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    from roboframework.services.collection_jobs import collect_disclosures_today
+
+    source = FakeDart()
+    moment = [datetime(2027, 1, 5, 6, tzinfo=Market.KR.timezone)]
+    options = {"clock": lambda: moment[0], "sleep": lambda _: None, "first_day": date(2027, 1, 1), "corp_code_every": None}
+
+    with pytest.raises(CollectionStopped):
+        collect_disclosures_today(source, tmp_path, date(2027, 1, 5), **options)
+    assert source.calls == 1
+
+    source.limited = False
+    moment[0] = datetime(2027, 1, 5, 8, tzinfo=Market.KR.timezone)
+    with pytest.raises(CollectionStopped):
+        collect_disclosures_today(source, tmp_path, date(2027, 1, 5), **options)
+    assert source.calls == 1
+
+    moment[0] = datetime(2027, 1, 6, 6, tzinfo=Market.KR.timezone)
+    assert collect_disclosures_today(source, tmp_path, date(2027, 1, 6), **options) is None
+    assert source.asked == [(date(2027, 1, 1), date(2027, 1, 5))]

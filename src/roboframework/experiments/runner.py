@@ -4,40 +4,56 @@
 """
 
 import json
+import logging
 import multiprocessing
 import os
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from datetime import UTC, date, datetime
+from functools import partial
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import cast
 
 from roboframework.backtest import (
+    AllocationResult,
     DailyMarketData,
+    DecisionClock,
+    FillModel,
+    PastMarketData,
     PortfolioSpec,
     PredictionTable,
     ResearchSettings,
+    WalkForwardResult,
     combine_predictions,
     compare_predictions,
     compare_strategies,
+    find_alpha_period,
     make_portfolio_strategies,
     make_recipe,
     open_prediction_period,
     portfolio_id,
+    required_external_inputs,
+    required_indexes,
     run_allocation,
     run_benchmark,
     run_predictions,
-    required_indexes,
     run_screening,
-    strategy_feature_choices,
     run_walk_forward,
+    strategy_feature_choices,
 )
-from roboframework.features import PartKind, find_part
-from roboframework.market import Market, require_aware
+from roboframework.features import (
+    PartChoice,
+    PartKind,
+    ToolColumn,
+    ToolColumnError,
+    find_part,
+    read_tool_columns,
+)
+from roboframework.features.tool_columns import is_tool_column
+from roboframework.market import Instrument, Market, require_aware
 from roboframework.models import (
     Architecture,
     DeviceError,
@@ -50,23 +66,31 @@ from roboframework.models import (
 from roboframework.models.architecture import choose_architecture_device
 from roboframework.models.calibration import EVIDENCE
 
+from . import gate1
 from .allocation import (
+    TABLE_PROPOSER,
     AllocationSetting,
     AllocationTrial,
     add_fill_spread,
     line_document,
+    measure_index_excess,
     summarize_allocation,
 )
+from .column_files import newest_columns
 from .combination import load_members
-from .grpo import check_resumable, run_grpo_trial
-from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .exploration_slot import compare_accounts
+from .grpo import TrainingPaused, check_resumable, run_grpo_trial
+from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at, refuse_early_data
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
 from .screening import (
     ScreeningAttempt,
     ScreeningJournal,
     ScreeningRequest,
+    given_references,
+    merge_references,
     reference_inputs,
+    screening_features,
     summarize_screening,
 )
 from .summary import (
@@ -75,6 +99,12 @@ from .summary import (
     summarize_predictions,
     summarize_strategies,
 )
+
+_LOG = logging.getLogger(__name__)
+
+# 에이전트의 코드가 계산한 열의 기본 폴더. 시도 기록 폴더의 옆이다.
+# @doc: knowledge/semantic/design/Experiments.md#59-에이전트의-코드가-계산한-열
+TOOL_COLUMNS_FOLDER = "tool_columns"
 
 type LoadData = Callable[[], DailyMarketData]
 
@@ -111,6 +141,9 @@ class _Outcome:
     returns: DailyValues | None = None
     lines: dict[str, tuple[dict[str, object], ...]] | None = None
     account_lines: tuple[dict[str, object], ...] | None = None
+    gate1: dict[str, object] | None = None
+    correlations: dict[str, object] | None = None
+    paused: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -145,8 +178,14 @@ class ExperimentRunner:
         clock: Callable[[], datetime] | None = None,
         screenings: ScreeningJournal | None = None,
         require_indexes: Callable[[Sequence[str]], None] | None = None,
+        require_external: Callable[[Sequence[str]], None] | None = None,
         allocations: ExperimentJournal | None = None,
+        early_data: Mapping[str, object] | None = None,
+        tool_columns_dir: str | os.PathLike[str] | None = None,
+        trading_days: Callable[[], Sequence[date]] | None = None,
     ) -> None:
+        if early_data is not None and not isinstance(early_data, Mapping):
+            raise TypeError(f"early_data must be a mapping, got {type(early_data).__name__}")
         if not isinstance(journal, ExperimentJournal):
             raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
         if not isinstance(settings, ResearchSettings):
@@ -161,9 +200,13 @@ class ExperimentRunner:
             raise TypeError(
                 f"allocations must be ExperimentJournal, got {type(allocations).__name__}"
             )
+        self._early_data = None if early_data is None else dict(early_data)
+        self._tool_columns_dir = Path(tool_columns_dir or journal.directory.parent / TOOL_COLUMNS_FOLDER)
         self._allocations = allocations
         self._screenings = screenings
         self._require_indexes = require_indexes
+        self._require_external = require_external
+        self._trading_days = trading_days
         self._journal = journal
         self._settings = settings
         self._load_data = load_data
@@ -172,13 +215,17 @@ class ExperimentRunner:
     def run(self, proposal: Proposal) -> Attempt:
         """실험을 돌려 시도를 돌려준다. 같은 조건으로 이미 성공했으면 돌리지 않고 그것을 준다.
 
+        에이전트의 코드가 계산한 열의 파일이 없거나 다르면, 이미 성공한 시도를 돌려줄 때도 ToolColumnError다.
+
         고른 장치를 쓸 수 없으면 DeviceError, 예측의 크기를 맞추는지가 연구 설정과 다르면
         ValueError를 내고 시도를 적지 않는다.
         """
         _require_experiment(proposal)
         self._settings.require_calibration_choice(proposal.experiment)
+        self._check_tool_columns(proposal.experiment.features)
         started_at = require_aware(self._clock(), "clock")
-        done = self._find_result(proposal, started_at)
+        # 2020년 앞의 날로 도는 시도는 기본 시세의 결과를 다시 쓰지 않는다.
+        done = None if self._early_data else self._find_result(proposal, started_at)
         if done is not None:
             return done
         _require_device(proposal.experiment)
@@ -191,6 +238,7 @@ class ExperimentRunner:
         같은 실험들을 같은 조건으로 이미 합쳤으면 그 시도를 준다. 합칠 수 없는 시도면 시도를
         적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("combine")
         started_at = require_aware(self._clock(), "clock")
         members = load_members(self._journal, numbers, self._settings, quarter_at(started_at))
         proposal = Proposal(
@@ -237,32 +285,52 @@ class ExperimentRunner:
         return self._record(proposal, started_at, work)[0]
 
     def screen(
-        self, request: ScreeningRequest, *, reason: str, proposed_by: str
+        self,
+        request: ScreeningRequest,
+        *,
+        reason: str,
+        proposed_by: str,
+        references: Sequence[PartChoice] = (),
     ) -> ScreeningAttempt:
         """알파를 검사 기간에서 새 프로세스로 검사하고 검사 기록에 남긴다.
 
-        같은 요청을 같은 연구 설정과 분기에서 이미 검사했으면 그 검사를 준다.
+        같은 요청을 같은 연구 설정과 분기에서 이미 검사했으면 그 검사를 준다. `references`는
+        겹침만 잴 알파(다른 검사 요청의 알파, 기본 통계량)다. 후보가 아니고 풀의 판정에 쓰지 않는다.
         """
+        self._require_standard_data("screen")
         if self._screenings is None:
             raise ValueError("the runner has no screening journal")
         if not isinstance(request, ScreeningRequest):
             raise TypeError(f"request must be ScreeningRequest, got {type(request).__name__}")
         started_at = require_aware(self._clock(), "clock")
+        self._check_tool_columns(request.alphas)
         done = self._screenings.find_result(
             request.id, self._settings.id, quarter_at(started_at)
         )
         if done is not None:
+            self._check_tool_columns(screening_features((), done.references))
             return done
+        given = given_references(references, request.horizon_days)
         self._check_indexes(required_indexes(request.alphas))
+        # 시세 밖의 입력을 읽는 알파면 그 자료가 있는지 번호를 받기 전에 본다.
+        external = required_external_inputs(request.alphas)
+        if external and self._require_external is not None:
+            self._require_external(external)
         # 앞 검사들이 쌓은 약한 알파 풀을 비교용 알파로 넘긴다. 후보가 아니라 M에 들지 않는다.
-        references = self._screenings.reference_definitions()
+        # 부르는 쪽이 준 것은 그 뒤에 더한다.
+        definitions = merge_references(self._screenings.reference_definitions(), given, request)
+        # 풀에 적힌 열은 넣은 때의 파일이다. 같은 계산의 가장 새 파일로 바꾼다.
+        definitions = newest_columns(
+            self._tool_columns_dir, request.alphas, definitions, partial(self._screening_days, request, started_at)
+        )
+        self._check_tool_columns(screening_features((), definitions))
         number = self._screenings.begin(
             request,
             self._settings,
             started_at,
             reason=reason,
             proposed_by=proposed_by,
-            references=references,
+            references=definitions,
         )
         work = partial(
             _run_alpha_screening,
@@ -270,7 +338,8 @@ class ExperimentRunner:
             _korean_day(started_at),
             self._settings.to_json(),
             request=json.dumps(request.to_document()),
-            references=json.dumps(list(references)),
+            references=json.dumps(list(definitions)),
+            tool_columns_dir=str(self._tool_columns_dir),
         )
         began = time.monotonic()
         outcome = self._run_process(work)
@@ -282,6 +351,21 @@ class ExperimentRunner:
             error=outcome.error,
         )
         return self._screenings.read(number)
+
+    def _check_tool_columns(self, features: Sequence[PartChoice]) -> None:
+        """통계량이 읽는 열의 파일이 없거나 내용이 다르면 시도로 세기 전에 ToolColumnError를 낸다."""
+        read_tool_columns(self._tool_columns_dir, features)
+
+    def _screening_days(self, request: ScreeningRequest, started_at: datetime) -> Sequence[date]:
+        """검사 기간의 거래일. 날이 모자라 기간이 없으면 비어 있고, 그 까닭은 검사가 적는다."""
+        days = self._load_data().trading_days() if self._trading_days is None else self._trading_days()
+        try:
+            period = find_alpha_period(
+                days, as_of=_korean_day(started_at), alphas=request.alphas, target=request.target, settings=self._settings
+            )
+        except ValueError:
+            return ()
+        return [day for day in days if period.first_day <= day <= period.last_day]
 
     def _check_indexes(self, names: Sequence[str]) -> None:
         """실험이 쓰는 지수의 종가가 없으면 시도로 세기 전에 MissingIndexError를 낸다."""
@@ -296,6 +380,7 @@ class ExperimentRunner:
         같은 예측과 전략을 같은 조건으로 이미 견줬으면 그 시도를 준다. 쓸 수 없는 시도나
         전략이면 시도를 적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("compare_strategies")
         started_at = require_aware(self._clock(), "clock")
         source = _load_source(self._journal, number, self._settings, quarter_at(started_at))
         trials = _make_trials(source, choices)
@@ -372,27 +457,50 @@ class ExperimentRunner:
             )
 
     def allocate(
-        self, number: int, setting: AllocationSetting, *, reason: str, proposed_by: str
+        self,
+        number: int,
+        setting: AllocationSetting,
+        *,
+        reason: str,
+        proposed_by: str,
+        stop_at: datetime | None = None,
+        before_training: Callable[[], None] | None = None,
     ) -> Attempt:
         """성공한 시도의 예측으로 포트폴리오들을 운용 규칙으로 함께 굴리고 운용 시도 기록에 적는다.
+
+        stop_at을 준 GRPO 시도는 다음 바퀴나 시험이 그 시각 안에 끝나지 않을 것 같으면 그 앞에서 멈추고, 끝나지
+        않은 시도를 준다. 같은 것을 다시 부르면 그 시도를 이어 간다. before_training은 GRPO를 배우기 바로 앞(시도를
+        적기 앞)에 부르며, 예외를 내면 아무것도 적지 않고 끝난다.
 
         같은 예측과 설정을 같은 조건으로 이미 돌렸으면 그 시도를 준다. 쓸 수 없는 시도나
         설정이면 시도를 적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("allocate")
         if self._allocations is None:
             raise ValueError("the runner has no allocation journal")
         if not isinstance(setting, AllocationSetting):
             raise TypeError(f"setting must be AllocationSetting, got {type(setting).__name__}")
+        if setting.rule == "grpo" and setting.trial is not None:
+            # 새 후보가 들어와도 강화학습을 다시 배우지 않는다(S64).
+            raise ValueError("a GRPO trial is not trained with a candidate on trial")
+        if stop_at is not None:
+            require_aware(stop_at, "stop_at")
         started_at = require_aware(self._clock(), "clock")
         quarter = quarter_at(started_at)
         source = _load_source(self._journal, number, self._settings, quarter)
-        _make_trials(source, list(setting.portfolios.values()), distinct=False)
+        _make_trials(source, list(setting.run_portfolios.values()), distinct=False)
         trial = AllocationTrial(
-            number=source.attempt.number, experiment_id=source.attempt.experiment_id, setting=setting
+            number=source.attempt.number,
+            experiment_id=source.attempt.experiment_id,
+            setting=setting,
+            # 숨긴 표의 시도는 같은 설정의 다른 시도와 서로 찾아지지 않는다.
+            is_table=proposed_by == TABLE_PROPOSER,
         )
         done = self._allocations.find_result(trial.id, self._settings.id, quarter)
         if done is not None:
             return done
+        if setting.rule == "grpo" and before_training is not None:
+            before_training()
         # 멈춘 GRPO 운용 시도는 다시 세지 않고 그 시도의 마지막 바퀴에서 이어 간다.
         stopped = (
             self._allocations.find_unfinished(trial.id, self._settings.id, quarter)
@@ -433,11 +541,18 @@ class ExperimentRunner:
             model_days=source.model_days,
             trial_count=self._journal.count(),
             folder=None if folder is None else str(folder),
+            stop_at=stop_at,
         )
         began = time.monotonic()
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
+        if outcome.paused:
+            # 결과를 적지 않아 끝나지 않은 시도로 남는다.
+            return self._allocations.read(recorded)
         if outcome.error is None:
+            if folder is not None:
+                proposer = self._allocations.read(recorded).proposed_by
+                outcome.summary["allocation"]["proposed_by"] = proposer  # type: ignore[index]
             self._allocations.save_lines(recorded, outcome.account_lines)
         self._allocations.finish(
             recorded,
@@ -453,6 +568,7 @@ class ExperimentRunner:
 
         이미 성공한 시도는 새로 세지 않고 예측만 다시 얻는다.
         """
+        self._require_standard_data("compare_calibration")
         _require_experiment(proposal)
         started_at = require_aware(self._clock(), "clock")
         plain = replace(proposal, experiment=replace(proposal.experiment, calibration=None))
@@ -461,6 +577,7 @@ class ExperimentRunner:
             experiment=replace(proposal.experiment, calibration=EVIDENCE),
             parent=plain.experiment.id,
         )
+        self._check_tool_columns(proposal.experiment.features)
         _require_device(proposal.experiment)
         self._check_indexes(proposal.experiment.indexes)
         attempt, ours = self._record_or_repeat(plain, started_at)
@@ -507,6 +624,11 @@ class ExperimentRunner:
             raise RuntimeError(f"cannot repeat attempt {done.number}: {outcome.error}")
         return done, outcome
 
+    def _require_standard_data(self, name: str) -> None:
+        """2020년 앞의 날을 준 실행기는 실험 하나 돌리기만 한다."""
+        if self._early_data:
+            raise ValueError(f"{name} does not take the days before 2020; only run does")
+
     def _find_result(self, proposal: Proposal, started_at: datetime) -> Attempt | None:
         return self._journal.find_result(
             proposal.experiment.id, self._settings.id, quarter_at(started_at)
@@ -519,22 +641,54 @@ class ExperimentRunner:
             _korean_day(started_at),
             self._settings.to_json(),
             experiment=experiment_to_json(proposal.experiment),
+            # 2020년 앞의 날을 쓴 실험은 1단계의 값을 만들지 않는다.
+            common_days=None if self._early_data else gate1.GATE1_DAYS,
+            first_open=gate1.FIRST_OPEN_DAY,
+            # 앞 시도들이 읽은 열은 여기서 다시 읽지 않는다. 그 짝은 gate1-common 명령이 잰다.
+            features=[
+                {"name": item.name, "params": dict(item.params)}
+                for item in gate1.journal_features(self._journal)
+                if not is_tool_column(item)
+            ],
+            correlations=gate1.read_feature_correlations(self._journal.directory),
+            tool_columns_dir=str(self._tool_columns_dir),
         )
+
+    def _save_common(self, number: int, outcome: _Outcome) -> None:
+        """에이전트가 읽는 1단계의 값을 적는다. 적지 못해도 실험은 성공이고, 명령으로 다시 만든다."""
+        writes = (
+            (outcome.gate1, lambda found: self._journal.add_file(number, gate1.GATE1_FILE, found)),
+            (outcome.correlations, partial(gate1.write_feature_correlations, self._journal.directory)),
+        )
+        for document, write in writes:
+            if document is None:
+                continue
+            try:
+                write(document)
+            except Exception as error:  # noqa: BLE001 - 더하는 값 때문에 끝난 실험이 끝나지 않은 것으로 남지 않게 한다.
+                _LOG.warning("cannot write the common gate values of attempt %d: %r", number, error)
 
     def _record(
         self, proposal: Proposal, started_at: datetime, work: "_Work"
     ) -> tuple[Attempt, _Outcome]:
+        if self._early_data:
+            # 시작할 때 표시를 적어, 실패하거나 끊긴 시도에도 남긴다.
+            proposal = replace(proposal, early_data=self._early_data)
         number = self._journal.begin(proposal, self._settings, started_at)
         began = time.monotonic()
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
         if outcome.error is None:
             self._journal.save_predictions(number, outcome.predictions, outcome.returns)
+            self._save_common(number, outcome)
+        result = outcome.summary
+        if result is not None and self._early_data:
+            result = {**result, "early_data": self._early_data}
         self._journal.finish(
             number,
             finished_at=self._clock(),
             seconds=seconds,
-            result=outcome.summary,
+            result=result,
             error=outcome.error,
         )
         return self._journal.read(number), outcome
@@ -592,7 +746,10 @@ def _load_source(
         )
     if attempt.is_portfolio_trial:
         raise ValueError(f"attempt {number} is a portfolio trial, not an experiment")
+    refuse_early_data(attempt, "for strategy or allocation trials")
     makers = [journal.read(item) for item in attempt.members] or [attempt]
+    for maker in makers:
+        refuse_early_data(maker, "for strategy or allocation trials")
     experiments = [experiment_from_json(json.dumps(item.experiment)) for item in makers]
     if not experiments[0].is_tradable:
         raise ValueError(f"attempt {number} predicts something that cannot be traded")
@@ -723,19 +880,76 @@ def _work(sender: Connection, work: _Work) -> None:
 
 
 def _run_experiment(
-    load_data: LoadData, as_of: date, settings: str, *, experiment: str
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    experiment: str,
+    common_days: int | None = None,
+    first_open: date = gate1.FIRST_OPEN_DAY,
+    features: Sequence[Mapping[str, object]] = (),
+    correlations: Mapping[str, object] | None = None,
+    tool_columns_dir: str = "",
 ) -> _Outcome:
+    chosen = experiment_from_json(experiment)
+    # 열을 쓰지 않으면 폴더를 보지 않는다.
+    columns = read_tool_columns(tool_columns_dir, chosen.features)
+    data = load_data()
     result = run_walk_forward(
-        data=load_data(),
+        data=data,
         as_of=as_of,
-        experiment=experiment_from_json(experiment),
+        experiment=chosen,
         settings=ResearchSettings.from_json(settings),
+        tool_columns=columns,
     )
+    common, measured = None, None
+    if common_days is not None and result.whole is not None:
+        try:
+            common, measured = _common_values(data, result, common_days, first_open, features, correlations, columns)
+        except Exception as problem:  # noqa: BLE001 - 더하는 값이 틀려도 끝난 실험을 버리지 않는다.
+            _LOG.warning("cannot measure the common gate values: %r", problem)
     return _Outcome(
         summary=summarize(result),
         predictions=result.predictions,
         returns=_plain(result.returns),
+        gate1=common,
+        correlations=measured,
     )
+
+
+def _common_values(
+    data: DailyMarketData,
+    result: WalkForwardResult,
+    days: int,
+    first_open: date,
+    features: Sequence[Mapping[str, object]],
+    known: Mapping[str, object] | None,
+    tool_columns: Mapping[str, ToolColumn],
+) -> tuple[dict[str, object] | None, dict[str, object] | None]:
+    """마지막 days거래일의 관문 1 값과 통계량 상관. 열린 구간의 끝까지만 보인다."""
+    visible = PastMarketData(data, result.split.open_end)
+    experiment = result.experiment
+    common = gate1.gate1_common(
+        data=visible,
+        table=result.predictions,
+        returns=result.returns,
+        horizon_days=experiment.horizon_days,
+        answer_days=experiment.answer_days,
+        start=result.folds[0].fold.validation_start,
+        settings=result.settings,
+        days=days,
+        first_open=first_open,
+    )
+    choices = [*experiment.features, *(PartChoice(item["name"], item["params"]) for item in features)]
+    try:
+        measured = gate1.feature_correlations(
+            data=visible, features=choices, known=known, days=days, first_open=first_open, tool_columns=tool_columns
+        )
+    except ToolColumnError as error:
+        # 끝난 실험과 관문 1의 값은 남긴다.
+        _LOG.warning("cannot measure the feature correlations: %s", error)
+        measured = None
+    return common, measured
 
 
 def _run_combination(
@@ -820,57 +1034,53 @@ def _run_allocation_setting(
     model_days: dict[date, date],
     trial_count: int,
     folder: str | None = None,
+    stop_at: datetime | None = None,
 ) -> _Outcome:
     chosen = AllocationSetting.from_document(json.loads(setting))
     research = ResearchSettings.from_json(settings)
     split, open_data = open_prediction_period(load_data(), as_of, predictions, start, research)
     end = open_data.last_day
-    specs = []
-    for name, choice in chosen.portfolios.items():
-        strategy = choice.build(horizon_days)
-        specs.append(
-            PortfolioSpec(
-                name=name,
-                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
-                settings=dict(strategy.settings),
-                report={
-                    "recipe": make_recipe(
-                        strategy,
-                        experiment=experiment_id,
-                        horizon_days=horizon_days,
-                        is_calibrated=is_calibrated,
-                        parameters=dict(choice.parameters),
-                    ),
-                    "trial_count": trial_count,
-                },
-                model_days=model_days,
-                answer_days=answer_days,
-                predictions=predictions.days if strategy.uses_forecast else None,
-            )
-        )
+    specs = make_allocation_specs(
+        chosen,
+        predictions=predictions,
+        horizon_days=horizon_days,
+        research=research,
+        is_calibrated=is_calibrated,
+        experiment_id=experiment_id,
+        trial_count=trial_count,
+        model_days=model_days,
+        answer_days=answer_days,
+    )
     benchmark = run_benchmark(open_data, start, end)
     if chosen.rule == "grpo":
         if folder is None:
             raise ValueError("a GRPO trial needs its folder")
-        summary, account_lines = run_grpo_trial(
-            data=open_data,
-            portfolios=specs,
-            setting=chosen,
-            research=research,
-            split=split,
-            start=start,
-            end=end,
-            horizon_days=horizon_days,
-            benchmark=benchmark,
-            folder=Path(folder),
-        )
+        try:
+            summary, account_lines = run_grpo_trial(
+                data=open_data,
+                portfolios=specs,
+                setting=chosen,
+                research=research,
+                split=split,
+                start=start,
+                end=end,
+                horizon_days=horizon_days,
+                benchmark=benchmark,
+                folder=Path(folder),
+                stop_at=stop_at,
+            )
+        except TrainingPaused:
+            return _Outcome(paused=True)
         return _Outcome(summary=summary, account_lines=account_lines)
     fills = research.fills()
-    results = [
-        run_allocation(
+    trading_days = open_data.trading_days()
+
+    def roll(used: AllocationSetting, fill: FillModel) -> AllocationResult:
+        clock = DecisionClock()
+        return run_allocation(
             data=open_data,
-            portfolios=specs,
-            rule=chosen.build_rule(),
+            portfolios=[spec for spec in specs if spec.name in used.run_portfolios],
+            rule=used.build_rule(trading_days, clock.today),
             start=start,
             end=end,
             initial_cash=research.initial_cash,
@@ -884,9 +1094,11 @@ def _run_allocation_setting(
             benchmark=benchmark,
             keep_history=False,
             fill=fill,
+            clock=clock,
+            watch=used.trial,
         )
-        for fill in fills
-    ]
+
+    results = [roll(chosen, fill) for fill in fills]
     summary = summarize_allocation(results[0], split=split, rule=chosen.rule, block_days=chosen.rebalance_days)
     add_fill_spread(
         summary["allocation"],  # type: ignore[arg-type]
@@ -894,10 +1106,79 @@ def _run_allocation_setting(
         [result.lines for result in results],
         block_days=chosen.rebalance_days,
     )
+    summary["allocation"]["index_excess"] = measure_index_excess(  # type: ignore[index]
+        [result.lines for result in results], open_data, block_days=chosen.rebalance_days
+    )
+    if chosen.trial is not None and chosen.exploration is not None:
+        # 뺀 쪽은 들어오기 바로 앞의 설정 그대로 같은 첫 체결 씨앗으로 굴린다.
+        accounts = compare_accounts(
+            results[0].lines,
+            roll(chosen.without_trial(), fills[0]).lines,
+            trial=chosen.trial,
+            entered_on=chosen.exploration.entered_on,  # type: ignore[arg-type]
+            trading_days=trading_days,
+            left=chosen.exploration.left,
+        )
+        summary["allocation"]["exploration_days"] = accounts.to_document()  # type: ignore[index]
     return _Outcome(
         summary=summary,
         account_lines=tuple(line_document(line) for line in results[0].lines),
     )
+
+
+def make_allocation_specs(
+    setting: AllocationSetting,
+    *,
+    predictions: PredictionTable,
+    horizon_days: int,
+    research: ResearchSettings,
+    is_calibrated: bool,
+    experiment_id: str,
+    trial_count: int,
+    model_days: dict[date, date] | None,
+    answer_days: int,
+    expanded_close: tuple[date, Mapping[Instrument, float]] | None = None,
+) -> list[PortfolioSpec]:
+    """운용 설정의 포트폴리오마다 함께 굴릴 명세를 만든다. 운용 시도와 그날의 목표가 함께 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    expanded = None
+    if expanded_close is not None:
+        day, values = expanded_close
+        expanded = PredictionTable(
+            prediction_name=predictions.prediction_name,
+            days={**predictions.days, day: values},
+            order=None if predictions.order is None else {**predictions.order, day: values},
+        )
+    specs = []
+    for name, choice in setting.run_portfolios.items():
+        strategy = choice.build(horizon_days)
+        if expanded is not None and expanded_close is not None and strategy.uses_forecast:
+            used, expanded_day = expanded, expanded_close[0]
+        else:
+            used, expanded_day = predictions, None
+        specs.append(
+            PortfolioSpec(
+                name=name,
+                make=partial(_make_portfolio, used, horizon_days, research, strategy, is_calibrated, expanded_day),
+                settings=dict(strategy.settings),
+                report={
+                    "recipe": make_recipe(
+                        strategy,
+                        experiment=experiment_id,
+                        horizon_days=horizon_days,
+                        is_calibrated=is_calibrated,
+                        parameters=dict(choice.parameters),
+                    ),
+                    "trial_count": trial_count,
+                },
+                model_days=model_days,
+                answer_days=answer_days,
+                predictions=used.days if strategy.uses_forecast else None,
+            )
+        )
+    return specs
 
 
 def _make_portfolio(
@@ -906,19 +1187,28 @@ def _make_portfolio(
     settings: ResearchSettings,
     strategy: object,
     is_calibrated: bool,
+    expanded_day: date | None,
     chosen: dict[str, object],
 ) -> list[object]:
     """하이퍼파라미터의 값으로 포트폴리오 하나의 몫들을 만든다."""
     return make_portfolio_strategies(
-        predictions, horizon_days, settings, strategy.with_settings(chosen), is_calibrated=is_calibrated
+        predictions, horizon_days, settings, strategy.with_settings(chosen),
+        is_calibrated=is_calibrated, expanded_day=expanded_day,
     )
 
 
 def _run_alpha_screening(
-    load_data: LoadData, as_of: date, settings: str, *, request: str, references: str = "[]"
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    request: str,
+    references: str = "[]",
+    tool_columns_dir: str = "",
 ) -> _Outcome:
     chosen = ScreeningRequest.from_document(json.loads(request))
     alphas, features = reference_inputs(json.loads(references))
+    columns = read_tool_columns(tool_columns_dir, [*chosen.alphas, *features])
     run = run_screening(
         data=load_data(),
         as_of=as_of,
@@ -928,6 +1218,7 @@ def _run_alpha_screening(
         make_pairs=chosen.make_pairs,
         references=alphas,
         reference_features=features,
+        tool_columns=columns,
     )
     return _Outcome(summary=summarize_screening(run))
 
