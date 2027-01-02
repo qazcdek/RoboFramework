@@ -282,7 +282,7 @@ def compare_bundles(
     # 기록을 열기 앞에 본다. 이미 낸 답은 묶음을 되돌리지 못해도 그대로 준다.
     found = _read(path, question, identities, days)
     if found is None:
-        sides = [_side(sources, bundle, policy) for _, bundle, policy in named]
+        sides = [_side(sources, bundle, policy, days[0]) for _, bundle, policy in named]
         for side in sides:
             if side.learned_to is not None and days[0] <= side.learned_to:
                 raise ComparisonRefused(
@@ -361,12 +361,13 @@ def _identity(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None") 
             "portfolios": _digest(portfolios),
             "rule_setting": _digest(dict(bundle.rule_setting)),
             "policy": learned,
+            **({"holdout_warm_start": True} if bundle.holdout_warm_start else {}),
         }
     except (RecursionError, TypeError, ValueError) as error:
         raise _unknown(f"the values of the bundle cannot be read: {error!r}") from error
 
 
-def _side(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None") -> _Side:
+def _side(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None", first_day: date) -> _Side:
     """묶음의 1층과 정책을 기록에서 찾고 운용 설정을 묶음의 값으로 만든다."""
     assert bundle.trial is not None and bundle.experiment_id is not None
     try:
@@ -393,7 +394,8 @@ def _side(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None") -> _
     except (OSError, RecursionError, StorageError, TargetsRefused, ValueError) as error:
         raise _unknown(str(error)) from error
     try:
-        targets._require_after_holdout(chosen.attempt, sources.roll_start)
+        targets._require_after_holdout(chosen.attempt, sources.roll_start,
+                                       warm_start_for=first_day if bundle.holdout_warm_start else None)
     except TargetsRefused as refused:
         raise ComparisonRefused(ComparisonRefusal.LEARNED_DAYS, str(refused)) from None
     return _Side(

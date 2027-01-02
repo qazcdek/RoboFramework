@@ -8,6 +8,7 @@ import functools
 import importlib.util
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -131,6 +132,25 @@ def test_the_weights_are_those_of_the_morning(shadow: Shadow, day: date) -> None
         "fingerprint", "refused", "message", "decided", "last_rebalance_day", "weights", "cash", "difference", "target",
         "missing_inputs",
     }  # fmt: skip
+
+
+def test_shadow_targets_keep_the_warm_start_mode(shadow: Shadow, monkeypatch: pytest.MonkeyPatch) -> None:
+    """함께 굴리기도 홀드아웃 뒤부터 예열한 정책을 쓰고 그 방식을 기록한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#565-같은-날에-모델들을-함께-굴리기
+    """
+    journal = shadow.world.journal
+    attempt = journal.read(shadow.world.attempt)
+    split = {"holdout_start": ROLL.isoformat(), "holdout_end": (BETWEEN_ORDER - timedelta(days=1)).isoformat()}
+    monkeypatch.setattr(journal, "read", lambda number: replace(attempt, result={**attempt.result, "split": split}))
+    shadow.live.write({"prediction": shadow.live.pointer["prediction"] | {"holdout_warm_start": True}})
+
+    found = shadow.make()
+    assert found["prediction"]["holdout_warm_start"] is True
+    assert found["models"][0]["target"] == shadow.live.make()["target"]
+    with pytest.raises(TargetsRefused, match="inside the holdout"):
+        shadow.make(REBALANCE_ORDER)
+    assert not shadow.path(REBALANCE_ORDER).exists()
 
 
 def test_a_stopped_day_goes_on_and_is_written_once(shadow: Shadow, monkeypatch: pytest.MonkeyPatch) -> None:

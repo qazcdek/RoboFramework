@@ -78,6 +78,7 @@ def make_shadow_targets(
         "prediction": {
             "attempt": pointed.attempt, "experiment_id": pointed.experiment_id, "settings_id": pointed.settings_id,
             "roll_start": pointed.roll_start.isoformat(),
+            **({"holdout_warm_start": True} if pointed.holdout_warm_start else {}),
         },
         "retrain_days": retrain_days, "full_history": full_history is not None, "used": pointed.fingerprint,
         **({} if trial_count is None else {"trial_count": trial_count}),
@@ -92,7 +93,8 @@ def make_shadow_targets(
         chosen = targets._pointed_attempt(
             choose_attempt(journal, settings, day, pointed.attempt, allows_early_data=full_history is not None), pointed
         )
-        targets._require_after_holdout(chosen.attempt, pointed.roll_start)
+        targets._require_after_holdout(chosen.attempt, pointed.roll_start,
+                                       warm_start_for=day if pointed.holdout_warm_start else None)
         if full_history is not None:
             try:
                 require_eligible(full_history, chosen.experiment, settings)

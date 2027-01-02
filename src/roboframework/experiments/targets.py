@@ -639,7 +639,7 @@ def make_daily_targets(
     if pointed is not None:
         assert allocations is not None
         policy = _explored(_pointed_policy(pointed), allocations)
-        _require_after_holdout(chosen.attempt, roll_start)
+        _require_after_holdout(chosen.attempt, roll_start, warm_start_for=day if pointed.holdout_warm_start else None)
     if allocation is not None:
         if allocations is None:
             raise ValueError("an allocation attempt needs the allocation journal")
@@ -703,6 +703,7 @@ def make_daily_targets(
                 **({} if policy.setting.trial is None else {"choices_without_trial": policy.setting.without_trial().choices()}),
                 **outcome["allocation"],
                 **explored,
+                **({"holdout_warm_start": True} if pointed is not None and pointed.holdout_warm_start else {}),
                 **({} if policy.deployed is None else {"source": _DEPLOYED, "deployed": dict(policy.deployed)}),
             },
         }
@@ -732,6 +733,8 @@ def _require_own_folder(book: TargetsBook, day: date, account: str) -> None:
 def _require_made_with(pointed: PointedPolicy, made: Mapping[str, object], day: date, book: TargetsBook) -> None:
     """그날 파일이 지금 가리키는 정책과 굴리기의 첫날로 만든 것이 아니면 ValueError. 1층의 번호는 부른 쪽이 본다."""
     wanted = {"source": _DEPLOYED, "fingerprint": pointed.fingerprint, "roll_start": pointed.roll_start.isoformat()}
+    if made.get("holdout_warm_start", False) != pointed.holdout_warm_start:
+        raise ValueError(f"the targets of {day} were made with a different holdout warm start mode")
     for name, value in wanted.items():
         if made.get(name) != value:
             raise ValueError(
@@ -995,20 +998,31 @@ def _explored(policy: ChosenPolicy, allocations: ExperimentJournal) -> ChosenPol
     return replace(policy, setting=slot.running)
 
 
-def _require_after_holdout(attempt: Attempt, roll_start: date) -> None:
-    """굴리기의 첫날이 예측 시도의 홀드아웃 뒤가 아니면 거부한다. 홀드아웃의 날을 예측하지 않는다."""
+def _require_after_holdout(attempt: Attempt, roll_start: date, *, warm_start_for: date | None = None) -> None:
+    """예열을 승인한 모의 정책은 홀드아웃 뒤의 주문일이나 평가일을 위해 홀드아웃의 이력을 쓸 수 있다."""
     try:
-        end = date.fromisoformat(attempt.result["split"]["holdout_end"])
+        split = attempt.result["split"]
+        end = date.fromisoformat(split["holdout_end"])
     except (KeyError, TypeError, ValueError):
         raise TargetsRefused(
             RefusalReason.NO_INPUTS, f"attempt {attempt.number} has no holdout boundary to roll after"
         ) from None
-    if roll_start <= end:
-        raise TargetsRefused(
-            RefusalReason.NO_INPUTS,
-            f"the roll starts on {roll_start}, inside the holdout of attempt {attempt.number} "
-            f"that ends on {end}",
-        )
+    if roll_start > end:
+        return
+    if warm_start_for is not None and warm_start_for > end:
+        try:
+            start = date.fromisoformat(split["holdout_start"])
+        except (KeyError, TypeError, ValueError):
+            raise TargetsRefused(
+                RefusalReason.NO_INPUTS, f"attempt {attempt.number} has no holdout start for operational history"
+            ) from None
+        if start <= roll_start:
+            return
+    raise TargetsRefused(
+        RefusalReason.NO_INPUTS,
+        f"the roll starts on {roll_start}, inside the holdout of attempt {attempt.number} "
+        f"that ends on {end}",
+    )
 
 
 def _calendar_close(

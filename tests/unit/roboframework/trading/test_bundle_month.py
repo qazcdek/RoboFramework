@@ -1572,7 +1572,8 @@ class _Returns:
             calendar=bundle_sources._Calendar(_Calendar()), answers=self.root / "answers", roll_start=date(2027, 2, 1))  # fmt: skip
         ends = {"equal_weight": Decimal(live), "grpo": Decimal(new)}
         with self.patch.context() as patch:
-            patch.setattr(bundle_returns, "_side", lambda _, bundle, __: argparse.Namespace(rule=bundle.rule, learned_to=None))
+            patch.setattr(bundle_returns, "_side",
+                          lambda sources, bundle, policy, first_day: argparse.Namespace(rule=bundle.rule, learned_to=None))
             patch.setattr(bundle_returns, "_run", lambda _, sides, __, days, *___: [
                 (*(Decimal(100),) * (len(days) - 1), ends[side.rule]) for side in sides])  # fmt: skip
             bundle_returns.compare_bundles(
@@ -1648,7 +1649,8 @@ def test_the_told_command_asks_the_same_question(returns: _Returns, monkeypatch)
         return [(*(Decimal(100),) * (len(days) - 1), Decimal(105 if side.rule == "grpo" else 99)) for side in sides]
 
     with monkeypatch.context() as patch:
-        patch.setattr(bundle_returns, "_side", lambda _, bundle, __: argparse.Namespace(rule=bundle.rule, learned_to=None))
+        patch.setattr(bundle_returns, "_side",
+                          lambda sources, bundle, policy, first_day: argparse.Namespace(rule=bundle.rule, learned_to=None))
         patch.setattr(bundle_returns, "_run", run)
         assert cli.main(words[3:]) == 0
     assert counts == [2] and returns.count().status is bm.MonthStatus.MET

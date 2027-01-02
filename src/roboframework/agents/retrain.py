@@ -7,7 +7,7 @@ LLM이 없는 믿는 코드다. `ROBOFRAMEWORK_RETRAIN_DIR`이 없으면 꺼져 
 
     python -m roboframework.agents.retrain night
     python -m roboframework.agents.retrain evening
-    python -m roboframework.agents.retrain register <deploy 폴더> [--confirm <지문 앞 16자>]
+    python -m roboframework.agents.retrain register <deploy 폴더> [--holdout-warm-start] [--confirm <지문 앞 16자>]
     python -m roboframework.agents.retrain rollback
 
 @doc: knowledge/semantic/design/EngineRetrain.md#94-단계-4의-코드
@@ -699,6 +699,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         commands.add_parser(name)
     registering = commands.add_parser("register")
     registering.add_argument("folder", type=Path)
+    registering.add_argument("--holdout-warm-start", action="store_true", help="warm up the paper policy with holdout history")
     registering.add_argument("--confirm", help="the first 16 letters of the fingerprint that the first call shows")
     options = parser.parse_args(argv)
     env = dict(os.environ if environ is None else environ)
@@ -721,7 +722,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                 if not alone:
                     raise AgentRefused("the retraining is running; try again later")
                 found = register(places, options.folder.resolve(), holidays=holidays, now=moment, confirm=options.confirm,
-                                 load=lambda folder: _load_problem(folder, env))
+                                 load=lambda folder: _load_problem(folder, env), holdout_warm_start=options.holdout_warm_start)
             print(json.dumps(found, ensure_ascii=False))
             return 0
         run = run_night if options.task == "night" else run_evening

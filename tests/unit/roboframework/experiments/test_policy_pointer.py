@@ -8,7 +8,7 @@ import functools
 import importlib.util
 import json
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +154,35 @@ def test_the_targets_are_those_of_the_same_policy(live: Live, experiment: Callab
     # 번호로 만들면 새 1위의 홀드아웃이 굴리기의 첫날을 덮어 거부된다.
     with pytest.raises(TargetsRefused, match="inside the holdout"):
         live.world.make(REBALANCE_ORDER, live.trial, book="ranked")
+
+
+def test_paper_targets_can_warm_up_during_the_holdout(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
+    """예열한 모의 정책의 목표는 홀드아웃 뒤에 만들며, 그날 목표에 적은 예열 방식도 확인한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#564-가리키는-파일의-1층과-정책
+    """
+    journal = live.world.journal
+    attempt = journal.read(live.world.attempt)
+    split = {"holdout_start": ROLL.isoformat(), "holdout_end": (BETWEEN_ORDER - timedelta(days=1)).isoformat()}
+    monkeypatch.setattr(journal, "read", lambda number: dataclasses.replace(
+        attempt, result={**attempt.result, "split": split},
+    ))
+    with pytest.raises(TargetsRefused, match="inside the holdout"):
+        live.make()
+
+    prediction = live.pointer["prediction"]
+    live.write(pointer={"prediction": prediction | {"holdout_warm_start": True}})
+    made = live.make()
+    assert made["allocation"]["holdout_warm_start"] is True
+    assert made["allocation"]["roll_start"] == ROLL.isoformat()
+    assert read_bundle(made).holdout_warm_start
+    assert live.make() == made
+    with pytest.raises(TargetsRefused, match="inside the holdout"):
+        live.make(REBALANCE_ORDER, book="still-held")
+
+    live.write()
+    with pytest.raises(ValueError, match="different holdout warm start mode"):
+        live.make()
 
 
 def test_whatever_differs_is_refused(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -363,6 +392,31 @@ def test_the_comparison_needs_the_folder_of_the_policy(live: Live) -> None:
     found = ask(second_policy=live.folder / "policies" / live.make()["allocation"]["deployed"]["policy"])
     assert found.second.identity["policy"] == {"fingerprint": bundle.fingerprint, "training_end": "2024-08-20"}
     assert found.first.equities == found.second.equities
+
+
+def test_monthly_comparison_only_scores_dates_after_warm_start_history(
+    live: Live, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """월간 비교가 홀드아웃을 초기 상태에 쓰고, 그 안의 날은 성과로 재지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#573-두-묶음의-같은-날-순수익-견줌
+    """
+    journal = live.world.journal
+    attempt = journal.read(live.world.attempt)
+    split = {"holdout_start": ROLL.isoformat(), "holdout_end": "2024-08-24"}
+    monkeypatch.setattr(journal, "read", lambda number: dataclasses.replace(
+        attempt, result={**attempt.result, "split": split},
+    ))
+    live.write({"prediction": live.pointer["prediction"] | {"holdout_warm_start": True}})
+    bundle = read_bundle(live.make())
+    ask = functools.partial(
+        compare_bundles, _sources(live.world), bundle, bundle, MONTH, first_policy=live.place, second_policy=live.place,
+    )
+    found = ask(used_from=USED_FROM)
+    assert found.first.identity["holdout_warm_start"] is True
+    assert found.first.equities == found.second.equities
+    reason, said = _refused(lambda: ask(used_from=date(2024, 8, 24)))
+    assert reason == "learned_days" and "inside the holdout" in said
 
 
 def test_the_screen_shows_where_the_policy_came_from(live: Live) -> None:

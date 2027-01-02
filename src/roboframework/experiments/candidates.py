@@ -121,6 +121,7 @@ class Bundle:
     is_reverted: bool = False
     # 달마다 바뀌는 값이라 같은 묶음인지에는 들지 않는다.
     fingerprint: str | None = field(default=None, compare=False)
+    holdout_warm_start: bool = field(default=False, compare=False)
 
     def is_same(self, other: "Bundle") -> bool | None:
         """같은 묶음이면 참, 다르면 거짓, 옛 파일이라 모르면 None. 시도의 번호, 포트폴리오의 이름과 차례, 후보 ID는 보지 않는다.
@@ -199,6 +200,11 @@ def read_bundle(document: Mapping[str, Any]) -> Bundle:
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(f"not a daily targets document: {error!r}") from error
     allocation = document.get("allocation") or {}
+    warm_start = allocation.get("holdout_warm_start", False)
+    if not isinstance(warm_start, bool) or (warm_start and (
+        document.get("account") not in (None, "paper") or allocation.get("source") != "deployed"
+    )):
+        raise ValueError("the holdout warm start is for a deployed paper policy")
     trial = (allocation.get("exploration") or {}).get("trial")
     choices = allocation.get("choices") if trial is None else allocation.get("choices_without_trial")
     if choices is None:
@@ -218,6 +224,7 @@ def read_bundle(document: Mapping[str, Any]) -> Bundle:
         rule=allocation.get("rule"),
         rule_setting=allocation.get("rule_setting"),
         fingerprint=allocation.get("fingerprint") if allocation.get("source") == "deployed" else None,
+        holdout_warm_start=warm_start,
     )
 
 

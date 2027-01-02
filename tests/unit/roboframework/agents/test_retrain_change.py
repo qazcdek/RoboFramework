@@ -721,8 +721,9 @@ def fresh(live: _Live, monkeypatch: pytest.MonkeyPatch) -> _Live:
 
 
 def _register(live: _Live, folder: Path, confirm: str | None = None, load: Callable = lambda folder: None,
-              day: dt.date = FIRST) -> Mapping[str, Any]:
-    return register(live.places, folder, holidays=HOLIDAYS, now=_at(day, dt.time(12)), confirm=confirm, load=load)
+              day: dt.date = FIRST, *, holdout_warm_start: bool = False) -> Mapping[str, Any]:
+    return register(live.places, folder, holidays=HOLIDAYS, now=_at(day, dt.time(12)), confirm=confirm, load=load,
+                    holdout_warm_start=holdout_warm_start)
 
 
 def test_a_registration_needs_a_second_look(fresh: _Live, tmp_path: Path) -> None:
@@ -745,6 +746,42 @@ def test_a_registration_needs_a_second_look(fresh: _Live, tmp_path: Path) -> Non
     assert now.prediction["roll_start"] == "2024-08-01" and now.previous is None
     with pytest.raises(AgentRefused, match="already in use"):
         _register(fresh, tmp_path / "one", fingerprint[:16])
+
+
+def test_paper_registration_can_warm_up_during_the_holdout(
+    fresh: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """모의 예열을 택해도 홀드아웃이 끝난 뒤에 등록하며, 확인한 정책과 예열 방식이 함께 쓰인다.
+
+    @doc: knowledge/semantic/design/EngineRetrain.md#92-단계-3-시도-번호에서-넘어가는-법
+    """
+    from roboframework.experiments.journal import ExperimentJournal
+
+    folder = tmp_path / "one"
+    fresh.learn(folder, "2024-08")
+    read = ExperimentJournal.read
+
+    def during_holdout(journal: ExperimentJournal, number: int):
+        attempt = read(journal, number)
+        if number != fresh.world.attempt:
+            return attempt
+        return replace(attempt, result={**attempt.result, "split": {
+            "holdout_start": "2024-08-03", "holdout_end": "2024-08-30",
+        }})
+
+    monkeypatch.setattr(ExperimentJournal, "read", during_holdout)
+    with pytest.raises(AgentRefused, match="after the close"):
+        _register(fresh, folder)
+    with pytest.raises(AgentRefused, match="after the close of 2024-08-30"):
+        _register(fresh, folder, day=dt.date(2024, 8, 29), holdout_warm_start=True)
+
+    shown = _register(fresh, folder, holdout_warm_start=True)
+    assert read_pointer(fresh.places) is None
+    assert shown["prediction"]["roll_start"] == "2024-08-03"
+    assert shown["prediction"]["holdout_warm_start"] is True
+    saved = _register(fresh, folder, shown["confirm"], holdout_warm_start=True)
+    assert saved["result"] == "registered" and saved["used_from"] == str(SECOND)
+    assert fresh.now_used.prediction == shown["prediction"]
 
 
 def test_a_second_registration_waits_for_a_check(fresh: _Live, tmp_path: Path) -> None:

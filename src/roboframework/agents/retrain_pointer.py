@@ -67,7 +67,8 @@ class Pointer:
             raise ValueError("wrong text")
         if self.stage not in ("added", "settled") or self.changed_by not in CHANGES:
             raise ValueError("unknown stage or change")
-        if not isinstance(self.prediction, Mapping) or set(self.prediction) != _PREDICTION:
+        if (not isinstance(self.prediction, Mapping) or set(self.prediction) - {"holdout_warm_start"} != _PREDICTION
+                or not isinstance(self.prediction.get("holdout_warm_start", False), bool)):
             raise ValueError("wrong first layer")
         for day in (self.training_end, self.used_from, self.registered_from, self.prediction["roll_start"]):
             dt.date.fromisoformat(day)

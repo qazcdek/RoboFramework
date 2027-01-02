@@ -718,7 +718,7 @@ def ask_rollback(places: RetrainPlaces, name: str) -> str:
 
 
 def register(places: RetrainPlaces, folder: Path, *, holidays: Mapping[int, frozenset[dt.date]], now: dt.datetime,
-             confirm: str | None, load: Callable[[Path], str | None]) -> dict[str, Any]:
+             confirm: str | None, load: Callable[[Path], str | None], holdout_warm_start: bool = False) -> dict[str, Any]:
     """사람이 만든 `deploy/`를 운용에 등록한다(9.2, 8.3). confirm이 없으면 무엇이 될지만 준다. confirm이 지문의 앞 16자면 첫
     등록은 바로 가리키는 파일을 쓰고, 두 번째부터는 `pending.json`만 쓴다. 관문이 닫혔거나, 정책을 읽을 수 없거나, 아직 목표를
     낼 수 없으면 AgentRefused.
@@ -746,16 +746,30 @@ def register(places: RetrainPlaces, folder: Path, *, holidays: Mapping[int, froz
     except (KeyError, TypeError, ValueError):
         raise AgentRefused(f"attempt {first_layer['attempt']} has no end of its holdout") from None
     roll_start = _DEFAULT_ROLL_START if _DEFAULT_ROLL_START > holdout_end else next_market_day(holdout_end, holidays)
+    warm = holdout_warm_start and _DEFAULT_ROLL_START <= holdout_end
+    if warm:
+        try:
+            holdout_start = dt.date.fromisoformat(attempt.result["split"]["holdout_start"])
+        except (KeyError, TypeError, ValueError):
+            raise AgentRefused(f"attempt {first_layer['attempt']} has no start of its holdout") from None
+        if holdout_start > holdout_end:
+            raise AgentRefused(f"attempt {first_layer['attempt']} has reversed holdout dates")
+        roll_start = max(_DEFAULT_ROLL_START, holdout_start)
     # 저장된 마지막 종가의 날이 굴리기의 첫날에서 예측 기간 뒤에 이르러야 목표를 낼 수 있다.
     horizon = experiment_from_json(json.dumps(attempt.experiment)).horizon_days
-    ready = roll_start if roll_start > holdout_end and _is_market(roll_start, holidays) else next_market_day(roll_start, holidays)
+    ready = roll_start if _is_market(roll_start, holidays) else next_market_day(roll_start, holidays)
     for _ in range(horizon):
         ready = next_market_day(ready, holidays)
+    if warm:
+        ready = max(ready, holdout_end)
     today = now.astimezone(_KST).date()
     stored = ready <= today and list(RawDailyBarStore(places.data_dir).stored_days(Market.KR, ready, today))
     ranked = journal.ranking(settings.id, quarter_at(now)).attempts
+    prediction = {**first_layer, "roll_start": roll_start.isoformat()}
+    if warm:
+        prediction["holdout_warm_start"] = True
     shown = {
-        "policy": policy_name("base", found["fingerprint"]), **found, "prediction": {**first_layer, "roll_start": roll_start.isoformat()},
+        "policy": policy_name("base", found["fingerprint"]), **found, "prediction": prediction,
         "top_attempt": ranked[0].number if ranked else None, "now_used": None if current is None else current.policy,
         "confirm": found["fingerprint"][:16],
     }

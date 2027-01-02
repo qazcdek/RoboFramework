@@ -493,6 +493,8 @@ def _pointer_from(
 ) -> LivePointer:
     """모의의 목표 파일이 쓴 1층과 3층의 규칙 또는 가리키는 파일의 정책을 실전의 가리키는 내용으로 만든다."""
     allocation = file["allocation"]
+    if allocation.get("holdout_warm_start", False) is not False:
+        raise NotChanged("홀드아웃으로 예열한 모의 목표는 실전에 넣을 수 없다")
     if allocation["rule"] == SIMPLE_RULE:
         try:
             policy = choose_policy(records["allocations"], allocation["trial"], journal=records["journal"], allows_equal_weight=True)
@@ -530,6 +532,8 @@ def _policy_pointer_from(
         raise NotChanged("모의의 가리키는 폴더(live/)가 링크이거나 없다")
     try:
         pointed = read_policy_pointer(paper_live, records["allocations"], first_day, account="paper")
+        if pointed.holdout_warm_start:
+            raise NotChanged("홀드아웃으로 예열한 모의 정책은 실전에 넣을 수 없다")
         target_first = (file["attempt"], file["experiment_id"], file["settings_id"], date.fromisoformat(allocation["roll_start"]))
         pointed_first = (pointed.attempt, pointed.experiment_id, pointed.settings_id, pointed.roll_start)
         if target_first != pointed_first:

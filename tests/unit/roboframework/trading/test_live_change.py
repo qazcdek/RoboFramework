@@ -767,7 +767,7 @@ def _make_deployed_rl(tmp_path: Path) -> SimpleNamespace:
     )  # fmt: skip
     pointed = SimpleNamespace(
         attempt=33, experiment_id=EXP1, settings_id=settings_id, roll_start=date.fromisoformat(roll_start),
-        trial=3, fingerprint=fingerprint, shown=shown,
+        trial=3, fingerprint=fingerprint, shown=shown, holdout_warm_start=False,
     )
     file = {
         "attempt": 33, "experiment_id": EXP1, "settings_id": settings_id,
@@ -799,6 +799,27 @@ def test_a_deployed_rl_policy_enters_from_the_paper_pointer(live, tmp_path: Path
     assert (copied / "deploy.json").is_file() and (copied / "policy" / "policy.json").read_bytes() == rl.files["policy.json"]
     assert (copied / "policy" / "weights.safetensors").read_bytes() == rl.files["weights.safetensors"]
     assert live.state()[0] == ["opened", "planned", "entered"] and live_ledger.read_ledger(live.ledger).current.bundle == rl.bundle
+
+
+@pytest.mark.parametrize("marked", ["target", "pointer"])
+def test_holdout_warm_start_is_refused_before_live_entry(live, tmp_path: Path, monkeypatch, capsys, marked: str) -> None:
+    """모의 목표나 포인터의 홀드아웃 예열 표시로는 실전 정책 복사와 장부 쓰기가 시작되지 않는다.
+
+    @doc: knowledge/semantic/design/EngineLive.md#75-묶음을-바꾸는-명령
+    """
+    from roboframework.experiments.live_pointer import POLICIES_FOLDER
+
+    rl = _make_deployed_rl(tmp_path)
+    if marked == "target":
+        rl.file["allocation"]["holdout_warm_start"] = True
+    else:
+        rl.pointed.holdout_warm_start = True
+    monkeypatch.setattr(live_change, "check_entry", lambda *_, **__: bm.EntryCheck(file=rl.file, bundle=rl.bundle, problems=()))
+    monkeypatch.setattr(live_change, "read_policy_pointer", lambda *_, **__: rl.pointed)
+    before = live.state()
+    assert live.run("enter", "--month", MONTH, "--paper-trading-dir", str(live.paper.paths.folder), "--retrain-dir", str(rl.retrain)) == 1
+    assert "홀드아웃으로 예열한 모의" in capsys.readouterr().out
+    assert live.state() == before and not (live.pointer / POLICIES_FOLDER).exists()
 
 
 def test_a_deployed_rl_policy_uses_retrain_env_and_refuses_mismatches(live, tmp_path: Path, monkeypatch, capsys) -> None:

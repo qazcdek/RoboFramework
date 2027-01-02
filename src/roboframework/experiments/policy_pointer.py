@@ -100,6 +100,7 @@ class PointedPolicy:
     files: Mapping[str, bytes] = field(repr=False)
     fingerprint: str
     shown: Mapping[str, str]
+    holdout_warm_start: bool = False
 
 
 def read_policy_pointer(
@@ -127,6 +128,9 @@ def read_policy_pointer(
         if type(prediction["attempt"]) is not int:
             raise ValueError("the attempt of the first layer must be a number")
         roll_start = date.fromisoformat(prediction["roll_start"])
+        holdout_warm_start = prediction.get("holdout_warm_start", False)
+        if not isinstance(holdout_warm_start, bool):
+            raise ValueError("holdout_warm_start must be boolean")
         require_aware(datetime.fromisoformat(pointer["changed_at"]), "changed_at")
         date.fromisoformat(f"{pointer['month']}-01")
         first = {key: prediction[key] for key in ("attempt", "experiment_id", "settings_id")}
@@ -146,7 +150,7 @@ def read_policy_pointer(
     )
     return PointedPolicy(
         **first, roll_start=roll_start, trial=trial, setting=deployed.setting, files=deployed.files,
-        fingerprint=named["fingerprint"], shown=shown,
+        fingerprint=named["fingerprint"], shown=shown, holdout_warm_start=holdout_warm_start,
     )  # fmt: skip
 
 

@@ -608,9 +608,10 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 **굴리기의 기간.** 굴리기의 첫날 `roll_start`는 설정값이고 기본은 [DEFAULT_ROLL_START](../../../src/roboframework/experiments/live_allocation.py#DEFAULT_ROLL_START) = 2026-10-01이다. 분기가 바뀌어도 옮기지 않아, 같은 날의 결정이 늘 같은 이력에서 나온다.
 
-- `roll_start`는 예측 시도의 홀드아웃 끝(`result.split.holdout_end`) 뒤여야 한다. 아니면(또는 시도에 `split`이 없으면) `no_inputs`다. 홀드아웃 기간의 예측과 성과는 계산하지 않는다(E310). 그 기간의 시세는 학습에만 쓴다(`make_live_targets`와 같음). 다음 분기의 예측 시도는 홀드아웃이 이 날을 덮으므로 거부된다. 그때 첫날을 옮길지는 리드가 정한다.
+- 기본 `roll_start`는 예측 시도의 홀드아웃 끝(`result.split.holdout_end`) 뒤여야 한다. 아니면(또는 시도에 `split`이 없으면) `no_inputs`다. 홀드아웃 기간의 예측과 성과는 계산하지 않는다(E310). 그 기간의 시세는 학습에만 쓴다(`make_live_targets`와 같음). 다음 분기의 예측 시도는 홀드아웃이 이 날을 덮으므로 거부된다. 그때 첫날을 옮길지는 리드가 정한다.
+- 모의 정책에 `holdout_warm_start`가 있으면 홀드아웃의 시세와 예측을 운용 초기 상태에 쓸 수 있다(S90). 굴리기 첫날은 홀드아웃 첫날보다 앞설 수 없고 주문일은 홀드아웃과 정책 학습의 끝 뒤여야 한다. 운용 이력은 공식 시험 결과와 별도다. 잠근 시험은 기존 구간과 판정으로 계속 잰다.
 - **예측**은 `roll_start`부터 결정하는 날까지 날마다 [predict_forward](Backtest.md#63-run_walk_forward)로 워크포워드로 낸다. 학습은 `roll_start`부터 `retrain_days`(기본 [DEFAULT_RETRAIN_DAYS](../../../src/roboframework/experiments/live_allocation.py#DEFAULT_RETRAIN_DAYS) = 20)거래일마다 다시 하고, 날마다의 예측은 그날보다 정답까지의 날 A 이상 앞에서 끝난 학습만 쓴다. 그래서 이 예측의 줄은 모두 배우지 않은 줄이다.
-- **포트폴리오 굴리기의 첫날**은 `roll_start`부터 예측 기간 H거래일 뒤의 거래일이다. 첫 결정(그 앞 거래일 장 마감)에서 몫마다 쓰는 고르는 날이 모두 `roll_start` 이후가 되게 하기 위해서다. 그래서 홀드아웃의 날을 예측하지 않는다. 결정하는 날이 이 첫 결정의 날보다 이르면 `no_inputs`다.
+- **포트폴리오 굴리기의 첫날**은 `roll_start`부터 예측 기간 H거래일 뒤의 거래일이다. 첫 결정(그 앞 거래일 장 마감)에서 몫마다 쓰는 고르는 날이 모두 `roll_start` 이후가 되게 하기 위해서다. 결정하는 날이 이 첫 결정의 날보다 이르면 `no_inputs`다.
 
 **계산** [allocation_parts](../../../src/roboframework/experiments/live_allocation.py#allocation_parts)(새 프로세스에서 부른다).
 
@@ -644,6 +645,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | `choices` | 그날 쓴 운용 설정의 포트폴리오마다의 선택: 이름 → `{"strategy", "parameters", "settings", "candidate_id"}`([AllocationSetting.choices](../../../src/roboframework/experiments/allocation.py#AllocationSetting.choices)). 값은 적지 않은 것까지 채운 글이라 2층 확인 장부의 `resolved`와 바로 견준다. `candidate_id`는 2층의 확인을 거쳐 탐색 자리로 들어온 것의 후보 ID이고, 처음부터 있던 것은 `null`이다. 정책이 날마다 바꾸는 값은 `settings`(아래)에 있다. **이 칸이 없는 옛 파일은 "모름"이다** |
 | `choices_without_trial` | 탐색 자리에서 시험 중인 후보가 있을 때만: 뺀 쪽(나간 것이 돌아오고 후보가 없는 쪽, [5.8](#58-탐색-자리))의 선택. 모양은 `choices`와 같다 |
 | `roll_start`, `first_decision_day`, `retrain_days` | 굴리기의 첫날, 첫 결정 날, 다시 학습하는 주기 |
+| `holdout_warm_start` | 홀드아웃 이력으로 예열한 모의 정책의 결과에 참으로 적는다. |
 | `rebalances_today`, `last_rebalance_day` | 결정하는 날이 결정 시점인지와 마지막으로 다시 정한 날(결정하는 날까지) |
 | `weights`, `cash` | 다음 거래일의 목표에 쓴 포트폴리오마다 맡긴 비중과 현금 비중(다시 정한 날이면 정책이 낸 값, 아니면 그 뒤 움직인 값) |
 | `policy_weights`, `policy_cash` | 마지막 결정에서 정책이 낸 포트폴리오마다 비중과 현금 비중 |
@@ -715,7 +717,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | --- | --- |
 | `format`, `format_version` | `"roboframework.policy-pointer"`, 1 |
 | `account` | `"paper"`. 다른 값은 거부한다(실전의 파일은 [5.6.6](#566-실전-계좌의-목표)) |
-| `prediction` | 굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start` |
+| `prediction` | 굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start`, 예열을 승인했으면 `holdout_warm_start: true` |
 | `policy` | `policies/` 아래의 폴더 이름. 경로 구분자나 `..`가 있으면 거부한다 |
 | `fingerprint` | 정책 파일의 [지문](#561-3층-운용-정책으로-정하기) |
 | `test_id`, `setting_id`, `training_end` | 통과한 시험의 ID, 운용 설정의 ID(`AllocationSetting.id`), 배운 끝 |
@@ -733,7 +735,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 **목표.** 위의 3층 목표와 같은 길이고 다음만 다르다.
 
 - **1층은 굳힌 번호다.** 순위를 보지 않고 `choose_attempt`에 `prediction.attempt`를 준다. 그 시도의 실험 ID나 연구 설정이 가리키는 파일의 것과 다르거나, 지금 연구 설정과 다르거나, 성공한 시도가 아니면 `no_attempt`다. `chosen_by`는 `"policy"`이고 `ranking_quarter`는 `null`이다.
-- **굴리기의 첫날은 `prediction.roll_start`다.** 새 분기의 순위 1위가 바뀌어도 `no_inputs`가 되지 않는다. 홀드아웃 뒤여야 하는 검사는 그대로다.
+- **굴리기의 첫날은 `prediction.roll_start`다.** 새 분기의 순위 1위가 바뀌어도 `no_inputs`가 되지 않는다. `holdout_warm_start`를 승인한 모의 포인터에서만 홀드아웃 안의 시세를 초기 상태에 쓴다.
 - **틀린 짝은 거절한다**(`ValueError`, 명령은 2): 시도 번호(`--attempt`, `none`도), 운용 시도 번호(`--allocation`), `--roll-start`. 명령은 환경 변수 `ROBOFRAMEWORK_ALLOCATION_TRIAL`이나 `ROBOFRAMEWORK_ALLOCATION_START`가 있어도 거절한다. 어느 쪽을 쓰려는지 알 수 없기 때문이다. 명령은 가리키는 파일의 자리를 환경 변수에서 읽지 않는다(서비스가 인자로 넘김).
 - **`--full-history`와 함께 쓸 수 있다.** 굳힌 번호를 `--attempt`로 치고 자격은 [5.6.2](#562-모든-날로-다시-배운-모델)대로 본다. `early_data` 표시가 있는 시도도 그때만 풀린다.
 - **탐색 자리**는 번호로 줄 때와 같다. 자리의 바탕 설정이 정책의 설정과 다르면 `no_policy`다.
